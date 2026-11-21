@@ -8,6 +8,7 @@ members = [
     "crates/soldr-cli-remote",
     "crates/soldr-cli-diagnostics",
     "crates/soldr-cli-build",
+    "crates/soldr-ui",
     "crates/soldr-daemon",
     "crates/soldr-cache",
     "crates/soldr-core",

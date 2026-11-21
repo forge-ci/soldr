@@ -496,6 +496,7 @@ env_keys! {
     SoldrInternalPayloadStdout = "SOLDR_INTERNAL_PAYLOAD_STDOUT": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_PAYLOAD_STDOUT`.";
     SoldrInternalQuietDiagnostics = "SOLDR_INTERNAL_QUIET_DIAGNOSTICS": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_QUIET_DIAGNOSTICS`.";
     SoldrInternalSelfSpawnEdge = "SOLDR_INTERNAL_SELF_SPAWN_EDGE": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_SELF_SPAWN_EDGE`.";
+    SoldrInternalUiCommand = "SOLDR_INTERNAL_UI_COMMAND": String, owned, internal, "One-hop reentrancy edge for live CLI children spawned by soldr-ui.";
     SoldrInternalZthreadsFallbackAttempted = "SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED`.";
     SoldrJobs = "SOLDR_JOBS": Int, owned, public, "Fixed concurrent compile limit for soldr-daemon.";
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";

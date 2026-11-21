@@ -344,6 +344,8 @@ pub(crate) enum Commands {
     },
     /// Register this Soldr installation with Forge CI.
     Pair,
+    /// Open the desktop quick-launch panel or full dashboard
+    Ui(crate::ui_cmd::UiArgs),
     /// Build the workspace via soldr's blessed cross-compile path
     ///
     /// `soldr build --target X` is the **blessed-default surface** for

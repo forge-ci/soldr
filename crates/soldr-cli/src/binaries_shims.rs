@@ -44,6 +44,29 @@ pub(crate) fn dylint_wrapper_shim_binary(
     Ok(target)
 }
 
+/// Materialize the GUI argv[0] identity from the single soldr image.
+#[cfg(feature = "ui")]
+pub(crate) fn ui_shim_binary(paths: &SoldrPaths) -> Result<std::path::PathBuf, SoldrError> {
+    versioned_alias(paths, "soldr-ui")
+}
+
+/// Canonical CLI identity used by UI child commands, including from an alias.
+#[cfg(feature = "ui")]
+pub(crate) fn ui_cli_binary(paths: &SoldrPaths) -> Result<std::path::PathBuf, SoldrError> {
+    versioned_alias(paths, "soldr")
+}
+
+#[cfg(feature = "ui")]
+fn versioned_alias(paths: &SoldrPaths, stem: &str) -> Result<std::path::PathBuf, SoldrError> {
+    let target = paths
+        .versioned_shims_dir()
+        .join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    let source = crate::shim_materialize::soldr_binary_source()?;
+    crate::shim_materialize::materialize_multicall_shim(&source, &target)?;
+    crate::gc::touch_version_last_used(paths);
+    Ok(target)
+}
+
 /// Materialize the daemon's stable process/service identity next to soldr.
 pub(crate) fn soldr_daemon_binary() -> Result<std::path::PathBuf, SoldrError> {
     materialize_runtime_alias("soldr-daemon")

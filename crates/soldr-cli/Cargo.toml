@@ -34,6 +34,7 @@ soldr-daemon = { path = "../soldr-daemon" }
 soldr-core = { path = "../soldr-core" }
 soldr-fetch = { path = "../soldr-fetch" }
 soldr-platform = { path = "../soldr-platform" }
+soldr-ui = { path = "../soldr-ui", optional = true }
 clap = { workspace = true }
 prost = { workspace = true }
 rayon = { workspace = true }
@@ -69,6 +70,8 @@ serde_json = { workspace = true }
 kernal-api = { workspace = true, features = ["rt-test-util"] }
 
 [features]
+default = ["ui"]
+ui = ["dep:soldr-ui"]
 # Opt-in tokio-console support for the soldr daemon and embedded zccache
 # service. Requires a `--cfg tokio_unstable` build to produce useful Tokio
 # task instrumentation.
