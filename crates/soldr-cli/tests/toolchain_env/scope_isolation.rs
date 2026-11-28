@@ -1,0 +1,257 @@
+//! soldr#4308: `SOLDR_SCOPE` isolates every writable path, and
+//! `SOLDR_TOOLCHAIN_LOWER` is a read-only toolchain source.
+//!
+//! Two scopes share one `SOLDR_CACHE_DIR`, one `HOME` and one read-only lower.
+//! Each runs `soldr toolchain install` (served from the lower) and a cargo
+//! front-door command. Afterwards no file may be reachable from both scope
+//! roots, the lower must hash identically, no symlink inside a scope root may
+//! point outside it, and nothing may land in the shared `HOME`.
+//!
+//! Windows returns early: the fake toolchain is a `#!/bin/sh` script and the
+//! read-only lower relies on Unix permission bits -- a runtime
+//! `soldr-platform` fact check, never `#[cfg(unix)]` (soldr#3284).
+
+use crate::common::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+const CHANNEL: &str = "1.98.1";
+
+fn is_windows() -> bool {
+    soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows
+}
+
+/// A lower holding a stamped `<channel>` toolchain with `rustc` and `cargo`
+/// components and the host `rust-std`.
+fn seed_lower(lower: &Path) {
+    let toolchain = lower.join("toolchains").join(CHANNEL);
+    let rustlib = toolchain.join("lib").join("rustlib");
+    fs::create_dir_all(rustlib.join("x86_64-unknown-linux-gnu").join("lib"))
+        .expect("create lower rustlib");
+    fs::create_dir_all(toolchain.join("bin")).expect("create lower bin");
+    fs::write(toolchain.join("bin").join("rustc"), "lower rustc\n").expect("seed rustc");
+    fs::write(
+        rustlib.join("components"),
+        "cargo-x86_64-unknown-linux-gnu\nrustc-x86_64-unknown-linux-gnu\n\
+         rust-std-x86_64-unknown-linux-gnu\n",
+    )
+    .expect("seed components");
+    fs::write(toolchain.join(".soldr-toolchain-complete"), "ok\n").expect("seed stamp");
+}
+
+fn set_tree_read_only(root: &Path, read_only: bool) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = fs::symlink_metadata(&path).expect("stat lower entry");
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path).expect("read lower dir") {
+                stack.push(entry.expect("lower entry").path());
+            }
+        }
+        let mut perms = meta.permissions();
+        perms.set_readonly(read_only);
+        fs::set_permissions(&path, perms).expect("chmod lower entry");
+    }
+}
+
+fn hash_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = fs::symlink_metadata(&path).expect("stat entry");
+        let rel = path.strip_prefix(root).expect("under root").to_path_buf();
+        if meta.is_dir() {
+            out.insert(rel, b"<dir>".to_vec());
+            for entry in fs::read_dir(&path).expect("read dir") {
+                stack.push(entry.expect("entry").path());
+            }
+        } else if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).expect("read link");
+            out.insert(rel, target.to_string_lossy().as_bytes().to_vec());
+        } else {
+            out.insert(rel, fs::read(&path).expect("read file"));
+        }
+    }
+    out
+}
+
+/// Every entry under `root`: canonical paths of regular files, plus every
+/// symlink with its resolved target.
+fn walk(root: &Path) -> (BTreeSet<PathBuf>, Vec<(PathBuf, PathBuf)>) {
+    let mut files = BTreeSet::new();
+    let mut links = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).expect("read link");
+            let resolved = path.parent().expect("link parent").join(&target);
+            links.push((path.clone(), resolved.clone()));
+            if let Ok(canonical) = fs::canonicalize(&resolved) {
+                if canonical.is_file() {
+                    files.insert(canonical);
+                }
+            }
+        } else if meta.is_dir() {
+            for entry in fs::read_dir(&path).expect("read dir") {
+                stack.push(entry.expect("entry").path());
+            }
+        } else {
+            files.insert(fs::canonicalize(&path).expect("canonicalize file"));
+        }
+    }
+    (files, links)
+}
+
+struct Fixture {
+    home: PathBuf,
+    base: PathBuf,
+    lower: PathBuf,
+    workspace: PathBuf,
+    cargo: PathBuf,
+    rustc: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let home = unique_temp_dir("scope-home");
+        let base = unique_temp_dir("scope-base");
+        let lower = unique_temp_dir("scope-lower");
+        let workspace = unique_temp_dir("scope-workspace");
+        let tools = unique_temp_dir("scope-tools");
+        let (cargo, rustc, _) = install_fake_version_toolchain(&tools, &tools.join("tool.log"));
+        fs::write(
+            workspace.join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel = \"{CHANNEL}\"\n"),
+        )
+        .expect("write toolchain pin");
+        seed_lower(&lower);
+        Self {
+            home,
+            base,
+            lower,
+            workspace,
+            cargo,
+            rustc,
+        }
+    }
+
+    fn soldr(&self, scope: &str, args: &[&str]) -> Output {
+        isolated_soldr_command()
+            .args(args)
+            .current_dir(&self.workspace)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("SOLDR_CACHE_DIR", &self.base)
+            .env("SOLDR_SCOPE", scope)
+            .env("SOLDR_TOOLCHAIN_LOWER", &self.lower)
+            .env("SOLDR_REAL_CARGO", &self.cargo)
+            .env("SOLDR_REAL_RUSTC", &self.rustc)
+            .env("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "1")
+            .env("PATH", isolated_test_path())
+            .env_remove("CARGO_HOME")
+            .env_remove("RUSTUP_HOME")
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove("SOLDR_TEST_RUSTUP_BIN")
+            .output()
+            .expect("run soldr")
+    }
+}
+
+fn assert_success(output: &Output, what: &str) {
+    assert!(
+        output.status.success(),
+        "{what} failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn two_scopes_share_nothing_writable_and_never_touch_the_lower() {
+    if is_windows() {
+        return;
+    }
+    let fixture = Fixture::new();
+    set_tree_read_only(&fixture.lower, true);
+    let lower_before = hash_tree(&fixture.lower);
+
+    for scope in ["scope-a", "scope-b"] {
+        let install = fixture.soldr(scope, &["toolchain", "install"]);
+        assert_success(&install, &format!("toolchain install as {scope}"));
+        let build = fixture.soldr(scope, &["--no-cache", "cargo", "--version"]);
+        assert_success(&build, &format!("cargo --version as {scope}"));
+    }
+
+    let lower_after = hash_tree(&fixture.lower);
+    set_tree_read_only(&fixture.lower, false);
+    assert_eq!(lower_before, lower_after, "the read-only lower was modified");
+
+    let root_a = fixture.base.join("scopes").join("scope-a");
+    let root_b = fixture.base.join("scopes").join("scope-b");
+    assert!(root_a.is_dir(), "scope A root {root_a:?} was not created");
+    assert!(root_b.is_dir(), "scope B root {root_b:?} was not created");
+
+    let base_entries: Vec<_> = fs::read_dir(&fixture.base)
+        .expect("read base")
+        .map(|entry| entry.expect("base entry").file_name())
+        .filter(|name| name != "scopes")
+        .collect();
+    assert!(
+        base_entries.is_empty(),
+        "scoped runs wrote outside <root>/scopes/: {base_entries:?}"
+    );
+    assert!(
+        !fixture.home.join(".soldr").exists(),
+        "scoped runs wrote under the shared HOME's ~/.soldr"
+    );
+
+    let (files_a, links_a) = walk(&root_a);
+    let (files_b, links_b) = walk(&root_b);
+    assert!(!files_a.is_empty(), "scope A wrote no state");
+    assert!(!files_b.is_empty(), "scope B wrote no state");
+    let shared: Vec<_> = files_a.intersection(&files_b).collect();
+    assert!(shared.is_empty(), "files reachable from both scopes: {shared:?}");
+
+    for (root, links) in [(&root_a, &links_a), (&root_b, &links_b)] {
+        let canonical_root = fs::canonicalize(root).expect("canonical root");
+        for (link, resolved) in links {
+            let target = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.clone());
+            assert!(
+                target.starts_with(&canonical_root),
+                "symlink {link:?} points outside its scope root: {target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_component_in_read_only_lower_is_a_typed_error() {
+    if is_windows() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.workspace.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel = \"{CHANNEL}\"\ncomponents = [\"clippy\"]\n"),
+    )
+    .expect("write toolchain pin");
+    set_tree_read_only(&fixture.lower, true);
+    let output = fixture.soldr("scope-a", &["toolchain", "prepare"]);
+    set_tree_read_only(&fixture.lower, false);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "prepare should fail: {stderr}");
+    assert!(
+        stderr.contains("read-only toolchain lower") && stderr.contains("clippy"),
+        "expected the typed read-only-lower error, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("test tripwire"),
+        "soldr reached rustup instead of failing with the typed error:\n{stderr}"
+    );
+}
