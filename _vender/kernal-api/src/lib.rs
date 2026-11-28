@@ -25,6 +25,10 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 
 mod process_adapter;
+#[cfg(target_os = "linux")]
+pub mod spawn_helper;
+#[cfg(target_os = "linux")]
+mod spawn_helper_session;
 
 // Facade-owned independent resource placement; `running-process` stays a
 // private backend (see the module documentation).

@@ -103,6 +103,11 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     // Opt-in async-runtime instrumentation. Must run before the runtime
     // is built so console-subscriber's aggregator is in place.
     maybe_init_tokio_console();
+    // soldr#4309: start the small spawn helper while this process is still
+    // small, so bounded child runs never fork the whole daemon.
+    if let Err(error) = crate::platform::process::spawn_helper::enable_current_exe() {
+        tracing::warn!(%error, "spawn helper unavailable; bounded runs spawn in-process");
+    }
 
     // L6 (soldr#980): cap the daemon Tokio runtime to a small fixed
     // worker count so it doesn't oversubscribe the CPU during cargo
