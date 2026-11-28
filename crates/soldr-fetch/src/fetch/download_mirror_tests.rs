@@ -1,0 +1,120 @@
+//! forge-ci/soldr#4315: `SOLDR_DOWNLOAD_MIRROR` routes downloads through a
+//! node-local mirror as `<mirror>/<host>/<path>`, and sha256 verification
+//! still rejects whatever the mirror serves.
+//!
+//! The fake mirror is a loopback listener; strict mode is on in the
+//! end-to-end tests so a missed rewrite can never fall back to a real host.
+
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::catalogue_model::Part;
+use super::catalogue_transport::materialize_catalogue_part;
+
+const MIRROR_ENV: &str = "SOLDR_DOWNLOAD_MIRROR";
+const STRICT_ENV: &str = "SOLDR_DOWNLOAD_MIRROR_STRICT";
+
+/// sha256("hello mirror\n")
+const GOOD_BODY: &[u8] = b"hello mirror\n";
+
+#[derive(Clone, Debug)]
+struct Seen {
+    path: String,
+    authorization: bool,
+}
+
+/// Serve `body` for every request and record each request line's path.
+async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = vec![0; 8192];
+            let read = socket.read(&mut request).await.unwrap_or(0);
+            let text = String::from_utf8_lossy(&request[..read]).to_string();
+            let path = text.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let authorization = text.to_ascii_lowercase().contains("\r\nauthorization:");
+            record.lock().unwrap().push(Seen {
+                path,
+                authorization,
+            });
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body).await;
+        }
+    });
+    (base, seen)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = kernal_api::hash::Sha256Hasher::new();
+    hasher.update(bytes);
+    hasher.finalize().to_hex()
+}
+
+fn part(url: &str) -> Part {
+    Part {
+        number: 1,
+        size_bytes: GOOD_BODY.len() as u64,
+        sha256: sha256_hex(GOOD_BODY),
+        urls: vec![url.to_owned()],
+    }
+}
+
+const ORIGIN_URL: &str = "https://github.com/forge-ci/mirror-fixture/releases/download/v1/part.bin";
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn catalogue_part_download_hits_the_mirror_not_the_origin() {
+    runtime().block_on(async {
+        let (mirror, seen) = spawn_mirror(GOOD_BODY).await;
+        std::env::set_var(MIRROR_ENV, &mirror);
+        std::env::set_var(STRICT_ENV, "1");
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cache.path().join("parts")).unwrap();
+        let asset = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
+            .await
+            .expect("a mirror serving the right bytes installs");
+        assert_eq!(asset.sha256(), sha256_hex(GOOD_BODY));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "exactly one mirror request: {seen:?}");
+        assert_eq!(
+            seen[0].path,
+            "/github.com/forge-ci/mirror-fixture/releases/download/v1/part.bin"
+        );
+        assert!(!seen[0].authorization, "no credentials reach the mirror");
+    });
+}
+
+#[test]
+fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
+    runtime().block_on(async {
+        let (mirror, seen) = spawn_mirror(b"hello MIRROR\n").await;
+        std::env::set_var(MIRROR_ENV, &mirror);
+        std::env::set_var(STRICT_ENV, "1");
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cache.path().join("parts")).unwrap();
+        let expected = part(ORIGIN_URL);
+        let error = materialize_catalogue_part(cache.path(), &expected)
+            .await
+            .expect_err("tampered bytes must be rejected");
+        let text = error.to_string();
+        assert!(text.contains("integrity"), "{text}");
+        assert!(text.contains(&mirror), "error names the mirror: {text}");
+        assert!(!cache.path().join("parts").join(&expected.sha256).exists());
+        assert!(!seen.lock().unwrap().is_empty(), "the mirror was asked");
+    });
+}
