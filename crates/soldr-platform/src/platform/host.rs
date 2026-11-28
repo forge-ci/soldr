@@ -11,3 +11,5 @@ pub mod dirs;
 pub mod facts;
 pub mod resources;
 pub mod user;
+
+pub use crate::platform_imp::host::interface_addresses;

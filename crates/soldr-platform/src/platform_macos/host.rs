@@ -3,3 +3,8 @@ pub(crate) mod dirs;
 pub(crate) mod facts;
 pub(crate) mod resources;
 pub(crate) mod user;
+
+/// Returns [`std::io::ErrorKind::Unsupported`] on macOS.
+pub fn interface_addresses() -> std::io::Result<Vec<std::net::IpAddr>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
