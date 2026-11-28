@@ -101,7 +101,7 @@ where
         .create(true)
         .write(true)
         .truncate(false)
-        .open(home.join(".soldr-dylint-targets.lock"))?;
+        .open(dylint_targets_lock_path(home)?)?;
     crate::platform::wait::lock_exclusive_announced(
         &lock,
         crate::platform::wait::LONG_LOCK,
@@ -110,6 +110,17 @@ where
     let result = ensure_target_locked(home, channel, target, install);
     kernal_api::fs_unlock(&lock)?;
     result
+}
+
+/// The Dylint target-install lock. soldr#4308: with `SOLDR_SCOPE` set it
+/// lives under the scope root instead of beside the Rustup home.
+fn dylint_targets_lock_path(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
+    if crate::core::current_scope().is_none() {
+        return Ok(home.join(".soldr-dylint-targets.lock"));
+    }
+    let locks = crate::core::SoldrPaths::new()?.root.join("locks");
+    std::fs::create_dir_all(&locks)?;
+    Ok(locks.join("dylint-targets.lock"))
 }
 
 fn ensure_target_locked<F>(

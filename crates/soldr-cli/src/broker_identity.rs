@@ -104,16 +104,39 @@ impl ResolvedBrokerEndpoint {
 
         // The facade HostOs selects the branch; the concrete naming
         // primitives live in the platform crate.
+        // soldr#4308: a scope owns its own broker under its scope root, so
+        // its socket (and any fallback, keyed by that path) is its own too.
+        let scoped_broker_dir = match crate::core::current_scope() {
+            Some(_) => Some(
+                crate::core::SoldrPaths::new()
+                    .map_err(|error| BrokerIdentityError::Home(error.to_string()))?
+                    .root
+                    .join("broker"),
+            ),
+            None => None,
+        };
+        let executable_for = |leaf: &str| match &scoped_broker_dir {
+            Some(dir) => canonicalize_existing_ancestor(&dir.join(leaf)),
+            None => authoritative_broker_executable(&home, leaf),
+        };
         if crate::platform::host::facts::os() == HostOs::Windows {
-            let executable = authoritative_broker_executable(&home, "soldr-broker.exe");
+            let executable = executable_for("soldr-broker.exe");
             let local_app_data = std::env::var_os("LOCALAPPDATA")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join("AppData").join("Local"));
             resolve_windows_for_executable(&executable, &local_app_data)
         } else {
-            let executable = authoritative_broker_executable(&home, "soldr-broker");
-            let runtime = crate::platform::ipc::endpoint::machine_runtime_dir();
+            let executable = executable_for("soldr-broker");
+            let mut runtime = crate::platform::ipc::endpoint::machine_runtime_dir();
+            // soldr#4308: without `XDG_RUNTIME_DIR` the runtime dir defaults
+            // to the shared `/tmp/soldr-<uid>`; a scope uses `TMPDIR` instead.
+            if scoped_broker_dir.is_some()
+                && std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|value| value.is_empty())
+            {
+                runtime = std::env::temp_dir()
+                    .join(format!("soldr-{}", crate::platform::host::user::uid()));
+            }
             resolve_unix_for_executable(
                 &executable,
                 &runtime,
@@ -291,17 +314,34 @@ pub fn resolve_unix_for_executable(
     let path_key = identity_key(&unix_path_bytes(&logical));
     let lease_file = format!("broker-lease-{path_key}.sqlite3");
     let fallback_leaf = format!("soldr-broker-{path_key}.sock");
+    let uid_dir = format!("soldr-{}", crate::platform::host::user::uid());
+    // soldr#4308: a scoped process never falls back to the shared `/tmp`
+    // when the caller set `TMPDIR`; the scope's socket stays in the caller's
+    // temp tree. Unscoped resolution keeps its historical candidates.
+    let scoped_temp = crate::core::current_scope().map(|_| {
+        std::env::temp_dir()
+            .join(&uid_dir)
+            .join("broker")
+            .join(&fallback_leaf)
+    });
     let fallback_candidates = [
-        machine_runtime_dir
-            .join("soldr")
-            .join("broker")
-            .join(&fallback_leaf),
-        PathBuf::from(format!("/tmp/soldr-{}", crate::platform::host::user::uid()))
-            .join("broker")
-            .join(&fallback_leaf),
+        Some(
+            machine_runtime_dir
+                .join("soldr")
+                .join("broker")
+                .join(&fallback_leaf),
+        ),
+        scoped_temp,
+        Some(
+            PathBuf::from("/tmp")
+                .join(&uid_dir)
+                .join("broker")
+                .join(&fallback_leaf),
+        ),
     ];
     let fallback_bind = fallback_candidates
         .into_iter()
+        .flatten()
         .find(|path| crate::platform::ipc::endpoint::socket_path_fits(path, sun_path_capacity))
         .ok_or_else(|| {
             BrokerIdentityError::Endpoint(format!(

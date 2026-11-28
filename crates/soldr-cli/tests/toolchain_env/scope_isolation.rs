@@ -189,7 +189,10 @@ fn two_scopes_share_nothing_writable_and_never_touch_the_lower() {
 
     let lower_after = hash_tree(&fixture.lower);
     set_tree_read_only(&fixture.lower, false);
-    assert_eq!(lower_before, lower_after, "the read-only lower was modified");
+    assert_eq!(
+        lower_before, lower_after,
+        "the read-only lower was modified"
+    );
 
     let root_a = fixture.base.join("scopes").join("scope-a");
     let root_b = fixture.base.join("scopes").join("scope-b");
@@ -215,7 +218,10 @@ fn two_scopes_share_nothing_writable_and_never_touch_the_lower() {
     assert!(!files_a.is_empty(), "scope A wrote no state");
     assert!(!files_b.is_empty(), "scope B wrote no state");
     let shared: Vec<_> = files_a.intersection(&files_b).collect();
-    assert!(shared.is_empty(), "files reachable from both scopes: {shared:?}");
+    assert!(
+        shared.is_empty(),
+        "files reachable from both scopes: {shared:?}"
+    );
 
     for (root, links) in [(&root_a, &links_a), (&root_b, &links_b)] {
         let canonical_root = fs::canonicalize(root).expect("canonical root");

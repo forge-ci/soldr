@@ -269,7 +269,14 @@ impl StoreInputs {
 /// the store is already populated, discarded as a redundant copy.
 pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Result<()> {
     let link = target_dir.join("dylint").join("libraries");
-    if std::fs::read_link(&link).is_ok_and(|current| current == store) && store.is_dir() {
+    // soldr#4308: the link target is relative, so compare what it resolves to.
+    let resolves_to_store = std::fs::read_link(&link).is_ok_and(|current| {
+        current == store
+            || link
+                .parent()
+                .is_some_and(|parent| parent.join(&current) == store)
+    });
+    if resolves_to_store && store.is_dir() {
         return Ok(());
     }
     if let Some(parent) = store.parent() {
@@ -291,7 +298,12 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
     if let Some(parent) = link.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    crate::platform::fs::links::create(&store.to_string_lossy(), &link, true)
+    // soldr#4308: soldr writes relative link targets only. Without a common
+    // prefix (another Windows drive) no relative spelling exists; fall back
+    // to the absolute store path rather than losing the shared build tree.
+    let target = crate::core::scope::relative_link_target(&link, store)
+        .unwrap_or_else(|| store.to_path_buf());
+    crate::platform::fs::links::create(&target.to_string_lossy(), &link, true)
 }
 
 /// Front-door entry point: share the library build tree for this run.

@@ -385,7 +385,14 @@ pub(crate) fn maybe_toast(raw_args: &[String]) {
     let Some(own) = own_home() else {
         return;
     };
-    let stamp = toast_stamp_path(&own);
+    // soldr#4308: a scope keeps even this stamp under its own broker dir.
+    let stamp = match crate::core::current_scope() {
+        Some(_) => match crate::core::SoldrPaths::new() {
+            Ok(paths) => paths.root.join("broker").join(TOAST_STAMP_FILE),
+            Err(_) => return,
+        },
+        None => toast_stamp_path(&own),
+    };
     if stamp_is_fresh(&stamp, toast_interval()) {
         return;
     }

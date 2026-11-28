@@ -61,10 +61,24 @@ impl SoldrPaths {
 
     fn from_root_env_value(value: Option<&OsStr>) -> Result<Self, SoldrError> {
         let env_root = soldr_root_from_env_var(value).transpose()?;
-        Self::from_env_root_and_home(
+        let paths = Self::from_env_root_and_home(
             env_root,
             home_dir().map(|h| h.join(default_home_dir_name())),
-        )
+        )?;
+        Ok(match super::scope::current_scope() {
+            Some(scope) => paths.scoped(&scope),
+            None => paths,
+        })
+    }
+
+    /// soldr#4308: move every writable path under `<root>/scopes/<id>/`.
+    /// The pinned bin follows the scope root: a scope never sees another
+    /// scope's (or the unscoped user's) pins.
+    #[must_use]
+    pub fn scoped(&self, scope: &super::scope::ScopeId) -> Self {
+        let mut paths = Self::with_root(scope.apply_to_root(&self.root));
+        paths.pinned_bin = paths.bin.clone();
+        paths
     }
 
     /// Inner constructor split out so tests can inject explicit `env_root`
@@ -526,6 +540,25 @@ pub fn resolve_rustup_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_paths_move_every_writable_path_under_the_scope_root() {
+        let base = SoldrPaths::from_env_root_and_home(
+            Some(PathBuf::from("/srv/soldr")),
+            Ok(PathBuf::from("/home/u/.soldr")),
+        )
+        .unwrap();
+        assert_eq!(base.pinned_bin, Path::new("/home/u/.soldr/bin"));
+        let scope = crate::core::scope::ScopeId::sanitize("job-1").unwrap();
+        let scoped = base.scoped(&scope);
+        let root = Path::new("/srv/soldr/scopes/job-1");
+        assert_eq!(scoped.root, root);
+        assert_eq!(scoped.bin, root.join("bin"));
+        assert_eq!(scoped.pinned_bin, root.join("bin"));
+        assert_eq!(scoped.cache, root.join("cache"));
+        assert_eq!(scoped.config_file, root.join("config.toml"));
+        assert_eq!(scoped.scoped(&scope).root, root);
+    }
 
     #[test]
     fn test_paths() {

@@ -24,16 +24,29 @@ pub(super) fn register_link(target: &Path, store: &Path) -> std::io::Result<()> 
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    // soldr#4308: the backlink is a record file naming the target directory,
+    // not a symlink: a link from the soldr root into a workspace would point
+    // outside the root it lives in.
     let backlink = links.join(name);
-    if !backlink.exists() {
-        crate::platform::fs::links::create(&target.to_string_lossy(), &backlink, true)?;
+    if std::fs::symlink_metadata(&backlink).is_err() {
+        std::fs::write(&backlink, target.to_string_lossy().as_bytes())?;
     }
     std::fs::write(store.join(".last-used"), [])
 }
 
+/// The target directory a backlink names: a record file (current) or a
+/// legacy symlink to the target directory itself.
+fn backlink_target(backlink: &Path) -> std::io::Result<PathBuf> {
+    let metadata = std::fs::symlink_metadata(backlink)?;
+    if metadata.is_file() {
+        return Ok(PathBuf::from(std::fs::read_to_string(backlink)?.trim_end()));
+    }
+    Ok(backlink.to_path_buf())
+}
+
 fn in_use(store: &Path) -> std::io::Result<bool> {
     for entry in std::fs::read_dir(store.join(".soldr-links"))? {
-        let target = entry?.path().join("dylint/libraries");
+        let target = backlink_target(&entry?.path())?.join("dylint/libraries");
         match target.canonicalize() {
             Ok(current) if current == store => return Ok(true),
             Ok(_) => {}
