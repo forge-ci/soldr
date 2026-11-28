@@ -145,9 +145,9 @@ url = "2"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 [patch.crates-io]
-# kernal-api main e39ecf3 (0.1.42 + forge-ci/kernal-api#626 async HTTP/2),
-# relabelled 0.1.42 so zccache 1.15.24's exact pin resolves to it.
-# Drop this when zccache and soldr move to a kernal-api release containing #626.
+# kernal-api main 446fba9 (adds #626 async HTTP/2 client, #645 h2c server),
+# relabelled 0.1.42 to match zccache 1.15.24's exact pin. Drop when a
+# kernal-api release with these is pinned by both.
 kernal-api = { path = "_vender/kernal-api" }
 # soldr#2406: use the vendored notify with bumped windows-sys (0.52→0.61)
 # and HANDLE type fixes for 0.59+ API to converge the dependency graph.
