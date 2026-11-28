@@ -477,8 +477,12 @@ pub(crate) async fn materialize_catalogue_part(
     }
     let downloaded = download_part_from_mirrors(&part.urls, &object, part.size_bytes).await?;
     if downloaded.sha256() != part.sha256 || downloaded.bytes() != part.size_bytes {
+        let via = match super::stream_download::download_mirror::configured_mirror() {
+            Ok(Some(mirror)) => format!(" (served via SOLDR_DOWNLOAD_MIRROR {mirror})"),
+            _ => String::new(),
+        };
         return Err(SoldrError::Other(format!(
-            "catalogue part {} failed integrity verification",
+            "catalogue part {} failed integrity verification{via}",
             part.number
         )));
     }

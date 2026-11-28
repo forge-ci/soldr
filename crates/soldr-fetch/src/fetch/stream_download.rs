@@ -243,6 +243,7 @@
 //! outer loop still only re-runs the same number of times it always did,
 //! for the same terminal reasons it always did.
 
+pub mod download_mirror;
 pub(crate) mod forge_http;
 mod forge_pairing;
 pub use forge_pairing::ForgePairingClient;
@@ -475,7 +476,8 @@ impl PendingRequest {
         self.header("authorization", format!("Bearer {token}"))
     }
 
-    pub(super) async fn send(self) -> std::io::Result<Response> {
+    /// The one raw request site; `download_mirror` picks the URL.
+    async fn execute(&self, url: &str, body: &[u8]) -> std::io::Result<Response> {
         let headers: Vec<_> = self
             .headers
             .iter()
@@ -484,9 +486,9 @@ impl PendingRequest {
         self.client
             .execute(Request {
                 method: self.method,
-                url: &self.url,
+                url,
                 headers: &headers,
-                body: &self.body?,
+                body,
             })
             .await
     }
@@ -907,7 +909,14 @@ fn request_failure(kind: &str, safe_url: &str, error: &std::io::Error) -> SoldrE
         std::io::ErrorKind::ConnectionRefused => "connection failed",
         _ => "request failed",
     };
-    SoldrError::Network(format!("{kind} {category}: {safe_url}"))
+    // A strict-mode mirror failure names the (credential-free) mirror URL.
+    let via = error
+        .get_ref()
+        .map(ToString::to_string)
+        .filter(|message| message.starts_with(download_mirror::MIRROR_ENV_VAR))
+        .map(|message| format!(" via {}", message.split(" (strict)").next().unwrap_or("")))
+        .unwrap_or_default();
+    SoldrError::Network(format!("{kind} {category}: {safe_url}{via}"))
 }
 
 fn stalled_download_error(url: &str, bytes: u64, idle_timeout: Duration) -> SoldrError {

@@ -805,6 +805,10 @@ impl CatalogueReport<'_> {
                 self.safe_origins().join(", "),
                 self.resolved.source.as_str()
             );
+            println!(
+                "  download mirror: {}",
+                super::stream_download::download_mirror::effective_mirror_report()
+            );
             println!("  http status:    {}", probe.status);
             if let Some(len) = probe.content_length {
                 println!("  content-length: {len}");
@@ -835,6 +839,7 @@ impl CatalogueReport<'_> {
             "origins": self.safe_origins(),
             "origins_source": self.resolved.source.as_str(),
             "url": self.url,
+            "download_mirror": super::stream_download::download_mirror::effective_mirror_report(),
         })
     }
 

@@ -118,3 +118,52 @@ fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
         assert!(!seen.lock().unwrap().is_empty(), "the mirror was asked");
     });
 }
+
+#[test]
+fn credentialed_and_non_get_requests_never_use_the_mirror() {
+    std::env::set_var(MIRROR_ENV, "http://127.0.0.1:9");
+    let client = super::super::stream_download::asset_http_client("mirror policy test").unwrap();
+    let get = super::super::stream_download::get_request(&client, ORIGIN_URL);
+    assert_eq!(
+        get.mirror_target().unwrap().as_deref(),
+        Some("http://127.0.0.1:9/github.com/forge-ci/mirror-fixture/releases/download/v1/part.bin")
+    );
+    let authed =
+        super::super::stream_download::get_request(&client, ORIGIN_URL).bearer_auth("secret");
+    assert_eq!(authed.mirror_target().unwrap(), None);
+    let post = super::super::stream_download::post_request(&client, ORIGIN_URL);
+    assert_eq!(post.mirror_target().unwrap(), None);
+}
+
+#[test]
+fn public_http_mirror_is_rejected_before_any_request() {
+    std::env::set_var(MIRROR_ENV, "http://mirror.example.com");
+    let client = super::super::stream_download::asset_http_client("mirror policy test").unwrap();
+    let error = super::super::stream_download::get_request(&client, ORIGIN_URL)
+        .mirror_target()
+        .expect_err("public http mirror must be refused");
+    assert!(error.to_string().contains("plain http"), "{error}");
+}
+
+#[test]
+fn strict_mode_does_not_fall_back_when_the_mirror_is_down() {
+    runtime().block_on(async {
+        // Bind then drop: the port is closed, so the mirror is "down".
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::env::set_var(MIRROR_ENV, format!("http://127.0.0.1:{port}"));
+        std::env::set_var(STRICT_ENV, "1");
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cache.path().join("parts")).unwrap();
+        let error = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
+            .await
+            .expect_err("strict mode must not reach the origin");
+        assert!(
+            error.to_string().contains(&format!("127.0.0.1:{port}")),
+            "{error}"
+        );
+    });
+}
