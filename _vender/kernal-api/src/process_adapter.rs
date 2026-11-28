@@ -123,6 +123,7 @@ impl LifetimeBinding {
 
 pub(crate) async fn spawn(spec: SpawnSpec) -> io::Result<PlatformChild> {
     let owner = spec.lifetime_owner;
+    let spec = route_owner_death(spec)?;
     // Resolved before the child exists: an owner that has already exited must
     // fail the spawn rather than leave a child with nothing watching it.
     let watch = open_owner_watch(owner)?;
@@ -147,6 +148,30 @@ pub(crate) async fn spawn(spec: SpawnSpec) -> io::Result<PlatformChild> {
         },
         lifetime,
     ))
+}
+
+/// Send a spawner-owned child through the installed owner-death trampoline,
+/// so the substrate spawns it with `posix_spawn` instead of `fork()`
+/// (soldr#4312). The trampoline arms the same parent-death signal, so the
+/// spawner binding the caller asked for is unchanged.
+fn route_owner_death(mut spec: SpawnSpec) -> io::Result<SpawnSpec> {
+    if !binds_to_spawner(spec.lifetime_owner) {
+        return Ok(spec);
+    }
+    let Some((program, args)) = crate::owner_death_trampoline::wrap(
+        &spec.program,
+        &spec.args,
+        spec.current_dir.as_deref(),
+        &spec.env,
+        spec.clear_env,
+    )?
+    else {
+        return Ok(spec);
+    };
+    spec.program = program;
+    spec.args = args;
+    spec.lifetime_owner = None;
+    Ok(spec)
 }
 
 /// The spec to retry with when a best-effort band is refused, if one could be.
@@ -260,6 +285,7 @@ pub(crate) async fn spawn_session(
     options: ProcessSessionOptions,
 ) -> io::Result<ProcessSession> {
     let owner = spec.lifetime_owner;
+    let spec = route_owner_death(spec)?;
     let watch = open_owner_watch(owner)?;
     let fallback = priority_fallback(&spec);
     let mut session = builder(spec).session(session_options(options));

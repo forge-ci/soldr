@@ -93,6 +93,18 @@ fn maybe_init_tokio_console() {
     }
 }
 
+/// soldr#4312: compiler children bind to the daemon with a parent-death
+/// signal. Armed in a `pre_exec` hook, that forces `fork()`, whose cost grows
+/// with the daemon's resident size, so spawns slowed as the daemon aged.
+/// Spawning them through this executable's owner-death trampoline keeps
+/// `posix_spawn`. `/proc/self/exe` still names this image after a relocation
+/// or upgrade unlinks the file; `soldr_cli`'s `main` dispatches the marker.
+pub fn install_owner_death_trampoline() {
+    if cfg!(target_os = "linux") {
+        kernal_api::owner_death_trampoline::install("/proc/self/exe", Vec::new());
+    }
+}
+
 // Process-lifetime runtime: the daemon's own lifetime (soldr#3836).
 #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
 pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
@@ -100,6 +112,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     // that can be slow. The recorder has no log yet -- `SoldrPaths` is not
     // resolved until `run_async`, and resolving it is itself a timed phase.
     let mut bringup = crate::daemon::bringup::BringupRecorder::new();
+    install_owner_death_trampoline();
     // Opt-in async-runtime instrumentation. Must run before the runtime
     // is built so console-subscriber's aggregator is in place.
     maybe_init_tokio_console();
@@ -138,6 +151,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
 /// panics with "Cannot start a runtime from within a runtime" — that
 /// was the failure on soldr#985's perf-matrix CI run.
 pub async fn run_async(opts: ServerOptions) -> Result<(), ServerError> {
+    install_owner_death_trampoline();
     run_async_recording(opts, crate::daemon::bringup::BringupRecorder::new()).await
 }
 
@@ -372,7 +386,6 @@ async fn run_async_recording(
     // next reader can see whether the time is soldr's or zccache's.
     bringup.compile_service_breakdown(&compile_service.start_timings());
     bringup.phase(crate::daemon::bringup::phase::COMPILE_SERVICE);
-
 
     let state = Arc::new(State {
         db_path,
@@ -781,10 +794,7 @@ fn arm_shutdown_watchdog(paths: SoldrPaths) {
             // graceful path may never run if teardown is genuinely wedged,
             // so without this line a watchdog-forced exit and a clean one
             // are indistinguishable in the log.
-            crate::daemon::lifecycle::append_lifecycle_event(
-                &paths,
-                "shutdown-watchdog-expired",
-            );
+            crate::daemon::lifecycle::append_lifecycle_event(&paths, "shutdown-watchdog-expired");
             std::process::exit(SHUTDOWN_WATCHDOG_EXIT_CODE);
         })
         .ok();

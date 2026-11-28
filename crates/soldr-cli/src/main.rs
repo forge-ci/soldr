@@ -24,6 +24,16 @@ const CLI_STACK_BYTES: usize = 16 * 1024 * 1024;
 // may legitimately run indefinitely (`soldr cargo watch`) (soldr#3836).
 #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
 fn main() -> std::process::ExitCode {
+    // soldr#4312: the daemon's fork-free owner-death trampoline. Checked
+    // before anything else so the hop costs one exec, not a CLI startup.
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            kernal_api::owner_death_trampoline::MARKER,
+        ))
+    {
+        let args: Vec<_> = std::env::args_os().collect();
+        kernal_api::owner_death_trampoline::run_if_requested(&args, 0);
+    }
     // Run on a thread we size ourselves rather than the OS-provided main
     // stack. Spawning costs microseconds against a process about to link
     // or compile.

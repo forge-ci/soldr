@@ -19,5 +19,6 @@ mod daemon_cache_maintenance;
 mod daemon_fast_sigterm;
 mod daemon_restart_warmth;
 mod daemon_rss_ceiling;
+mod daemon_spawn_fork_free;
 mod inherited_stdio_spawns_mark_spoke;
 mod wasm32_wasip1_threads_materialization;

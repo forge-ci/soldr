@@ -25,6 +25,8 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 
 mod process_adapter;
+/// Fork-free owner-death binding (soldr#4312).
+pub mod owner_death_trampoline;
 
 // Facade-owned independent resource placement; `running-process` stays a
 // private backend (see the module documentation).
