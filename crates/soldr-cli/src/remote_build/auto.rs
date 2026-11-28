@@ -16,8 +16,38 @@ use super::{artifacts, control, snapshot, Client};
 
 mod test_local;
 mod test_runtime;
+pub(crate) mod unavailable;
 
 pub(crate) const WORKER_BUILD_ENV: &str = "SOLDR_FORGE_WORKER_BUILD";
+
+/// Opt-in switch for automatic Forge CI delegation (soldr#4311). Pairing a
+/// host no longer routes its builds away: delegation happens only when this
+/// is set to an "on" value, so a missing or broken worker can never make an
+/// ordinary local build fail or wait.
+pub(crate) const DELEGATE_ENV: &str = "SOLDR_REMOTE_BUILD";
+
+pub(crate) fn delegation_enabled() -> bool {
+    delegation_enabled_from(std::env::var(DELEGATE_ENV).ok().as_deref())
+}
+
+fn delegation_enabled_from(value: Option<&str>) -> bool {
+    value.is_some_and(crate::core::flag_value)
+}
+
+/// Turn any remote failure into a local build (soldr#4311): print one
+/// warning, remember the worker is unusable, and let the caller run locally.
+fn local_fallback(result: io::Result<Option<i32>>) -> io::Result<Option<i32>> {
+    match result {
+        Err(error) => {
+            eprintln!(
+                "soldr: warning: Forge CI remote build failed ({error}); building locally instead."
+            );
+            unavailable::mark();
+            Ok(None)
+        }
+        ok => ok,
+    }
+}
 
 /// Cargo invokes this callback solely to return the local test result.
 pub(crate) fn runtime_edge(args: &[String]) -> Option<&'static str> {
@@ -77,6 +107,14 @@ pub(crate) async fn try_cargo(
     args: &[String],
     cache_enabled: bool,
 ) -> io::Result<Option<i32>> {
+    local_fallback(try_cargo_remote(verb, args, cache_enabled).await)
+}
+
+async fn try_cargo_remote(
+    verb: &str,
+    args: &[String],
+    cache_enabled: bool,
+) -> io::Result<Option<i32>> {
     if verb == "run"
         && !crate::cargo_front_door::porcelain::enabled()
         && args
@@ -103,6 +141,13 @@ pub(crate) async fn try_cargo(
 }
 
 pub(crate) async fn try_run(
+    plan: &crate::trampoline::FellThroughPlan,
+    cache_enabled: bool,
+) -> io::Result<Option<i32>> {
+    local_fallback(try_run_remote(plan, cache_enabled).await)
+}
+
+async fn try_run_remote(
     plan: &crate::trampoline::FellThroughPlan,
     cache_enabled: bool,
 ) -> io::Result<Option<i32>> {
@@ -187,8 +232,14 @@ pub(crate) async fn try_run(
     let status = tokio::process::Command::new(&executable)
         .args(&parsed.trailing)
         .status()
-        .await?;
-    Ok(Some(status.code().unwrap_or(1)))
+        .await;
+    Ok(Some(match status {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("soldr: could not run {}: {error}", executable.display());
+            1
+        }
+    }))
 }
 
 fn artifact_executable_path(path: &Path) -> Option<String> {
@@ -258,6 +309,14 @@ async fn download_attestation(client: &Client, root: &Path, session: &str) -> io
 }
 
 pub(crate) async fn try_build(
+    args: &[String],
+    cache_enabled: bool,
+    mode: BuildMode,
+) -> io::Result<Option<i32>> {
+    local_fallback(try_build_remote(args, cache_enabled, mode).await)
+}
+
+async fn try_build_remote(
     args: &[String],
     cache_enabled: bool,
     mode: BuildMode,
@@ -352,6 +411,19 @@ pub(crate) struct LintWorker {
 
 impl LintWorker {
     pub(crate) async fn connect(args: &[String], cache_enabled: bool) -> io::Result<Option<Self>> {
+        match Self::connect_remote(args, cache_enabled).await {
+            Err(error) => {
+                eprintln!(
+                    "soldr: warning: Forge CI worker unavailable ({error}); linting locally."
+                );
+                unavailable::mark();
+                Ok(None)
+            }
+            ok => ok,
+        }
+    }
+
+    async fn connect_remote(args: &[String], cache_enabled: bool) -> io::Result<Option<Self>> {
         if crate::core::flag("CARGO_NET_OFFLINE") {
             return Ok(None);
         }
@@ -365,6 +437,10 @@ impl LintWorker {
     }
 
     pub(crate) async fn run(self, args: &[String]) -> io::Result<Option<i32>> {
+        local_fallback(self.run_remote(args).await)
+    }
+
+    async fn run_remote(self, args: &[String]) -> io::Result<Option<i32>> {
         let started = std::time::Instant::now();
         let mut remote_args = args.to_vec();
         if remote_args.first().is_none_or(|arg| arg != "rust") {
@@ -416,7 +492,7 @@ async fn find_worker(
     cache_enabled: bool,
     mode: BuildMode,
 ) -> io::Result<Option<(Client, PathBuf, Option<String>)>> {
-    if !cache_enabled || !can_delegate(args, mode) {
+    if !delegation_enabled() || !cache_enabled || !can_delegate(args, mode) {
         return Ok(None);
     }
     let cwd = std::env::current_dir()?;
@@ -443,13 +519,50 @@ async fn find_worker(
     let Ok(commit) = snapshot::worktree_commit(&root) else {
         return Ok(None);
     };
-    match worker(mode, work_dir.is_some(), commit.is_empty()).await {
-        Ok(client) => Ok(client.map(|client| (client, root, work_dir))),
+    let cache = (!crate::core::flag(unavailable::REPROBE_ENV))
+        .then(|| crate::core::SoldrPaths::new().ok())
+        .flatten()
+        .map(|paths| unavailable::path_in(&paths.root));
+    let client = cached_worker(
+        cache.as_deref(),
+        std::time::SystemTime::now(),
+        unavailable::TTL,
+        || worker(mode, work_dir.is_some(), commit.is_empty()),
+    )
+    .await;
+    Ok(client.map(|client| (client, root, work_dir)))
+}
+
+/// Consult the shared negative cache before discovery (soldr#4311). A fresh
+/// "unavailable" record skips discovery entirely; any probe outcome that
+/// yields no usable worker writes one, so the next build starts locally at
+/// once. The record path is `None` when the cache is bypassed.
+async fn cached_worker<T, F, Fut>(
+    cache: Option<&Path>,
+    now: std::time::SystemTime,
+    ttl: Duration,
+    probe: F,
+) -> Option<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = io::Result<Option<T>>>,
+{
+    if cache.is_some_and(|path| unavailable::is_fresh(path, now, ttl)) {
+        return None;
+    }
+    let found = match probe().await {
+        Ok(found) => found,
         Err(error) => {
-            eprintln!("Forge CI worker unavailable ({error}). Running locally.");
-            Ok(None)
+            eprintln!("soldr: warning: Forge CI worker unavailable ({error}); building locally.");
+            None
+        }
+    };
+    if found.is_none() {
+        if let Some(path) = cache {
+            let _ = unavailable::record(path, now);
         }
     }
+    found
 }
 
 async fn start_worktree(
@@ -833,6 +946,58 @@ fn publish_profile_products(source: &Dir, local: &Dir, include_examples: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegation_is_off_unless_explicitly_enabled() {
+        assert!(!delegation_enabled_from(None));
+        assert!(!delegation_enabled_from(Some("")));
+        assert!(!delegation_enabled_from(Some("0")));
+        assert!(delegation_enabled_from(Some("1")));
+    }
+
+    #[test]
+    fn remote_errors_become_a_local_build() {
+        let result = local_fallback(Err(io::Error::other("remote build 502 Bad Gateway")));
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(local_fallback(Ok(Some(3))).unwrap(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_is_cached_so_the_next_build_skips_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = unavailable::path_in(dir.path());
+        let calls = std::cell::Cell::new(0);
+        let t0 = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ttl = unavailable::TTL;
+        let failing = || {
+            calls.set(calls.get() + 1);
+            async { Err::<Option<()>, _>(io::Error::new(io::ErrorKind::TimedOut, "probe")) }
+        };
+        assert_eq!(cached_worker(Some(&cache), t0, ttl, failing).await, None);
+        assert_eq!(calls.get(), 1);
+        let failing = || {
+            calls.set(calls.get() + 1);
+            async { Ok::<Option<()>, io::Error>(None) }
+        };
+        assert_eq!(
+            cached_worker(Some(&cache), t0 + Duration::from_secs(5), ttl, failing).await,
+            None
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "a second build must make zero discovery calls"
+        );
+        let found = || {
+            calls.set(calls.get() + 1);
+            async { Ok::<Option<()>, io::Error>(Some(())) }
+        };
+        assert_eq!(
+            cached_worker(Some(&cache), t0 + ttl, ttl, found).await,
+            Some(())
+        );
+        assert_eq!(calls.get(), 2, "the record expires after its TTL");
+    }
 
     #[tokio::test]
     async fn discovery_and_probe_failures_are_retried_with_a_fresh_grant() {

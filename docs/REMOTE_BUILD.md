@@ -12,7 +12,18 @@ Run `soldr pair` and approve the prefilled pairing in your browser with GitHub.
 `soldr remote run build` uses the saved account to request a worker grant.
 The worker receives that grant over HTTPS and never sees the device credential.
 
-After pairing, builds, Cargo check, Clippy, and `soldr test --no-run` can
+Automatic delegation is opt-in (soldr#4311). Pairing alone never routes a
+build away from the host: set `SOLDR_REMOTE_BUILD=1` to enable it. When it is
+enabled, any worker-side infrastructure failure (discovery or probe error or
+timeout, HTTP 5xx, stream or session error, a build-lease timeout on the
+worker, or system dependencies the worker lacks such as OpenSSL) falls back to
+a local build at once with one warning. When no usable worker is found, soldr
+records that in `~/.soldr/forge-ci-worker-unavailable` for 10 minutes. Every
+process and the daemon read that record, so later builds skip discovery and
+start locally. A successful `soldr pair` clears it, and
+`SOLDR_REMOTE_BUILD_REPROBE=1` ignores it for one invocation.
+
+With delegation enabled, builds, Cargo check, Clippy, and `soldr test --no-run` can
 select a worker from a Git workspace root. Cargo shorthands and their explicit
 `soldr cargo` forms share the same routing. Soldr sends tracked worktree files
 and nonignored new files. A compatible worker can build a Git worktree before

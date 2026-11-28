@@ -219,14 +219,39 @@ pub(super) async fn receive(client: &Client, session: &str) -> io::Result<i32> {
         let transcript = finished_transcript(client, session).await?;
         consume_stream(transcript, &terminal, &manifest_path, &mut progress, true).await?;
     }
-    progress
+    let code = progress
         .exit
-        .ok_or_else(|| io::Error::other("remote control stream omitted the return code"))
+        .ok_or_else(|| io::Error::other("remote control stream omitted the return code"))?;
+    match progress.worker_fault {
+        Some(marker) if code != 0 => Err(io::Error::other(format!(
+            "the worker failed for an infrastructure reason ({marker})"
+        ))),
+        _ => Ok(code),
+    }
+}
+
+/// Worker output that means the worker, not the user's code, failed
+/// (soldr#4311): a build-lease timeout in its own state directory, or system
+/// dependencies the worker lacks. A local build may well succeed.
+const WORKER_FAULT_MARKERS: &[&str] = &[
+    "failed to acquire build activity lease",
+    "could not acquire the build lease",
+    "Could not find directory of OpenSSL installation",
+    "Could not find openssl via pkg-config",
+    "pkg-config command could not be found",
+];
+
+pub(super) fn worker_fault_marker(text: &str) -> Option<&'static str> {
+    WORKER_FAULT_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| text.contains(marker))
 }
 
 #[derive(Default)]
 struct Progress {
     exit: Option<i32>,
+    worker_fault: Option<&'static str>,
     artifacts: bool,
     records: usize,
 }
@@ -257,6 +282,10 @@ async fn consume_stream(
                     if skip > 0 {
                         skip -= 1;
                     } else {
+                        if progress.worker_fault.is_none() {
+                            progress.worker_fault =
+                                worker_fault_marker(&String::from_utf8_lossy(&pending));
+                        }
                         receive_line(
                             &pending,
                             &mut progress.exit,
@@ -406,6 +435,37 @@ mod tests {
         assert_eq!(receive(&client, "test-session").await.unwrap(), 7);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn worker_infrastructure_failure_is_an_error_not_an_exit_code() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let body = format!(
+            "{}\n{{\"return\":1}}\n{{\"artifacts\":\"{}\"}}\n",
+            r#"{"type":"e","v":"soldr: failed to acquire build activity lease: could not acquire the build lease at /w/root-maintenance.lock\n"}"#,
+            super::super::artifacts::manifest_path("test-session"),
+        );
+        let router = axum::Router::new().route(
+            "/v1/run-stream/test-session",
+            axum::routing::post(move || {
+                let body = body.clone();
+                async move { ([("content-type", "application/x-ndjson")], body) }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Client::new(endpoint, "test".into()).unwrap();
+        let error = receive(&client, "test-session").await.unwrap_err();
+        assert!(error.to_string().contains("infrastructure"), "{error}");
+        server.abort();
+    }
+
+    #[test]
+    fn ordinary_compile_errors_are_not_worker_faults() {
+        assert_eq!(worker_fault_marker("error[E0308]: mismatched types"), None);
+        assert!(worker_fault_marker("Could not find directory of OpenSSL installation").is_some());
     }
 
     #[tokio::test(start_paused = true)]
