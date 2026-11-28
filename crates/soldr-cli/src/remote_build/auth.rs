@@ -2,7 +2,6 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::HeaderMap;
 use ring::hmac;
 
 use super::snapshot::digest;
@@ -32,18 +31,14 @@ impl RunnerAuth {
         Ok(Self::Forge(hmac::Key::new(hmac::HMAC_SHA256, key)))
     }
 
-    pub(super) fn authorized(&self, headers: &HeaderMap, starts_session: bool) -> bool {
-        let Some(header) = headers.get("authorization") else {
-            return false;
-        };
+    pub(super) fn authorized(&self, header: &[u8], starts_session: bool) -> bool {
         match self {
-            Self::Tunnel(expected) => digest(header.as_bytes()) == *expected,
+            Self::Tunnel(expected) => digest(header) == *expected,
             Self::Forge(key) => {
                 let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
                     return false;
                 };
-                header
-                    .to_str()
+                std::str::from_utf8(header)
                     .ok()
                     .and_then(|value| value.strip_prefix("Bearer "))
                     .is_some_and(|token| valid_grant(key, token, now.as_secs(), starts_session))

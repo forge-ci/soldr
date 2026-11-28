@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::response::{IntoResponse, Response};
+use kernal_api::http_server::Response;
 
 use super::{artifacts, key};
 use crate::remote_build::wire::{self, Blob, TestRuntimeReply, TestRuntimeResult};
@@ -16,11 +16,8 @@ pub(super) fn serve(
 ) -> io::Result<Response> {
     if path == "pending.json" {
         let pending = read_pending(root, session)?;
-        return Ok((
-            [("content-type", "application/json")],
-            serde_json::to_vec(&pending)?,
-        )
-            .into_response());
+        return Response::new(200, serde_json::to_vec(&pending)?)?
+            .with_header("content-type", "application/json");
     }
     let invocation = path
         .strip_suffix("/executable")

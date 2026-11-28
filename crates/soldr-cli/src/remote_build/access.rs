@@ -6,21 +6,20 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::http::HeaderMap;
-
 use super::{auth::RunnerAuth, retention::Connection, snapshot::digest};
 
 #[derive(Default)]
 pub(super) struct SessionAccess(Option<String>);
 
 impl SessionAccess {
-    pub(super) fn authorize(auth: &RunnerAuth, headers: &HeaderMap, start: bool) -> Option<Self> {
-        if !auth.authorized(headers, start) {
+    pub(super) fn authorize(auth: &RunnerAuth, header: Option<&[u8]>, start: bool) -> Option<Self> {
+        let header = header?;
+        if !auth.authorized(header, start) {
             return None;
         }
         let owner = match auth {
             RunnerAuth::Tunnel(_) => None,
-            RunnerAuth::Forge(_) => Some(digest(headers.get("authorization")?.as_bytes())),
+            RunnerAuth::Forge(_) => Some(digest(header)),
         };
         Some(Self(owner))
     }

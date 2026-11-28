@@ -259,6 +259,12 @@ impl Request {
     pub fn header(&self, name: &str) -> Option<&[u8]> {
         self.headers.get(name).map(|value| value.as_bytes())
     }
+
+    /// All values for a case-insensitive header name, in received order.
+    pub fn header_values(&self, name: &str) -> impl Iterator<Item = &[u8]> {
+        self.headers.get_all(name).iter().map(|value| value.as_bytes())
+    }
+
     /// Accepted body bytes. This slice is empty in streaming mode.
     pub fn body(&self) -> &[u8] {
         &self.body
@@ -503,14 +509,28 @@ impl Server {
     /// Reports invalid limits and native listener errors.
     pub async fn bind(address: SocketAddr, limits: Limits) -> io::Result<Self> {
         limits.validate()?;
-        Ok(Self {
-            listener: tokio::net::TcpListener::bind(address).await?,
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        Ok(Self::with_listener(listener, limits))
+    }
+
+    /// Serve on an existing listener with the given limits.
+    ///
+    /// # Errors
+    /// Reports invalid limits.
+    pub fn from_listener(listener: tokio::net::TcpListener, limits: Limits) -> io::Result<Self> {
+        limits.validate()?;
+        Ok(Self::with_listener(listener, limits))
+    }
+
+    fn with_listener(listener: tokio::net::TcpListener, limits: Limits) -> Self {
+        Self {
+            listener,
             limits,
             diagnostics: Diagnostics::default(),
             response_headers: Arc::new(hyper::HeaderMap::new()),
             read_budget: body::ReadBudget::new(limits.max_connections),
             streaming_requests: false,
-        })
+        }
     }
 
     /// The bound address, including the assigned port when zero was requested.

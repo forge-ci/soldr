@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use axum::extract::connect_info::Connected;
 use tokio::sync::watch;
 
 use crate::platform::{sync::Mutex, wait};
@@ -79,12 +78,6 @@ impl OutputDirectory {
                 }
             }
         });
-    }
-}
-
-impl Connected<axum::serve::IncomingStream<'_, tokio::net::TcpListener>> for Connection {
-    fn connect_info(_: axum::serve::IncomingStream<'_, tokio::net::TcpListener>) -> Self {
-        Self::default()
     }
 }
 

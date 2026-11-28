@@ -33,7 +33,7 @@ soldr-fetch = { path = "../soldr-fetch" }
 soldr-platform = { path = "../soldr-platform" }
 cap-fs-ext = { workspace = true }
 cap-std = { workspace = true }
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "query", "tokio"] }
+bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 clap = { workspace = true }
 filetime = { workspace = true }
@@ -50,7 +50,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256", "text-similarity"] }
+kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "text-similarity"] }
 tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
