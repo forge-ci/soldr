@@ -4,6 +4,7 @@ pub mod command;
 pub mod child_termination;
 pub mod cpu_ticks;
 pub mod exit;
+pub mod fork_probe;
 pub mod inspect;
 pub mod metadata;
 pub mod signal;

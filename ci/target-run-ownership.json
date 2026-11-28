@@ -147,10 +147,11 @@
       "package": "soldr-cli",
       "binary": "daemon",
       "modules": [
-        "cli_daemon_builds"
+        "cli_daemon_builds",
+        "daemon_spawn_fork_free"
       ],
       "disposition": "native-linux-once",
-      "reason": "Build-history queries use a real daemon but assert portable database ownership, filtering, and JSON contracts."
+      "reason": "Build-history queries use a real daemon but assert portable database ownership, filtering, and JSON contracts. The fork-free owner-death spawn probe (soldr#4312) covers a Linux-only mechanism: other hosts never arm owner death in pre_exec, and its probe reports unsupported there."
     },
     {
       "id": "daemon-target-replay",

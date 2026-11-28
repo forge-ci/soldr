@@ -7,30 +7,15 @@
 //! spawn, the parent's next write to each page of a touched ballast takes a
 //! copy-on-write minor fault; after a `posix_spawn` (`CLONE_VM`) spawn it does
 //! not. The control half shows the probe sees the defect on the old path.
-#![cfg(target_os = "linux")]
 
 use std::time::Duration;
+
+use soldr_platform::process::fork_probe::{open_fd_count, ForkProbe};
 
 use kernal_api::{ProcessPostExitDrain, ProcessSessionOptions, SpawnSpec, StreamMode};
 
 const BALLAST_BYTES: usize = 128 << 20;
 const SPAWNS: usize = 8;
-
-fn page_size() -> usize {
-    // SAFETY: sysconf has no preconditions.
-    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
-}
-
-fn minor_faults() -> u64 {
-    // SAFETY: getrusage writes only into the provided struct.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    u64::try_from(usage.ru_minflt).unwrap_or(0)
-}
-
-fn dir_len(dir: &str) -> usize {
-    std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
-}
 
 fn live_children() -> usize {
     let me = std::process::id().to_string();
@@ -46,49 +31,6 @@ fn live_children() -> usize {
             })
         })
         .count()
-}
-
-/// Anonymous memory in 4 KiB pages, like the daemon's allocator arenas.
-/// Transparent huge pages would turn one fault into one per 2 MiB and hide
-/// the per-page cost the daemon actually pays.
-struct Ballast {
-    ptr: *mut u8,
-    len: usize,
-}
-
-impl Ballast {
-    fn new(len: usize) -> Self {
-        // SAFETY: a fresh private anonymous mapping; checked for failure.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        assert_ne!(ptr, libc::MAP_FAILED, "mmap ballast");
-        // SAFETY: advises the mapping just created.
-        unsafe { libc::madvise(ptr, len, libc::MADV_NOHUGEPAGE) };
-        Self {
-            ptr: ptr.cast(),
-            len,
-        }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping is live, writable and `len` bytes long.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-}
-
-impl Drop for Ballast {
-    fn drop(&mut self) {
-        // SAFETY: unmaps exactly the mapping created in `new`.
-        unsafe { libc::munmap(self.ptr.cast(), self.len) };
-    }
 }
 
 async fn spawn_true() -> kernal_api::ProcessSessionExit {
@@ -109,25 +51,23 @@ async fn spawn_true() -> kernal_api::ProcessSessionExit {
     session.wait().await.expect("wait `true`")
 }
 
-/// Copy-on-write faults the parent takes rewriting `ballast` after `SPAWNS`
-/// spawns, averaged per spawn.
-async fn cow_faults_per_spawn(ballast: &mut [u8]) -> u64 {
-    let page = page_size();
+/// Copy-on-write faults the parent takes rewriting the ballast after each of
+/// `SPAWNS` spawns, averaged per spawn.
+async fn cow_faults_per_spawn(probe: &mut ForkProbe) -> u64 {
     let mut total = 0;
-    for round in 0..SPAWNS {
-        let value = u8::try_from(round % 200).unwrap_or(0) + 1;
-        for i in (0..ballast.len()).step_by(page) {
-            ballast[i] = value;
-        }
+    for _ in 0..SPAWNS {
+        probe.arm();
         let exit = spawn_true().await;
         assert_eq!(exit.exit_code(), Some(0), "`true` must succeed");
-        let before = minor_faults();
-        for i in (0..ballast.len()).step_by(page) {
-            ballast[i] = value + 1;
-        }
-        total += minor_faults() - before;
+        total += probe.rewrite_faults();
     }
     total / SPAWNS as u64
+}
+
+/// The fork probe exists only where owner death is armed with `pre_exec`
+/// (Linux); elsewhere there is nothing to prove.
+fn host_supported() -> bool {
+    ForkProbe::new(1 << 16).is_some()
 }
 
 #[test]
@@ -137,24 +77,25 @@ fn owner_bound_spawns_do_not_fork_the_daemon() {
         .enable_all()
         .build()
         .expect("runtime");
+    let Some(mut probe) = ForkProbe::new(BALLAST_BYTES) else {
+        return;
+    };
     runtime.block_on(async {
-        let pages = (BALLAST_BYTES / page_size()) as u64;
-        let mut ballast = Ballast::new(BALLAST_BYTES);
-        let ballast = ballast.as_mut_slice();
+        let pages = probe.pages();
 
         // Control: the substrate's pre_exec path forks, so every ballast
         // page is write-protected and faults again.
         kernal_api::owner_death_trampoline::uninstall();
-        let forked = cow_faults_per_spawn(ballast).await;
+        let forked = cow_faults_per_spawn(&mut probe).await;
         assert!(
             forked >= pages / 2,
             "control: a forked spawn should cost ~{pages} COW faults, saw {forked}"
         );
 
         // The daemon's configuration: through soldr's own trampoline.
-        let fds = dir_len("/proc/self/fd");
+        let fds = open_fd_count();
         kernal_api::owner_death_trampoline::install(env!("CARGO_BIN_EXE_soldr"), Vec::new());
-        let spawned = cow_faults_per_spawn(ballast).await;
+        let spawned = cow_faults_per_spawn(&mut probe).await;
         kernal_api::owner_death_trampoline::uninstall();
         assert!(
             spawned < pages / 16,
@@ -164,15 +105,15 @@ fn owner_bound_spawns_do_not_fork_the_daemon() {
 
         // Nothing per spawn is retained.
         assert_eq!(live_children(), 0, "every child is reaped");
-        assert!(
-            dir_len("/proc/self/fd") <= fds,
-            "descriptors returned to baseline"
-        );
+        assert!(open_fd_count() <= fds, "descriptors returned to baseline");
     });
 }
 
 #[test]
 fn trampoline_keeps_spawn_not_found_errors() {
+    if !host_supported() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -196,6 +137,9 @@ fn trampoline_keeps_spawn_not_found_errors() {
 
 #[test]
 fn trampoline_execs_the_program_with_its_argv() {
+    if !host_supported() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

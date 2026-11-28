@@ -100,9 +100,8 @@ fn maybe_init_tokio_console() {
 /// `posix_spawn`. `/proc/self/exe` still names this image after a relocation
 /// or upgrade unlinks the file; `soldr_cli`'s `main` dispatches the marker.
 pub fn install_owner_death_trampoline() {
-    if cfg!(target_os = "linux") {
-        kernal_api::owner_death_trampoline::install("/proc/self/exe", Vec::new());
-    }
+    // A no-op off Linux, where owner death is not armed in `pre_exec`.
+    kernal_api::owner_death_trampoline::install("/proc/self/exe", Vec::new());
 }
 
 // Process-lifetime runtime: the daemon's own lifetime (soldr#3836).
