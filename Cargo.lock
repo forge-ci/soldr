@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-agent"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4010,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cache"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "filetime",
  "jwalk",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "axum",
  "cap-fs-ext",
@@ -4078,7 +4078,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-core"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-daemon"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "console-subscriber",
  "filetime",
@@ -4122,7 +4122,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-fetch"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "bzip2",
  "flate2",
@@ -4146,7 +4146,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-nextest-wrapper"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "kernal-api",
  "soldr-core",
@@ -4156,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-platform"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "interprocess",
  "kernal-api",

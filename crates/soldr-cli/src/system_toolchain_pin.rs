@@ -54,6 +54,20 @@ fn rustc_version_and_host(rustc: &Path) -> Option<(String, String)> {
     parse_rustc_vv(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// The host triple of the toolchain cargo will actually run (`rustc -vV`'s
+/// `host:`), probed once per process. A native build's `TARGET` is this
+/// triple, which need not be soldr's own compile-time host (a musl-built
+/// soldr driving a glibc rustup toolchain, soldr#4348).
+pub(crate) fn toolchain_host_triple() -> Option<&'static str> {
+    static PROBE: OnceLock<Option<String>> = OnceLock::new();
+    PROBE
+        .get_or_init(|| {
+            let rustc = crate::binaries::resolve_toolchain_binary("rustc").ok()?;
+            rustc_version_and_host(&rustc).map(|(_, host)| host)
+        })
+        .as_deref()
+}
+
 /// What the PATH toolchain looks like, probed once per process: `None`
 /// when rustup is available (rustup owns the pin) or no rustc+cargo pair
 /// is on PATH.

@@ -434,6 +434,13 @@ pub(crate) async fn prepare_cargo_invocation(
         return Ok(args);
     }
     let Some(target) = crate::cli_dispatch::extract_target_from_args(&args) else {
+        // A native host invocation (no `--target`) -- every `soldr lint
+        // --host-only` clippy/check/dylint step and every plain `soldr cargo
+        // build` -- skipped prep entirely, so openssl-sys never saw the
+        // managed OpenSSL and fell back to `openssl-src` or a system
+        // pkg-config probe (soldr#4348).
+        let paths = SoldrPaths::new()?;
+        prepare_native_host_invocation(&paths, &cargo_feature_flags(&args)).await;
         return Ok(args);
     };
     if !crate::core::is_canonical(&target) {
@@ -456,6 +463,17 @@ pub(crate) async fn prepare_cargo_invocation(
         args,
         &prep.cargo_args,
     ))
+}
+
+/// Host-side syslib prep for a cargo invocation with no `--target`
+/// (soldr#4348): export the managed OpenSSL for the host triple when
+/// `openssl-sys` is the sole `links = "openssl"` provider in the graph the
+/// caller's features select. The keys are `<HOST>_OPENSSL_*`, which is
+/// exactly what openssl-sys reads when `TARGET` is the host triple.
+pub(crate) async fn prepare_native_host_invocation(paths: &SoldrPaths, feature_args: &[String]) {
+    let mut prep = BlessedPrep::default();
+    crate::blessed_build::inject_native_host_overrides(paths, &mut prep, feature_args).await;
+    apply_to_process_target_scoped(&prep);
 }
 
 /// The `--features` / `--all-features` / `--no-default-features` flags (and

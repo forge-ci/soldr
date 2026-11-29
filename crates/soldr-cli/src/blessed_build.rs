@@ -45,7 +45,9 @@ mod openssl_override;
 
 #[cfg(test)]
 pub(crate) use links_provider::prime_metadata_for_test as prime_links_metadata_for_test;
-pub(crate) use openssl_override::openssl_env_prefix;
+#[cfg(test)]
+pub(crate) use links_provider::prime_metadata_with_features_for_test as prime_links_metadata_with_features_for_test;
+pub(crate) use openssl_override::{inject_native_host_overrides, openssl_env_prefix};
 
 /// soldr#1543 test seam: sleep this many milliseconds at the top of
 /// [`prepare`] to simulate slow catalogue/SDK materialization, so the

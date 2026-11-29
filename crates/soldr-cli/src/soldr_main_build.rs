@@ -96,6 +96,9 @@ async fn run_blessed_build(
         let paths = crate::core::SoldrPaths::new()?;
         let mut prep = crate::blessed_build::BlessedPrep::default();
         crate::blessed_build::inject_cmake_tooling(&paths, &mut prep).await;
+        // soldr#4348: the managed OpenSSL applies to a native build too.
+        let feature_args = crate::target_lifecycle::cargo_feature_flags(&full_args);
+        crate::blessed_build::inject_native_host_overrides(&paths, &mut prep, &feature_args).await;
         for (k, v) in &prep.env {
             std::env::set_var(k, v);
         }
