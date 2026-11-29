@@ -78,6 +78,13 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(2_000);
 /// index writer, and up to five persistence saves), so its IPC budget must be
 /// longer than the generic status/shutdown request timeout.
 const CACHE_FLUSH_REPLY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Reply budget for requests the daemon answers from `state.sqlite3`
+/// (target-registry list/remove). The daemon's handler opens the store
+/// with `REQUIRED_BUSY_TIMEOUT` (5 s) and may legitimately wait that long
+/// on a concurrent writer, so the generic 2 s [`REPLY_TIMEOUT`] gave up on
+/// a healthy daemon and failed `soldr gc` under load. 30 s matches the
+/// client liveness deadline (`CONNECTION_LIVENESS_DEADLINE`, soldr#3815).
+const STATE_DB_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Historical protocols that must remain able to retire their daemon during
 /// an in-place upgrade. v26 is the immediately preceding daemon protocol;
 /// v17 is the last protocol whose shutdown acknowledgement lacked identity.
@@ -513,7 +520,11 @@ pub fn list_builds(
 pub fn list_target_registry(
     sock_path: &Path,
 ) -> Result<Vec<crate::daemon::protocol::TargetRegistryRow>, ClientError> {
-    match submit_request(sock_path, &Request::ListTargetRegistry)? {
+    match submit_request_with_timeout(
+        sock_path,
+        &Request::ListTargetRegistry,
+        STATE_DB_REPLY_TIMEOUT,
+    )? {
         Response::TargetRegistryRows(rows) => Ok(rows),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
@@ -523,7 +534,11 @@ pub fn list_target_registry(
 }
 
 pub fn remove_target_registry(sock_path: &Path, paths: Vec<String>) -> Result<u32, ClientError> {
-    match submit_request(sock_path, &Request::RemoveTargetRegistry { paths })? {
+    match submit_request_with_timeout(
+        sock_path,
+        &Request::RemoveTargetRegistry { paths },
+        STATE_DB_REPLY_TIMEOUT,
+    )? {
         Response::TargetRegistryRemoved { removed } => Ok(removed),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(

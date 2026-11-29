@@ -158,25 +158,32 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     )
     .expect("spawn sweep child");
 
+    // Event wait, not a wall-clock deadline: the child either reaches the
+    // barrier or exits, and a genuine hang is bounded by nextest's
+    // slow-timeout. A fixed deadline here failed on loaded hosts where the
+    // child test binary alone takes tens of seconds to start.
     let sweeping = barrier.join("sweeping");
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
     while !sweeping.exists() {
         assert!(
             child.try_wait().expect("poll sweep child").is_none(),
             "sweep child exited before reaching its filesystem phase"
-        );
-        assert!(
-            std::time::Instant::now() < deadline,
-            "sweep child never reached its filesystem phase"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
 
     // Exactly what `persist_start_fallback_inner` does on the front
     // door when the daemon is unreachable: one handle, three ops.
-    let started = std::time::Instant::now();
+    //
+    // The probe's busy timeout is zero, so if the parked sweep held any
+    // lock on state.sqlite3 the writes below fail at once with
+    // SQLITE_BUSY. That proves "it must not wait at all" directly instead
+    // of timing the probe against a wall-clock bound, which a loaded host
+    // exceeds without any lock being held.
     let result = (|| -> Result<(), String> {
         let handle = db::open_handle(&db_path).map_err(|e| e.to_string())?;
+        handle
+            .busy_timeout(Duration::ZERO)
+            .map_err(|e| e.to_string())?;
         let existing = db::get_build_in(&handle, 4242).map_err(|e| e.to_string())?;
         assert!(existing.is_none(), "fixture starts with no session row");
         db::upsert_build_in(
@@ -211,7 +218,6 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
         )
         .map_err(|e| e.to_string())
     })();
-    let elapsed = started.elapsed();
 
     std::fs::write(barrier.join("release"), b"").expect("release sweep child");
     let exit_code = child.wait().expect("wait for sweep child");
@@ -223,11 +229,6 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
                  across its filesystem phase again (soldr#2224)."
         )
     });
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "the fallback stalled {elapsed:?} waiting for the sweep's handle; it must \
-             not wait at all (soldr#2224)"
-    );
     assert_eq!(exit_code, 0, "sweep child failed");
     // The record really landed, not just "the open succeeded".
     let stored = db::get_build(&db_path, 4242).expect("read back");
