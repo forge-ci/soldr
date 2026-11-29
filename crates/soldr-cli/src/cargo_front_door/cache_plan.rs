@@ -37,7 +37,11 @@ impl CargoCachePlanPrefetch {
     /// know a child cargo will be spawned. The returned handle is
     /// awaited by [`CargoCachePlan::finalize`] just before the wrapper
     /// env is injected onto the cargo command.
-    pub(crate) fn start(cache_enabled_for_cargo: bool, paths: &SoldrPaths) -> Self {
+    pub(crate) fn start(
+        cache_enabled_for_cargo: bool,
+        paths: &SoldrPaths,
+        cargo_args: &[String],
+    ) -> Self {
         if !cache_enabled_for_cargo {
             return Self::Disabled;
         }
@@ -49,7 +53,10 @@ impl CargoCachePlanPrefetch {
             soldr_core::warning_log::record(warning);
         }
         let paths = paths.clone();
-        let handle = tokio::spawn(async move { prepare_rustc_wrapper_plan(&paths).await });
+        // soldr#4382: the delivery probe needs cargo's real target dir.
+        let cargo_args = cargo_args.to_vec();
+        let handle =
+            tokio::spawn(async move { prepare_rustc_wrapper_plan(&paths, &cargo_args).await });
         Self::Pending(handle)
     }
 }
@@ -124,7 +131,7 @@ impl CargoCachePlan {
         paths: &SoldrPaths,
     ) -> Result<Self, SoldrError> {
         let rustc_wrapper = if cache_enabled_for_cargo {
-            Some(prepare_rustc_wrapper_plan(paths).await?)
+            Some(prepare_rustc_wrapper_plan(paths, &[]).await?)
         } else {
             None
         };

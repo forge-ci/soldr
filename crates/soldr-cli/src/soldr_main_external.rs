@@ -399,7 +399,7 @@ async fn apply_maturin_wrapper_env(
     crate::wrapper_identity::assert_inherited_wrapper_coherent("tool dispatch")?;
     if std::env::var_os("RUSTC_WRAPPER").is_none() {
         if cache_enabled {
-            let wrapper_plan = crate::zccache::prepare_rustc_wrapper_plan(paths).await?;
+            let wrapper_plan = crate::zccache::prepare_rustc_wrapper_plan(paths, &[]).await?;
             wrapper_plan.apply_to_command(command)?;
         } else {
             command.env_remove("RUSTC_WRAPPER");
@@ -409,7 +409,7 @@ async fn apply_maturin_wrapper_env(
     if !cache_enabled {
         return Ok(());
     }
-    crate::zccache::ZccacheChildEnv::from_current_process()?.apply_to_command(command);
+    crate::zccache::ZccacheChildEnv::from_current_process(&[])?.apply_to_command(command);
     // soldr#2451: the caller (e.g. the PEP 517 backend, which
     // presets RUSTC_WRAPPER=soldr) owns the wrapper, so we must
     // not override it — but the cargo children it spawns still

@@ -494,3 +494,64 @@ fn prewarm_error_is_swallowed_and_hook_runs_once() {
         .expect("a failing pre-warm must not panic the thread");
     assert_eq!(CALLS.load(Ordering::SeqCst), 1);
 }
+
+/// soldr#4382: the delivery probe measures the target dir cargo will really
+/// use, not `cwd/target`.
+#[test]
+fn probe_target_dir_honors_target_dir_flag_config_and_workspace_root() {
+    use crate::core::cargo_target_dir::CargoTargetDirInputs;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let member = ws.join("member");
+    std::fs::create_dir_all(member.join("src")).unwrap();
+    std::fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(member.join("src/lib.rs"), "").unwrap();
+    let inputs = |args: &[&str]| CargoTargetDirInputs {
+        cwd: member.clone(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+        cargo_home: Some(dir.path().join("cargo-home")),
+        ..CargoTargetDirInputs::default()
+    };
+
+    // Workspace root, not the member's own cwd/target.
+    assert_eq!(probe_target_dir(&inputs(&[])), ws.join("target"));
+    // --target-dir, relative to cargo's cwd, in split and `=` forms.
+    assert_eq!(
+        probe_target_dir(&inputs(&["build", "--target-dir", "elsewhere"])),
+        member.join("elsewhere")
+    );
+    let absolute = dir.path().join("abs-target");
+    let flag = format!("--target-dir={}", absolute.display());
+    assert_eq!(probe_target_dir(&inputs(&["build", &flag])), absolute);
+    // CARGO_TARGET_DIR.
+    let env = CargoTargetDirInputs {
+        cargo_target_dir: Some(absolute.clone().into_os_string()),
+        ..inputs(&[])
+    };
+    assert_eq!(probe_target_dir(&env), absolute);
+    // build.target-dir in .cargo/config.toml.
+    std::fs::create_dir_all(ws.join(".cargo")).unwrap();
+    std::fs::write(
+        ws.join(".cargo/config.toml"),
+        "[build]\ntarget-dir = \"cfg-target\"\n",
+    )
+    .unwrap();
+    assert_eq!(probe_target_dir(&inputs(&[])), ws.join("cfg-target"));
+    // Outside any workspace: cwd/target.
+    let lone = dir.path().join("lone");
+    std::fs::create_dir_all(&lone).unwrap();
+    let outside = CargoTargetDirInputs {
+        cwd: lone.clone(),
+        ..inputs(&[])
+    };
+    assert_eq!(probe_target_dir(&outside), lone.join("target"));
+}

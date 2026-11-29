@@ -208,7 +208,7 @@ fn apply_zccache_child_env(command: &mut std::process::Command) -> Result<(), So
         crate::cache_lib::CACHE_ENABLED_ENV_VAR,
         crate::cache_lib::cache_enabled_env_value(true),
     );
-    crate::zccache::ZccacheChildEnv::from_current_process()?.apply_to_command(command);
+    crate::zccache::ZccacheChildEnv::from_current_process(&[])?.apply_to_command(command);
     Ok(())
 }
 

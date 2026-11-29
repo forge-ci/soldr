@@ -242,8 +242,17 @@ pub(crate) struct ZccacheChildEnv {
     pub(crate) materialization_mode: Option<&'static str>,
 }
 
+/// The target dir the delivery probe measures (soldr#4382): the canonical
+/// cargo resolver (#3205), falling back to `cwd/target` outside a workspace.
+pub(crate) fn probe_target_dir(
+    inputs: &crate::core::cargo_target_dir::CargoTargetDirInputs,
+) -> std::path::PathBuf {
+    crate::core::cargo_target_dir::resolve_cargo_target_dir(inputs)
+        .unwrap_or_else(|| inputs.cwd.join("target"))
+}
+
 impl ZccacheChildEnv {
-    pub(crate) fn from_current_process() -> Result<Self, SoldrError> {
+    pub(crate) fn from_current_process(cargo_args: &[String]) -> Result<Self, SoldrError> {
         let user_zccache = std::env::var(crate::cache_lib::ZCCACHE_PATH_REMAP_ENV_VAR).ok();
         let soldr_override = std::env::var(crate::cache_lib::SOLDR_PATH_REMAP_ENV_VAR).ok();
         let user_worktree_root = std::env::var_os(crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR);
@@ -266,8 +275,14 @@ impl ZccacheChildEnv {
             .as_ref()
             .map(crate::cache_lib::zccache_dir)
             .unwrap_or_else(|| cwd.clone());
-        let target_probe_dir =
-            non_empty_env_path("CARGO_TARGET_DIR").unwrap_or_else(|| cwd.join("target"));
+        // soldr#4382: probe the directory cargo will really build into
+        // (`--target-dir`, `CARGO_TARGET_DIR`, `--config`/`build.target-dir`,
+        // `CARGO_BUILD_TARGET_DIR`, `.cargo/config.toml`, then the workspace
+        // root's `target/`), not `cwd/target`: on a host with mixed mounts the
+        // latter can sit on a different volume and pick the wrong mode.
+        let target_probe_dir = probe_target_dir(
+            &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, cargo_args),
+        );
         Ok(Self::from_inputs(
             user_zccache.as_deref(),
             soldr_override.as_deref(),
@@ -427,9 +442,10 @@ fn remove_managed_zccache_env(cargo: &mut std::process::Command) {
 
 pub(crate) async fn prepare_rustc_wrapper_plan(
     paths: &SoldrPaths,
+    cargo_args: &[String],
 ) -> Result<RustcWrapperPlan, SoldrError> {
     match rustc_wrapper_mode() {
-        RustcWrapperMode::ManagedZccache => prepare_zccache_build(paths)
+        RustcWrapperMode::ManagedZccache => prepare_zccache_build(paths, cargo_args)
             .await
             .map(|plan| RustcWrapperPlan::ManagedZccache(Box::new(plan))),
         RustcWrapperMode::Custom(wrapper) => {
@@ -447,7 +463,7 @@ pub(crate) async fn prepare_rustc_wrapper_plan(
             // an unrelated executable named `soldr` for this process, while
             // canonical path equality would miss hardlinked Soldr shims.
             if custom_wrapper_is_current_soldr(&wrapper) {
-                let mut plan = prepare_zccache_build(paths).await?;
+                let mut plan = prepare_zccache_build(paths, cargo_args).await?;
                 plan.wrapper_path = std::path::PathBuf::from(wrapper);
                 return Ok(RustcWrapperPlan::ManagedZccache(Box::new(plan)));
             }
@@ -544,6 +560,7 @@ fn prewarm_if_enabled(service_name: &str) {
 
 async fn prepare_zccache_build(
     paths: &SoldrPaths,
+    cargo_args: &[String],
 ) -> Result<ManagedZccacheWrapperPlan, SoldrError> {
     // soldr#1368: rustc compiles are cached by the soldr-daemon's
     // embedded zccache service over the RUSTC_WRAPPER=soldr IPC path
@@ -553,7 +570,7 @@ async fn prepare_zccache_build(
     // carrier so the in-process rust-plan save/restore and native-C
     // caching keep working against the shared zccache cache dir.
     let zccache_base_dir = managed_zccache_cache_dir(paths)?;
-    let child_env = ZccacheChildEnv::from_current_process()?;
+    let child_env = ZccacheChildEnv::from_current_process(cargo_args)?;
 
     // Session/auxiliary cache-dir resolution mirrors the pre-#1368 logic: an
     // explicit ZCCACHE_CACHE_DIR wins; otherwise `SOLDR_ZCCACHE_PRIVATE`
