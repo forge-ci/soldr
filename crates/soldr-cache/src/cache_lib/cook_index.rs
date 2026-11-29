@@ -433,7 +433,7 @@ pub fn stats(db_path: &Path) -> Result<(u64, u64), RegistryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
 
     fn sample_key(recipe_byte: u8) -> CookKey {
         CookKey {

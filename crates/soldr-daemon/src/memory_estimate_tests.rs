@@ -141,7 +141,7 @@ fn the_args_digest_is_a_stable_join_key_for_the_compile_journal() {
 
 #[test]
 fn record_appends_one_parseable_row_per_admission_decision() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("logs").join("admission-estimate.jsonl");
     let command = args(&["--crate-name", "broker", "--test", "-C", "lto=thin"]);
     let features = features_with(&command, no_sizes);
@@ -169,7 +169,7 @@ fn record_appends_one_parseable_row_per_admission_decision() {
 
 #[test]
 fn the_log_lives_beside_the_other_daemon_jsonl_logs() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = crate::core::SoldrPaths::with_root(temp.path().to_path_buf());
     let path = estimate_log_path(&paths);
     assert!(path.ends_with("logs/admission-estimate.jsonl"), "{path:?}");
@@ -185,7 +185,7 @@ fn the_log_lives_beside_the_other_daemon_jsonl_logs() {
 
 #[test]
 fn shadow_logs_rust_compiles_and_skips_other_compilers() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");
     let rust = args(&["--crate-name", "unit", "--emit=dep-info,metadata"]);
 
@@ -239,7 +239,7 @@ fn the_unit_key_is_crate_name_and_cargo_metadata() {
 
 #[test]
 fn schema_two_rows_carry_the_unit_key() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");
     let command = args(&["--crate-name", "anyhow", "-C", "metadata=0123456789abcdef"]);
     let features = features_with(&command, no_sizes);
@@ -261,7 +261,7 @@ fn schema_two_rows_carry_the_unit_key() {
 /// admission spends it.
 #[test]
 fn schema_three_rows_carry_the_units_remembered_peak() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");
     let command = args(&["--crate-name", "zccache", "-C", "metadata=0123456789abcdef"]);
     let features = features_with(&command, no_sizes);
@@ -305,7 +305,7 @@ fn schema_three_rows_carry_the_units_remembered_peak() {
 
 #[tokio::test]
 async fn shadow_looks_up_the_units_history_by_unit_key() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");
     let history = crate::daemon::unit_memory_history::UnitMemoryHistory::start(
         temp.path().join("state.sqlite3"),

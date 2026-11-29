@@ -58,8 +58,8 @@ fn crlf_warning_message(setting: CrlfCheckoutSetting, repo_root: &Path, use_colo
 mod tests {
     use super::*;
 
-    fn init_repo_with_autocrlf(value: &str) -> tempfile::TempDir {
-        let repo = tempfile::tempdir().expect("tempdir");
+    fn init_repo_with_autocrlf(value: &str) -> kernal_api::fs::TemporaryDirectory {
+        let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let init = std::process::Command::new("git")
             .arg("-C")
             .arg(repo.path())

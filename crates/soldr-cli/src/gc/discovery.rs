@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn discovered_target_rows_finds_targets_absent_from_the_registry() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = tmp.path();
         let built_by_plain_cargo = write_workspace_with_target(root, "unregistered");
 
@@ -202,7 +202,7 @@ mod tests {
         // Re-emitting it from mtime would make an actively-built cache look
         // like whatever its directory timestamp says, which is exactly the
         // ranking confusion `effective_age_seconds` exists to prevent.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = tmp.path();
         let known_target = write_workspace_with_target(root, "registered");
         write_workspace_with_target(root, "unregistered");
@@ -222,7 +222,7 @@ mod tests {
         // Two configured dev roots where one contains the other must not
         // produce the same target twice: a duplicated row double-counts the
         // directory's size in the tier-2 reclaim accounting.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = tmp.path();
         let nested = root.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn discovered_target_rows_is_empty_for_a_missing_root() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let missing = tmp.path().join("does-not-exist");
         assert!(discovered_target_rows(&[missing], 4, &[]).is_empty());
     }

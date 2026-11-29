@@ -251,9 +251,7 @@ fn write_drivers(
     if dir.join(".complete").is_file() {
         return Ok((cc, cxx));
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".staging-")
-        .tempdir_in(parent)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".staging-")?;
     let staged = staging.path();
     link_sibling_tools(bin_dir, staged)?;
     let config = dir.join(format!("{target}.cfg"));

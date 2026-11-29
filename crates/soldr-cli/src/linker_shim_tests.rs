@@ -30,7 +30,7 @@ fn a_wrapper_only_libgcc_s_makes_the_system_clang_drive_the_link() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     // NixOS shape: the runtime lives only in a store path the managed
     // (unwrapped) clang does not search; only the wrapper knows it.
     let fhs = temp.path().join("usr/lib");
@@ -106,7 +106,7 @@ fn a_gcc_only_wrapper_host_links_through_the_host_cc() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = temp.path().join("nix/store/hash-glibc-2.42/lib");
     std::fs::create_dir_all(&store).unwrap();
     for file in ["Scrt1.o", "libgcc_s.so"] {
@@ -171,7 +171,7 @@ fn a_gcc_only_wrapper_host_links_through_the_host_cc() {
 
 #[test]
 fn the_fhs_runtime_check_is_a_file_check_on_scrt1() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let with = temp.path().join("with");
     let without = temp.path().join("without");
     std::fs::create_dir_all(&with).unwrap();
@@ -191,7 +191,7 @@ fn the_host_cc_shim_execs_cc_without_a_fast_linker_argument() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = crate::core::SoldrPaths::with_root(temp.path().to_path_buf());
     let mut injection = crate::linker::LinkerInjection {
         linker: Some("clang".to_string()),
@@ -245,7 +245,7 @@ fn no_llvm_fetch_when_rustc_supplies_lld_and_a_system_clang_exists() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let clang = fake_system_clang_without_lld(temp.path());
     let _path = crate::EnvVarGuard::set("PATH", clang.parent().unwrap());
     let _llvm_dir = crate::EnvVarGuard::remove("SOLDR_LLVM_DIR");
@@ -263,7 +263,7 @@ fn no_llvm_fetch_when_rustc_supplies_lld_and_a_system_clang_exists() {
 
 #[test]
 fn the_shim_digest_is_stable_for_a_fixed_clang_path() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = crate::core::SoldrPaths::with_root(temp.path().to_path_buf());
     let clang = PathBuf::from("/usr/bin/clang");
     let link = |paths: &crate::core::SoldrPaths| {
@@ -306,7 +306,7 @@ fn the_shim_is_identical_whether_the_fetch_is_pending_or_complete() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let empty_path = temp.path().join("empty-path");
     std::fs::create_dir_all(&empty_path).unwrap();
     let _path = crate::EnvVarGuard::set("PATH", &empty_path);

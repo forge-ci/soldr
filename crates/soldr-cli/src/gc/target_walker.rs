@@ -157,71 +157,6 @@ pub(crate) fn walk(root: &Path, max_depth: usize) -> Vec<TargetEntry> {
     let mut out: Vec<TargetEntry> = Vec::new();
     let (manifest_entries, content_candidates) = collect_target_candidates(root, max_depth);
 
-    // Shared collector for content-discovery candidates (#681). The
-    // `process_read_dir` closure is `Fn` and may be invoked from
-    // multiple jwalk worker threads — Arc<Mutex<...>> keeps the
-    // append-only collection sound without restricting the walk's
-    // parallelism in any meaningful way (push is O(1)).
-    #[cfg(any())]
-    let _walker = jwalk::WalkDir::new(root)
-        .follow_links(false)
-        .max_depth(max_depth)
-        .skip_hidden(false)
-        .process_read_dir(move |_depth, _path, _state, children| {
-            // Content-discovery hook (#681): if this directory holds a
-            // `target/` child but NO sibling `Cargo.toml`, peek at the
-            // target candidate and record it. Marker validation happens after the
-            // parallel walk has quiesced, avoiding filesystem-visibility
-            // races while children are still being enumerated. Done before
-            // pruning so we still see the `target/` child here. Skipped when a
-            // sibling `Cargo.toml` is present — the manifest pass below
-            // will pick that case up at higher confidence.
-            let has_cargo_toml = children.iter().any(|c| {
-                c.as_ref()
-                    .ok()
-                    .is_some_and(|e| e.file_name().to_string_lossy() == "Cargo.toml")
-            });
-            if !has_cargo_toml {
-                for child in children.iter() {
-                    let Ok(entry) = child else { continue };
-                    if entry.file_name().to_string_lossy() != "target" {
-                        continue;
-                    }
-                    // Do not trust jwalk's cached file type here. Under a
-                    // heavily parallel walk it can transiently report an
-                    // unknown/non-directory type even though the child path is
-                    // a directory. The quiesced second pass validates the
-                    // candidate by checking cargo markers and walking it.
-                    // Candidate collection is performed deterministically after
-                    // the parallel manifest walk.
-                }
-            }
-
-            // Why: never descend into a `target/` we're about to report
-            // on — saves a huge amount of recursive stat work on big
-            // workspaces and avoids surfacing nested workspace target
-            // dirs as their own entries.
-            //
-            // Why the explicit deny-list instead of `skip_hidden(true)`:
-            // see #680. We still want to skip VCS metadata roots and
-            // `node_modules` (gigantic, never holds Rust `target/`), but
-            // dot-prefixed tool sandboxes like `.claude/worktrees/` DO
-            // hold real Rust workspaces and must be walked.
-            children.retain(|entry_result| {
-                let Ok(entry) = entry_result else {
-                    return true;
-                };
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == "target" {
-                    return false;
-                }
-                !matches!(
-                    name.as_str(),
-                    ".git" | ".hg" | ".svn" | ".jj" | "node_modules"
-                )
-            });
-        });
-
     // Pass 1 — manifest discovery (the original behavior).
     let walker = manifest_entries.into_iter().map(Some);
     for entry in walker.flatten() {
@@ -325,7 +260,7 @@ mod tests {
 
     #[test]
     fn walk_finds_workspaces_and_returns_unsorted() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let small = seed_workspace(root, "small", 1024);
         let large = seed_workspace(root, "large", 1024 * 1024);
@@ -354,7 +289,7 @@ mod tests {
         // feature-branch worktree under `.claude/worktrees/<branch>/`
         // and builds Rust there. The walker MUST descend into
         // `.claude/` so those targets are reclaimable.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let worktree_parent = root
             .join(".claude")
@@ -379,7 +314,7 @@ mod tests {
         // up inside `.git/modules/<sub>/` (git submodules), inside
         // checked-in fixtures, etc. — none of those are user-managed
         // build artifacts and must stay invisible to `gc target`.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         for vcs in [".git", ".hg", ".svn", ".jj", "node_modules"] {
             let _seeded = seed_workspace(&root.join(vcs), "ws", 2048);
@@ -399,7 +334,7 @@ mod tests {
 
     #[test]
     fn walk_does_not_recurse_into_target_dirs() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let parent = seed_workspace(root, "outer", 1024);
 
@@ -420,7 +355,7 @@ mod tests {
 
     #[test]
     fn walk_respects_max_depth() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let deep = root.join("a").join("b").join("c").join("project");
         std::fs::create_dir_all(&deep).expect("deep nested");
@@ -437,7 +372,7 @@ mod tests {
 
     #[test]
     fn walk_skips_workspaces_without_target_dir() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let no_target = root.join("no-target");
         std::fs::create_dir_all(&no_target).expect("create dir");
@@ -450,7 +385,7 @@ mod tests {
 
     #[test]
     fn walk_returns_empty_when_root_missing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let bogus = tmp.path().join("does-not-exist");
         let entries = walk(&bogus, 4);
         assert!(entries.is_empty());
@@ -490,7 +425,7 @@ mod tests {
             ".rustc_info.json",
             "CACHEDIR.TAG",
         ] {
-            let tmp = tempfile::tempdir().expect("tempdir");
+            let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let root = tmp.path();
             let parent = seed_orphan_target(root, &format!("scratch-{marker}"), marker, 4096);
 
@@ -519,7 +454,7 @@ mod tests {
         // a Maven-style `target/classes/` layout) must NOT be picked
         // up by content discovery. This protects the heuristic from
         // false positives in JVM trees that share the `target/` name.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let maven_like = root.join("java-project").join("target");
         std::fs::create_dir_all(maven_like.join("classes")).expect("create maven-like layout");
@@ -541,7 +476,7 @@ mod tests {
         // When both detection paths fire on the same target/, the
         // manifest entry (high-confidence, parent declared itself a
         // cargo workspace) wins. We never emit both.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         // `seed_workspace` lays down a Cargo.toml AND a target/debug/
         // blob — exactly the dual-eligible shape.
@@ -566,7 +501,7 @@ mod tests {
         // A root with one manifest-discovered AND one
         // content-discovered target/ must emit both entries, each
         // tagged with the correct discovery field.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = tmp.path();
         let manifest_workspace = seed_workspace(root, "real-project", 2048);
         let orphan_parent = seed_orphan_target(root, "perf-scratch", "debug", 4096);

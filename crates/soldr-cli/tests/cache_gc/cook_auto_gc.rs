@@ -13,9 +13,9 @@ use soldr_cli::cache_lib::cook_index::{self, CookEntry, CookKey};
 use soldr_cli::cache_lib::state_db_path;
 use soldr_cli::core::{CookConfig, SoldrPaths};
 
+use kernal_api::fs::TemporaryDirectory as TempDir;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tempfile::TempDir;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
@@ -209,7 +209,7 @@ fn quarantine_files_cleaned_only_on_time_bound() {
     std::fs::write(&old, b"old").expect("old");
     std::fs::write(&young, b"young").expect("young");
     let stale = SystemTime::now() - Duration::from_secs(40 * SECS_PER_DAY);
-    filetime::set_file_mtime(&old, filetime::FileTime::from_system_time(stale))
+    kernal_api::fs::set_file_mtime(&old, kernal_api::fs::FileTime::from_system_time(stale))
         .expect("set old mtime");
     let cfg = CookConfig {
         max_total_gb: 0,

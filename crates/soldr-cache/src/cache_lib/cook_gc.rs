@@ -324,7 +324,7 @@ fn current_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
 
     #[test]
     fn report_starts_empty_on_unseeded_state() {

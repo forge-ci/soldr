@@ -108,7 +108,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
                 .expect("rust-toolchain.toml declares a channel");
             let rustc = crate::test_support::rustc_from_env_or_path();
 
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let project = temp.path().join("workspace");
             std::fs::create_dir_all(project.join("src")).expect("create src dir");
             std::fs::write(
@@ -208,7 +208,7 @@ fn session_endpoint_answers_backend_handle_probe() {
 
             // Keep initialization deliberately unresolved: a broker liveness
             // probe must never await the heavyweight compile service.
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let paths = SoldrPaths::with_root(temp.path().join("root"));
             let (service, _publisher) = CompileServiceReadiness::pending_without_events();
 
@@ -260,7 +260,7 @@ fn session_endpoint_answers_backend_handle_probe() {
 
 /// A unique local-socket name for a test: a filesystem path under `temp` on
 /// Unix, a namespaced pipe name on Windows.
-fn unique_session_socket(temp: &tempfile::TempDir) -> String {
+fn unique_session_socket(temp: &kernal_api::fs::TemporaryDirectory) -> String {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -283,7 +283,7 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
             use interprocess::local_socket::tokio::prelude::*;
             use interprocess::local_socket::tokio::Stream;
 
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let socket = unique_session_socket(&temp);
             let listener = bind_session_listener(&socket).expect("bind SESSION listener");
 
@@ -463,7 +463,7 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
     use running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE;
 
     const WORKERS: usize = 2;
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let (readiness, _publisher) = CompileServiceReadiness::pending_without_events();
     let mux = Arc::new(soldr_session_endpoint_mux(test_daemon_identity()));

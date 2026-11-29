@@ -346,7 +346,9 @@ dependencies = [
 
 [[package]]
 name = "cap-fs-ext"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56ff379b70af8e08307a8f65e7040c7301cb4a572538ade16b4984f0da77847f"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -356,7 +358,9 @@ dependencies = [
 
 [[package]]
 name = "cap-primitives"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b5f74729fd2f44701d1a8eb47e906cdb3ccd9ec0f02baad85a744b791940b18"
 dependencies = [
  "ambient-authority",
  "fs-set-times",
@@ -372,7 +376,9 @@ dependencies = [
 
 [[package]]
 name = "cap-std"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
 dependencies = [
  "cap-primitives",
  "io-extras",
@@ -1738,17 +1744,19 @@ dependencies = [
 
 [[package]]
 name = "io-extras"
-version = "0.18.4"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "io-lifetimes"
-version = "2.0.4"
+version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06432fb54d3be7964ecd3649233cddf80db2832f47fec34c01f65b3d9d774983"
+checksum = "2f0fb0570afe1fed943c5c3d4102d5358592d8625fda6a0007fdbe65a92fba96"
 
 [[package]]
 name = "ipconfig"
@@ -2067,9 +2075,12 @@ dependencies = [
  "blake3",
  "bytes",
  "bzip2",
+ "cap-fs-ext",
+ "cap-std",
  "crash-handler",
  "dirs",
  "ed25519-dalek",
+ "filetime",
  "flate2",
  "framehop",
  "futures-core",
@@ -3982,7 +3993,6 @@ dependencies = [
  "serde_json",
  "soldr-fetch",
  "soldr-platform",
- "tempfile",
  "tokio",
  "tokio-tungstenite",
  "toml",
@@ -3993,8 +4003,6 @@ dependencies = [
 name = "soldr-cache"
 version = "0.9.64"
 dependencies = [
- "filetime",
- "jwalk",
  "kernal-api",
  "prost",
  "rayon",
@@ -4003,7 +4011,6 @@ dependencies = [
  "serde_json",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "toml",
  "tracing",
@@ -4015,14 +4022,9 @@ name = "soldr-cli"
 version = "0.9.64"
 dependencies = [
  "bytes",
- "cap-fs-ext",
- "cap-std",
  "clap",
- "filetime",
  "futures-util",
- "globset",
  "interprocess",
- "jwalk",
  "kernal-api",
  "libc",
  "prost",
@@ -4038,13 +4040,11 @@ dependencies = [
  "soldr-daemon",
  "soldr-fetch",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "toml",
  "toml_edit",
  "tracing",
- "widestring",
  "windows-sys 0.61.2",
  "zccache",
 ]
@@ -4059,7 +4059,6 @@ dependencies = [
  "serde",
  "serde_json",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "toml",
  "url",
@@ -4071,7 +4070,6 @@ name = "soldr-daemon"
 version = "0.9.64"
 dependencies = [
  "console-subscriber",
- "filetime",
  "interprocess",
  "kernal-api",
  "libc",
@@ -4083,7 +4081,6 @@ dependencies = [
  "soldr-cache",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -4105,7 +4102,6 @@ dependencies = [
  "sha2 0.10.9",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "toml",
@@ -4119,7 +4115,6 @@ dependencies = [
  "kernal-api",
  "soldr-core",
  "soldr-platform",
- "tempfile",
 ]
 
 [[package]]
@@ -4132,10 +4127,8 @@ dependencies = [
  "running-process",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "widestring",
  "windows-sys 0.61.2",
 ]
 

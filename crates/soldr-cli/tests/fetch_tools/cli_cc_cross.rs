@@ -145,7 +145,7 @@ fn run_case(case: &Case) {
 
     let fixture = common::workspace_root().join("ci/fixtures/soldr-cc-cmake");
     let hello = fixture.join("hello.c");
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let object = temp.path().join("hello.o");
 
     let compile = soldr_cc(
@@ -258,7 +258,7 @@ fn toolchain_ensure_target_reports_cross_tools() {
         return;
     }
     for target in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let output = Command::new(common::soldr_bin())
             .args(["toolchain", "ensure", "--target", target, "--json"])
             .current_dir(temp.path())
@@ -296,7 +296,7 @@ fn toolchain_prepare_target_provisions_cross_tools() {
     if !enabled() {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let output = Command::new(common::soldr_bin())
         .args(["toolchain", "prepare", "--target", "x86_64-apple-darwin"])
         .current_dir(temp.path())

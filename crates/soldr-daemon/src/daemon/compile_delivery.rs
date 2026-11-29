@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn record_appends_one_parseable_row_per_event() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = paths_for(temp.path());
 
         record(
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn log_path_is_under_the_daemon_state_logs_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = paths_for(temp.path());
         let path = compile_delivery_log_path(&paths);
         assert!(path.ends_with("compile-delivery.jsonl"), "{path:?}");

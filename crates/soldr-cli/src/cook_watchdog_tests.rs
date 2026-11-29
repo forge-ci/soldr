@@ -123,7 +123,7 @@ fn stall_dump_dirname_is_unique_enough_across_calls() {
 
 #[test]
 fn target_dir_probe_detects_new_artifact_mtime() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let deps = dir.path().join("debug").join("deps");
     std::fs::create_dir_all(&deps).expect("mkdir");
 
@@ -148,7 +148,7 @@ fn target_dir_probe_detects_new_artifact_mtime() {
 
 #[tokio::test(start_paused = true)]
 async fn run_with_watchdog_returns_ok_when_disabled_even_if_slow() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
     let config = WatchdogConfig::disabled();
 
@@ -164,7 +164,7 @@ async fn run_with_watchdog_returns_ok_when_disabled_even_if_slow() {
 
 #[tokio::test(start_paused = true)]
 async fn run_with_watchdog_passes_through_fast_success() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
     let config = WatchdogConfig::with_timeout(Duration::from_secs(900));
 
@@ -179,7 +179,7 @@ async fn run_with_watchdog_passes_through_fast_success() {
 
 #[tokio::test(start_paused = true)]
 async fn run_with_watchdog_times_out_on_genuine_silence() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // No activity is ever written under `dir`, so every 30s sample reports
     // the same (zero) marker and the watchdog must fire once the no-progress
     // timeout elapses.
@@ -215,7 +215,7 @@ async fn run_with_watchdog_times_out_on_genuine_silence() {
 async fn run_with_watchdog_stall_integration_dumps_and_kills_real_child() {
     use running_process::{CommandSpec, NativeProcess, ProcessConfig, StderrMode, StdinMode};
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
     let config = WatchdogConfig::with_timeout(Duration::from_secs(120));
 

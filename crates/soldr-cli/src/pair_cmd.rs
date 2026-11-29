@@ -14,7 +14,7 @@ const PAIR_PAGE: &str = "https://forge-ci.com/soldr/pair";
 pub(crate) async fn run() -> Result<(), SoldrError> {
     let root = SoldrPaths::new()?.root;
     std::fs::create_dir_all(&root)?;
-    let mut credential = tempfile::NamedTempFile::new_in(&root)?;
+    let mut credential = kernal_api::fs::TemporaryFile::new_in(&root)?;
     let client = ForgePairingClient::new()?;
     let started = Instant::now();
     let challenge = client.start().await?;

@@ -529,7 +529,7 @@ mod private_session_default_tests {
 
     #[test]
     fn cache_snapshot_quiescence_is_scoped_to_archived_tree() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let managed = temp.path().join("managed");
         let embedded = managed.join("zccache/daemon-state/stable");
         let unrelated = temp.path().join("unrelated");

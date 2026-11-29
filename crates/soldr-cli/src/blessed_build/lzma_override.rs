@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn uses_static_target_config() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let sysroot = tmp.path().join("lzma sysroot");
         let mut prep = BlessedPrep::default();
         prep.env.push((

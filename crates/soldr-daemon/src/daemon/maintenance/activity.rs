@@ -178,7 +178,7 @@ mod tests {
 
     #[tokio::test]
     async fn store_pass_leaves_the_maintenance_lease_available() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let acquired = acquire_after_store_pass(&paths, async {
             assert!(MaintenanceLease::try_acquire(&paths).unwrap().is_some());
@@ -191,7 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_sweep_defers_to_a_build_started_during_the_store_pass() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut build = None;
         let acquired = acquire_after_store_pass(&paths, async {
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn the_full_store_backoff_is_independent_of_local_cleanup() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let now = SystemTime::now();
         assert!(claim_full_store_attempt(&paths, now));
@@ -312,7 +312,7 @@ mod tests {
     }
 
     async fn cancelled_worker(exclusive: bool) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let lease = exclusive.then(|| MaintenanceLease::try_acquire(&paths).unwrap().unwrap());
         let activity = MaintenanceActivity::default();

@@ -47,7 +47,7 @@ fn only_cdylib_invocations_get_a_plan() {
 /// build-dir out-dir must reach the profile dir cargo-dylint reads.
 #[test]
 fn suffixed_copy_is_uplifted_to_the_profile_dir() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let profile = temp.path().join("release");
     let out = profile
         .join("build")
@@ -76,7 +76,7 @@ fn suffixed_copy_is_uplifted_to_the_profile_dir() {
 /// old file stands in for a reader holding it and must keep the old bytes.
 #[test]
 fn uplift_replaces_the_suffixed_library_without_truncating_it() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let profile = temp.path().join("release");
     let out = profile
         .join("build")

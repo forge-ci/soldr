@@ -75,7 +75,7 @@ fn hours(count: f64) -> Duration {
 }
 
 fn set_mtime(path: &std::path::Path, time: SystemTime) {
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(time))
+    kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(time))
         .unwrap_or_else(|error| panic!("set mtime for {}: {error}", path.display()));
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn host_shaped_stores(paths: &SoldrPaths, now: SystemTime) -> HostSha
 /// never counts a still-linked file.
 #[test]
 fn host_shaped_retired_store_purges_unlinked_files_and_ages_out_linked_ones() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let fixture = host_shaped_stores(&paths, now);
@@ -381,7 +381,7 @@ fn host_shaped_retired_store_purges_unlinked_files_and_ages_out_linked_ones() {
 /// purge fired anyway".
 #[test]
 fn directory_freshness_does_not_pin_older_files() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -440,7 +440,7 @@ fn directory_freshness_does_not_pin_older_files() {
 /// `now_d - 72 h`).
 #[test]
 fn a_writer_that_keeps_writing_cannot_pin_the_store() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let t0 = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -520,7 +520,7 @@ fn a_writer_that_keeps_writing_cannot_pin_the_store() {
 /// entirely.
 #[test]
 fn a_store_with_no_artifacts_left_is_removed_entirely() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -572,7 +572,7 @@ fn a_store_with_no_artifacts_left_is_removed_entirely() {
 /// single sweep pass, with no need to wait out any age gate.
 #[test]
 fn a_store_of_fresh_unlinked_files_is_removed_on_the_first_pass() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -633,7 +633,7 @@ fn a_store_of_fresh_unlinked_files_is_removed_on_the_first_pass() {
 /// immediately.
 #[test]
 fn a_held_writer_lock_defers_expiry_until_the_service_exits() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -733,7 +733,7 @@ fn a_held_writer_lock_defers_expiry_until_the_service_exits() {
 /// its files are. Expected GREEN today and after the fix.
 #[test]
 fn the_current_store_is_never_touched_however_old() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let fixture = host_shaped_stores(&paths, now);
@@ -754,7 +754,7 @@ fn the_current_store_is_never_touched_however_old() {
 /// size, no bookkeeping: only the ten nlink==1 files' bytes count.
 #[test]
 fn bytes_reclaimed_counts_only_last_links() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let retired = embedded_cache_root(&paths).join("v0.0.1");
@@ -848,7 +848,7 @@ fn bytes_reclaimed_counts_only_last_links() {
 /// store is the previous run's, waiting for its own lineage to adopt it.
 #[test]
 fn a_recently_active_sibling_route_store_survives_a_pressure_sweep() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let version = zccache::core::config::versioned_subdir();
@@ -879,7 +879,7 @@ fn a_recently_active_sibling_route_store_survives_a_pressure_sweep() {
 /// within the gate is still reclaimed, so old generations do not pile up.
 #[test]
 fn a_stale_sibling_route_store_is_still_reclaimed() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let version = zccache::core::config::versioned_subdir();
@@ -917,7 +917,7 @@ fn generation_shell(paths: &SoldrPaths, name: &str, age: Duration, now: SystemTi
 /// and every adoption scan walked them; an idle one is now removed.
 #[test]
 fn an_idle_generation_shell_with_no_store_is_removed() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let shell = generation_shell(
@@ -935,7 +935,7 @@ fn an_idle_generation_shell_with_no_store_is_removed() {
 /// but not yet its store, so it is left alone.
 #[test]
 fn a_recent_generation_shell_is_kept() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
     let now = SystemTime::now();
     let shell = generation_shell(&paths, "embedded-v1-soldr-daemon-new", hours(1.0), now);

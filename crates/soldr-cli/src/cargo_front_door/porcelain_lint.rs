@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn passing_run_reports_every_step_and_no_failed_step() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let log = log_in(tmp.path());
         let report = log.report(&[outcome("fmt", 0), outcome("clippy", 0)], None, 0, "");
         let json = serde_json::to_value(&report).expect("serialize");
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn failing_fmt_names_the_step_even_without_an_error_line() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let log = log_in(tmp.path());
         let fmt = outcome("fmt", 1);
         let report = log.report(
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn step_output_returns_only_that_steps_bytes() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let mut log = log_in(tmp.path());
         let _first = log.begin_step("fmt", "cargo fmt").expect("first");
         writeln!(log.file, "first-step-output").expect("write");

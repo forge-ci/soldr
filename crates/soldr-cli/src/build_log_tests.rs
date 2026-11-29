@@ -30,7 +30,7 @@ fn sample_request<'a>(
 
 #[test]
 fn toolchain_homes_render_when_present_and_vanish_when_absent() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let args = vec!["cargo".to_string(), "build".to_string()];
 
@@ -69,7 +69,7 @@ fn toolchain_homes_render_when_present_and_vanish_when_absent() {
 
 #[test]
 fn wrapper_identity_renders_when_present_and_vanishes_when_absent() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let args = vec!["cargo".to_string(), "build".to_string()];
 
@@ -125,7 +125,7 @@ fn wrapper_identity_renders_when_present_and_vanishes_when_absent() {
 
 #[test]
 fn write_build_log_writes_file_with_expected_header() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-root"));
     let cwd_dir = tmp.path().join("project");
     std::fs::create_dir_all(&cwd_dir).expect("mkdir cwd");
@@ -179,7 +179,7 @@ fn write_build_log_writes_file_with_expected_header() {
 
 #[test]
 fn write_build_log_without_daemon_never_opens_state_db() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-root"));
     let cwd_dir = tmp.path().join("project");
     std::fs::create_dir_all(&cwd_dir).expect("mkdir cwd");
@@ -204,7 +204,7 @@ fn write_build_log_without_daemon_never_opens_state_db() {
 
 #[test]
 fn filename_shape_starts_with_compact_timestamp_and_slug() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let dir = tmp.path().join("builds");
     std::fs::create_dir_all(&dir).expect("mkdir");
     let cwd = PathBuf::from("C:\\Users\\niteris\\dev\\soldr2");
@@ -237,7 +237,7 @@ fn filename_shape_starts_with_compact_timestamp_and_slug() {
 
 #[test]
 fn derive_build_meta_reads_release_debug_and_target_flags() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let cwd = tmp.path();
 
     let release_args = vec![
@@ -277,7 +277,7 @@ fn derive_build_meta_reads_release_debug_and_target_flags() {
 
 #[test]
 fn derive_build_meta_reads_lto_from_cargo_toml() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let cwd = tmp.path();
     std::fs::write(
         cwd.join("Cargo.toml"),
@@ -296,7 +296,7 @@ fn derive_build_meta_reads_lto_from_cargo_toml() {
 
 #[test]
 fn prune_build_logs_keeps_newest_n() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let dir = tmp.path().join("builds");
     std::fs::create_dir_all(&dir).expect("mkdir");
 
@@ -338,7 +338,7 @@ fn prune_build_logs_matches_both_xml_and_legacy_json() {
     // Legacy `.json` files (written by interim builds before the
     // JSON->XML conversion) must still be swept alongside current
     // `.xml` files, and unrelated extensions must be left alone.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let dir = tmp.path().join("builds");
     std::fs::create_dir_all(&dir).expect("mkdir");
 
@@ -379,7 +379,7 @@ fn xml_escape_attr_escapes_reserved_and_control_chars() {
 
 #[test]
 fn write_build_log_escapes_ampersand_and_quote_in_cwd_and_args() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-root"));
     // Directory names can't literally contain `"` on Windows, so
     // exercise the escaper against the raw cwd string embedded in
@@ -410,7 +410,7 @@ fn write_build_log_escapes_ampersand_and_quote_in_cwd_and_args() {
 
 #[test]
 fn compile_journal_cache_outcomes_map_hit_and_miss() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let journal_path = tmp.path().join("compile_journal.jsonl");
     let lines = [
         r#"{"ts":"2026-01-01T00:00:00Z","outcome":"hit","compiler":"/rustc","args":[],"cwd":"/repo","exit_code":0,"session_id":null,"latency_ns":1000,"crate_name":"hit-crate"}"#,
@@ -503,7 +503,7 @@ fn build_compile_items_pairs_start_and_end_events() {
 
 #[test]
 fn fingerprint_dirty_section_renders_when_present_and_vanishes_when_absent() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let cwd = root.path().join("proj");
     std::fs::create_dir_all(&cwd).expect("cwd");

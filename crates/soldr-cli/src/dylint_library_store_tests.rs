@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn standalone_closure_fingerprint_ignores_source_but_tracks_dependency_inputs() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     let library = root.join("one");
     std::fs::create_dir_all(library.join("src")).unwrap();
@@ -69,7 +69,7 @@ fn workspace(root: &Path) {
 
 #[test]
 fn two_worktrees_with_the_same_lints_share_one_store_dir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (a, b) = (tmp.path().join("wt a"), tmp.path().join("wt b"));
     workspace(&a);
     workspace(&b);
@@ -99,7 +99,7 @@ fn two_worktrees_with_the_same_lints_share_one_store_dir() {
 
 #[test]
 fn no_declared_libraries_means_no_store() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(tmp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     assert_eq!(
         None,
@@ -109,7 +109,7 @@ fn no_declared_libraries_means_no_store() {
 
 #[test]
 fn an_existing_per_worktree_build_moves_into_an_empty_store() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = tmp.path().join("target");
     let local = target.join("dylint/libraries/tc/release");
     std::fs::create_dir_all(&local).unwrap();
@@ -135,7 +135,7 @@ fn an_existing_per_worktree_build_moves_into_an_empty_store() {
 
 #[test]
 fn a_redundant_copy_is_dropped_when_the_store_is_populated() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = tmp.path().join("store/tc-key");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("shared"), "x").unwrap();
@@ -153,7 +153,7 @@ fn a_redundant_copy_is_dropped_when_the_store_is_populated() {
 
 #[test]
 fn unrelated_leaf_lockfile_change_keeps_key() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().join("workspace");
     workspace(&root);
     let store = tmp.path().join("store");
@@ -166,7 +166,7 @@ fn unrelated_leaf_lockfile_change_keeps_key() {
 
 #[test]
 fn transitive_lint_dependency_change_changes_key() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().join("workspace");
     workspace(&root);
     let store = tmp.path().join("store");
@@ -177,7 +177,7 @@ fn transitive_lint_dependency_change_changes_key() {
 
 #[test]
 fn target_aware_sharing_links_host_and_each_triple() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().join("workspace");
     workspace(&root);
     let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
@@ -212,7 +212,7 @@ fn target_aware_sharing_links_host_and_each_triple() {
 
 #[test]
 fn config_targets_are_used_unless_cli_overrides_them() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir(tmp.path().join(".cargo")).unwrap();
     std::fs::write(
         tmp.path().join(".cargo/config.toml"),
@@ -231,16 +231,16 @@ fn config_targets_are_used_unless_cli_overrides_them() {
 
 #[test]
 fn gc_keeps_newest_and_protects_live_links() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
     for index in 0..6 {
         let key = root.join(format!("key-{index}"));
         let target = tmp.path().join(format!("target-{index}"));
         link_libraries_dir(&target, &key).unwrap();
         gc::register_link(&target, &key).unwrap();
-        filetime::set_file_mtime(
-            key.join(".last-used"),
-            filetime::FileTime::from_unix_time(100 + index, 0),
+        kernal_api::fs::set_file_mtime(
+            &key.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(100 + index, 0),
         )
         .unwrap();
         if index != 0 {
@@ -260,7 +260,7 @@ fn gc_keeps_newest_and_protects_live_links() {
 
 #[test]
 fn standalone_lint_workspace_is_resolved() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().join("workspace");
     workspace(&root);
     std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"other\", \"leaf\"]\nexclude = [\"dylints/one\", \"lint-dep\"]\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n").unwrap();
@@ -273,7 +273,7 @@ fn standalone_lint_workspace_is_resolved() {
 
 #[test]
 fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
     let target = tmp.path().join("target");
     for name in ["old", "new"] {
@@ -301,7 +301,7 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
 /// tree depends on the dependency graph, not on where the checkout sits.
 #[test]
 fn a_subtree_checkout_at_a_different_depth_shares_the_same_store_dir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let flat = tmp.path().join("flat");
     workspace(&flat);
 

@@ -1,3 +1,5 @@
+use kernal_api::fs::{DirectoryWalk, DirectoryWalkParallelism};
+
 /// Stream-hash a file with BLAKE3. Returns the full 32-byte hash.
 fn hash_file(path: &Path) -> Result<[u8; 32]> {
     zccache::hash::hash_file(path)
@@ -40,7 +42,7 @@ fn workspace_target_dir_candidates(workspace: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn walk_parallelism(threads: Option<usize>) -> jwalk::Parallelism {
+pub fn walk_parallelism(threads: Option<usize>) -> DirectoryWalkParallelism {
     // Never `RayonDefaultPool` (jwalk's default), for two compounding
     // reasons (soldr#2760).
     //
@@ -62,7 +64,9 @@ pub fn walk_parallelism(threads: Option<usize>) -> jwalk::Parallelism {
     // `RayonNewPool(0)` means "a new pool, rayon's default size" — the cost
     // is one pool per walk, against a walk that is already doing syscalls
     // per directory.
-    jwalk::Parallelism::RayonNewPool(threads.filter(|n| *n > 0).unwrap_or(0))
+    DirectoryWalkParallelism::DedicatedPool {
+        threads: threads.unwrap_or(0),
+    }
 }
 
 /// Walk a workspace and return every regular file's repo-relative POSIX
@@ -84,36 +88,20 @@ pub fn walk_parallelism(threads: Option<usize>) -> jwalk::Parallelism {
 /// [`walk_parallelism`] for why the default is not usable here.
 fn walk_workspace_files(workspace: &Path, threads: Option<usize>) -> Result<Vec<PathBuf>> {
     let target_dirs = workspace_target_dir_candidates(workspace);
-    let walker = jwalk::WalkDir::new(workspace)
-        .follow_links(false)
-        .skip_hidden(false) // we want .cargo, .rustfmt.toml, etc.
-        .process_read_dir(move |_depth, dir_path, _read_dir_state, children| {
-            children.retain(|res| match res {
-                Ok(entry) => {
-                    let name = entry.file_name.to_string_lossy();
-                    if entry.depth > 0 && (name == ".git" || name == "node_modules") {
-                        return false;
-                    }
-                    if entry.depth > 0 && name == "target" {
-                        let candidate = dir_path.join(&entry.file_name);
-                        if target_dirs.iter().any(|t| t == &candidate) {
-                            return false;
-                        }
-                    }
-                    true
-                }
-                Err(_) => true,
-            });
+    let walker = DirectoryWalk::new(workspace.to_path_buf())
+        .filter_entries(move |entry| match entry.file_name().to_str() {
+            Some(".git" | "node_modules") => false,
+            Some("target") => !target_dirs.iter().any(|target| target == entry.path()),
+            _ => true,
         });
-    let walker = walker.parallelism(walk_parallelism(threads));
+    let walker = walker.parallelism(walk_parallelism(threads)).walk();
     let mut out = Vec::new();
     for entry in walker {
         let entry = entry.map_err(|err| SaveLoadError::Walk {
             path: workspace.to_path_buf(),
             message: err.to_string(),
         })?;
-        let file_type = entry.file_type();
-        let is_file = file_type.is_file();
+        let is_file = entry.is_file();
         // #1548: symlinked SOURCE files are surfaced via their target
         // content when — and only when — the link target lexically stays
         // inside the workspace and resolves to a regular file. The save-side
@@ -129,12 +117,12 @@ fn walk_workspace_files(workspace: &Path, threads: Option<usize>) -> Result<Vec<
         // symlinks): a missing manifest entry can only mean "no mtime
         // replayed", i.e. Cargo rebuilds — never an underbuild.
         let is_surfaced_symlink = !is_file
-            && file_type.is_symlink()
-            && workspace_symlink_is_surfaced(workspace, &entry.path());
+            && entry.is_symbolic_link()
+            && workspace_symlink_is_surfaced(workspace, entry.path());
         if !is_file && !is_surfaced_symlink {
             continue;
         }
-        let abs = entry.path();
+        let abs = entry.into_path();
         let rel = abs
             .strip_prefix(workspace)
             .map_err(|_| SaveLoadError::BadArchivePath(abs.display().to_string()))?;
@@ -147,7 +135,6 @@ fn walk_workspace_files(workspace: &Path, threads: Option<usize>) -> Result<Vec<
 /// Build a conservative Cargo-input inventory from compiler dep-info files.
 /// A missing, malformed, stale, or build-script-sensitive inventory returns
 /// `None`, so callers retain the broad source walk and cannot underbuild.
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn cargo_input_inventory(
     workspace: &Path,
     target_dir: &Path,
@@ -159,19 +146,17 @@ fn cargo_input_inventory(
     let mut dep_info_files = Vec::new();
     let mut build_script_metadata = false;
     let mut workspace_dep_count = 0usize;
-    let walker = jwalk::WalkDir::new(target_dir)
-        .follow_links(false)
-        .skip_hidden(false);
-    let walker = walker.parallelism(walk_parallelism(threads));
+    let walker = DirectoryWalk::new(target_dir.to_path_buf());
+    let walker = walker.parallelism(walk_parallelism(threads)).walk();
     for entry in walker {
         let entry = entry.map_err(|err| SaveLoadError::Walk {
             path: target_dir.to_path_buf(),
             message: err.to_string(),
         })?;
-        if !entry.file_type().is_file() {
+        if !entry.is_file() {
             continue;
         }
-        let path = entry.path();
+        let path = entry.into_path();
         if path.extension().is_some_and(|ext| ext == "d") {
             dep_info_files.push(path.clone());
             if path.strip_prefix(target_dir).ok().is_some_and(|relative| {
@@ -220,39 +205,25 @@ fn cargo_input_inventory(
     // are absent from rustc dep-info. Walking metadata is cheap; hashing only
     // this set is the optimization target.
     let target_dirs = workspace_target_dir_candidates(workspace);
-    let metadata_walker = jwalk::WalkDir::new(workspace)
-        .follow_links(false)
-        .skip_hidden(false)
-        .process_read_dir(move |_depth, dir_path, _state, children| {
-            children.retain(|res| match res {
-                Ok(entry) => {
-                    let name = entry.file_name.to_string_lossy();
-                    if entry.depth > 0 && (name == ".git" || name == "node_modules") {
-                        return false;
-                    }
-                    if entry.depth > 0 && name == "target" {
-                        return !target_dirs
-                            .iter()
-                            .any(|t| t == &dir_path.join(&entry.file_name));
-                    }
-                    true
-                }
-                Err(_) => true,
-            });
+    let metadata_walker = DirectoryWalk::new(workspace.to_path_buf())
+        .filter_entries(move |entry| match entry.file_name().to_str() {
+            Some(".git" | "node_modules") => false,
+            Some("target") => !target_dirs.iter().any(|target| target == entry.path()),
+            _ => true,
         });
     // soldr#2760: this walk had no `.parallelism(..)` at all, so it stayed on
     // jwalk's aborting default even when the caller passed an explicit
     // `--threads`, which the sibling walks honoured.
-    let metadata_walker = metadata_walker.parallelism(walk_parallelism(threads));
+    let metadata_walker = metadata_walker.parallelism(walk_parallelism(threads)).walk();
     for entry in metadata_walker {
         let entry = entry.map_err(|err| SaveLoadError::Walk {
             path: workspace.to_path_buf(),
             message: err.to_string(),
         })?;
-        if !entry.file_type().is_file() {
+        if !entry.is_file() {
             continue;
         }
-        let name = entry.file_name.to_string_lossy();
+        let name = entry.file_name().to_string_lossy();
         if name == "Cargo.toml"
             || name == "Cargo.lock"
             || name == "build.rs"
@@ -340,10 +311,8 @@ fn walk_cache_files(
     cache_dir: &Path,
     threads: Option<usize>,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let walker = jwalk::WalkDir::new(cache_dir)
-        .follow_links(false)
-        .skip_hidden(false);
-    let walker = walker.parallelism(walk_parallelism(threads));
+    let walker = DirectoryWalk::new(cache_dir.to_path_buf());
+    let walker = walker.parallelism(walk_parallelism(threads)).walk();
     let mut files = Vec::new();
     let mut symlinks = Vec::new();
     for entry in walker {
@@ -351,11 +320,10 @@ fn walk_cache_files(
             path: cache_dir.to_path_buf(),
             message: err.to_string(),
         })?;
-        let file_type = entry.file_type();
-        if file_type.is_file() {
-            files.push(entry.path());
-        } else if file_type.is_symlink() {
-            symlinks.push(entry.path());
+        if entry.is_file() {
+            files.push(entry.into_path());
+        } else if entry.is_symbolic_link() {
+            symlinks.push(entry.into_path());
         }
     }
     files.sort();

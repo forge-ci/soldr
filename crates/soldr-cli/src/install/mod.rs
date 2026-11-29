@@ -145,7 +145,7 @@ pub(crate) async fn run_with_paths(
             args.force,
         )?
     } else {
-        let staging = tempfile::tempdir_in(&paths.cache).map_err(|e| {
+        let staging = kernal_api::fs::TemporaryDirectory::new_in(&paths.cache).map_err(|e| {
             SoldrError::Other(format!("install: failed to create build staging dir: {e}"))
         })?;
         let built = acquire::cargo_install_from_path(&acquired, &resolved, staging.path())?;

@@ -132,7 +132,7 @@ fn reading(available: u64) -> MemoryReading {
 
 #[test]
 fn stage_env_names_the_directory_the_ceiling_and_the_summary() {
-    let base = tempfile::tempdir().expect("tempdir");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let admission = NextestAdmission::new(base.path(), fixture_admission());
     let env: std::collections::BTreeMap<_, _> = admission.stage_env().into_iter().collect();
     assert_eq!(
@@ -145,7 +145,7 @@ fn stage_env_names_the_directory_the_ceiling_and_the_summary() {
 
 #[test]
 fn the_monitor_drives_the_paused_flag_and_cleans_up() {
-    let base = tempfile::tempdir().expect("tempdir");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let admission = NextestAdmission::new(base.path(), fixture_admission());
     // Scripted memory: pressure for the first samples, then recovery. The
     // dwell (2 s) separates the pause from the resume.
@@ -199,7 +199,7 @@ fn the_monitor_drives_the_paused_flag_and_cleans_up() {
 
 #[test]
 fn running_tests_ignore_dead_and_malformed_slots() {
-    let base = tempfile::tempdir().expect("tempdir");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let active = base.path().join(ACTIVE_DIR);
     std::fs::create_dir_all(&active).unwrap();
     std::fs::write(active.join(std::process::id().to_string()), b"").unwrap();

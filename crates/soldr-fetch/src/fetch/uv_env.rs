@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn env_layout_is_versioned_and_platform_correct() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         assert_eq!(MATURIN_PYPI_PACKAGE, "soldr-maturin");
         let dir = env_dir_for(&paths, MATURIN_PYPI_PACKAGE, "1.14.1.post1");
@@ -304,7 +304,7 @@ mod tests {
         // A tool exe + sentinel must satisfy the provisioner with
         // zero network / uv-bundle work — proven by pointing at a
         // synthetic root where no uv bundle could possibly exist.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let env_dir = env_dir_for(&paths, "maturin", "9.9.9");
         let exe = tool_exe_in_env(&env_dir, "maturin");
@@ -325,7 +325,7 @@ mod tests {
     fn missing_sentinel_means_incomplete() {
         // Exe without sentinel = half-built env → NOT complete, must
         // be rebuilt rather than served. Sentinel without exe likewise.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let env_dir = tmp.path().join("ninja-uv-9.9.9");
         let exe = tool_exe_in_env(&env_dir, "ninja");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn uv_source_build_does_not_inherit_a_stale_rustc_wrapper() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let command = uv_command(Path::new("uv"), &paths);
 

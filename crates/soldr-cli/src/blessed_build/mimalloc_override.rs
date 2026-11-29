@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn build_script_override_uses_target_config() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let sysroot = tmp.path().join("mimalloc sysroot");
         let mut prep = BlessedPrep::default();
 

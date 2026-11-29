@@ -179,8 +179,8 @@ fn linking(linker: &str) -> Vec<String> {
     ])
 }
 
-fn fixture() -> (tempfile::TempDir, SoldrPaths, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
+fn fixture() -> (kernal_api::fs::TemporaryDirectory, SoldrPaths, PathBuf) {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let install_dir = temp.path().join("llvm");
     (temp, paths, install_dir)

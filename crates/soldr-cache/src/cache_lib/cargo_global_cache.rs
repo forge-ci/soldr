@@ -159,8 +159,8 @@ fn read_registry_src_last_used_from_path(path: &Path) -> SqlResult<HashMap<Regis
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory;
     use rusqlite::params;
-    use tempfile::tempdir;
 
     /// Build a SQLite database whose registry tables match the REAL
     /// schema a live cargo 1.94 writes (CREATE TABLE statements copied
@@ -211,20 +211,20 @@ mod tests {
 
     #[test]
     fn returns_none_when_db_missing() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         assert!(read_registry_src_last_used(tmp.path()).is_none());
     }
 
     #[test]
     fn returns_none_when_file_is_not_a_sqlite_database() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         std::fs::write(global_cache_db_path(tmp.path()), b"not a database").unwrap();
         assert!(read_registry_src_last_used(tmp.path()).is_none());
     }
 
     #[test]
     fn returns_none_when_schema_is_unrelated() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let path = global_cache_db_path(tmp.path());
         let conn = Connection::open(&path).unwrap();
         // No `registry_src` / `registry_index` — cargo schema drift
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn returns_joined_map_for_well_formed_db() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let db_path = make_global_cache_db(tmp.path());
         let conn = Connection::open(&db_path).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-6f17d22bba15001f", 1700);
@@ -276,7 +276,7 @@ mod tests {
     fn registry_src_read_never_mutates_db_bytes() {
         // Same read-only guarantee as the git reader: compare the raw
         // file bytes before and after a successful read.
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let db_path = make_global_cache_db(tmp.path());
         let conn = Connection::open(&db_path).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-6f17d22bba15001f", 1700);
@@ -340,20 +340,20 @@ mod tests {
 
     #[test]
     fn git_checkout_returns_none_when_db_missing() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         assert!(read_git_checkout_last_used(tmp.path()).is_none());
     }
 
     #[test]
     fn git_checkout_returns_none_when_file_is_not_sqlite() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         std::fs::write(global_cache_db_path(tmp.path()), b"not a database").unwrap();
         assert!(read_git_checkout_last_used(tmp.path()).is_none());
     }
 
     #[test]
     fn git_checkout_returns_none_when_schema_is_unrelated() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let path = global_cache_db_path(tmp.path());
         let conn = Connection::open(&path).unwrap();
         // No `git_db` / `git_checkout` — cargo schema drift. Falling
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn git_checkout_returns_joined_map_for_well_formed_db() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let db_path = make_git_global_cache_db(tmp.path());
         let conn = Connection::open(&db_path).unwrap();
         let dep = insert_git_db(&conn, "dep-76b10f3504cf35a4", 1700);
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn git_checkout_empty_tables_yield_empty_map_not_none() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         make_git_global_cache_db(tmp.path());
         let map = read_git_checkout_last_used(tmp.path()).unwrap();
         assert!(map.is_empty());
@@ -399,7 +399,7 @@ mod tests {
         // Gate (b) of #1544: the reader must never mutate cargo's
         // database. Compare the raw file bytes before and after a
         // successful read.
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let db_path = make_git_global_cache_db(tmp.path());
         let conn = Connection::open(&db_path).unwrap();
         let dep = insert_git_db(&conn, "dep-76b10f3504cf35a4", 1700);
@@ -422,7 +422,7 @@ mod tests {
         // public wrapper silently degraded every real installation to
         // the mtime fallback. A populated fixture with a row would
         // also pass an Ok-with-empty-map bug, so assert the row too.
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let db_path = make_global_cache_db(tmp.path());
         let conn = Connection::open(&db_path).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-1949cf8c6b5b557f", 1_783_723_771);
@@ -451,7 +451,7 @@ mod tests {
         // an empty map (Some) tells the caller "consult me, I have
         // no data on this crate" rather than the "missing/locked DB"
         // signal None implies.
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         make_global_cache_db(tmp.path());
         let map = read_registry_src_last_used(tmp.path()).unwrap();
         assert!(map.is_empty());

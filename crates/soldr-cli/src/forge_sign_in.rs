@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn worker_uses_the_registration_from_soldr_pair() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let directory = temp.path().join("forge-ci");
         std::fs::create_dir(&directory).unwrap();
         std::fs::write(

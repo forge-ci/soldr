@@ -717,7 +717,7 @@ mod tests {
         if which_on_path("rustup").is_some() {
             return;
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let _guard = EnvVarGuard::set(NO_BOOTSTRAP_ENV_VAR, "1");
         match auto_bootstrap_if_missing_blocking(&paths).unwrap() {
@@ -781,8 +781,8 @@ mod tests {
 mod bootstrap_lock_tests {
     use super::*;
 
-    fn temp_paths(label: &str) -> (tempfile::TempDir, SoldrPaths) {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+    fn temp_paths(label: &str) -> (kernal_api::fs::TemporaryDirectory, SoldrPaths) {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = dir.path().join(label);
         std::fs::create_dir_all(&root).expect("root");
         let paths = SoldrPaths::with_root(root);

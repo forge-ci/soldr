@@ -152,7 +152,7 @@ mod tests {
         let _porcelain = crate::EnvVarGuard::remove(super::super::porcelain::PORCELAIN_ENV_VAR);
         let _cache_states =
             crate::EnvVarGuard::remove(super::super::cache_states::NO_CACHE_STATES_ENV_VAR);
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let journal = dir.path().join("compile_journal.jsonl");
         std::fs::write(
             &journal,

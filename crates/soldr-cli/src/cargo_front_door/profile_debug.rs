@@ -836,7 +836,7 @@ mod tests {
 
     #[test]
     fn command_line_array_merges_with_discovered_array() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
         let cargo_dir = dir.path().join(".cargo");
         std::fs::create_dir(&cargo_dir).expect("create .cargo");
         std::fs::write(
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn legacy_config_wins_when_both_config_names_exist() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
         let cargo_dir = dir.path().join(".cargo");
         std::fs::create_dir(&cargo_dir).expect("create .cargo");
 
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn manifest_path_does_not_move_cargo_config_discovery() {
-        let root = tempfile::tempdir().expect("temp dir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
         let caller = root.path().join("caller");
         let project = root.path().join("project");
         std::fs::create_dir_all(caller.join(".cargo")).expect("create caller config dir");

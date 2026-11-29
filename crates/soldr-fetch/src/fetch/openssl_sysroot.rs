@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn ensure_openssl_sysroot_rejects_unknown_target() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let result = tokio::runtime::Runtime::new()
             .unwrap()
@@ -127,7 +127,7 @@ mod tests {
     fn a_completed_bundle_is_reused_without_a_fetch() {
         // The stamp short-circuit is what lets callers seed a fake bundle
         // in no-network tests; pin it for the OpenSSL layout.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let install_root = paths
             .bin

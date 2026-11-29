@@ -48,11 +48,12 @@ fn skip_unless_in_container(test_name: &str) -> bool {
     true
 }
 
-fn unique_temp_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(&format!("soldr-cook-{label}-"))
-        .tempdir()
-        .expect("create cook test directory")
+fn unique_temp_dir(label: &str) -> kernal_api::fs::TemporaryDirectory {
+    kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        &format!("soldr-cook-{label}-"),
+    )
+    .expect("create cook test directory")
 }
 
 fn write_file(p: &Path, bytes: &[u8]) {

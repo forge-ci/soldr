@@ -279,7 +279,7 @@ fn opted_out_recognizes_off_zero_false() {
 
 #[test]
 fn pick_highest_sdk_version_skips_partial_installs() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let inc = tmp.path().join("Include");
     // 10.0.19041.0 — half-installed, missing ucrt/
     std::fs::create_dir_all(inc.join("10.0.19041.0").join("um")).unwrap();
@@ -299,7 +299,7 @@ fn pick_highest_sdk_version_skips_partial_installs() {
 
 #[test]
 fn pick_highest_sdk_version_errors_on_empty_install() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // Only Include/ exists, but no version subdirs with um+ucrt.
     std::fs::create_dir_all(tmp.path().join("Include")).unwrap();
     std::fs::create_dir_all(tmp.path().join("Include").join("10.0.0.0").join("um")).unwrap();
@@ -410,7 +410,7 @@ fn config_pins_rust_lld_handles_malformed_toml_silently() {
 
 #[test]
 fn project_pins_rust_lld_walks_ancestors() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // Put .cargo/config.toml at the parent level and CWD two levels deep.
     let parent = tmp.path().join("repo");
     let nested = parent.join("crates").join("inner");
@@ -433,7 +433,7 @@ linker = "rust-lld.exe"
 
 #[test]
 fn project_pins_rust_lld_no_config_is_false() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     assert!(
         !project_pins_rust_lld_for_msvc(tmp.path()),
         "empty directory tree must return false"

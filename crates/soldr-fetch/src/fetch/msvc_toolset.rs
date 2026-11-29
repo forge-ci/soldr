@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn ensure_bundle_rejects_unsupported_host() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt

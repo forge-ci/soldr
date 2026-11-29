@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn stats_survive_restart_and_count_each_completed_session_once() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = scratch.path().join("stats.sqlite");
         let database = open(&path).unwrap();
         let now = unix_ms();

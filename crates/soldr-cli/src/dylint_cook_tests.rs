@@ -42,7 +42,7 @@ fn parses_check_shaped_dylint_cook_scope() {
 
 #[test]
 fn semantic_key_ignores_source_but_tracks_manifests() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
@@ -62,7 +62,7 @@ fn semantic_key_ignores_source_but_tracks_manifests() {
 
 #[test]
 fn conflicting_custom_lint_toolchains_are_actionable() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     for name in ["lint-a", "lint-b"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -87,7 +87,7 @@ fn conflicting_custom_lint_toolchains_are_actionable() {
 
 #[test]
 fn inherited_custom_lint_toolchain_requires_a_dated_nightly_root() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     std::fs::create_dir_all(root.join("lint-a")).unwrap();
     std::fs::write(
@@ -122,7 +122,7 @@ fn inherited_custom_lint_toolchain_requires_a_dated_nightly_root() {
 
 #[test]
 fn warm_marker_requires_real_dependency_payload() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(temp.path().join(MARKER_NAME), "{}").unwrap();
     assert!(!target_has_dependency_payload(temp.path()));
     std::fs::create_dir_all(temp.path().join("debug/deps")).unwrap();
@@ -132,7 +132,7 @@ fn warm_marker_requires_real_dependency_payload() {
 
 #[test]
 fn marker_replacement_handles_windows_existing_destination() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = temp.path().join(MARKER_NAME);
     let temporary = temp.path().join("replacement.tmp");
     std::fs::write(&path, b"old").unwrap();
@@ -159,7 +159,7 @@ fn marker_replacement_handles_windows_existing_destination() {
 
 #[test]
 fn workspace_source_lock_is_shared_across_target_and_nightly_shapes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     std::fs::write(root.join(concat!("Car", "go.lock")), "version = 3\n").unwrap();
     let _nightly_a_target = root.join("target/dylint/target/nightly-2026-01-17");
@@ -234,7 +234,7 @@ fn write_lockfile_root(root: &std::path::Path) {
 // The cook used to write the bare `nightly-2026-05-28`, a directory nothing reads.
 #[test]
 fn dylint_cook_defaults_to_the_analysis_tree_path() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lockfile_root(root);
     let args = DylintCookArgs {
@@ -269,7 +269,7 @@ fn dylint_cook_defaults_to_the_analysis_tree_path() {
 // the tests-tree cook must land in the identically-suffixed directory.
 #[test]
 fn dylint_cook_tests_tree_matches_the_ui_test_stage_directory() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lockfile_root(root);
     let args = DylintCookArgs {
@@ -302,7 +302,7 @@ fn dylint_cook_tests_tree_matches_the_ui_test_stage_directory() {
 
 #[test]
 fn the_two_trees_never_share_a_cook_key() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lockfile_root(root);
     let plan = DylintToolchainPlan::identity(

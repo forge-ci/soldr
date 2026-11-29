@@ -28,8 +28,8 @@ impl Drop for ProcessGroup {
     }
 }
 pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
+    let mut stdout = kernal_api::fs::temporary_file()?;
+    let mut stderr = kernal_api::fs::temporary_file()?;
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())

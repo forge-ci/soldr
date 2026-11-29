@@ -15,7 +15,9 @@ use crate::platform::ipc::listener::{
 /// named-pipe listener pool (see `crate::platform::ipc::peer`), which
 /// has no filesystem claim. The daemon reaches this only on the Unix
 /// accept path.
-pub fn claim_control_endpoint_at(_path: &Path) -> io::Result<(BoxedControlListener, SocketIdentity)> {
+pub fn claim_control_endpoint_at(
+    _path: &Path,
+) -> io::Result<(BoxedControlListener, SocketIdentity)> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "control-endpoint claim is not supported on Windows",
@@ -64,13 +66,10 @@ pub fn bind_owner_only_listener(
 ) -> io::Result<interprocess::local_socket::tokio::Listener> {
     use interprocess::local_socket::ListenerOptions;
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
-    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
     use running_process::broker::server::singleton_bind::wrap_socket_name;
 
     let name = wrap_socket_name(socket_path).map_err(io::Error::other)?;
-    let sddl =
-        widestring::U16CString::from_str("D:P(A;;GA;;;OW)(A;;GA;;;SY)").map_err(io::Error::other)?;
-    let descriptor = SecurityDescriptor::deserialize(&sddl).map_err(io::Error::other)?;
+    let descriptor = super::peer::pipe_security_descriptor("D:P(A;;GA;;;OW)(A;;GA;;;SY)")?;
     ListenerOptions::new()
         .name(name)
         .reclaim_name(false)

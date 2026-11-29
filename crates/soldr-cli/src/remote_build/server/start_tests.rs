@@ -3,7 +3,7 @@ use crate::remote_build::auth::RunnerAuth;
 
 #[tokio::test]
 async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let id = "a".repeat(32);
     let output = root.path().join("sessions").join(&id).join("output");
     fs::create_dir_all(&output).unwrap();
@@ -64,7 +64,7 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
 
 #[tokio::test]
 async fn finished_output_survives_a_disconnected_stream() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     retention::prepare(root.path()).unwrap();
     let connection = retention::Connection::default();
     let id = "a".repeat(32);
@@ -101,7 +101,7 @@ async fn finished_output_survives_a_disconnected_stream() {
 
 #[test]
 fn a_failed_session_is_distinct_from_a_pending_transcript() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let id = "a".repeat(32);
     let session = root.path().join("sessions").join(&id);
     fs::create_dir_all(&session).unwrap();
@@ -123,7 +123,7 @@ fn a_failed_session_is_distinct_from_a_pending_transcript() {
 
 #[test]
 fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
@@ -140,7 +140,7 @@ fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
 
 #[test]
 fn remote_work_directory_requires_a_relative_worktree_path() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
@@ -160,7 +160,7 @@ fn remote_work_directory_requires_a_relative_worktree_path() {
 
 #[test]
 fn every_session_persists_its_manifest_before_source_upload() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir(root.path().join("sessions")).unwrap();
     let commit = "a".repeat(40);
     let populated = serde_json::json!({

@@ -46,10 +46,10 @@ fn create_workspace(ws: &Path) -> bool {
         "// included in the package scan, even though not compiled\n",
     )
     .unwrap();
-    let requested = filetime::FileTime::from_unix_time(1_792_262_706, 251_336_800);
-    filetime::set_file_mtime(&source, requested).unwrap();
+    let requested = kernal_api::fs::FileTime::from_unix_time(1_792_262_706, 251_336_800);
+    kernal_api::fs::set_file_mtime(&source, requested).unwrap();
     let original =
-        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&source).unwrap());
+        kernal_api::fs::FileTime::from_last_modification_time(&std::fs::metadata(&source).unwrap());
     if original.nanoseconds().is_multiple_of(1_000_000) {
         eprintln!("filesystem cannot represent submillisecond source mtimes: {original:?}");
         return false;
@@ -58,9 +58,9 @@ fn create_workspace(ws: &Path) -> bool {
     // precise mtime as a precalculated build-script component. Keep it safely
     // before the first build, without sleeping or fabricating build fingerprints.
     for rel in ["Cargo.toml", "build.rs", "src/lib.rs"] {
-        filetime::set_file_mtime(
-            ws.join(rel),
-            filetime::FileTime::from_unix_time(1_600_000_000, 0),
+        kernal_api::fs::set_file_mtime(
+            &ws.join(rel),
+            kernal_api::fs::FileTime::from_unix_time(1_600_000_000, 0),
         )
         .unwrap();
     }
@@ -71,9 +71,9 @@ fn create_workspace(ws: &Path) -> bool {
         "version = 4\n\n[[package]]\nname = \"mtime-freshness-fixture\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    filetime::set_file_mtime(
-        ws.join("Cargo.lock"),
-        filetime::FileTime::from_unix_time(1_600_000_000, 0),
+    kernal_api::fs::set_file_mtime(
+        &ws.join("Cargo.lock"),
+        kernal_api::fs::FileTime::from_unix_time(1_600_000_000, 0),
     )
     .unwrap();
     true
@@ -81,7 +81,7 @@ fn create_workspace(ws: &Path) -> bool {
 
 #[test]
 fn default_build_script_stays_fresh_after_full_and_base_delta_restore() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = root.path().join("workspace");
     let target = ws.join("target");
     if !create_workspace(&ws) {
@@ -122,7 +122,11 @@ fn default_build_script_stays_fresh_after_full_and_base_delta_restore() {
         // Rename the producer aside and restore into the identical target path.
         let aside = root.path().join(format!("producer-{with_delta}"));
         std::fs::rename(&target, aside).unwrap();
-        filetime::set_file_mtime(ws.join("src/platform.rs"), filetime::FileTime::now()).unwrap();
+        kernal_api::fs::set_file_mtime(
+            &ws.join("src/platform.rs"),
+            kernal_api::fs::FileTime::now(),
+        )
+        .unwrap();
         for archive in std::iter::once(&base_archive).chain(with_delta.then_some(&delta_archive)) {
             load(&LoadOptions {
                 archive,

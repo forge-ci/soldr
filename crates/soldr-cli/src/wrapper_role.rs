@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn live_ancestor_and_copied_wrapper_image_are_verified() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let source = std::env::current_exe().unwrap();
         let copy = root
             .path()
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn legacy_forward_edges_preserve_native_across_images() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let source = std::env::current_exe().unwrap();
         let is_macos = matches!(
             crate::platform::host::facts::os(),

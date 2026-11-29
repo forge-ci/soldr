@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_missing_directory_produces_no_diagnosis() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let gone = dir.path().join("never-existed");
         assert!(describe(&gone).is_none());
     }
@@ -157,13 +157,13 @@ mod tests {
     fn an_empty_directory_produces_no_diagnosis() {
         // The delete finished after reporting an error. Saying "0 entries
         // remain" would read as a finding; saying nothing is the finding.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(describe(dir.path()).is_none());
     }
 
     #[test]
     fn survivors_are_counted_through_subdirectories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         write(&dir.path().join("a.rlib"), "x");
         write(&dir.path().join("deps/b.rlib"), "y");
         write(&dir.path().join("deps/nested/c.rmeta"), "z");
@@ -178,7 +178,7 @@ mod tests {
     fn the_read_only_count_is_reported() {
         // The number that settles the disproven theory on a real failing
         // tree, rather than requiring it be argued again.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let locked = dir.path().join("libsoldr_cache.rlib");
         write(&locked, "x");
         let mut perms = std::fs::metadata(&locked).unwrap().permissions();
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn the_longest_path_is_named() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         write(&dir.path().join("short"), "x");
         let deep = dir.path().join("a/bb/ccc/a-considerably-longer-name.rlib");
         write(&deep, "y");

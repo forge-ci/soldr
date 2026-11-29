@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn sweep_is_exact_root_local_and_ignores_links() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let owned = temp.path().join("owned");
         let sibling = temp.path().join("sibling");
         std::fs::create_dir_all(owned.join("trash-C/1")).unwrap();
@@ -170,7 +170,7 @@ mod sweep_reporting_tests {
     // still pending" to anyone inspecting the root.
     #[test]
     fn trash_lock_does_not_create_a_dangling_link_target() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = temp.path().join("soldr");
         std::fs::create_dir(&root).unwrap();
         let outside = temp.path().join("outside");
@@ -185,7 +185,7 @@ mod sweep_reporting_tests {
 
     #[test]
     fn sweep_reclaims_a_target_left_by_an_interrupted_detach() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = paths_at(temp.path());
         let bucket = paths.root.join(DETACHED_TARGETS_DIR);
         let target = bucket.join("target-interrupted/target");
@@ -199,7 +199,7 @@ mod sweep_reporting_tests {
 
     #[test]
     fn an_emptied_bucket_is_removed() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let bucket = temp.path().join("trash-C");
         std::fs::create_dir_all(&bucket).expect("mkdir");
         std::fs::write(bucket.join("stale.bin"), b"x").expect("write");
@@ -217,7 +217,7 @@ mod sweep_reporting_tests {
     // check is per-bucket, not global.
     #[test]
     fn a_retained_bucket_does_not_block_draining_others() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let drained = temp.path().join("trash-C");
         std::fs::create_dir_all(&drained).expect("mkdir");
         std::fs::write(drained.join("gone.bin"), b"x").expect("write");

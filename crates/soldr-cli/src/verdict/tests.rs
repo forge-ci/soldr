@@ -246,7 +246,7 @@ fn modes_parse() {
 
 #[test]
 fn store_round_trips_and_gc_keeps_newest() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = Store::at(dir.path());
     for i in 0..3 {
         let record = Record {
@@ -264,8 +264,8 @@ fn store_round_trips_and_gc_keeps_newest() {
         };
         store.put(&record).unwrap();
         let file = store.records_dir().join(format!("k{i}.json"));
-        let at = filetime::FileTime::from_unix_time(1_000 + i as i64, 0);
-        filetime::set_file_mtime(file, at).unwrap();
+        let at = kernal_api::fs::FileTime::from_unix_time(1_000 + i as i64, 0);
+        kernal_api::fs::set_file_mtime(&file, at).unwrap();
     }
     assert!(store.lookup("k1").is_some());
     assert!(store.spool_dir().join("k1.json").is_file());
@@ -311,8 +311,8 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.status.success(), "git {args:?}");
 }
 
-fn fixture_repo() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn fixture_repo() -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -415,7 +415,7 @@ fn unaccountable_inputs_disable_the_skip() {
     let reason = key_in(root, "clippy").unwrap_err();
     assert!(reason.contains("outside the repo"), "{reason}");
 
-    let plain = tempfile::tempdir().unwrap();
+    let plain = kernal_api::fs::TemporaryDirectory::new().unwrap();
     assert!(
         key_in(plain.path(), "clippy").is_err(),
         "not a git checkout"

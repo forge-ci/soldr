@@ -306,7 +306,7 @@ fn seed_route(dir: &std::path::Path, stem: &str) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn dead_route_endpoints_are_removed_and_live_ones_are_not() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let dead = seed_route(dir.path(), "d-deadbeefdeadbeef");
     // A route whose daemon is still up: bind and listen so a connect succeeds.
     let live_stem = "d-cafecafecafecafe";
@@ -352,7 +352,7 @@ fn dead_route_endpoints_are_removed_and_live_ones_are_not() {
 
 #[test]
 fn the_sweep_never_touches_the_broker_itself_or_unrelated_files() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // Files that share the broker directory and must survive untouched.
     let keep = [
         "soldr-broker.sock",
@@ -573,7 +573,7 @@ fn an_idle_daemon_that_takes_the_shutdown_request_is_not_signalled() {
     use crate::daemon::protocol::{Request, Response, ShutdownAck};
     use interprocess::local_socket::traits::tokio::Listener as _;
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let endpoint = temp.path().join("control.sock").display().to_string();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let listener = runtime
@@ -605,7 +605,7 @@ fn an_idle_daemon_that_takes_the_shutdown_request_is_not_signalled() {
 
 #[test]
 fn a_daemon_that_cannot_take_the_shutdown_request_is_signalled() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let endpoint = temp.path().join("absent.sock").display().to_string();
     let mut signalled = None;
     let graceful = stop_idle_daemon(4242, &endpoint, |pid| signalled = Some(pid));

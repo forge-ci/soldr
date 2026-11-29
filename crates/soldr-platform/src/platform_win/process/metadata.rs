@@ -37,7 +37,7 @@ fn windows_arguments(pid: u32) -> Option<Vec<String>> {
     if cmd.is_empty() {
         return None;
     }
-    let wide = widestring::U16CString::from_str(cmd).ok()?;
+    let wide = kernal_api::fs::windows_strings::encode(&cmd).ok()?;
     let mut argc = 0;
     // SAFETY: wide is NUL-terminated and argc is a writable output.
     let argv = unsafe { CommandLineToArgvW(wide.as_ptr(), &mut argc) };
@@ -49,7 +49,7 @@ fn windows_arguments(pid: u32) -> Option<Vec<String>> {
     let args = unsafe {
         let args = std::slice::from_raw_parts(argv, argc as usize)
             .iter()
-            .map(|&arg| widestring::U16CStr::from_ptr_str(arg).to_string_lossy())
+            .map(|&arg| kernal_api::fs::windows_strings::decode_lossy(arg))
             .collect();
         LocalFree(argv.cast());
         args

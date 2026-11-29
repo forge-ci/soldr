@@ -20,7 +20,7 @@ use crate::common;
 /// a test (`ban_platform_cfg_outside_boundary`).
 #[test]
 fn a_hardlinked_alias_is_recognised_without_reading_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let original = dir.path().join("soldr");
     let alias = dir.path().join("soldr-daemon");
     fs::write(&original, b"pretend this is 110 MB").expect("write");
@@ -38,7 +38,7 @@ fn a_hardlinked_alias_is_recognised_without_reading_it() {
 /// that happen to match. Must still be reported equal.
 #[test]
 fn two_distinct_files_with_identical_bytes_are_still_equal() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let left = dir.path().join("soldr");
     let right = dir.path().join("soldr-daemon");
     // Larger than the 64 KiB read buffer, so the loop runs more than once.
@@ -53,7 +53,7 @@ fn two_distinct_files_with_identical_bytes_are_still_equal() {
 /// skip a materialization the harness depends on.
 #[test]
 fn differing_files_are_not_equal() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let left = dir.path().join("soldr");
     let right = dir.path().join("soldr-daemon");
     fs::write(&left, b"aaaa").expect("write left");
@@ -69,7 +69,7 @@ fn differing_files_are_not_equal() {
 /// A missing side is not equal to anything, and must not panic.
 #[test]
 fn a_missing_file_is_not_equal() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let present = dir.path().join("soldr");
     fs::write(&present, b"x").expect("write");
     let absent = dir.path().join("does-not-exist");

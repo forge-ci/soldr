@@ -178,8 +178,8 @@ mod finalize_build_session_tests {
     use super::finalize_build_session;
     use crate::daemon::db::{self, Event, EventKind};
     use crate::daemon::event_batcher::{write_batch, EventBatcher};
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use std::time::Instant;
-    use tempfile::TempDir;
 
     fn compile_pair(session: u64, name: &str, dur_us: u64, ts_ms: i64) -> [Event; 2] {
         let base = Event {

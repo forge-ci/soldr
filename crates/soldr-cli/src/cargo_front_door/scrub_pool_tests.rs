@@ -25,7 +25,7 @@ use super::*;
 // cannot abort at all.
 #[test]
 fn scrub_survives_a_saturated_ambient_pool() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = temp.path().join("target");
     let fingerprint = target.join("debug/.fingerprint/demo-123");
     std::fs::create_dir_all(&fingerprint).expect("create fingerprint directory");

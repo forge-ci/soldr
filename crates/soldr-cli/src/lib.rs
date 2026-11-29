@@ -171,7 +171,7 @@ mod cwd_guard_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = std::env::current_dir().expect("cwd");
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         {
             let _cwd = CwdGuard::enter(tmp.path());
             assert_ne!(std::env::current_dir().expect("cwd"), before);
@@ -188,7 +188,7 @@ mod cwd_guard_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = std::env::current_dir().expect("cwd");
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _cwd = CwdGuard::enter(tmp.path());

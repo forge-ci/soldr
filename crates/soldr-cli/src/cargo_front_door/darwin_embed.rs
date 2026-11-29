@@ -97,7 +97,7 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
         single
     };
 
-    let temp = tempfile::tempdir().map_err(|error| {
+    let temp = kernal_api::fs::TemporaryDirectory::new().map_err(|error| {
         SoldrError::Other(format!("unable to create dSYM embedding temp dir: {error}"))
     })?;
     let probe = temp.path().join("probe");
@@ -196,7 +196,7 @@ mod tests {
     /// section's own llvm-objcopy stderr.
     #[test]
     fn all_section_dumps_failing_lists_each_stderr() {
-        let tmp = tempfile::tempdir().expect("temp");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let objcopy = crate::core::tool_output::write_fake_tool(
             tmp.path(),
             "llvm-objcopy",
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn artifact_without_dsym_is_unchanged() {
-        let tmp = tempfile::tempdir().expect("temp");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let target = tmp.path().join("target");
         std::fs::create_dir_all(&target).expect("target");
         let artifact = target.join("app");
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn finds_both_dsym_naming_conventions() {
-        let tmp = tempfile::tempdir().expect("temp");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
         let artifact = tmp.path().join("app");
         std::fs::write(&artifact, b"artifact").expect("artifact");
         let first = tmp.path().join("app.dSYM/Contents/Resources/DWARF");

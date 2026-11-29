@@ -31,8 +31,9 @@ fn mtime_ms(path: &Path) -> i64 {
 }
 
 fn touch(path: &Path, ms: i64) {
-    let t = filetime::FileTime::from_system_time(UNIX_EPOCH + Duration::from_millis(ms as u64));
-    filetime::set_file_times(path, t, t).unwrap();
+    let t =
+        kernal_api::fs::FileTime::from_system_time(UNIX_EPOCH + Duration::from_millis(ms as u64));
+    kernal_api::fs::set_file_times(path, t, t).unwrap();
 }
 
 fn archive_paths(archive: &Path) -> Vec<String> {
@@ -51,8 +52,13 @@ fn archive_paths(archive: &Path) -> Vec<String> {
 }
 
 /// Make a tiny realistic workspace + cache.
-fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn fixture() -> (
+    kernal_api::fs::TemporaryDirectory,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = dir.path().join("workspace");
     let cache = dir.path().join("cache");
     let archive = dir.path().join("snap.tar.zst");
@@ -702,7 +708,7 @@ fn save_without_cache_or_mtimes_only_errors() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn delta_cache_roundtrip_restores_base_overlay_tombstones_and_mtimes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     let base_archive = dir.path().join("base.tar.zst");
     let delta_archive = dir.path().join("delta.tar.zst");
@@ -851,7 +857,7 @@ fn delta_cache_roundtrip_restores_base_overlay_tombstones_and_mtimes() {
 fn parallel_extract_many_small_files() {
     use std::collections::BTreeMap;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = dir.path().join("workspace");
     let cache = dir.path().join("cache");
     let archive = dir.path().join("snap.tar.zst");
@@ -954,7 +960,7 @@ fn parallel_extract_many_small_files() {
 /// swallowed.
 #[test]
 fn parallel_extract_surfaces_worker_errors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     let archive = dir.path().join("snap.tar.zst");
     let restore = dir.path().join("restore");
@@ -1007,7 +1013,7 @@ fn parallel_extract_surfaces_worker_errors() {
 /// panic / error / corrupt output when the flag is on. (#575 phase 2)
 #[test]
 fn profile_extract_flag_does_not_break_load() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = tmp.path().join("cache");
     fs::create_dir_all(&cache).unwrap();
     let f = cache.join("entry.bin");
@@ -1052,7 +1058,7 @@ fn profile_extract_flag_does_not_break_load() {
 // truncated to tar's second resolution.
 #[test]
 fn cache_mtimes_restore_nanosecond_precision() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     let archive = dir.path().join("snap.tar.zst");
     let restore = dir.path().join("restore");
@@ -1060,8 +1066,8 @@ fn cache_mtimes_restore_nanosecond_precision() {
     let rel = "deps/nanos.rlib";
     write(&cache.join(rel), b"nanosecond-payload");
     // Odd sub-second component so second-truncation is detectable.
-    let want = filetime::FileTime::from_unix_time(1_700_000_123, 123_456_789);
-    filetime::set_file_times(cache.join(rel), want, want).unwrap();
+    let want = kernal_api::fs::FileTime::from_unix_time(1_700_000_123, 123_456_789);
+    kernal_api::fs::set_file_times(cache.join(rel), want, want).unwrap();
     let on_disk = fs::metadata(cache.join(rel)).unwrap().modified().unwrap();
     let on_disk_nanos = on_disk.duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
     // Filesystems without nanosecond mtimes can't host this assertion.
@@ -1217,7 +1223,7 @@ fn load_restores_executable_bit_for_cache_files() {
     ) {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = tmp.path().join("cache");
     fs::create_dir_all(&cache).unwrap();
     let exe = cache.join("build-script-build");

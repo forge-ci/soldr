@@ -87,7 +87,7 @@ fn load_all_reads_every_recorded_unit() {
 
 #[tokio::test]
 async fn the_recorder_answers_lookups_immediately_and_persists_on_flush() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let db_path = temp.path().join("state.sqlite3");
 
     let history = UnitMemoryHistory::start(db_path.clone());
@@ -114,7 +114,7 @@ async fn the_recorder_answers_lookups_immediately_and_persists_on_flush() {
 async fn an_all_zero_measurement_is_not_recorded() {
     // A cache hit spawns no compiler, so zccache reports no memory. That is an
     // absence of a measurement, not a zero-byte unit.
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let history = UnitMemoryHistory::start(temp.path().join("state.sqlite3"));
     history.record("hit/eeee", 0, 0);
     history.flush().await.expect("flush");
@@ -126,7 +126,7 @@ async fn a_spawn_instant_reading_is_not_remembered() {
     // soldr#3152 two-pass data: compiles shorter than ~one watchdog tick
     // recorded only the sample taken at spawn (36-40 KiB for units that really
     // peak at 1-144 MiB). Such a reading is not a measurement of the unit.
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let history = UnitMemoryHistory::start(temp.path().join("state.sqlite3"));
     history.record("tempfile/a1ec", 40 * 1024, 40 * 1024);
     history.flush().await.expect("flush");
@@ -135,7 +135,7 @@ async fn a_spawn_instant_reading_is_not_remembered() {
 
 #[tokio::test]
 async fn a_spawn_instant_reading_never_overwrites_a_real_peak() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let history = UnitMemoryHistory::start(temp.path().join("state.sqlite3"));
     history.record("running_process/1643", 487 * MIB, 500 * MIB);
     history.record("running_process/1643", 40 * 1024, 40 * 1024);
@@ -157,7 +157,7 @@ fn insert_garbage(db: &Connection, key: &str) {
 
 #[tokio::test]
 async fn a_garbage_row_does_not_discard_the_valid_history() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = temp.path().join("state.sqlite3");
     {
         let db = crate::cache_lib::state_store::open_state_db(&path).expect("open");
@@ -206,7 +206,7 @@ fn seed_trusted_row(db_path: &std::path::Path, key: &str, samples: u64) {
 /// deterministically precedes the load.
 #[tokio::test]
 async fn a_record_during_the_warm_load_keeps_the_stored_sample_count() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let db_path = temp.path().join("state.sqlite3");
     seed_trusted_row(&db_path, "heavy/abcd", 5);
 
@@ -222,7 +222,7 @@ async fn a_record_during_the_warm_load_keeps_the_stored_sample_count() {
 /// a restart instead of an empty map.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admission_lookup_waits_for_the_warm_load() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let db_path = temp.path().join("state.sqlite3");
     seed_trusted_row(&db_path, "heavy/abcd", 5);
 

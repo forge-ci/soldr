@@ -178,7 +178,7 @@ pub(crate) fn sweep_with_config(paths: &SoldrPaths, config_days: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filetime::FileTime;
+    use kernal_api::fs::FileTime;
 
     fn synthetic_paths(tmp: &Path) -> SoldrPaths {
         let root = tmp.join("soldr-home");
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn partial_marker_hides_incomplete_entry() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = synthetic_paths(tmp.path());
         let dir = source_cache_dir(&paths, "github.com", "o", "r", "abc123");
         mark_partial(&dir).unwrap();
@@ -222,14 +222,14 @@ mod tests {
 
     #[test]
     fn sweep_removes_expired_but_keeps_fresh_and_partial() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = synthetic_paths(tmp.path());
 
         // An old, complete entry — should be swept.
         let old = source_cache_dir(&paths, "github.com", "o", "r", "old");
         std::fs::create_dir_all(&old).unwrap();
         let old_time = FileTime::from_unix_time(0, 0); // 1970 — very old
-        filetime::set_file_mtime(&old, old_time).unwrap();
+        kernal_api::fs::set_file_mtime(&old, old_time).unwrap();
 
         // A fresh, complete entry — should survive.
         let fresh = source_cache_dir(&paths, "github.com", "o", "r", "fresh");
@@ -238,7 +238,7 @@ mod tests {
         // An old but in-flight entry — must be skipped by the sweeper.
         let inflight = source_cache_dir(&paths, "github.com", "o", "r", "inflight");
         mark_partial(&inflight).unwrap();
-        filetime::set_file_mtime(&inflight, old_time).unwrap();
+        kernal_api::fs::set_file_mtime(&inflight, old_time).unwrap();
 
         let removed = sweep_expired(&paths, 2 * 24 * 3600, MIN_AGE_SECS, SystemTime::now());
         assert_eq!(removed, 1, "only the old complete entry is swept");

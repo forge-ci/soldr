@@ -194,10 +194,11 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         ))
     };
     let soldr = std::env::current_exe().map_err(|error| failure(error.to_string()))?;
-    let scripts = tempfile::Builder::new()
-        .prefix("soldr-bundle-bins-")
-        .tempdir()
-        .map_err(|error| failure(error.to_string()))?;
+    let scripts = kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        "soldr-bundle-bins-",
+    )
+    .map_err(|error| failure(error.to_string()))?;
     let script = scripts.path().join("_bundle_bins.py");
     std::fs::write(&script, BUNDLE_BINS_PY).map_err(|error| failure(error.to_string()))?;
     std::fs::write(scripts.path().join("_process.py"), PROCESS_CAPTURE_PY)

@@ -7,7 +7,7 @@ use super::*;
 /// newest *usable* version without touching the network.
 #[test]
 fn newest_cached_tool_picks_the_highest_complete_version() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(dir.path().to_path_buf());
     paths.ensure_dirs().expect("ensure dirs");
     let target = TargetTriple::host().expect("host triple");
@@ -36,7 +36,7 @@ fn newest_cached_tool_picks_the_highest_complete_version() {
 
 #[test]
 fn newest_cached_tool_returns_none_when_nothing_is_cached() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(dir.path().to_path_buf());
     paths.ensure_dirs().expect("ensure dirs");
     assert!(
@@ -93,7 +93,7 @@ fn platform_binary_name(binary_stem: &str) -> String {
 
 #[test]
 fn resolve_local_crgx_returns_binary_path() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let stub = tmp.path().join(platform_binary_name("crgx"));
     std::fs::write(&stub, b"stub").unwrap();
 
@@ -120,7 +120,7 @@ fn resolve_local_crgx_returns_binary_path() {
 
 #[test]
 fn resolve_local_cargo_chef_returns_binary_path() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let stub = tmp.path().join(platform_binary_name("cargo-chef"));
     std::fs::write(&stub, b"stub").unwrap();
 
@@ -138,7 +138,7 @@ fn resolve_local_cargo_chef_returns_binary_path() {
 
 #[test]
 fn resolve_local_crgx_errors_when_dir_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let nonexistent = tmp.path().join("not-a-dir");
 
     let err = resolve_local_single_binary(
@@ -157,7 +157,7 @@ fn resolve_local_crgx_errors_when_dir_missing() {
 
 #[test]
 fn resolve_local_crgx_errors_when_binary_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     // Empty directory — no crgx binary inside.
 
     let err = resolve_local_single_binary(
@@ -240,7 +240,7 @@ fn try_embedded_manifest_v6_misses_on_empty_blob() {
     // can legitimately be the empty envelope on a fresh checkout.
     // Either way, the lookup for a tool that doesn't exist must
     // return Ok(None) — never an error, never a panic.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let repo = github::RepoInfo {
         owner: "definitely-does-not-exist".to_string(),
@@ -345,7 +345,7 @@ fn cargo_llvm_cov_smoke_uses_cargo_subcommand_protocol() {
 
 #[test]
 fn smoke_test_missing_file_errors() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let bogus = tmp.path().join("not-a-binary");
     let err = smoke_test_or_evict(&bogus, "fake-tool", &TargetTriple::host().unwrap())
         .expect_err("missing file must fail smoke");
@@ -361,7 +361,7 @@ fn smoke_test_corrupt_shell_evicts_file() {
     // is actually a corrupted shell script that fails with
     // `4: Syntax error: ")" unexpected`. Smoke runs --version,
     // detects the failure, deletes the bogus file.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let bogus_bin = tmp.path().join("cargo-zigbuild");
     std::fs::write(
         &bogus_bin,

@@ -246,7 +246,7 @@ pub fn run_cache_sweep_trash_command(json: bool) -> Result<(), SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use kernal_api::fs::TemporaryDirectory;
 
     fn paths_for_root(root: &Path) -> SoldrPaths {
         SoldrPaths::with_root(root.to_path_buf())
@@ -266,8 +266,8 @@ mod tests {
 
     #[test]
     fn release_worktree_tier1_removes_empty_dir() {
-        let scratch = tempdir().unwrap();
-        let soldr_root = tempdir().unwrap();
+        let scratch = TemporaryDirectory::new().unwrap();
+        let soldr_root = TemporaryDirectory::new().unwrap();
         let target = scratch.path().join("doomed");
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("a.txt"), b"contents").unwrap();
@@ -280,8 +280,8 @@ mod tests {
 
     #[test]
     fn release_worktree_tier1_treats_missing_path_as_success() {
-        let scratch = tempdir().unwrap();
-        let soldr_root = tempdir().unwrap();
+        let scratch = TemporaryDirectory::new().unwrap();
+        let soldr_root = TemporaryDirectory::new().unwrap();
         let target = scratch.path().join("never-existed");
         let paths = paths_for_root(soldr_root.path());
 
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn sweep_trash_returns_zero_on_empty_root() {
-        let soldr_root = tempdir().unwrap();
+        let soldr_root = TemporaryDirectory::new().unwrap();
         let paths = paths_for_root(soldr_root.path());
         let report = sweep_trash(&paths).unwrap();
         assert_eq!(report.removed, 0);
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn sweep_trash_removes_per_volume_bucket_entries() {
-        let soldr_root = tempdir().unwrap();
+        let soldr_root = TemporaryDirectory::new().unwrap();
         let bucket = soldr_root.path().join("trash-X");
         let entry_a = bucket.join("100-1");
         let entry_b = bucket.join("200-2");
@@ -339,7 +339,7 @@ mod tests {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let scratch = tempdir().unwrap();
+        let scratch = TemporaryDirectory::new().unwrap();
         let tag = volume_tag_for_path(scratch.path());
         assert!(
             tag.parse::<u64>().is_ok(),

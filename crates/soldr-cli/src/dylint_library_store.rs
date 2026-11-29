@@ -116,7 +116,7 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
 fn write_closure_cache(path: &Path, cache: &ClosureCache) -> std::io::Result<()> {
     let parent = path.parent().expect("closure cache has a parent");
     std::fs::create_dir_all(parent)?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut staged = kernal_api::fs::TemporaryFile::new_in(parent)?;
     serde_json::to_writer(&mut staged, cache)?;
     staged.persist(path)?;
     Ok(())

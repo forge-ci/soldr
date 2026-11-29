@@ -463,7 +463,7 @@ mod legacy_gc_tests {
 
     #[test]
     fn legacy_sweep_protects_current_and_sibling_roots() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let owned = SoldrPaths::with_root(temp.path().join(".soldr"));
         let sibling = SoldrPaths::with_root(temp.path().join(".soldr-dev"));
         let legacy = owned
@@ -518,7 +518,7 @@ mod legacy_gc_tests {
     /// soldr#3329: the measurement counts retired stores and skips the current one.
     #[test]
     fn measure_retired_stores_skips_the_current_version_dir() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let embedded = temp.path().join("embedded-v1");
         let current = embedded.join(zccache::core::config::versioned_subdir());
         let retired = embedded.join("v0.0.1");
@@ -545,7 +545,7 @@ mod legacy_gc_tests {
     /// running service, however old its files look.
     #[test]
     fn legacy_sweep_refuses_a_store_whose_writer_lock_is_held() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let owned = SoldrPaths::with_root(temp.path().join(".soldr"));
         let retired = owned
             .cache

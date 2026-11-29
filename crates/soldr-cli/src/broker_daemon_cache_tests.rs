@@ -2,7 +2,7 @@
 //! sibling or forgetting a store whose writer is still active.
 
 use super::*;
-use filetime::{set_file_mtime, FileTime};
+use kernal_api::fs::{set_file_mtime, FileTime};
 use running_process::broker::protocol_v2::ServiceDefinitionBuilder;
 use std::fs::{self, OpenOptions};
 
@@ -22,7 +22,7 @@ fn register(services: &Path, service: &str, root: &Path, now: SystemTime) {
 
 #[test]
 fn broker_retirement_retries_locked_cache_and_preserves_live_sibling() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let paths = SoldrPaths::with_root(root.clone());
     let services = temp.path().join("services");
@@ -95,7 +95,7 @@ fn broker_retirement_retries_locked_cache_and_preserves_live_sibling() {
 
 #[test]
 fn rapid_image_cycles_reclaim_all_retired_stores_after_broker_restart() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let paths = SoldrPaths::with_root(root.clone());
     let services = temp.path().join("services");
@@ -146,7 +146,7 @@ fn rapid_image_cycles_reclaim_all_retired_stores_after_broker_restart() {
 
 #[test]
 fn a_just_renewed_route_is_not_collected_from_a_stale_live_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let services = temp.path().join("services");
     fs::create_dir_all(&services).unwrap();
@@ -176,7 +176,7 @@ fn a_just_renewed_route_is_not_collected_from_a_stale_live_snapshot() {
 /// generation's store on its first pass, so every gate cold-compiled it.
 #[test]
 fn a_cache_follows_its_route_retention_not_route_liveness() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let paths = SoldrPaths::with_root(root.clone());
     let services = temp.path().join("services");
@@ -196,7 +196,7 @@ fn a_cache_follows_its_route_retention_not_route_liveness() {
         // A front door renews the registration with every launch, so it ages
         // with the route: the kept route is the root's newest.
         set_file_mtime(
-            services.join(format!("{service}.servicedef.v2")),
+            &services.join(format!("{service}.servicedef.v2")),
             FileTime::from_system_time(now - idle),
         )
         .unwrap();
@@ -240,7 +240,7 @@ fn a_cache_follows_its_route_retention_not_route_liveness() {
 /// kept, together with its registration, until a newer route supersedes it.
 #[test]
 fn the_current_route_of_a_root_keeps_its_store_after_its_daemon_exits() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let services = temp.path().join("services");
     fs::create_dir_all(&services).unwrap();
@@ -272,7 +272,7 @@ fn the_current_route_of_a_root_keeps_its_store_after_its_daemon_exits() {
 /// 6 h TTL.
 #[test]
 fn a_ttl_reclaimed_route_keeps_its_store_while_it_is_its_roots_newest() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let services = temp.path().join("services");
     let routes = temp.path().join("routes");
@@ -311,7 +311,7 @@ fn a_ttl_reclaimed_route_keeps_its_store_while_it_is_its_roots_newest() {
 /// superseded and goes on the next pass, as before.
 #[test]
 fn a_superseded_route_loses_its_store_to_the_newer_route_on_its_root() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("soldr-root");
     let services = temp.path().join("services");
     fs::create_dir_all(&services).unwrap();
@@ -321,7 +321,7 @@ fn a_superseded_route_loses_its_store_to_the_newer_route_on_its_root() {
     register(&services, old, &root, now);
     register(&services, new, &root, now);
     set_file_mtime(
-        services.join(format!("{old}.servicedef.v2")),
+        &services.join(format!("{old}.servicedef.v2")),
         FileTime::from_system_time(now - Duration::from_secs(3 * 3600)),
     )
     .unwrap();

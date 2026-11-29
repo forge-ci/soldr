@@ -13,7 +13,7 @@ use super::*;
 /// dummy-artifact cleanup step.
 #[test]
 fn a_freshly_created_target_dir_gets_the_tag() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = tmp.path().join("target").join("dylint");
     std::fs::create_dir_all(&target).expect("create target");
 
@@ -32,7 +32,7 @@ fn a_freshly_created_target_dir_gets_the_tag() {
 /// ownership of a directory it did not create.
 #[test]
 fn an_existing_tag_is_left_alone() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = tmp.path().to_path_buf();
     let tag = target.join("CACHEDIR.TAG");
     std::fs::write(
@@ -55,7 +55,7 @@ fn an_existing_tag_is_left_alone() {
 /// one. A path that cannot hold the file is a no-op, not an error.
 #[test]
 fn an_unwritable_target_dir_is_not_an_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // A path whose parent does not exist: the write fails, and the helper
     // returns anyway.
     ensure_cachedir_tag(&tmp.path().join("absent").join("deeper"));

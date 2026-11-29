@@ -123,8 +123,8 @@ def test_the_checked_in_inventory_matches_the_workspace(gate) -> None:
 
 
 def test_the_inventory_records_the_measured_surface(gate) -> None:
-    """A sanity floor: soldr#2752 measured 40 distinct third-party crates."""
+    """Check that the inventory sees shared production dependencies."""
     surface = gate.observed_surface()
     distinct = {dep for entry in surface for dep in entry.dependencies}
     assert len(surface) >= 6, [entry.crate for entry in surface]
-    assert len(distinct) >= 30, sorted(distinct)
+    assert {"kernal-api", "zccache"} <= distinct, sorted(distinct)

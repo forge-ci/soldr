@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::daemon::db::{aggregate_session, list_builds, EventKind};
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 use tokio::runtime::Builder;
 
 fn sample_event(session: u64, krate: &str, dur_us: Option<u64>) -> Event {

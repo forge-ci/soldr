@@ -14,7 +14,7 @@ fn same(a: &Path, b: &Path) -> bool {
 /// and twice (bare + triple name) inside the managed home.
 #[test]
 fn duplicate_toolchains_across_homes_share_one_copy() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let caller = root.path().join("caller");
     let managed = root.path().join("managed");
@@ -54,7 +54,7 @@ fn duplicate_toolchains_across_homes_share_one_copy() {
 
 #[test]
 fn executable_bit_keeps_objects_apart() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let dir = root.path().join("toolchains/t");
     write(&dir.join("a"), b"same");
@@ -68,7 +68,7 @@ fn executable_bit_keeps_objects_apart() {
 
 #[test]
 fn gc_drops_objects_no_toolchain_links() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let home = root.path().join("home");
     write(&home.join("toolchains/old/bin/rustc"), b"old");
@@ -86,7 +86,7 @@ fn gc_drops_objects_no_toolchain_links() {
 
 #[test]
 fn use_stamps_share_bare_and_triple_names() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let host = crate::pyo3_detect::host_triple();
     record_use(&store, "nightly-2026-08-15");

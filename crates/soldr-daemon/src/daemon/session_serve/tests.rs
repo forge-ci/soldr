@@ -105,7 +105,7 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
                 .expect("rust-toolchain.toml declares a channel");
             let rustc = crate::test_support::rustc_from_env_or_path();
 
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let project = temp.path().join("workspace");
             std::fs::create_dir_all(project.join("src")).expect("create src dir");
             std::fs::write(
@@ -248,7 +248,7 @@ fn session_client_disconnect_mid_compile_aborts_without_reply() {
             // A fresh isolated root guarantees a COLD compile — a real rustc
             // spawn, not an instant zccache hit — so the client-disconnect
             // deterministically wins the race against a still-pending compile.
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let project = temp.path().join("workspace");
             std::fs::create_dir_all(project.join("src")).expect("create src dir");
             std::fs::write(

@@ -22,8 +22,8 @@ fn files_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// return it without any network, which is the stub fetcher: a real fetch
 /// would have to leave files under the soldr root, and the tests assert none
 /// appear.
-fn fake_llvm_bin() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("llvm dir");
+fn fake_llvm_bin() -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("llvm dir");
     let clang = dir
         .path()
         .join(format!("clang{}", std::env::consts::EXE_SUFFIX));
@@ -88,7 +88,7 @@ fn prepare_then_front_door_agree_and_the_build_adds_nothing() {
     let _flags = EnvVarGuard::set("RUSTFLAGS", "-Clink-self-contained=-linker");
     let _scrub = TargetEnvScrub::new();
 
-    let root = tempfile::tempdir().expect("root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
 
     let summary = runtime()
@@ -145,7 +145,7 @@ fn nothing_provisioned_is_reported_explicitly() {
     let _linker = EnvVarGuard::set("SOLDR_LINKER", "default");
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
 
-    let root = tempfile::tempdir().expect("root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let summary = runtime()
         .block_on(provision_native_build_tools(&paths))

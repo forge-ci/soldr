@@ -183,7 +183,7 @@ fn fixture_file(root: &Path, path: &str, contents: &str) {
 
 #[test]
 fn multicall_scanner_finds_explicit_and_implicit_standalone_binaries() {
-    let temp = tempfile::tempdir().expect("fixture tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("fixture tempdir");
     let root = temp.path();
     fixture_file(root, "Cargo.toml", "[workspace]\nmembers = []\n");
     fixture_file(root, "standalone/Cargo.toml",
@@ -213,7 +213,7 @@ fn multicall_scanner_finds_explicit_and_implicit_standalone_binaries() {
 
 #[test]
 fn multicall_scanner_ignores_fixtures_and_build_or_vendored_trees() {
-    let temp = tempfile::tempdir().expect("fixture tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("fixture tempdir");
     let root = temp.path();
     for dir in [
         "ci/fixtures/input",

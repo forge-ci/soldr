@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn status_round_trips_through_json() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         assert!(read_status(&paths).is_none(), "no status written yet");
 
@@ -800,7 +800,7 @@ mod tests {
     /// `std::process::exit`.
     #[test]
     fn write_breach_dump_produces_every_promised_artifact() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let pid = std::process::id();
 
@@ -903,7 +903,7 @@ mod tests {
     /// same time.
     #[test]
     fn breach_dump_names_the_compiles_that_were_in_flight() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let pid = std::process::id();
 

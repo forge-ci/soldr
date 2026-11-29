@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn open_creates_schema_and_counts() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("nested").join("state.sqlite3");
         let before = state_db_open_count();
         let handle = open_state_db(&db_path).expect("open");
@@ -323,7 +323,7 @@ mod tests {
     fn concurrent_reader_and_writer_handles_coexist() {
         // The property redb could not give us: two live handles on one
         // file, reads served while another handle writes.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
         let writer = open_state_db(&db_path).expect("writer");
         let reader = open_state_db(&db_path).expect("reader");
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn legacy_redb_sibling_is_removed_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let legacy = dir.path().join("state.redb");
         std::fs::write(&legacy, b"old redb bytes").expect("seed legacy");
         let db_path = dir.path().join("state.sqlite3");
@@ -437,7 +437,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
 
         let a = open_state_db(&db_path).expect("open a");

@@ -5,8 +5,8 @@
 use std::io::Write;
 use std::path::Path;
 
+use kernal_api::fs::TemporaryDirectory as TempDir;
 use soldr_cache::cache_lib::cook_archive::{extract_skip_existing, pack_cook_archive};
-use tempfile::TempDir;
 
 fn write_file(p: &Path, bytes: &[u8]) {
     if let Some(parent) = p.parent() {

@@ -8,7 +8,7 @@ fn rebinding_the_path_orphans_the_first_claim_and_spares_the_successor() {
         // Named pipes have no file to rebind; the claim is always owned there.
         return;
     }
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let endpoint = dir.path().join("broker.sock");
     let endpoint_text = endpoint.to_string_lossy().into_owned();
 
@@ -39,7 +39,7 @@ fn a_missing_endpoint_is_never_owned() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let claim = EndpointClaim::capture(&dir.path().join("absent.sock").to_string_lossy());
     assert!(!claim.still_owned());
 }

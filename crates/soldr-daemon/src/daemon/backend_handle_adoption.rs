@@ -390,17 +390,14 @@ pub fn publish_broker_route_claim(paths: &SoldrPaths, daemon: &DaemonProcess) ->
 
     let directory = generation_state_dir(paths);
     std::fs::create_dir_all(&directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+    let mut temporary = kernal_api::fs::TemporaryFile::new_in(&directory)?;
     let mut encoded = Vec::new();
     daemon
         .encode_probe_identity(&mut encoded)
         .map_err(io::Error::other)?;
     temporary.write_all(&encoded)?;
     temporary.as_file().sync_all()?;
-    let temporary = temporary
-        .into_temp_path()
-        .keep()
-        .map_err(|error| error.error)?;
+    let temporary = temporary.keep().map_err(|error| error.error)?;
     let target = broker_route_claim_path(paths);
     replace_route_claim(&temporary, &target).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
@@ -429,10 +426,10 @@ fn mirror_to_legacy_slot(paths: &SoldrPaths, keyed: &Path, own_pid: u32) {
             return;
         }
     }
-    let Ok(temporary) = tempfile::NamedTempFile::new_in(soldr_daemon_dir(paths)) else {
+    let Ok(temporary) = kernal_api::fs::TemporaryFile::new_in(soldr_daemon_dir(paths)) else {
         return;
     };
-    let Ok(temporary) = temporary.into_temp_path().keep() else {
+    let Ok(temporary) = temporary.keep() else {
         return;
     };
     if std::fs::copy(keyed, &temporary).is_err()
@@ -564,9 +561,9 @@ fn soldr_daemon_endpoint(paths: &SoldrPaths) -> Endpoint {
 mod tests {
     use super::*;
     use crate::cache_lib::soldr_daemon_dir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use prost::Message as _;
     use running_process::broker::backend_sdk::MuxPoll;
-    use tempfile::TempDir;
 
     /// The daemon identity shape decoded by brokers released before BLAKE3.
     #[derive(Clone, PartialEq, prost::Message)]

@@ -613,7 +613,7 @@ mod tests {
     /// session must read as stale — never as this build's stats.
     #[test]
     fn stats_file_from_an_earlier_session_is_not_reported_as_this_sessions() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("last-session-stats.json");
         std::fs::write(
             &path,
@@ -654,7 +654,7 @@ mod tests {
     /// attribution at all, so it is equally unreportable as this build's.
     #[test]
     fn an_unkeyed_stats_file_is_stale_not_this_sessions() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("last-session-stats.json");
         std::fs::write(
             &path,
@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn an_absent_stats_file_is_missing_not_stale() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("last-session-stats.json");
         assert!(matches!(
             read_build_cache_summary(&path, "session-current"),
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn a_partial_trailing_line_is_held_until_its_newline() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("compile_journal.jsonl");
         std::fs::write(
             &path,

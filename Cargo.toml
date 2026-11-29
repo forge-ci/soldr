@@ -77,8 +77,6 @@ libraries = [{ path = "dylints/*" }]
 # The one zccache pin (soldr#3604): every member uses `workspace = true`.
 # `default-features = false` can only be set here; a member cannot re-disable it.
 zccache = { version = "=1.15.25", default-features = false }
-cap-fs-ext = "3.4.4"
-cap-std = "3.4.4"
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
@@ -93,17 +91,12 @@ serde_json = "1"
 semver = "1"
 # Keep this exact pin aligned with the kernal-api release resolved by zccache.
 kernal-api = { version = "=0.1.42", default-features = false, features = ["fs"] }
-tempfile = "3"
 toml = "1.1"
 toml_edit = "0.25"
 rayon = "1"
 prost = "0.14"
-# soldr#1356 A2 — walkdir workspace dep removed; jwalk is the sole
-# directory walker used in soldr-cli.
-jwalk = "0.8"
 # soldr#3735: binstall minisign signature verification. Zero-dependency
 # verify-only crate by the minisign author.
-filetime = "0.2"
 # Jaro-Winkler scoring for the target-triple classifier now comes from the
 # shared kernal-api facade (`kernal_api::text::name_similarity`, feature
 # `text-similarity`), so the direct `strsim` dependency is gone. kernal-api's
@@ -130,15 +123,10 @@ kernal-api = { path = "_vender/kernal-api" }
 notify = { path = "_vender/notify" }
 # soldr#2406: bump filetime_creation's windows-sys (0.52→0.61) to converge.
 filetime_creation = { path = "_vender/patches/filetime_creation" }
-# soldr#2406: relax windows-sys caps across the cap-std ecosystem so the
-# entire workspace converges on a single windows-sys version. Upstream
-# caps at <=0.59; the APIs used are stable through 0.61.
+# soldr#2406: keep the compatible Windows bindings for the filesystem stack.
 winx = { path = "_vender/winx" }
-cap-primitives = { path = "_vender/cap-primitives" }
-cap-fs-ext = { path = "_vender/cap-fs-ext" }
-cap-std = { path = "_vender/cap-std" }
+# Align io-lifetimes with the capability-scoped filesystem backend.
 fs-set-times = { path = "_vender/fs-set-times" }
-io-extras = { path = "_vender/io-extras" }
 # soldr#2406: bump petgraph hashbrown 0.15→0.17 to converge.
 petgraph = { path = "_vender/petgraph" }
 # soldr#2406: bump protox-parse logos 0.15→0.16 to converge.

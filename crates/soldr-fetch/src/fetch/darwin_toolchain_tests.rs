@@ -181,7 +181,7 @@ async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
     if !provisioning_host() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, index) = seeded(&tmp.path().join("shared root"), SDK_VERSION);
     let tool = ensure_from_index(&paths, &index, HOST, TARGET, SDK_VERSION, false)
         .await
@@ -261,7 +261,7 @@ async fn mismatched_sdk_or_missing_debug_tool_never_publishes_and_preserves_prev
     if !provisioning_host() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, mut index) = seeded(tmp.path(), "15.5");
     let err = ensure_from_index(&paths, &index, HOST, TARGET, SDK_VERSION, false)
         .await
@@ -312,7 +312,7 @@ async fn mismatched_sdk_or_missing_debug_tool_never_publishes_and_preserves_prev
 
 #[tokio::test]
 async fn wrong_logical_hash_fails_verification_before_promotion() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, mut index) = seeded(tmp.path(), SDK_VERSION);
     let original = index.entries[0].sha256.clone();
     let bytes = std::fs::read(paths.cache.join("catalogue-v2/assets").join(&original)).unwrap();
@@ -339,7 +339,7 @@ fn six_slots_converge_on_one_complete_install() {
     if !provisioning_host() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, index) = seeded(tmp.path(), SDK_VERSION);
     let threads: Vec<_> = (0..6)
         .map(|_| {

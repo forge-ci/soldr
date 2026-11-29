@@ -225,8 +225,12 @@ mod tests {
         root
     }
 
-    fn fixture() -> (tempfile::TempDir, SoldrPaths, std::path::PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
+    fn fixture() -> (
+        kernal_api::fs::TemporaryDirectory,
+        SoldrPaths,
+        std::path::PathBuf,
+    ) {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
         let parent = paths.cache.join("zccache").join("daemon-state");
         std::fs::create_dir_all(&parent).unwrap();

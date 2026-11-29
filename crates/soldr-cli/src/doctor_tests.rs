@@ -38,7 +38,7 @@ impl Drop for EnvGuard {
 // in the same tree are not.
 #[test]
 fn stale_runtime_binaries_scan_finds_daemon_copies() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let rb = root.path().join("v1.12.14").join("runtime-binaries");
     std::fs::create_dir_all(&rb).expect("create runtime-binaries");
     let daemon_copy = rb.join("zccache-daemon.123.exe");
@@ -59,7 +59,7 @@ fn stale_runtime_binaries_scan_finds_daemon_copies() {
 // daemon copies) reports nothing; a missing root is silent.
 #[test]
 fn stale_runtime_binaries_scan_empty_when_clean() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     std::fs::create_dir_all(root.path().join("v1.12.15").join("runtime-binaries"))
         .expect("create empty runtime-binaries");
     assert!(scan_stale_runtime_binaries_in(root.path()).is_empty());
@@ -71,7 +71,7 @@ fn stale_runtime_binaries_scan_empty_when_clean() {
 #[test]
 fn stale_runtime_binaries_env_seam_overrides_root() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let rb = root.path().join("v1.12.14").join("runtime-binaries");
     std::fs::create_dir_all(&rb).expect("create runtime-binaries");
     let daemon_copy = rb.join("zccache-daemon.772359644.exe");
@@ -89,7 +89,7 @@ fn stale_runtime_binaries_env_seam_overrides_root() {
 #[test]
 fn process_list_seam_reports_daemon_rows() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let list = dir.path().join("procs.txt");
     std::fs::write(
         &list,
@@ -112,7 +112,7 @@ fn process_list_seam_reports_daemon_rows() {
 #[test]
 fn standalone_zccache_probe_clean_baseline_is_empty() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let list = root.path().join("procs.txt");
     std::fs::write(&list, "").expect("write empty process list");
 

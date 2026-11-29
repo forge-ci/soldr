@@ -636,12 +636,12 @@ fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> R
     // tempfile creates 0o600; request what a plain `File::create` would
     // (0o666 under the umask) so the renamed archive stays readable by
     // other users, e.g. a cache step running as another UID (soldr#3712).
-    let mut builder = tempfile::Builder::new();
+    let mut builder = kernal_api::fs::TemporaryFile::builder();
     builder.prefix(".soldr-save-").suffix(".tmp");
-    if let Some(perms) = soldr_platform::fs::permissions::default_create_permissions() {
-        builder.permissions(perms);
+    if let Some(permissions) = soldr_platform::fs::permissions::default_create_permissions() {
+        builder.permissions(permissions);
     }
-    let tmp = builder.tempfile_in(parent).map_err(|e| io(parent, e))?;
+    let tmp = builder.in_directory(parent).map_err(|error| io(parent, error))?;
     let handle = tmp.reopen().map_err(|e| io(tmp.path(), e))?;
     write(handle)?;
     tmp.as_file().sync_all().map_err(|e| io(tmp.path(), e))?;

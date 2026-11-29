@@ -120,7 +120,7 @@ fn catalogue_part_download_hits_the_mirror_not_the_origin() {
     runtime().block_on(async {
         let (mirror, seen) = spawn_mirror(GOOD_BODY).await;
         let _env = MirrorEnv::set(&mirror, true);
-        let cache = tempfile::tempdir().unwrap();
+        let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let asset = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
             .await
@@ -141,7 +141,7 @@ fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
     runtime().block_on(async {
         let (mirror, seen) = spawn_mirror(b"hello MIRROR\n").await;
         let _env = MirrorEnv::set(&mirror, true);
-        let cache = tempfile::tempdir().unwrap();
+        let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let expected = part(ORIGIN_URL);
         let error = materialize_catalogue_part(cache.path(), &expected)
@@ -191,7 +191,7 @@ fn strict_mode_does_not_fall_back_when_the_mirror_is_down() {
             .unwrap()
             .port();
         let _env = MirrorEnv::set(&format!("http://127.0.0.1:{port}"), true);
-        let cache = tempfile::tempdir().unwrap();
+        let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let error = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
             .await

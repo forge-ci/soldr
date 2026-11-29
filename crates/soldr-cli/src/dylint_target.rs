@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn installs_only_missing_std_in_the_selected_nightly_home() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
         let target = "x86_64-pc-windows-msvc";
         let toolchain = home
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn unavailable_target_fails_before_cargo() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
         let target = "x86_64-apple-darwin";
         let toolchain = home

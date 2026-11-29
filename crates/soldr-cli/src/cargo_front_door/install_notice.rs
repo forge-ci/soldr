@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn fresh_binaries_lists_only_files_written_since_start() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(dir.path().join("ghd"), b"bin").expect("write");
         std::fs::create_dir(dir.path().join("subdir")).expect("mkdir");
         let found = fresh_binaries(dir.path(), 0);
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn dir_on_path_matches_entries() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let joined = std::env::join_paths([Path::new("/nope"), dir.path()]).expect("join");
         assert!(dir_on_path(dir.path(), Some(&joined)));
         let other = std::env::join_paths([Path::new("/nope")]).expect("join");

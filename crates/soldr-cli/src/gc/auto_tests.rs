@@ -15,7 +15,7 @@ fn now_ms() -> i64 {
 /// Backdate `path` so the sweep sees it as stale without sleeping.
 fn age(path: &std::path::Path, older_than_ttl_by: Duration) {
     let when = SystemTime::now() - Duration::from_millis(SCRATCH_TTL_MS as u64) - older_than_ttl_by;
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(when))
+    kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(when))
         .expect("backdate scratch entry");
 }
 
@@ -37,7 +37,7 @@ fn aggressive_cargo_gc_uses_cargo_accepted_duration_syntax() {
 
 #[test]
 fn sweep_reclaims_stale_entries_and_keeps_fresh_ones() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let scratch = crate::core::ensure_temp_root_for(&paths);
 
@@ -65,7 +65,7 @@ fn sweep_reclaims_stale_entries_and_keeps_fresh_ones() {
 
 #[test]
 fn sweep_is_a_no_op_when_scratch_does_not_exist() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("never-created"));
     assert_eq!(sweep_stale_scratch(&paths, now_ms()), 0);
 }
@@ -76,7 +76,7 @@ fn scratch_root_tracks_the_cache_volume() {
     // atomic while both live on one filesystem. It sits *beside* the cache
     // rather than inside it, which is precisely why this sweep has to
     // exist -- nothing that walks `<cache>/**` will ever reclaim it.
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let scratch = crate::core::temp_root_for(&paths);
     assert!(scratch.starts_with(&paths.root), "same volume as the cache");
@@ -85,7 +85,7 @@ fn scratch_root_tracks_the_cache_volume() {
 
 #[test]
 fn offline_cook_gc_requires_and_releases_root_ownership() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let config = crate::core::CookConfig {
         max_total_gb: 1,
@@ -112,7 +112,7 @@ fn offline_cook_gc_requires_and_releases_root_ownership() {
 
 #[test]
 fn offline_event_prune_requires_and_releases_root_ownership() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
         .expect("acquire owner")
@@ -184,7 +184,7 @@ fn default_gc_roots_cover_dev_and_agent_worktrees() {
 
 #[test]
 fn stale_target_pass_evicts_idle_target_under_default_clud_worktrees_root() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let workspace = home.path().join(".clud").join("worktrees").join("agent-wt");
     let target = workspace.join("target");
     std::fs::create_dir_all(target.join("debug")).unwrap();
@@ -197,7 +197,8 @@ fn stale_target_pass_evicts_idle_target_under_default_clud_worktrees_root() {
         target.join("debug"),
         target.clone(),
     ] {
-        filetime::set_file_mtime(&p, filetime::FileTime::from_system_time(old)).unwrap();
+        kernal_api::fs::set_file_mtime(&p, kernal_api::fs::FileTime::from_system_time(old))
+            .unwrap();
     }
     let root = home.path().join(".soldr");
     std::fs::create_dir_all(&root).unwrap();
@@ -246,7 +247,7 @@ fn stale_target_age_converts_days_and_honors_floor() {
 
 #[test]
 fn stale_target_pass_prunes_orphan_store_without_workspace_targets() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().join("soldr");
     let orphan = root.join("target-store/hard/unused");
     std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
@@ -275,7 +276,7 @@ fn stale_target_pass_prunes_orphan_store_without_workspace_targets() {
 
 #[test]
 fn stale_target_pass_evicts_idle_discovered_target_once_per_day() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let dev = home.path().join("dev");
     let workspace = dev.join("idle-worktree");
     let target = workspace.join("target");
@@ -289,7 +290,8 @@ fn stale_target_pass_evicts_idle_discovered_target_once_per_day() {
         target.join("debug"),
         target.clone(),
     ] {
-        filetime::set_file_mtime(&p, filetime::FileTime::from_system_time(old)).unwrap();
+        kernal_api::fs::set_file_mtime(&p, kernal_api::fs::FileTime::from_system_time(old))
+            .unwrap();
     }
     let root = home.path().join(".soldr");
     std::fs::create_dir_all(&root).unwrap();
@@ -319,7 +321,7 @@ fn stale_target_pass_evicts_idle_discovered_target_once_per_day() {
 
 #[test]
 fn sweep_requests_share_a_cooldown_after_launch_failure() {
-    let root = tempfile::tempdir().expect("temporary GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary GC root");
     let marker = root.path().join("marker");
     let launches = std::cell::Cell::new(0);
     request_sweep(&marker, || {
@@ -332,7 +334,7 @@ fn sweep_requests_share_a_cooldown_after_launch_failure() {
     });
     assert_eq!(launches.get(), 1);
     let expired = SystemTime::now() - Duration::from_secs(AUTO_GC_THROTTLE_SECONDS + 1);
-    filetime::set_file_mtime(&marker, filetime::FileTime::from_system_time(expired))
+    kernal_api::fs::set_file_mtime(&marker, kernal_api::fs::FileTime::from_system_time(expired))
         .expect("expire marker");
     request_sweep(&marker, || {
         launches.set(launches.get() + 1);
@@ -343,7 +345,7 @@ fn sweep_requests_share_a_cooldown_after_launch_failure() {
 
 #[test]
 fn sweep_requests_coalesce_while_worker_is_running() {
-    let root = tempfile::tempdir().expect("temporary GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary GC root");
     let marker = root.path().join("marker");
     let worker = sweep_lock(&marker).expect("reserve worker lock");
     request_sweep(&marker, || panic!("a running sweep owns the lock"));
@@ -360,7 +362,7 @@ fn sweep_requests_coalesce_while_worker_is_running() {
 
 #[test]
 fn active_build_deferral_keeps_cooldown() {
-    let root = tempfile::tempdir().expect("temporary GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary GC root");
     let marker = root.path().join("marker");
     let log = root.path().join("logs/auto-gc.log");
     request_sweep(&marker, || {
@@ -375,7 +377,7 @@ fn active_build_deferral_keeps_cooldown() {
 fn worker_admission_does_not_take_the_build_lease() {
     use crate::cache_lib::build_active::BuildRootLease;
 
-    let root = tempfile::tempdir().expect("temporary GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary GC root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let marker = crate::cache_lib::auto_gc_throttle_marker_path(&paths);
     let worker = sweep_lock(&marker).expect("reserve worker lock");
@@ -392,12 +394,16 @@ fn worker_admission_does_not_take_the_build_lease() {
 
 #[test]
 fn long_sweep_starts_cooldown_when_it_finishes() {
-    let root = tempfile::tempdir().expect("temporary GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary GC root");
     let marker = root.path().join("marker");
     touch_auto_gc_marker(&marker).unwrap();
     run_reserved_sweep(&marker, || {
         let expired = SystemTime::now() - Duration::from_secs(AUTO_GC_THROTTLE_SECONDS + 1);
-        filetime::set_file_mtime(&marker, filetime::FileTime::from_system_time(expired)).unwrap();
+        kernal_api::fs::set_file_mtime(
+            &marker,
+            kernal_api::fs::FileTime::from_system_time(expired),
+        )
+        .unwrap();
         request_sweep(&marker, || panic!("worker holds the lock"));
     });
     request_sweep(&marker, || panic!("completed sweep refreshed cooldown"));
@@ -408,7 +414,7 @@ fn target_used_after_planning_is_not_evicted() {
     use crate::cache_lib::gc::GcOptions;
     use crate::cache_lib::target_registry::{current_unix_seconds, TargetRow};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir(&target).unwrap();
     age(&target, Duration::from_secs(1));

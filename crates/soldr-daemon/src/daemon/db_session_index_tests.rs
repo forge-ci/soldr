@@ -14,8 +14,8 @@ fn event(session: Option<u64>, kind: EventKind, ts_ms: i64, duration_us: Option<
     }
 }
 
-fn store() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("tempdir");
+fn store() -> (kernal_api::fs::TemporaryDirectory, PathBuf) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = dir.path().join("state.sqlite3");
     ensure_initialized(&path).expect("init");
     (dir, path)
@@ -91,7 +91,7 @@ fn legacy_unindexed_rows_are_read_then_backfilled() {
 
 #[test]
 fn a_store_without_the_column_is_migrated_on_open() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = dir.path().join("state.sqlite3");
     {
         let conn = Connection::open(&path).expect("raw open");

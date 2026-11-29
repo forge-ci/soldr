@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn applies_only_package_metadata_and_local_manifest_paths() -> io::Result<()> {
-        let checkout = tempfile::tempdir()?;
+        let checkout = kernal_api::fs::TemporaryDirectory::new()?;
         let root = checkout.path().canonicalize()?;
         let package = root.join("packages/leaf");
         std::fs::create_dir_all(&package)?;

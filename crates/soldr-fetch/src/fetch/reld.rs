@@ -363,7 +363,7 @@ mod tests {
             files: &["reld"],
             sha256: Box::leak(sha256.into_boxed_str()),
         };
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let rt = runtime();
         let (base_url, hits) = rt.block_on(serve_with_initial_status(body, status));
@@ -424,7 +424,7 @@ mod tests {
             sha256: Box::leak(sha256.into_boxed_str()),
         };
 
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
 
         let rt = runtime();
@@ -476,7 +476,7 @@ mod tests {
             sha256: "0000000000000000000000000000000000000000000000000000000000000",
         };
 
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
 
         let rt = runtime();
@@ -577,7 +577,7 @@ mod tests {
             cache_name: "reld-glibc",
             files: &["reld", "libllvm_ld.so", "LICENSE-LLVM.txt"],
         };
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let rt = runtime();
         let (base_url, _hits) = rt.block_on(serve_once(body));
@@ -622,7 +622,7 @@ mod tests {
             cache_name: "reld",
             files: &["reld", "reld-link"],
         };
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let old = managed_binary_path(&paths, &asset);
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();

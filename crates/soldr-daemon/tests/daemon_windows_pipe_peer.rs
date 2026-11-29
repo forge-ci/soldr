@@ -43,7 +43,7 @@ fn accepted_pipe_reports_the_os_observed_client() {
         assert_eq!(peer.pid, Some(std::process::id()));
         assert_eq!(peer.exe, None, "the hot accept path must not resolve exe");
         assert_eq!(peer.source, LifecycleSource::IpcPeer);
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         peer.record_shutdown_requested(&paths, 99);
         let lifecycle =

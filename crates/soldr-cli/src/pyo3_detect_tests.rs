@@ -249,7 +249,7 @@ fn cargo_metadata_probe_captures_child_stdout() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let workspace = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
     let cargo = workspace.path().join("fake-cargo");
     let metadata = serde_json::json!({
         "workspace_members": ["app"],
@@ -372,7 +372,7 @@ fn host_triple_resolves_to_known_triple() {
 
 #[test]
 fn known_native_cargo_resolution_does_not_require_workspace_metadata() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     let host = host_triple();
 
@@ -390,7 +390,7 @@ fn known_native_cargo_resolution_does_not_require_workspace_metadata() {
 
 #[test]
 fn unknown_cargo_target_does_not_assume_native() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
 
     let plan =
@@ -405,7 +405,7 @@ fn unknown_cargo_target_does_not_assume_native() {
 
 #[test]
 fn cargo_config_target_keeps_conservative_metadata_path() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     let args = vec![
         "build".to_string(),
@@ -425,7 +425,7 @@ fn cargo_config_target_keeps_conservative_metadata_path() {
 
 #[test]
 fn explicit_cross_target_beats_weaker_known_native_target() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     let cross_target = if host_triple().contains("windows") {
         "aarch64-apple-darwin"
@@ -451,7 +451,7 @@ fn explicit_cross_target_beats_weaker_known_native_target() {
 
 #[test]
 fn target_after_separator_cannot_override_known_cargo_target() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     let cross_target = if host_triple().contains("windows") {
         "aarch64-apple-darwin"
@@ -478,7 +478,7 @@ fn target_after_separator_cannot_override_known_cargo_target() {
 
 #[test]
 fn public_native_plan_keeps_metadata_reporting_semantics() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
 
     let plan = resolve_for_invocation(&missing_workspace, &[], Some(host_triple()));
@@ -495,7 +495,7 @@ fn proven_hints() -> CargoProbeHints<'static> {
 
 #[test]
 fn lock_proof_skips_probe_and_yields_no_pyo3_plan() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // The workspace does not exist, so a probe would be Unresolved.
     let missing_workspace = temp.path().join("does-not-exist");
 
@@ -509,7 +509,7 @@ fn lock_proof_skips_probe_and_yields_no_pyo3_plan() {
 
 #[test]
 fn lock_proof_does_not_skip_probe_for_target_config_or_dash_c() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     let cross = if host_triple().contains("windows") {
         "aarch64-apple-darwin"
@@ -530,7 +530,7 @@ fn lock_proof_does_not_skip_probe_for_target_config_or_dash_c() {
 
 #[test]
 fn unproven_lock_still_runs_probe() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing_workspace = temp.path().join("does-not-exist");
     // No proof: the probe runs (and fails on the missing workspace).
     let plan =
@@ -544,7 +544,7 @@ fn probe_runs_the_cargo_the_front_door_passed() {
         // The probe fake is a POSIX shell script; Windows hosts cannot run it.
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let marker = temp.path().join("ran");
     let cargo = temp.path().join("fake-cargo");
     std::fs::write(

@@ -416,7 +416,7 @@ mod tests {
         // size and mtime, so keying the memo on the path made every test a
         // cold miss and re-hashed the identical image on every broker and
         // daemon cold start.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let image = temp.path().join("soldr-daemon");
         std::fs::write(&image, b"daemon image bytes").expect("write image");
         let linked = temp.path().join("per-test-root").join("soldr-daemon");
@@ -449,7 +449,7 @@ mod tests {
     fn distinct_images_never_share_a_memo_entry() {
         // The other half of the identity contract: keying on the file rather
         // than the path must not let two different binaries collide.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let first = temp.path().join("first");
         let second = temp.path().join("second");
         std::fs::write(&first, b"first image").expect("write first");
@@ -471,7 +471,7 @@ mod tests {
         // Identity keying reuses one entry name across rewrites, so the
         // `(size, mtime)` validity check is what keeps a stale digest from
         // being served. Recycled inodes rely on the same check.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let image = temp.path().join("soldr-daemon");
         std::fs::write(&image, b"original bytes").expect("write original");
         let cache_dir = temp.path().join("memo");
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn hash_lock_wait_is_bounded_and_degrades_to_direct_hashing() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let lock_path = temp.path().join("held.lock");
         let holder = std::fs::OpenOptions::new()
             .create(true)
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn uncontended_hash_lock_is_acquired_without_waiting() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -587,7 +587,7 @@ mod tests {
     /// so "no events for root B" IS the cross-root hit.
     #[test]
     fn distinct_roots_share_hits_through_the_machine_scoped_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let binary = temp.path().join("daemon-image");
         std::fs::write(&binary, vec![0xAB; 64 * 1024]).expect("write image");
 
@@ -623,7 +623,7 @@ mod tests {
     /// fallback rather than fail or silently drop the memo.
     #[test]
     fn machine_scoped_dir_falls_back_when_unsecurable() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let fallback = temp.path().join("root-scoped");
         // Force `create_dir_all` to fail by occupying the parent path the
         // helper would need as a directory with a plain file.
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn blake3_hex_matches_zccache_reference() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let f = temp.path().join("bin");
         std::fs::write(&f, b"hello world").expect("write");
         let got = blake3_hex(&f).expect("hash");
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn cache_hit_returns_same_digest() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = temp.path().join("cache");
         let f = temp.path().join("bin");
         std::fs::write(&f, b"payload-v1").expect("write");
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn cache_miss_reports_real_bytes_and_hit_stays_silent() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = temp.path().join("cache");
         let file = temp.path().join("daemon");
         let contents = vec![0xa5_u8; 2 * 1024 * 1024 + 29];
@@ -698,7 +698,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Barrier};
 
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = Arc::new(temp.path().join("cache"));
         let file = Arc::new(temp.path().join("broker"));
         std::fs::write(&*file, vec![0xa5_u8; 4 * 1024 * 1024]).expect("write broker");
@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn changed_content_invalidates_cache() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = temp.path().join("cache");
         let f = temp.path().join("bin");
 
@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn malformed_cached_digest_is_recomputed() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = temp.path().join("cache");
         let file = temp.path().join("daemon");
         std::fs::write(&file, b"payload").expect("write");

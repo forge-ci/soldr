@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn cache_report_reads_session_stats_from_shared_zccache_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("soldr"));
         let zccache_dir = crate::zccache::managed_zccache_cache_dir(&paths).expect("zccache dir");
         let stats_path = crate::cache_lib::session_stats_path(&zccache_dir);
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn cache_report_warns_when_cacheable_misses_do_not_publish() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("soldr"));
         let workspace_root = temp.path().join("workspace");
         std::fs::create_dir_all(&workspace_root).expect("create workspace");

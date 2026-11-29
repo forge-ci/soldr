@@ -67,8 +67,10 @@ fn part() -> Part {
 }
 
 /// Start a proxy over `upstream`; returns its base URL, stats and store.
-async fn start_proxy(upstream: &str) -> (String, Arc<ProxyStats>, tempfile::TempDir) {
-    let store = tempfile::tempdir().unwrap();
+async fn start_proxy(
+    upstream: &str,
+) -> (String, Arc<ProxyStats>, kernal_api::fs::TemporaryDirectory) {
+    let store = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = Proxy::bind(
         "127.0.0.1:0".parse().unwrap(),
         store.path().to_path_buf(),
@@ -84,7 +86,7 @@ async fn start_proxy(upstream: &str) -> (String, Arc<ProxyStats>, tempfile::Temp
 
 /// One client download into a fresh client cache, returning the bytes.
 async fn client_download() -> Result<Vec<u8>, crate::core::SoldrError> {
-    let cache = tempfile::tempdir().unwrap();
+    let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(cache.path().join("parts")).unwrap();
     let asset = materialize_catalogue_part(cache.path(), &part()).await?;
     Ok(std::fs::read(asset.path()).unwrap())

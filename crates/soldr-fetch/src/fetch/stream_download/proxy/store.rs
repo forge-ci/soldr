@@ -51,7 +51,7 @@ pub fn write_atomic(store: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(store.join("tmp"))?;
     io::Write::write_all(&mut temp, bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|error| error.error)?;

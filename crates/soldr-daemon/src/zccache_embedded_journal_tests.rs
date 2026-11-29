@@ -12,7 +12,7 @@ fn startup_scrubs_live_and_rotated_pre_redaction_journals() {
     ))
     .unwrap();
     let legacy = serde_json::to_string(&fixture["legacy_record"]).unwrap();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let current = embedded_compile_journal_path(&paths);
     let rotated = current.with_file_name("compile_journal.jsonl.123");
@@ -39,7 +39,7 @@ fn startup_scrubs_live_and_rotated_pre_redaction_journals() {
 /// re-parsed and rewrote every journal line every time.
 #[test]
 fn a_second_start_skips_the_scrub_entirely() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let current = embedded_compile_journal_path(&paths);
     std::fs::create_dir_all(current.parent().unwrap()).unwrap();
@@ -68,7 +68,7 @@ fn a_second_start_skips_the_scrub_entirely() {
 /// scrubbed still gets its one pass even if some other store has a marker.
 #[test]
 fn an_unmarked_store_is_still_scrubbed() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let current = embedded_compile_journal_path(&paths);
     std::fs::create_dir_all(current.parent().unwrap()).unwrap();
@@ -90,7 +90,7 @@ fn the_marker_is_not_itself_treated_as_a_journal() {
 /// -- rather than failing daemon startup.
 #[test]
 fn a_marker_that_cannot_be_written_does_not_fail_startup() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let current = embedded_compile_journal_path(&paths);
     let logs = current.parent().unwrap().to_path_buf();

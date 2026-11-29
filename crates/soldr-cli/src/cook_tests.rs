@@ -324,7 +324,7 @@ fn cook_selection_hash_distinguishes_scope_and_features() {
 
 #[test]
 fn resolve_manifest_dir_walks_up_to_find_cargo_toml() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -343,14 +343,14 @@ fn resolve_manifest_dir_walks_up_to_find_cargo_toml() {
 
 #[test]
 fn resolve_manifest_dir_returns_error_when_no_manifest_above() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let err = resolve_manifest_dir(tmp.path()).unwrap_err();
     assert!(err.to_string().contains("no Cargo.toml"));
 }
 
 #[test]
 fn build_cook_context_uses_explicit_recipe_path_relative_to_manifest_dir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -370,7 +370,7 @@ fn build_cook_context_uses_explicit_recipe_path_relative_to_manifest_dir() {
 
 #[test]
 fn build_cook_context_keep_recipe_drops_recipe_in_manifest_dir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -389,7 +389,7 @@ fn build_cook_context_keep_recipe_drops_recipe_in_manifest_dir() {
 
 #[test]
 fn build_cook_context_ephemeral_recipe_lives_in_owned_tempdir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -429,7 +429,7 @@ fn strip_generated_plugin_lines_only_removes_boolean_plugin_fields() {
 
 #[test]
 fn sanitize_cargo_chef_recipe_removes_generated_plugin_lines_from_manifests() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
@@ -464,7 +464,7 @@ fn sanitize_cargo_chef_recipe_removes_generated_plugin_lines_from_manifests() {
 
 #[test]
 fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
@@ -505,7 +505,7 @@ fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
 
 #[test]
 fn sanitize_recipe_handles_aliases_and_rejects_ambiguous_or_missing_locks() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
@@ -534,7 +534,7 @@ fn sanitize_recipe_handles_aliases_and_rejects_ambiguous_or_missing_locks() {
 
 #[test]
 fn patch_only_recipe_still_requires_the_exact_supplemental_build() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
@@ -559,7 +559,7 @@ fn patch_only_recipe_still_requires_the_exact_supplemental_build() {
 // default again (soldr#3741).
 #[test]
 fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let repo = tmp.path().join("repo");
     init_git_repo_with_tracked_lock(&repo);
     let target_debug_deps = repo.join("target").join("debug").join("deps");
@@ -600,7 +600,7 @@ fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
 
 #[test]
 fn snapshot_restore_undoes_cargo_chef_in_place_skeleton() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     // A small workspace-ish project: root manifest + a member, with real
     // sources, plus target/ (cooked deps) and .git/ that must be preserved.
@@ -674,7 +674,7 @@ fn snapshot_restore_undoes_cargo_chef_in_place_skeleton() {
 
 #[test]
 fn restore_project_source_reports_failure_instead_of_allowing_success() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src/lib.rs")).unwrap();
     let snapshot = ProjectSourceSnapshot {
@@ -692,7 +692,7 @@ fn restore_project_source_reports_failure_instead_of_allowing_success() {
 
 #[test]
 fn restore_project_source_preserves_mtime_of_unchanged_files() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let manifest = "[package]\nname = \"unchanged\"\nversion = \"0.1.0\"\n";
@@ -702,8 +702,8 @@ fn restore_project_source_preserves_mtime_of_unchanged_files() {
 
     // Pin the mtime to a known value in the past so this assertion cannot
     // pass by coincidence (e.g. two writes landing in the same clock tick).
-    let old_time = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(root.join("src/lib.rs"), old_time).unwrap();
+    let old_time = kernal_api::fs::FileTime::from_unix_time(1_700_000_000, 0);
+    kernal_api::fs::set_file_mtime(&root.join("src/lib.rs"), old_time).unwrap();
     let meta_before = std::fs::metadata(root.join("src/lib.rs")).unwrap();
     let before = meta_before.modified().unwrap();
 
@@ -724,7 +724,7 @@ fn restore_project_source_preserves_mtime_of_unchanged_files() {
 
 #[test]
 fn restore_project_source_rewrites_files_cargo_chef_stubbed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let manifest = "[package]\nname = \"stubbed\"\nversion = \"0.1.0\"\n";
@@ -747,7 +747,7 @@ fn restore_project_source_rewrites_files_cargo_chef_stubbed() {
 
 #[test]
 fn restore_project_source_deletes_files_absent_from_the_snapshot() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let manifest = "[package]\nname = \"absent\"\nversion = \"0.1.0\"\n";
@@ -773,7 +773,7 @@ fn restore_project_source_deletes_files_absent_from_the_snapshot() {
 
 #[test]
 fn cook_marker_round_trip_preserves_fields() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join(".soldr-cook-marker.json");
     let marker = CookMarker {
         version: COOK_MARKER_VERSION,
@@ -789,7 +789,7 @@ fn cook_marker_round_trip_preserves_fields() {
 
 #[test]
 fn cook_marker_read_returns_none_for_version_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join(".soldr-cook-marker.json");
     let body = serde_json::json!({
         "version": 999, // wrong version
@@ -807,7 +807,7 @@ fn cook_marker_read_returns_none_for_version_mismatch() {
 
 #[test]
 fn cook_marker_read_returns_none_for_missing_field() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join(".soldr-cook-marker.json");
     let body = serde_json::json!({
         "version": COOK_MARKER_VERSION,
@@ -819,7 +819,7 @@ fn cook_marker_read_returns_none_for_missing_field() {
 
 #[test]
 fn cook_marker_read_returns_none_for_missing_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join("does-not-exist.json");
     assert!(read_cook_marker(&path).is_none());
 }
@@ -972,7 +972,7 @@ fn lookup_hit(sha256: [u8; 32], size_bytes: u64, exact_recipe_match: bool) -> Co
 /// path.
 #[test]
 fn already_indexed_archive_requires_exact_match_and_matching_bytes_on_disk() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cook_dir = tmp.path().join("cook");
     std::fs::create_dir_all(&cook_dir).unwrap();
     let sha = [0xabu8; 32];

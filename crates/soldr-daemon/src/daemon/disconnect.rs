@@ -339,7 +339,7 @@ mod cancel_on_disconnect_tests {
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
             let (server, _client) = tokio::io::duplex(64);
@@ -368,7 +368,7 @@ mod cancel_on_disconnect_tests {
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
             let (server, _client) = tokio::io::duplex(64);
@@ -396,7 +396,7 @@ mod cancel_on_disconnect_tests {
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let temp = tempfile::tempdir().expect("tempdir");
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
             let (server, client) = tokio::io::duplex(64);
