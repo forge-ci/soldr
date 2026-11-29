@@ -1309,6 +1309,7 @@ fn multipart_part_transport_refuses_redirects() {
         let error = download_catalogue_part_response(
             &format!("http://{address}/part"),
             None,
+            None,
             file.as_file_mut(),
         )
         .await

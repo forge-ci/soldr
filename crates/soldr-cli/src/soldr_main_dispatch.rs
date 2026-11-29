@@ -55,6 +55,9 @@ async fn dispatch_build_command(
         Commands::Remote(args) => {
             exit_with(crate::remote_build::run(args).await.map_err(Into::into))
         }
+        Commands::Proxy { command } => {
+            exit_with(crate::proxy_cmd::run(command).await.map_err(Into::into))
+        }
         Commands::Attestation { command } => {
             exit_with(crate::attestation_stats::run(command).await.map_err(Into::into))
         }
@@ -210,6 +213,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         // it is routed to a family.
         Commands::Build { .. }
         | Commands::Attestation { .. }
+        | Commands::Proxy { .. }
         | Commands::Remote(_)
         | Commands::Pair
         | Commands::Blaze { .. }

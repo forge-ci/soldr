@@ -696,7 +696,9 @@ pub(super) async fn download_catalogue_part(
         .write(true)
         .truncate(true)
         .open(&partial)?;
-    match download_catalogue_part_response(url, None, &mut file).await {
+    // Parts are keyed by sha256, so a `soldr proxy` mirror can verify and keep them.
+    let sha256 = object.file_name().and_then(|name| name.to_str());
+    match download_catalogue_part_response(url, None, sha256, &mut file).await {
         Ok((bytes, _range_advertised)) if bytes == expected_bytes => {
             let _ = std::fs::remove_file(&capability);
             downloaded_from_partial(&partial)
@@ -715,6 +717,7 @@ pub(super) async fn download_catalogue_part(
 pub(crate) async fn download_catalogue_part_response(
     url: &str,
     range: Option<(u64, u64)>,
+    sha256: Option<&str>,
     file: &mut std::fs::File,
 ) -> Result<(u64, bool), SoldrError> {
     let client = super::stream_download::asset_http_client_no_redirect("catalogue part download")?;
@@ -722,6 +725,9 @@ pub(crate) async fn download_catalogue_part_response(
         super::stream_download::get_request(&client, url).header("accept-encoding", "identity");
     if let Some((start, end)) = range {
         request = request.header("range", format!("bytes={start}-{end}"));
+    }
+    if let Some(sha256) = sha256 {
+        request = request.mirror_sha256(sha256);
     }
     let response =
         super::stream_download::send_asset_request(request, url, MANIFEST_FETCH_TIMEOUT).await?;

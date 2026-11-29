@@ -330,6 +330,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: crate::attestation_stats::AttestationCommand,
     },
+    /// Read-through download cache for `SOLDR_DOWNLOAD_MIRROR` clients.
+    Proxy {
+        #[command(subcommand)]
+        command: crate::proxy_cmd::ProxyCommand,
+    },
     /// Run whole-workspace builds on a remote runner.
     Remote(crate::remote_build::RemoteArgs),
     /// Pair Soldr with your Forge CI account.

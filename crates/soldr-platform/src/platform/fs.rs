@@ -15,6 +15,7 @@ pub mod links;
 pub mod permissions;
 pub mod positioned_io;
 pub mod replace;
+pub mod sendfile;
 pub mod volume;
 
 /// Whether any process still holds a file open for writing (soldr#3350).

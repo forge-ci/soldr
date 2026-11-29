@@ -41,3 +41,8 @@ mod tests;
 #[cfg(test)]
 #[path = "download_mirror_tests.rs"]
 mod download_mirror_tests;
+
+/// forge-ci/soldr#4316 — `soldr proxy` read-through coverage.
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod proxy_tests;

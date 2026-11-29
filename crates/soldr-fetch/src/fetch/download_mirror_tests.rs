@@ -84,10 +84,10 @@ const ORIGIN_URL: &str = "https://github.com/forge-ci/mirror-fixture/releases/do
 /// variables again when each test ends.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct MirrorEnv(MutexGuard<'static, ()>);
+pub(crate) struct MirrorEnv(MutexGuard<'static, ()>);
 
 impl MirrorEnv {
-    fn set(mirror: &str, strict: bool) -> Self {
+    pub(crate) fn set(mirror: &str, strict: bool) -> Self {
         let guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

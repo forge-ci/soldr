@@ -459,6 +459,7 @@ pub use soldr_fetch::fetch;
 mod attestation_stats;
 mod forge_sign_in;
 mod pair_cmd;
+mod proxy_cmd;
 mod remote_build;
 
 /// CLI entry logic — formerly the `main.rs` crate root (#1490 Phase 1).
