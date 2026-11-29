@@ -189,6 +189,11 @@ fn run_status_command(json: bool, cache_enabled: bool) -> Result<(), SoldrError>
         cache::print_json(&output)?;
     } else {
         cache::print_status_output(&output);
+        if let Some((home, source)) =
+            crate::binaries::build_cargo_home(std::env::current_dir().ok().as_deref())
+        {
+            println!("cargo home: {} (source: {source})", home.display());
+        }
     }
     Ok(())
 }

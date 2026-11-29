@@ -400,6 +400,13 @@ fn build_child_cargo_command(
     let mut command = std::process::Command::new(spec.cargo);
     command.args(crate::target_alias::args_without_glibc_floor(args).iter());
     crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
+    if subcommand::first_cargo_subcommand(args) == Some("install")
+        && crate::binaries::home_origin_for_binary_opt(spec.cargo)
+            == Some(crate::binaries::HomeOrigin::Managed)
+    {
+        // Keep the managed install destination for existing users.
+        crate::binaries::apply_managed_cargo_home_if_available(&mut command);
+    }
     suppress_windows_console_window(&mut command);
     // These Soldr control variables are consumed by this front-door
     // process. Letting Cargo inherit them leaks daemon lifecycle or retry

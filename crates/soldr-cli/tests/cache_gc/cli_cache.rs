@@ -55,15 +55,24 @@ fn status_reports_cache_control_defaults() {
     let home_root = unique_temp_dir("status-home");
     let output = common::isolated_soldr_command()
         .arg("status")
+        .current_dir(&home_root)
         .env("SOLDR_CACHE_DIR", &cache_root)
         .env("HOME", &home_root)
         .env("USERPROFILE", &home_root)
+        .env_remove("CARGO_HOME")
         .output()
         .expect("failed to run soldr status");
 
     assert!(output.status.success(), "status command failed");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let cargo_home = home_root.join(".cargo");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == format!("cargo home: {} (source: host)", cargo_home.display())),
+        "status missing the effective Cargo home: {stdout}"
+    );
     assert!(
         stdout.contains("cache dir:"),
         "status missing cache dir: {stdout}"
