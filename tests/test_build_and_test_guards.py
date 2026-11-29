@@ -310,10 +310,8 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
         'echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" '
         '>> "$GITHUB_ENV"'
     ) in domain
-    assert (
-        'echo "ZCCACHE_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}'
-        '/cache/zccache" >> "$GITHUB_ENV"'
-    ) in domain
+    assert "node_cache_domain.py acquire" in domain
+    assert "ZCCACHE_CACHE_DIR=" not in domain
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1838)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1799)
@@ -562,7 +560,10 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     # that follows the scrub, so PR runs never write their own generation.
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
-    assert "if: ${{ github.ref == 'refs/heads/main' }}" in save
+    assert (
+        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}"
+        in save
+    )
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save
     assert ZCCACHE_STORE_PATH in save
