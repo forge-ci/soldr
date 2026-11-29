@@ -39,8 +39,14 @@ async fn start(upstream: &str, routes: Routes) -> (String, Arc<ProxyStats>, temp
 
 /// GET `target` (a named endpoint or `/<host>/<path>`); `(status, body)`.
 async fn fetch(proxy: &str, target: &str) -> (u16, Vec<u8>) {
+    let (status, _head, body) = fetch_with(proxy, target, "").await;
+    (status, body)
+}
+
+/// GET with extra raw header lines; `(status, lowercased head, body)`.
+async fn fetch_with(proxy: &str, target: &str, extra: &str) -> (u16, String, Vec<u8>) {
     let mut socket = TcpStream::connect(proxy).await.unwrap();
-    let request = format!("GET {target} HTTP/1.1\r\nHost: {proxy}\r\n\r\n");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: {proxy}\r\n{extra}\r\n");
     socket.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
     socket.read_to_end(&mut response).await.unwrap();
@@ -48,9 +54,9 @@ async fn fetch(proxy: &str, target: &str) -> (u16, Vec<u8>) {
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .expect("response head");
-    let head = String::from_utf8_lossy(&response[..split]).into_owned();
+    let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, response[split + 4..].to_vec())
+    (status, head, response[split + 4..].to_vec())
 }
 
 fn count(counts: &Counts, path: &str) -> usize {
@@ -282,5 +288,37 @@ fn stale_index_is_served_while_offline_up_to_max_stale() {
         // Seeded fault: stale served past `max_stale`.
         store::age_entries(dir.path(), 100_000);
         assert_eq!(fetch(&proxy, "/pypi/simple/a/").await.0, 502);
+    });
+}
+
+#[test]
+fn accept_selects_and_keys_the_index_format() {
+    runtime().block_on(async {
+        const JSON_TYPE: &str = "application/vnd.pypi.simple.v1+json";
+        let handler: Handler = Arc::new(move |_, head| {
+            if head.contains(&format!("accept: {JSON_TYPE}")) {
+                let body = format!(
+                    "{{\"files\":[{{\"url\":\"https://files.pythonhosted.org/p/demo-1.whl\",\"hashes\":{{\"sha256\":\"{}\"}}}}]}}",
+                    sha256_hex(WHEEL)
+                );
+                (200, vec![("content-type", JSON_TYPE.to_owned())], body.into_bytes())
+            } else {
+                (200, vec![("content-type", "text/html".to_owned())], b"<html/>".to_vec())
+            }
+        });
+        let (upstream, counts) = spawn_upstream(handler).await;
+        let (proxy, _stats, _dir) = start(&upstream, Routes::builtin()).await;
+        let accept = format!("Accept: {JSON_TYPE}\r\n");
+        for _ in 0..2 {
+            let (status, head, body) = fetch_with(&proxy, "/pypi/simple/demo/", &accept).await;
+            assert_eq!(status, 200);
+            assert!(head.contains(&format!("content-type: {JSON_TYPE}")), "{head}");
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains(&format!("http://{proxy}/pypi-files/p/demo-1.whl")), "{body}");
+        }
+        let (_, head, body) = fetch_with(&proxy, "/pypi/simple/demo/", "").await;
+        assert!(head.contains("content-type: text/html"), "{head}");
+        assert_eq!(body, b"<html/>");
+        assert_eq!(count(&counts, "/pypi.org/simple/demo/"), 2, "one fetch per format");
     });
 }

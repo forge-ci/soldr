@@ -333,10 +333,30 @@ struct Req<'a> {
     named: bool,
     /// The client's `Host`, the base rewritten index URLs point at.
     proxy_host: String,
+    /// The client's `Accept`, relayed upstream: PyPI and npm pick the index
+    /// format (HTML or JSON, full or abbreviated packument) from it.
+    accept: Option<String>,
     head_only: bool,
 }
 
 impl Req<'_> {
+    /// The mutable-store key: one body per URL and `Accept` (nginx keys the
+    /// same way), so each index format is cached separately.
+    fn mutable_key(&self) -> String {
+        match &self.accept {
+            Some(accept) => format!("{}|accept={accept}", self.url),
+            None => self.url.clone(),
+        }
+    }
+
+    fn accept_header(&self) -> Vec<(&'static str, &str)> {
+        self.accept
+            .as_deref()
+            .map(|accept| ("accept", accept))
+            .into_iter()
+            .collect()
+    }
+
     fn label(&self) -> &str {
         self.route.map_or("-", |route| route.prefix.as_str())
     }
@@ -367,6 +387,7 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         url: origin_url(inner, &host, &path),
         route: inner.routes.matching(&host, &path),
         proxy_host: head.header("host").unwrap_or("localhost").to_owned(),
+        accept: head.header("accept").map(str::to_owned),
         host,
         path,
         named,
@@ -516,14 +537,15 @@ async fn serve_mutable(
     req: &Req<'_>,
     route: &Route,
 ) -> io::Result<()> {
-    let cached = store::mutable_load(&inner.store, &req.url);
+    let key = req.mutable_key();
+    let cached = store::mutable_load(&inner.store, &key);
     let ttl_ms = u128::from(route.ttl_secs) * 1000;
     let age = |entry: &store::MutableEntry| store::now_ms().saturating_sub(entry.fetched_ms);
     if let Some(entry) = cached.as_ref().filter(|entry| age(entry) < ttl_ms) {
         inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
         return serve_entry(inner, socket, req, route, entry, true).await;
     }
-    let mut conditional = Vec::new();
+    let mut conditional = req.accept_header();
     if let Some(entry) = &cached {
         inner.stats.revalidations.fetch_add(1, Ordering::Relaxed);
         if let Some(etag) = &entry.etag {
@@ -556,7 +578,7 @@ async fn serve_mutable(
                 last_modified: modified.as_deref().or(entry.last_modified.as_deref()),
                 content_type: entry.content_type.as_deref(),
             };
-            store::mutable_store(&inner.store, &req.url, None, &meta)?;
+            store::mutable_store(&inner.store, &key, None, &meta)?;
             inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
             serve_entry(inner, socket, req, route, entry, true).await
         }
@@ -579,8 +601,8 @@ async fn serve_mutable(
                 last_modified: modified.as_deref(),
                 content_type: content_type.as_deref(),
             };
-            store::mutable_store(&inner.store, &req.url, Some(&body), &meta)?;
-            let entry = store::mutable_load(&inner.store, &req.url)
+            store::mutable_store(&inner.store, &key, Some(&body), &meta)?;
+            let entry = store::mutable_load(&inner.store, &key)
                 .ok_or_else(|| io::Error::other("mutable entry vanished"))?;
             serve_entry(inner, socket, req, route, &entry, false).await
         }
@@ -756,8 +778,8 @@ async fn passthrough(
     range: Option<&str>,
 ) -> io::Result<()> {
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let extra: Vec<(&'static str, &str)> =
-        range.map(|range| ("range", range)).into_iter().collect();
+    let mut extra = req.accept_header();
+    extra.extend(range.map(|range| ("range", range)));
     let Ok(mut response) = upstream_get(inner, &req.url, &extra).await else {
         return respond_status(socket, 502).await;
     };
