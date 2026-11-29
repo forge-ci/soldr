@@ -16,6 +16,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[path = "binaries_cargo_home.rs"]
+mod cargo_home;
+pub(crate) use cargo_home::build_cargo_home;
+
 /// Escape hatch: `SOLDR_TOOLCHAIN_BIN_CACHE=off` disables both the
 /// in-process memo and the on-disk cache for channel-scoped
 /// `rustup which` resolution (see [`resolve_toolchain_binary_for_channel`]).
@@ -445,41 +449,15 @@ pub(crate) fn apply_implicit_toolchain_homes(command: &mut std::process::Command
     apply_managed_toolchain_homes_if_available(command, start_dir.as_deref());
 }
 
-/// Apply homes that match a toolchain binary Soldr already resolved.
-///
-/// Rustup discovery and bootstrap intentionally use Soldr's managed homes,
-/// but a concrete host binary must keep the caller's host Rustup context.
-/// Mixing a host Cargo/rustfmt proxy with Soldr's default-less managed
-/// `RUSTUP_HOME` makes Rustup report that no default toolchain is configured.
-/// Which toolchain homes an execution runs under (soldr#1799).
-///
-/// The invariant this names: **one canonical pair of homes per execution,
-/// chosen by where the resolved binary lives — never by ambient env leakage.**
-/// Mixing a host cargo/rustfmt proxy with soldr's default-less managed
-/// `RUSTUP_HOME` makes rustup report no default toolchain (#1768), and the
-/// quieter failure is worse — flipping homes between runs changes which rustc
-/// is used, invalidating cargo fingerprints and zccache keys, so warm builds
-/// silently recompile the world.
-///
-/// Exposed as a discriminant rather than left implicit in a branch because it
-/// is the value telemetry records and CI asserts on: a host-resolved tool must
-/// never report [`HomeOrigin::Managed`].
+/// Rustup context for an already resolved toolchain binary (soldr#1799).
+/// Kept separate from the build's registry storage selection (soldr#4402).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HomeOrigin {
     /// The caller's own homes are used unchanged.
     Caller,
     /// soldr's managed homes, because the binary physically lives in them.
     Managed,
-    /// A repo-local `.rustup` / `.cargo`, found by walking ancestors of the
-    /// working directory (soldr#1799).
-    ///
-    /// Runs under the caller's homes exactly like [`HomeOrigin::Caller`] —
-    /// only the *reporting* differs. It is a distinct value because the CI
-    /// guard #1799 describes asserts that host-resolved tools report
-    /// `caller`; folding repo-local into that would let the guard pass while
-    /// the log had lost the distinction, and repo-local `.cargo`/`.rustup` is
-    /// a first-class resolution path (`probe_direct_toolchain_binary`), so
-    /// the guard would be weakest exactly where such repos build.
+    /// A repo-local `.rustup` or `.cargo`. Uses the caller's Rustup context.
     RepoLocal,
     /// A Dylint-scoped child: `RUSTUP_HOME` is pinned to the home the Dylint
     /// nightly and its targets were provisioned in, while the resolved binary
@@ -553,14 +531,27 @@ pub(crate) fn apply_resolved_toolchain_homes(
     command: &mut std::process::Command,
     binary: &std::path::Path,
 ) {
-    let start_dir = std::env::current_dir().ok();
-    crate::core::apply_implicit_toolchain_homes(command, start_dir.as_deref());
+    let start_dir = command
+        .get_current_dir()
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    crate::core::apply_implicit_rustup_home(command, start_dir.as_deref());
+    let cargo_home = crate::core::CARGO_HOME_ENV_VAR;
+    if !command.get_envs().any(|(key, _)| {
+        key == cargo_home
+            || (crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
+                && key.eq_ignore_ascii_case(cargo_home))
+    }) {
+        if let Some((home, _source)) = build_cargo_home(start_dir.as_deref()) {
+            command.env(cargo_home, home);
+        }
+    }
 
     let Ok(paths) = SoldrPaths::new() else {
         return;
     };
-    if home_origin_for_binary(binary, &paths) == HomeOrigin::Managed {
-        apply_managed_toolchain_homes_if_available(command, start_dir.as_deref());
+    if home_origin_for_binary_from(binary, &paths, start_dir.as_deref()) == HomeOrigin::Managed {
+        apply_managed_rustup_home_if_available_for_paths(command, start_dir.as_deref(), &paths);
         apply_managed_toolchain_library_path_if_available(command, binary, &paths);
     } else {
         apply_rustup_toolchain_library_path_on_macos(command, binary);

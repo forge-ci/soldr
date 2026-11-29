@@ -501,7 +501,7 @@ def host_environment(
             "XDG_RUNTIME_DIR": str(layout.runtime),
             "TMPDIR": str(layout.tmp),
             "SOLDR_CACHE_DIR": str(layout.home / ".soldr" / "bootstrap"),
-            "CARGO_HOME": caller.get("CARGO_HOME") or str(real_home / ".cargo"),
+            "CARGO_HOME": caller.get("CARGO_HOME", str(real_home / ".cargo")),
             "RUSTUP_HOME": caller.get("RUSTUP_HOME") or str(real_home / ".rustup"),
             "UV_CACHE_DIR": caller.get("UV_CACHE_DIR")
             or str(real_home / ".cache" / "uv"),
@@ -577,6 +577,11 @@ def prepare_host(repo: Path) -> HostRun:
     print(
         f"tests lane: host run, private HOME={layout.home}, "
         f"XDG_RUNTIME_DIR={layout.runtime}; each test gets its own root from the nextest wrapper",
+        flush=True,
+    )
+    cargo_home_source = "explicit" if "CARGO_HOME" in caller else "host"
+    print(
+        f"tests lane: cargo home: {env['CARGO_HOME']} (source: {cargo_home_source})",
         flush=True,
     )
     return HostRun(layout.target, Path(bootstrap).resolve())

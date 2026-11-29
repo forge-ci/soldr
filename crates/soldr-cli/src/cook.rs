@@ -8,7 +8,7 @@
 //! 3. Routes `cargo chef prepare` and `cargo chef cook` through the
 //!    existing cargo front door so the underlying compile picks up
 //!    zccache (RUSTC_WRAPPER), `ZCCACHE_PATH_REMAP=auto`, the soldr
-//!    linker selection, the soldr-managed CARGO_HOME / RUSTUP_HOME, and
+//!    linker selection, the Cargo and Rustup homes used by the consuming build, and
 //!    every other piece of `soldr cargo` plumbing.
 //!
 //! See issue zackees/soldr#359 for design context and the companion

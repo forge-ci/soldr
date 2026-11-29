@@ -540,6 +540,18 @@ def test_host_run_moves_every_identity_root_off_the_callers_state(
     assert env["CARGO_HOME"] == str(real_home / ".cargo")
 
 
+@pytest.mark.parametrize("cargo_home", ["", "/custom/cargo", "relative-cargo"])
+def test_host_run_preserves_explicit_cargo_home(
+    tmp_path: Path, cargo_home: str
+) -> None:
+    ws = _workspace_test()
+    real_home = tmp_path / "real"
+    layout = ws.host_layout(tmp_path / "gitdir", tmp_path / "cache")
+    env: dict[str, str] = {}
+    ws.host_environment(layout, {"CARGO_HOME": cargo_home}, real_home, env)
+    assert env["CARGO_HOME"] == cargo_home
+
+
 @pytest.mark.parametrize(
     ("cpus", "load", "threads"),
     [(16, 0.5, 16), (16, 16.0, 16), (16, 32.0, 8), (16, 110.0, 2), (4, 400.0, 2)],

@@ -176,11 +176,7 @@ impl ImplicitToolchainHomes {
             } else {
                 None
             },
-            rustup_home: if rustup_home_env.is_none() {
-                find_dir_in_ancestors(start_dir, ".rustup")
-            } else {
-                None
-            },
+            rustup_home: implicit_rustup_home(start_dir, rustup_home_env),
         }
     }
 
@@ -304,6 +300,23 @@ fn find_dir_in_ancestors(start_dir: Option<&Path>, relative_path: &str) -> Optio
 
 pub fn apply_implicit_toolchain_homes(command: &mut Command, start_dir: Option<&Path>) {
     ImplicitToolchainHomes::detect(start_dir).apply_to_command(command);
+}
+
+/// Apply only the implicit Rustup home for a caller that selects Cargo's
+/// home separately.
+pub fn apply_implicit_rustup_home(command: &mut Command, start_dir: Option<&Path>) {
+    if let Some(home) =
+        implicit_rustup_home(start_dir, std::env::var_os(RUSTUP_HOME_ENV_VAR).as_deref())
+    {
+        command.env(RUSTUP_HOME_ENV_VAR, home);
+    }
+}
+
+fn implicit_rustup_home(start_dir: Option<&Path>, explicit: Option<&OsStr>) -> Option<PathBuf> {
+    if explicit.is_some() {
+        return None;
+    }
+    find_dir_in_ancestors(start_dir, ".rustup")
 }
 
 pub fn suppress_windows_console_window(command: &mut Command) {

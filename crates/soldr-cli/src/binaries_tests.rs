@@ -703,3 +703,292 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
         ]
     );
 }
+
+struct CargoHomeFixture {
+    _temp: tempfile::TempDir,
+    _env: Vec<EnvVarGuard>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+    home: PathBuf,
+    managed: PathBuf,
+    host: PathBuf,
+}
+
+impl CargoHomeFixture {
+    fn new() -> Self {
+        let lock = TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let state = home.join(".soldr");
+        let paths = SoldrPaths::with_root(state.clone());
+        let managed =
+            crate::fetch::managed_rustup_home(&paths).join("toolchains/1.98.1-test/bin/cargo");
+        let host = home.join(".rustup/toolchains/1.98.1-test/bin/cargo");
+        for binary in [&managed, &host] {
+            std::fs::create_dir_all(binary.parent().expect("bin dir")).expect("mkdir");
+            std::fs::write(binary, []).expect("stub binary");
+        }
+        std::fs::create_dir_all(crate::fetch::managed_cargo_home(&paths)).expect("managed home");
+        std::fs::create_dir_all(home.join(".cargo/bin")).expect("host Cargo bin");
+        let env = vec![
+            EnvVarGuard::set("HOME", &home),
+            EnvVarGuard::set("USERPROFILE", &home),
+            EnvVarGuard::set("SOLDR_CACHE_DIR", &state),
+            EnvVarGuard::remove("CARGO_HOME"),
+            EnvVarGuard::remove("RUSTUP_HOME"),
+            EnvVarGuard::remove("SOLDR_SCOPE"),
+        ];
+        Self {
+            _temp: temp,
+            _env: env,
+            _lock: lock,
+            home,
+            managed,
+            host,
+        }
+    }
+
+    fn checkout(&self, name: &str) -> PathBuf {
+        let dir = self.home.join(name);
+        std::fs::create_dir_all(&dir).expect("create workspace");
+        dir
+    }
+
+    fn command_home(binary: &Path, checkout: &Path) -> Option<PathBuf> {
+        let mut command = std::process::Command::new(binary);
+        command.current_dir(checkout);
+        apply_resolved_toolchain_homes(&mut command, binary);
+        command
+            .get_envs()
+            .find(|(name, _)| *name == crate::core::CARGO_HOME_ENV_VAR)
+            .map_or_else(
+                || std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).map(PathBuf::from),
+                |(_, value)| value.map(PathBuf::from),
+            )
+    }
+}
+
+#[test]
+fn managed_toolchain_uses_host_cargo_home() {
+    let fixture = CargoHomeFixture::new();
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &fixture.home),
+        Some(fixture.home.join(".cargo")),
+    );
+}
+
+#[test]
+fn host_rustup_toolchain_uses_same_cargo_home() {
+    let fixture = CargoHomeFixture::new();
+    let checkout = fixture.checkout("workspace");
+    let host = CargoHomeFixture::command_home(&fixture.host, &checkout);
+    assert_eq!(host, Some(fixture.home.join(".cargo")));
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &checkout),
+        host,
+    );
+}
+
+#[test]
+fn cargo_home_is_independent_of_checkout() {
+    let fixture = CargoHomeFixture::new();
+    for (index, name) in ["a/zccache", "b/zccache-preprune", "a/lokr", "a/kernal-api"]
+        .into_iter()
+        .enumerate()
+    {
+        let checkout = fixture.checkout(name);
+        if index % 2 == 0 {
+            std::fs::create_dir(checkout.join(".cargo")).expect("project config dir");
+        }
+        assert_eq!(
+            CargoHomeFixture::command_home(&fixture.managed, &checkout),
+            Some(fixture.home.join(".cargo")),
+            "{name}",
+        );
+    }
+}
+
+#[test]
+fn explicit_cargo_home_wins() {
+    let fixture = CargoHomeFixture::new();
+    let custom = fixture.checkout("custom");
+    let _explicit = EnvVarGuard::set("CARGO_HOME", &custom);
+    for binary in [&fixture.managed, &fixture.host] {
+        assert_eq!(
+            CargoHomeFixture::command_home(binary, &fixture.home),
+            Some(custom.clone()),
+        );
+    }
+    let _empty = EnvVarGuard::set("CARGO_HOME", "");
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &fixture.home),
+        Some(PathBuf::new()),
+    );
+    let relative = PathBuf::from("relative-cargo");
+    let _relative = EnvVarGuard::set("CARGO_HOME", &relative);
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &fixture.home),
+        Some(relative),
+    );
+}
+
+#[test]
+fn scoped_build_uses_its_own_cargo_home_unless_explicit() {
+    let fixture = CargoHomeFixture::new();
+    let checkout = fixture.checkout("workspace");
+    for scope in ["tenant-a", "tenant-b"] {
+        let _scope = EnvVarGuard::set("SOLDR_SCOPE", scope);
+        assert_eq!(
+            CargoHomeFixture::command_home(&fixture.host, &checkout),
+            Some(fixture.home.join(".soldr/scopes").join(scope).join("cargo")),
+        );
+    }
+    let _scope = EnvVarGuard::set("SOLDR_SCOPE", "tenant-a");
+    let custom = fixture.checkout("explicit");
+    let _explicit = EnvVarGuard::set("CARGO_HOME", &custom);
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.host, &checkout),
+        Some(custom),
+    );
+}
+
+#[test]
+fn headless_build_with_a_soldr_root_keeps_a_cargo_home() {
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
+        return;
+    }
+    let fixture = CargoHomeFixture::new();
+    let _home = EnvVarGuard::remove("HOME");
+    assert_eq!(
+        build_cargo_home(None),
+        Some((fixture.home.join(".soldr/cargo"), "managed")),
+    );
+}
+
+#[test]
+fn child_cargo_home_override_and_removal_are_preserved() {
+    let fixture = CargoHomeFixture::new();
+    let mut command = std::process::Command::new(&fixture.managed);
+    command
+        .current_dir(&fixture.home)
+        .env("CARGO_HOME", "child");
+    apply_resolved_toolchain_homes(&mut command, &fixture.managed);
+    let cargo_home = |command: &std::process::Command| {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == "CARGO_HOME")
+            .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+    };
+    assert_eq!(cargo_home(&command), Some(Some("child".into())));
+    command.env_remove("CARGO_HOME");
+    apply_resolved_toolchain_homes(&mut command, &fixture.managed);
+    assert_eq!(cargo_home(&command), Some(None));
+}
+
+#[test]
+fn project_local_dot_cargo_still_respected() {
+    let fixture = CargoHomeFixture::new();
+    let checkout = fixture.checkout("project");
+    let config = checkout.join(".cargo");
+    std::fs::create_dir(&config).expect("project config dir");
+    std::fs::write(
+        config.join("config.toml"),
+        "[alias]
+xtask = 'run'
+",
+    )
+    .expect("config");
+    assert_eq!(
+        build_cargo_home(Some(&checkout)),
+        Some((fixture.home.join(".cargo"), "host")),
+    );
+
+    std::fs::create_dir(config.join("bin")).expect("project Cargo bin");
+    let project_home = std::fs::canonicalize(config).expect("project Cargo home");
+    assert_eq!(
+        build_cargo_home(Some(&checkout)),
+        Some((project_home.clone(), "project")),
+    );
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &checkout),
+        Some(project_home),
+    );
+}
+
+#[test]
+fn worker_env_and_interactive_env_agree() {
+    let fixture = CargoHomeFixture::new();
+    let checkout = fixture.checkout("project");
+    let _interactive = EnvVarGuard::remove("SOLDR_FORGE_WORKER_BUILD");
+    let interactive = CargoHomeFixture::command_home(&fixture.host, &checkout);
+    let _worker = EnvVarGuard::set("SOLDR_FORGE_WORKER_BUILD", "1");
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.managed, &checkout),
+        interactive,
+    );
+}
+
+#[test]
+fn local_gate_home_does_not_fork_cargo_home() {
+    let fixture = CargoHomeFixture::new();
+    let checkout = fixture.checkout("project");
+    let host_home = fixture.home.join(".cargo");
+    let _gate = EnvVarGuard::set(
+        "SOLDR_CACHE_DIR",
+        fixture
+            .home
+            .join(".cache/soldr-local-gate/abcdef/home/.soldr"),
+    );
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.host, &checkout),
+        Some(host_home.clone())
+    );
+
+    // ci/workspace_test.py supplies the caller's Cargo home when it changes
+    // HOME to isolate the daemon.
+    let gate_home = fixture.checkout(".cache/soldr-local-gate/abcdef/home");
+    let _home = EnvVarGuard::set("HOME", &gate_home);
+    let _profile = EnvVarGuard::set("USERPROFILE", &gate_home);
+    let _explicit = EnvVarGuard::set("CARGO_HOME", &host_home);
+    assert_eq!(
+        CargoHomeFixture::command_home(&fixture.host, &checkout),
+        Some(host_home)
+    );
+}
+
+fn registry_context(
+    registry_source: &str,
+    worktree: &str,
+    cargo_home: &str,
+    remap: Option<&str>,
+) -> zccache::depgraph::context::RustcCompileContext {
+    let mut argv = vec![registry_source.to_owned(), "--crate-name=dep".to_owned()];
+    if let Some(remap) = remap {
+        argv.push(format!("--remap-path-prefix={remap}"));
+    }
+    let parsed = zccache::depgraph::rustc_args::parse_rustc_args(&argv, Path::new(worktree));
+    zccache::depgraph::context::RustcCompileContext::from_parsed_args(
+        &parsed,
+        &[("CARGO_HOME".to_owned(), cargo_home.to_owned())],
+        zccache::hash::ContentHash::from_bytes([1; 32]),
+    )
+}
+
+#[test]
+fn registry_source_path_differs_keys_without_remap() {
+    let a = registry_context("/A/registry/src/idx/foo-1.0/src/lib.rs", "/a", "/A", None);
+    let b = registry_context("/B/registry/src/idx/foo-1.0/src/lib.rs", "/a", "/B", None);
+    assert_ne!(a.context_key(), b.context_key());
+}
+
+#[test]
+fn same_cargo_home_same_key() {
+    let source = "/host/registry/src/idx/foo-1.0/src/lib.rs";
+    let a = registry_context(source, "/a", "/host", Some("/a=."));
+    let b = registry_context(source, "/b", "/host", Some("/b=."));
+    assert_eq!(
+        a.context_key_with_root(Some(Path::new("/a"))),
+        b.context_key_with_root(Some(Path::new("/b"))),
+    );
+}

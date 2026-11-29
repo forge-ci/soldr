@@ -286,3 +286,223 @@ fn crate_outcome_reads_colorized_and_plain_tags() {
     );
     assert_eq!(crate_outcome(colored, "embed_dep"), None);
 }
+
+#[test]
+fn two_repos_share_registry_artifacts() {
+    if soldr_platform::host::facts::os() != soldr_platform::host::facts::HostOs::Linux {
+        return;
+    }
+    let fixture = RegistryHomeFixture::new();
+    fixture.seed_registry();
+    let cold = fixture.build("app_a", false, Some(&fixture.registry));
+    assert_eq!(crate_outcome(&cold, "dep"), Some(Outcome::Miss), "{cold}");
+    let warm = fixture.build("app_b", true, Some(&fixture.registry));
+    assert_eq!(crate_outcome(&warm, "dep"), Some(Outcome::Hit), "{warm}");
+    assert!(fixture.home.join(".cargo/registry/src").is_dir());
+    assert!(!fixture.state.join("cargo/registry/src").exists());
+    fixture.guard.stop_and_assert_exited();
+}
+
+#[test]
+fn daemon_and_cli_agree() {
+    if soldr_platform::host::facts::os() != soldr_platform::host::facts::HostOs::Linux {
+        return;
+    }
+    let fixture = RegistryHomeFixture::new();
+    let output = fixture.build("env_probe", true, None);
+    assert_eq!(
+        crate_outcome(&output, "env_probe"),
+        Some(Outcome::Miss),
+        "{output}"
+    );
+    let exe = fixture.home.join("env_probe/target/debug/env_probe");
+    let result = soldr_platform::wait::output_for(
+        &mut std::process::Command::new(exe),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("run compiler environment probe");
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout)
+            .expect("Cargo home UTF-8")
+            .trim(),
+        fixture
+            .home
+            .join(".cargo")
+            .to_str()
+            .expect("fixture path UTF-8"),
+    );
+    fixture.guard.stop_and_assert_exited();
+}
+
+struct RegistryHomeFixture {
+    _broker: common::BrokerHomeGuard,
+    guard: FixtureGuard,
+    home: std::path::PathBuf,
+    state: std::path::PathBuf,
+    registry: std::path::PathBuf,
+    host_path: std::path::PathBuf,
+    managed_path: std::path::PathBuf,
+    rustup_log: std::path::PathBuf,
+    rustc: std::path::PathBuf,
+}
+
+impl RegistryHomeFixture {
+    fn new() -> Self {
+        let root = unique_temp_dir("shared-registry-home");
+        let home = root.join("home");
+        let state = home.join(".soldr");
+        fs::create_dir_all(state.join("cargo")).expect("managed Cargo home");
+        let broker = common::BrokerHomeGuard::new(&state, &home);
+        let guard = FixtureGuard::new(root, state.clone()).with_home(home.clone());
+
+        let real_cargo = common::rustup_which("cargo");
+        let rustc = std::path::PathBuf::from(common::rustup_which("rustc"));
+        let host_path = home.join("host-path");
+        let managed_path = home.join("managed-path");
+        let rustup_log = home.join("rustup.log");
+        for (path, rustup_home) in [
+            (&host_path, home.join(".rustup")),
+            (&managed_path, state.join("rustup")),
+        ] {
+            let toolchain_bin = rustup_home.join("toolchains/fixture/bin");
+            fs::create_dir_all(&toolchain_bin).expect("fixture toolchain bin");
+            let cargo = toolchain_bin.join("cargo");
+            if fs::hard_link(&real_cargo, &cargo).is_err() {
+                fs::copy(&real_cargo, &cargo).expect("copy fixture cargo");
+            }
+            fs::create_dir_all(path).expect("fixture PATH directory");
+            common::write_fake_script(
+                &path.join("rustup"),
+                &common::fake_rustup_script(&rustup_log, &toolchain_bin),
+            );
+        }
+
+        let registry = home.join("registry");
+        Self {
+            _broker: broker,
+            guard,
+            home,
+            state,
+            registry,
+            host_path,
+            managed_path,
+            rustup_log,
+            rustc,
+        }
+    }
+
+    fn seed_registry(&self) {
+        let dep = self.home.join("dep-1.0.0");
+        fs::create_dir_all(dep.join("src")).expect("dependency sources");
+        fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname = \"dep\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        )
+        .expect("dependency manifest");
+        fs::write(dep.join("src/lib.rs"), "pub fn value() -> u8 { 7 }\n").expect("dependency code");
+
+        let index = self.registry.join("index/3/d");
+        fs::create_dir_all(&index).expect("local registry index");
+        let archive = self.registry.join("dep-1.0.0.crate");
+        let packaged = soldr_platform::wait::output_for(
+            std::process::Command::new("tar")
+                .current_dir(&self.home)
+                .args(["-czf"])
+                .arg(&archive)
+                .arg("dep-1.0.0"),
+            std::time::Duration::from_secs(10),
+        )
+        .expect("package local registry dependency");
+        assert!(packaged.status.success(), "{:?}", packaged.stderr);
+        let checksum =
+            kernal_api::hash::Sha256Hasher::digest(fs::read(archive).expect("read crate"));
+        let row = serde_json::json!({
+            "name": "dep", "vers": "1.0.0", "deps": [],
+            "cksum": format!("{checksum:x}"), "features": {}, "yanked": false
+        });
+        fs::write(index.join("dep"), format!("{row}\n")).expect("write local registry index");
+        // Seed both possible homes so the unpatched launcher also builds
+        // offline. Give neither home a bin dir to keep Rustup selection
+        // independent of the Cargo-home test.
+        for cargo_home in [self.home.join(".cargo"), self.state.join("cargo")] {
+            fs::create_dir_all(&cargo_home).expect("fixture Cargo home");
+            fs::write(
+                cargo_home.join("config.toml"),
+                format!(
+                    "[source.crates-io]\nreplace-with = \"fixture\"\n\
+                     [source.fixture]\nlocal-registry = \"{}\"\n",
+                    common::toml_string(&self.registry),
+                ),
+            )
+            .expect("local registry config");
+        }
+    }
+
+    fn build(&self, name: &str, managed: bool, registry: Option<&Path>) -> String {
+        let app = self.home.join(name);
+        fs::create_dir_all(app.join("src")).expect("application sources");
+        fs::write(
+            app.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{}",
+                if registry.is_some() {
+                    "\n[dependencies]\ndep = \"1.0.0\"\n"
+                } else {
+                    ""
+                }
+            ),
+        )
+        .expect("application manifest");
+        let source = if registry.is_some() {
+            "fn main() { assert_eq!(dep::value(), 7); }"
+        } else {
+            "fn main() { println!(\"{}\", env!(\"CARGO_HOME\")); }"
+        };
+        fs::write(app.join("src/main.rs"), source).expect("application code");
+        let (first, second) = if managed {
+            (&self.managed_path, &self.host_path)
+        } else {
+            (&self.host_path, &self.managed_path)
+        };
+        let path = std::env::join_paths([first.clone(), second.clone()].into_iter().chain(
+            std::env::split_paths(&std::env::var_os("PATH").expect("test PATH")),
+        ))
+        .expect("fixture PATH");
+        let mut command = common::isolated_soldr_command();
+        command
+            .args(["cargo", "build", "--offline"])
+            .current_dir(&app)
+            .env("PATH", path)
+            .env("SOLDR_CACHE_DIR", &self.state)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("SOLDR_ALLOW_UNPINNED", "1")
+            .env_remove("CARGO_HOME")
+            .env("CARGO_TARGET_DIR", app.join("target"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env_remove("RUSTUP_HOME")
+            .env_remove("SOLDR_REAL_CARGO")
+            .env("SOLDR_REAL_RUSTC", &self.rustc)
+            .env_remove("SOLDR_TEST_CARGO_BIN")
+            .env_remove("SOLDR_TEST_RUSTC_BIN")
+            .env_remove("SOLDR_TEST_RUSTUP_BIN");
+        fs::write(&self.rustup_log, "").expect("reset rustup log");
+        let output =
+            soldr_platform::wait::output_for(&mut command, std::time::Duration::from_secs(60))
+                .expect("run soldr build");
+        let rendered = format!(
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(output.status.success(), "build {name} failed: {rendered}");
+        assert!(
+            fs::read_to_string(&self.rustup_log)
+                .expect("rustup log")
+                .contains("which cargo"),
+            "fixture should resolve Cargo through rustup: {rendered}",
+        );
+        rendered
+    }
+}

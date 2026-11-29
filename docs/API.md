@@ -46,9 +46,9 @@ soldr cargo run -- --help
 
 Behavior:
 
-- Resolve Cargo and Rust tools through Soldr's front door. Host-owned binaries
-  retain the caller's `CARGO_HOME` / `RUSTUP_HOME`; binaries from Soldr's
-  managed toolchain receive the matching managed context.
+- Resolve Cargo and Rust tools through Soldr's front door. The resolved toolchain
+  determines the Rustup context. Builds share the host's Cargo home by default.
+  See [Cargo home and registry cache sharing](#cargo-home-and-registry-cache-sharing).
 - Fall back to `rustup which <tool>` when no matching binary is present in the
   selected toolchain location.
 - Set `RUSTC_WRAPPER` to a compiler-named Soldr shim when caching is enabled.
@@ -78,9 +78,25 @@ Current cache behavior:
   service hosted by `soldr-daemon`. Soldr neither uses nor sweeps the
   standalone `~/.zccache` root
 - toolchain binaries (`rustc`, `rustfmt`, `clippy-driver`, etc.) are resolved directly from `RUSTUP_HOME` / `CARGO_HOME` / `PATH` before any `rustup` call; `rustup which` is only used as a fallback when the direct probe fails. The sole exception is when `RUSTUP_TOOLCHAIN` is explicitly set to a non-empty value — in that case soldr skips the direct probe and asks `rustup` for the matching toolchain binary so the pinned channel always wins
-- once a concrete Cargo or Rust tool has been resolved, Soldr propagates its managed `CARGO_HOME` / `RUSTUP_HOME` only when that binary came from the Soldr-managed toolchain. Host-owned binaries keep the caller's host toolchain context instead of being paired with Soldr's default-less managed Rustup home
 
 This is the normal build entry point.
+
+### Cargo home and registry cache sharing
+
+`soldr status` reports the Cargo home and its source for the current workspace.
+Host and Soldr-managed Rust toolchains use `~/.cargo` by default for builds.
+An explicit `CARGO_HOME` takes precedence. Builds with `SOLDR_SCOPE` use the
+scope's Cargo home when the variable is unset. Other builds use a project-local
+`.cargo/bin` installation when present. Cargo still reads project
+`.cargo/config.toml` through its usual config search. Headless builds with a
+Soldr root can fall back to that root's Cargo home. Managed tool acquisition
+keeps its own installation destination.
+
+On Soldr versions before the #4402 fix, use
+`export CARGO_HOME="${CARGO_HOME-$HOME/.cargo}"` in the calling shell or build
+worker environment for unscoped builds. Use the same absolute path for builds that share a host
+cache. Registry source files use absolute paths in cache keys, so identical
+crate versions unpacked under different Cargo homes produce different keys.
 
 ### Prefer a newer global Soldr
 
@@ -1234,7 +1250,7 @@ so any subsequent `soldr cargo build` reuses the compiled deps.
 
 Both phases route through `soldr cargo` so they automatically pick up
 zccache (`RUSTC_WRAPPER`), `ZCCACHE_PATH_REMAP=auto`, the soldr linker
-selection, and the soldr-managed `CARGO_HOME` / `RUSTUP_HOME`.
+selection, and the same Cargo and Rustup homes as the consuming build.
 
 ```bash
 soldr cook                                  # debug cook, ephemeral recipe

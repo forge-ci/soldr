@@ -62,8 +62,11 @@ fn no_manifest_preserves_host_rustup_home_with_real_tool_overrides() {
 }
 
 #[test]
-fn managed_toolchain_binary_keeps_soldr_toolchain_homes() {
-    let cache_root = unique_temp_dir("cargo-real-tool-managed-rustup-home");
+fn managed_toolchain_uses_host_cargo_home() {
+    let home = unique_temp_dir("cargo-real-tool-managed-rustup-home");
+    let cache_root = home.join(".soldr");
+    let host_cargo_home = home.join(".cargo");
+    fs::create_dir_all(&home).expect("create host home");
     let log_path = cache_root.join("tool.log");
     let managed_cargo_home = cache_root.join("cargo");
     let managed_cargo_bin = managed_cargo_home.join("bin");
@@ -76,6 +79,8 @@ fn managed_toolchain_binary_keeps_soldr_toolchain_homes() {
         .args(["--no-cache", "cargo", "--version"])
         .current_dir(&cache_root)
         .env("SOLDR_CACHE_DIR", &cache_root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("SOLDR_REAL_CARGO", &cargo)
         .env("SOLDR_REAL_RUSTC", &rustc)
         .env("PATH", isolated_test_path())
@@ -98,16 +103,45 @@ fn managed_toolchain_binary_keeps_soldr_toolchain_homes() {
         .find(|line| line.starts_with("cargo "))
         .unwrap_or_else(|| panic!("managed cargo override was not invoked: {log}"));
     assert!(
-        path_display_variants(&managed_cargo_home)
+        path_display_variants(&host_cargo_home)
             .iter()
             .any(|path| cargo_line.contains(&format!("cargo_home={path}"))),
-        "managed Cargo must receive Soldr's managed CARGO_HOME: {cargo_line}"
+        "managed Cargo must receive the host CARGO_HOME: {cargo_line}"
     );
     assert!(
         path_display_variants(&managed_rustup_home)
             .iter()
             .any(|path| cargo_line.contains(&format!("rustup_home={path}"))),
         "managed Cargo must receive Soldr's managed RUSTUP_HOME: {cargo_line}"
+    );
+
+    fs::write(&log_path, "").expect("clear the build probe log");
+    let install = isolated_soldr_command()
+        .args(["--no-cache", "cargo", "install", "--list"])
+        .current_dir(&cache_root)
+        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env("CARGO_TARGET_DIR", cache_root.join("install-target"))
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("SOLDR_REAL_CARGO", &cargo)
+        .env("SOLDR_REAL_RUSTC", &rustc)
+        .env("PATH", isolated_test_path())
+        .env_remove("CARGO_HOME")
+        .env_remove("RUSTUP_HOME")
+        .output()
+        .expect("probe the managed Cargo install destination");
+    assert!(install.status.success(), "{install:?}");
+    let log = fs::read_to_string(&log_path).expect("read managed install log");
+    assert!(
+        path_display_variants(&managed_cargo_home)
+            .iter()
+            .any(|path| {
+                log.lines().any(|line| {
+                    line.contains("args=install --list")
+                        && line.contains(&format!("cargo_home={path}"))
+                })
+            }),
+        "managed install keeps its previous destination: {log}"
     );
 }
 
@@ -166,8 +200,11 @@ fn cargo_fmt_host_toolchain_does_not_mix_in_managed_rustup_home() {
 }
 
 #[test]
-fn relative_managed_rustc_wrapper_uses_soldr_toolchain_homes() {
-    let cache_root = unique_temp_dir("relative-managed-rustc-wrapper");
+fn relative_managed_rustc_wrapper_uses_host_cargo_home() {
+    let home = unique_temp_dir("relative-managed-rustc-wrapper");
+    let cache_root = home.join(".soldr");
+    let host_cargo_home = home.join(".cargo");
+    fs::create_dir_all(&home).expect("create host home");
     let log_path = cache_root.join("tool.log");
     let managed_cargo_home = cache_root.join("cargo");
     let managed_cargo_bin = managed_cargo_home.join("bin");
@@ -184,6 +221,8 @@ fn relative_managed_rustc_wrapper_uses_soldr_toolchain_homes() {
         .arg("--version")
         .current_dir(&cache_root)
         .env("SOLDR_CACHE_DIR", &cache_root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env_remove("SOLDR_TEST_RUSTC_BIN")
         .env("PATH", isolated_test_path())
         .env_remove("CARGO_HOME")
@@ -205,10 +244,10 @@ fn relative_managed_rustc_wrapper_uses_soldr_toolchain_homes() {
         .find(|line| line.starts_with("rustc "))
         .unwrap_or_else(|| panic!("managed rustc version probe did not run: {log}"));
     assert!(
-        path_display_variants(&managed_cargo_home)
+        path_display_variants(&host_cargo_home)
             .iter()
             .any(|path| rustc_line.contains(&format!("cargo_home={path}"))),
-        "relative managed rustc must receive Soldr's managed CARGO_HOME: {rustc_line}"
+        "relative managed rustc must receive the host CARGO_HOME: {rustc_line}"
     );
     assert!(
         path_display_variants(&managed_rustup_home)
@@ -267,4 +306,70 @@ fn a_project_cargo_config_dir_never_becomes_cargo_home() {
             .any(|path| cargo_line.contains(&format!("cargo_home={path}"))),
         "a project's .cargo config dir must never be exported as CARGO_HOME: {cargo_line}"
     );
+}
+
+#[test]
+fn cargo_home_is_independent_of_path_order() {
+    // PATH discovery in this fixture uses executable shell scripts.
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let home = unique_temp_dir("cargo-home-path-order");
+    let state = home.join(".soldr");
+    fs::create_dir_all(state.join("cargo")).expect("managed Cargo home");
+    let tool_log = home.join("tool.log");
+    let host_path = home.join("host-path");
+    let managed_path = home.join("managed-path");
+    for (path, toolchain_home) in [
+        (&host_path, home.join(".rustup")),
+        (&managed_path, state.join("rustup")),
+    ] {
+        let bin = toolchain_home.join("toolchains/fixture/bin");
+        fs::create_dir_all(&bin).expect("fake toolchain bin");
+        install_fake_version_toolchain(&bin, &tool_log);
+        fs::create_dir(path).expect("fake rustup PATH directory");
+        write_fake_script(
+            &path.join("rustup"),
+            &fake_rustup_script(&path.join("rustup.log"), &bin),
+        );
+    }
+    let checkout = home.join("checkout");
+    fs::create_dir(&checkout).expect("checkout");
+    for (first, second) in [(&host_path, &managed_path), (&managed_path, &host_path)] {
+        fs::write(&tool_log, "").expect("clear tool log");
+        fs::write(first.join("rustup.log"), "").expect("clear rustup log");
+        let path = std::env::join_paths(
+            [first.clone(), second.clone()]
+                .into_iter()
+                .chain(std::env::split_paths(&isolated_test_path())),
+        )
+        .expect("fixture PATH");
+        let output = isolated_soldr_command()
+            .args(["--no-cache", "cargo", "--version"])
+            .current_dir(&checkout)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("SOLDR_CACHE_DIR", &state)
+            .env("PATH", path)
+            .env_remove("CARGO_HOME")
+            .env_remove("RUSTUP_HOME")
+            .env_remove("SOLDR_REAL_CARGO")
+            .env_remove("SOLDR_REAL_RUSTC")
+            .env_remove("SOLDR_TEST_CARGO_BIN")
+            .env_remove("SOLDR_TEST_RUSTC_BIN")
+            .env_remove("SOLDR_TEST_RUSTUP_BIN")
+            .output()
+            .expect("run soldr cargo through PATH fixture");
+        assert!(output.status.success(), "{output:?}");
+        assert!(fs::read_to_string(first.join("rustup.log"))
+            .expect("rustup log")
+            .contains("which cargo"));
+        let log = fs::read_to_string(&tool_log).expect("tool log");
+        let expected = format!("cargo_home={} ", home.join(".cargo").display());
+        assert!(
+            log.lines()
+                .any(|line| line.starts_with("cargo ") && line.contains(&expected)),
+            "{log}"
+        );
+    }
 }
