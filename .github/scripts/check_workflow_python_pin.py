@@ -86,7 +86,9 @@ RELEASE_WORKFLOW = "auto-release.yml"
 # interpreter floor is enforced by the script instead of by an install step.
 # That counts as pinned only on a versioned runner label, whose image ships a
 # known python3 (ubuntu-24.04: 3.12), never on a floating `-latest` label.
-STDLIB_SCRIPTS: frozenset[str] = frozenset({".github/scripts/check_cache_budget.py"})
+STDLIB_SCRIPTS: frozenset[str] = frozenset(
+    {".github/scripts/check_cache_budget.py", ".github/scripts/fleet_route.py"}
+)
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")
 
 # Jobs running repo Python under an unpinned interpreter as of soldr#2763.

@@ -19,6 +19,12 @@ name: CI Pre
 
 on:
   workflow_call:
+    inputs:
+      pool-runs-on:
+        description: ci.yml `fleet` selector's JSON runs-on (empty means hosted).
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -135,7 +141,7 @@ jobs:
   attestations:
     name: Publish ci-attestations
     if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-runs-on != '' && fromJSON(inputs.pool-runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       contents: read

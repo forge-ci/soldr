@@ -603,7 +603,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
     assert "needs.ci-mode.outputs.mode != 'minimal'" in producer_header
-    assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
+    assert "\n    needs: [fleet, ci-mode, build-linux-x64]\n" in producer_header
     assert re.search(r"(?m)^    needs: \[ci-mode, path-selection, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
