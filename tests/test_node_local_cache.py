@@ -2,8 +2,7 @@
 
 On a forge Dell the job container gets a persistent per-tenant cache and
 ``FORGE_NODE_CACHE=1``. The actions/cache restore/save steps (4-7 min per job)
-must be skipped there, and hosted runners -- which never set the variable --
-must keep the exact paths and keys they use today.
+depend on whether the job holds a slot and whether the slot is warm.
 """
 
 import importlib.util
@@ -13,7 +12,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "node_cache_domain.py"
-GATE = "env.FORGE_NODE_CACHE != '1'"
+RESTORE_GATE = "FORGE_NODE_CACHE_WARM"
+SAVE_GATE = "FORGE_NODE_CACHE_HELD"
 HOST_CI = "${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}"
 
 ACTIONS_CACHE_STEPS = (
@@ -40,19 +40,22 @@ def _load_script():
     return module
 
 
-def test_every_actions_cache_step_is_skipped_on_node_cache_hosts() -> None:
+def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> None:
+    env = dict(
+        line.split("=", 1)
+        for line in github_env.read_text(encoding="utf-8").splitlines()
+    )
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    cache_steps = [
-        line for line in workflow.splitlines() if "uses: actions/cache" in line
-    ]
-    assert len(cache_steps) == len(ACTIONS_CACHE_STEPS)
+    assert workflow.count("uses: actions/cache/") == len(ACTIONS_CACHE_STEPS)
     for name in ACTIONS_CACHE_STEPS:
         body = _step_body(workflow, name)
-        assert "uses: actions/cache/" in body, name
+        is_restore = name.startswith("Restore")
+        gate = RESTORE_GATE if is_restore else SAVE_GATE
         if_line = next(
             line.strip() for line in body.splitlines() if line.strip().startswith("if:")
         )
-        assert GATE in if_line, name
+        assert f"env.{gate} != '1'" in if_line, name
+        assert (env.get(gate) != "1") == (restores if is_restore else saves), name
 
 
 def test_hosted_paths_and_keys_are_unchanged() -> None:
@@ -76,6 +79,7 @@ def test_the_node_slot_is_always_released() -> None:
     body = _step_body(workflow, "Release forge node cache slot (gh-runner#405)")
     assert "if: always()" in body
     assert "node_cache_domain.py release" in body
+    assert "FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}" in body
     assert workflow.index("Measure, prune and trim the Tier-2") < workflow.index(
         "Release forge node cache slot"
     )
@@ -96,6 +100,7 @@ def test_node_cache_links_domain_and_dylint_trees(tmp_path: Path) -> None:
     assert slot == tmp_path / "node" / "soldr-host-ci" / "x86" / "slot-0"
     domain = rt / "soldr-host-ci" / "x86"
     assert domain.is_symlink() and domain.resolve() == (slot / "host-ci").resolve()
+    mod.attach_dylint(rt, ws)
     for tree in ("libraries", "target"):
         link = ws / "target" / "dylint" / tree
         assert link.resolve() == (slot / "dylint-trees" / tree).resolve()
@@ -113,10 +118,79 @@ def test_node_cache_links_domain_and_dylint_trees(tmp_path: Path) -> None:
     assert (rt3 / "soldr-host-ci" / "x86" / "marker").read_text() == "warm"
 
 
-def test_all_slots_busy_runs_cold(tmp_path: Path) -> None:
+def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     mod = _load_script()
-    env = {"FORGE_NODE_CACHE": "1", "SOLDR_CACHE_DIR": str(tmp_path / "node")}
+    github_env = tmp_path / "github-env"
+    github_env.touch()
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "node"),
+        "GITHUB_ENV": str(github_env),
+    }
     for i in range(mod.SLOTS):
         assert mod.acquire(env, "x", tmp_path / f"rt{i}", tmp_path / f"ws{i}")
+    github_env = tmp_path / "late-env"
+    env["GITHUB_ENV"] = str(github_env)
+    github_env.touch()
     assert mod.acquire(env, "x", tmp_path / "late", tmp_path / "wsl") is None
     assert not (tmp_path / "late" / "soldr-host-ci").exists()
+    _assert_cache_gates(github_env, restores=True, saves=True)
+
+
+def test_cold_slot_restores_then_marks_warm_on_success(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    github_env.touch()
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "node"),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    slot = mod.acquire(env, "x", rt, ws)
+    _assert_cache_gates(github_env, restores=True, saves=False)
+
+    store = rt / "soldr-host-ci" / "x" / "cache" / "zccache" / "daemon-state"
+    store.mkdir(parents=True)
+    assert store.resolve().is_relative_to(slot / "host-ci")
+    tree = ws / "target" / "dylint" / "libraries"
+    assert not tree.is_symlink()
+    tree.mkdir(parents=True)
+    (tree / "restored").touch()
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    attach = "Attach restored Dylint trees to the node cache slot"
+    body = _step_body(workflow, attach)
+    assert (
+        "if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'"
+        in body
+    )
+    assert "node_cache_domain.py attach-dylint" in body
+    assert workflow.index(ACTIONS_CACHE_STEPS[2]) < workflow.index(attach)
+    assert workflow.index(attach) < workflow.index("Snapshot Dylint library")
+    mod.attach_dylint(rt, ws)
+    assert (slot / "dylint-trees" / "libraries" / "restored").is_file()
+    assert (tree / "restored").is_file()
+
+    mod.release(rt)
+    assert not (slot / ".warm").exists()
+    assert mod.acquire(env, "x", rt, ws) == slot
+    mod.release(rt, success=True)
+    assert (slot / ".warm").is_file()
+
+
+def test_warm_slot_skips_restore(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    github_env.touch()
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "node"),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    slot = mod.acquire(env, "x", rt, ws)
+    mod.release(rt, success=True)
+
+    github_env.write_text("", encoding="utf-8")
+    assert mod.acquire(env, "x", tmp_path / "next-rt", tmp_path / "next-ws") == slot
+    _assert_cache_gates(github_env, restores=False, saves=False)

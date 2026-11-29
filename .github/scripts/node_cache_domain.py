@@ -3,23 +3,24 @@
 
 Self-hosted forge Dells mount a persistent per-tenant cache into the job
 container and export ``FORGE_NODE_CACHE=1`` plus ``SOLDR_CACHE_DIR`` (the
-mounted soldr root). On those hosts the actions/cache restore/save steps are
-skipped and this script points the job's canonical paths at the mount instead:
+mounted soldr root). This script points the job's canonical paths at a slot:
 
 * ``<runner.temp>/soldr-host-ci/<target>``  -> ``<slot>/host-ci``
 * ``target/dylint/{libraries,target}``      -> ``<slot>/dylint-trees/...``
 
-Every later step keeps using the same ``runner.temp`` paths, so hosted
-runners (no ``FORGE_NODE_CACHE``) are byte-for-byte unchanged.
+Cold slots are seeded by the actions/cache restore steps. A successful job
+marks its slot warm, so the next job can skip those restores. Saves are only
+needed when the job has no persistent slot.
 
 One soldr daemon owns a root at a time, so concurrent jobs on one node must
 not share a root. ``acquire`` leases the first free slot directory
 (``mkdir`` is atomic) and ``release`` drops it. A lease older than
 ``STALE_SECS`` belongs to a killed job and is reclaimed. When no slot is
-free the job runs cold in ``runner.temp`` -- slower, never wrong.
+free the job uses the standard actions/cache path in ``runner.temp``.
 
 Usage:
   node_cache_domain.py acquire --target T --runner-temp DIR --workspace DIR
+  node_cache_domain.py attach-dylint --runner-temp DIR --workspace DIR
   node_cache_domain.py release --runner-temp DIR
 """
 
@@ -35,6 +36,7 @@ from pathlib import Path
 SLOTS = 4
 STALE_SECS = 6 * 3600
 LEASE = ".lease"
+WARM = ".warm"
 STATE_FILE = "forge-node-cache-slot"
 DYLINT_TREES = ("libraries", "target")
 
@@ -92,35 +94,71 @@ def acquire(
         None,
     )
     if slot is None:
-        print(f"node cache: all {SLOTS} slots under {root} busy -- running cold")
+        print(f"node cache: all {SLOTS} slots under {root} busy -- using actions/cache")
         return None
-    _link(runner_temp / "soldr-host-ci" / target, slot / "host-ci")
-    for tree in DYLINT_TREES:
-        _link(workspace / "target" / "dylint" / tree, slot / "dylint-trees" / tree)
+    runner_temp.mkdir(parents=True, exist_ok=True)
     (runner_temp / STATE_FILE).write_text(str(slot), encoding="utf-8")
+    _link(runner_temp / "soldr-host-ci" / target, slot / "host-ci")
+    warm = (slot / WARM).is_file()
+    if warm:
+        attach_dylint(runner_temp, workspace)
+    if github_env := env.get("GITHUB_ENV"):
+        with Path(github_env).open("a", encoding="utf-8") as output:
+            output.write("FORGE_NODE_CACHE_HELD=1\n")
+            if warm:
+                output.write("FORGE_NODE_CACHE_WARM=1\n")
     print(f"node cache: leased {slot}")
     return slot
 
 
-def release(runner_temp: Path) -> None:
+def attach_dylint(runner_temp: Path, workspace: Path) -> None:
     state = runner_temp / STATE_FILE
     if not state.is_file():
         return
     slot = Path(state.read_text(encoding="utf-8").strip())
-    shutil.rmtree(slot / LEASE, ignore_errors=True)
-    state.unlink()
+    for tree in DYLINT_TREES:
+        path = workspace / "target" / "dylint" / tree
+        dest = slot / "dylint-trees" / tree
+        # Tar can replace a symlink at an archive root. Adopt the real
+        # directories after extraction, then link the job to the slot.
+        if path.is_dir() and not path.is_symlink():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                shutil.copytree(path, dest, dirs_exist_ok=True, symlinks=True)
+            else:
+                shutil.move(path, dest)
+        _link(path, dest)
+
+
+def release(runner_temp: Path, *, success: bool = False) -> None:
+    state = runner_temp / STATE_FILE
+    if not state.is_file():
+        return
+    slot = Path(state.read_text(encoding="utf-8").strip())
+    try:
+        if success:
+            (slot / WARM).touch()
+    finally:
+        shutil.rmtree(slot / LEASE, ignore_errors=True)
+        state.unlink()
     print(f"node cache: released {slot}")
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("acquire", "release"))
+    parser.add_argument("action", choices=("acquire", "attach-dylint", "release"))
     parser.add_argument("--target")
     parser.add_argument("--runner-temp", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     if args.action == "release":
-        release(args.runner_temp)
+        release(
+            args.runner_temp,
+            success=os.environ.get("FORGE_NODE_CACHE_JOB_STATUS") == "success",
+        )
+        return 0
+    if args.action == "attach-dylint":
+        attach_dylint(args.runner_temp, args.workspace)
         return 0
     if not args.target:
         parser.error("acquire needs --target")
