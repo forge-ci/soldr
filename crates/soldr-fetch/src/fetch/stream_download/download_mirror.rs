@@ -17,6 +17,9 @@ use std::net::IpAddr;
 
 pub(crate) const MIRROR_ENV_VAR: &str = "SOLDR_DOWNLOAD_MIRROR";
 pub(crate) const MIRROR_STRICT_ENV_VAR: &str = "SOLDR_DOWNLOAD_MIRROR_STRICT";
+/// The expected sha256 of a mirrored GET, sent only to the mirror so that
+/// `soldr proxy` (#4316) can verify and store the object.
+pub const MIRROR_SHA256_HEADER: &str = "x-soldr-sha256";
 
 /// Exact hosts whose downloads are mirrored. `*.github.io` (catalogue
 /// origins) is matched separately in [`is_mirrored_host`].
@@ -30,7 +33,8 @@ const MIRRORED_HOSTS: &[&str] = &[
     "static.rust-lang.org",
 ];
 
-fn is_mirrored_host(host: &str) -> bool {
+/// Whether downloads from `host` go through the mirror.
+pub fn is_mirrored_host(host: &str) -> bool {
     MIRRORED_HOSTS.contains(&host) || host.ends_with(".github.io")
 }
 
@@ -141,12 +145,25 @@ pub fn effective_mirror_report() -> String {
 
 use super::{safe_asset_url, Method, PendingRequest, Response};
 
+#[path = "proxy.rs"]
+pub mod proxy;
+
 impl PendingRequest {
+    /// Tell a `SOLDR_DOWNLOAD_MIRROR` proxy the expected sha256 so it can
+    /// verify and cache the object (#4316). Never sent to the origin.
+    pub(crate) fn mirror_sha256(mut self, sha256: &str) -> Self {
+        self.mirror_sha256 = Some(sha256.to_owned());
+        self
+    }
+
     pub(in crate::fetch) async fn send(mut self) -> std::io::Result<Response> {
         let body = std::mem::replace(&mut self.body, Ok(Vec::new()))?;
         let Some(target) = self.mirror_target()? else {
             return self.execute(&self.url, &body).await;
         };
+        if let Some(sha256) = self.mirror_sha256.take() {
+            self.headers.push((MIRROR_SHA256_HEADER, sha256));
+        }
         // forge-ci/soldr#4315: one mirror attempt, then the origin once.
         let failure = match self.execute(&target, &body).await {
             Ok(response) if !status_falls_back(response.status()) => return Ok(response),
@@ -170,6 +187,8 @@ impl PendingRequest {
             safe_asset_url(&target),
             safe_asset_url(&self.url),
         );
+        self.headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(MIRROR_SHA256_HEADER));
         self.execute(&self.url, &body).await
     }
 

@@ -6,3 +6,4 @@ pub(crate) mod identity;
 pub(crate) mod links;
 pub(crate) mod replace;
 pub(crate) mod volume;
+pub(crate) mod sendfile;

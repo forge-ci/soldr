@@ -23,7 +23,6 @@ pub use known_tools::{
 };
 
 pub mod trust;
-
 pub use trust::{
     sha256_of, verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome,
     CHECKSUMS_FILE_ENV_VAR, TRUST_MODE_ENV_VAR,
@@ -46,6 +45,7 @@ pub use rustup_init::{
     managed_rustup_path, rustup_init_download_url, rustup_init_host_triple, AutoBootstrapOutcome,
     BootstrapReport, NO_BOOTSTRAP_ENV_VAR, RUSTUP_INIT_TRIPLE_ENV_VAR, RUSTUP_INIT_URL_ENV_VAR,
 };
+pub use stream_download::download_mirror::proxy;
 pub use stream_download::forge_http::{ForgeCiHttp, LoopbackPostClient, RemoteBuildHttpClient};
 pub use stream_download::{pypi_has_version, ForgePairingClient, ForgeSignalClient};
 

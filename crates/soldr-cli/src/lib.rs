@@ -462,6 +462,7 @@ mod attestation_stats;
 mod forge_sign_in;
 mod http_server;
 mod pair_cmd;
+mod proxy_cmd;
 mod remote_build;
 
 /// CLI entry logic — formerly the `main.rs` crate root (#1490 Phase 1).

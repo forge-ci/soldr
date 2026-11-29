@@ -255,7 +255,7 @@ use std::time::Duration;
 
 use crate::core::SoldrError;
 use kernal_api::hash::Sha256Hasher;
-use kernal_api::http::{Client, Limits, Method, Protocol, Request, Response};
+use kernal_api::http::{Chunk, Client, Limits, Method, Protocol, Request, Response};
 
 pub(crate) const ASSET_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const ASSET_HEADER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -454,6 +454,7 @@ pub(crate) struct PendingRequest {
     url: String,
     headers: Vec<(&'static str, String)>,
     body: std::io::Result<Vec<u8>>,
+    mirror_sha256: Option<String>,
 }
 
 impl PendingRequest {
@@ -464,6 +465,7 @@ impl PendingRequest {
             url: url.to_owned(),
             headers: vec![("user-agent", format!("soldr/{}", crate::core::version()))],
             body: Ok(Vec::new()),
+            mirror_sha256: None,
         }
     }
 
@@ -639,6 +641,12 @@ pub(crate) async fn stream_catalogue_part_into_file(
     }
     file.flush()?;
     Ok(written)
+}
+
+/// One body chunk under the asset idle watchdog, for `soldr proxy` (#4316).
+pub(crate) async fn next_asset_chunk(r: &mut Response) -> std::io::Result<Option<Chunk>> {
+    let next = tokio::time::timeout(ASSET_IDLE_TIMEOUT, r.next_chunk()).await;
+    next.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "body stalled"))?
 }
 
 pub(crate) fn safe_asset_url(raw: &str) -> String {
