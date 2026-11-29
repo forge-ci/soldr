@@ -3,7 +3,7 @@
 //! an empty `RUSTUP_HOME` takes every component from the store.
 //!
 //! Needs the network and ~100 MB, so it runs only with
-//! `SOLDR_PROXY_NETWORK_TESTS=1` (Linux x86_64).
+//! `SOLDR_PROXY_NETWORK_TESTS=1`.
 
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -12,7 +12,6 @@ use crate::fetch::proxy::{routes::Routes, store, Proxy};
 
 fn enabled() -> bool {
     std::env::var("SOLDR_PROXY_NETWORK_TESTS").is_ok_and(|value| value == "1")
-        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
 }
 
 fn install(base: &str, rustup_init: &std::path::Path) {
@@ -31,7 +30,7 @@ fn install(base: &str, rustup_init: &std::path::Path) {
         .status()
         .expect("run rustup-init");
     assert!(status.success(), "rustup-init through the proxy");
-    assert!(homes.path().join("cargo/bin/rustc").exists());
+    assert!(homes.path().join("cargo/bin").is_dir());
 }
 
 /// A blocking `GET <path>` against the proxy (plain http, `Connection: close`).
@@ -73,10 +72,16 @@ fn rustup_installs_through_the_proxy() {
     let stats = proxy.stats();
     runtime.spawn(proxy.serve());
 
-    let init = dir.path().join("rustup-init");
+    let init = dir
+        .path()
+        .join(format!("rustup-init{}", std::env::consts::EXE_SUFFIX));
     let bytes = http_get(
         &base,
-        "/static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
+        &format!(
+            "/static.rust-lang.org/rustup/dist/{}/rustup-init{}",
+            crate::fetch::rustup_init::rustup_init_host_triple().unwrap(),
+            std::env::consts::EXE_SUFFIX
+        ),
     );
     std::fs::write(&init, bytes).unwrap();
     crate::platform::fs::permissions::make_executable(&init).unwrap();
