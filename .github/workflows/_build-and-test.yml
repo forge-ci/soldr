@@ -102,9 +102,13 @@ jobs:
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
           fallback: ${{ inputs.runner }}
-          source: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && 'lease' || 'signal' }}
+          # The ledger still declines pull_request (signal.forge-ci.com
+          # ledger allow_pr = false until its PR-head verifier lands), so a
+          # same-repository PR selects through signal, counting the
+          # dispatchers' spare room: the dispatcher starts a runner for it.
+          source: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && github.event_name != 'pull_request' && 'lease' || 'signal' }}
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          count-room: "false"
+          count-room: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
 
   build-and-test:
     name: ${{ inputs.target }}
