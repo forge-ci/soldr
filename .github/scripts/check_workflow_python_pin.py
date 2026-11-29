@@ -235,10 +235,23 @@ def job_runs_repo_python(job: dict) -> bool:
     return bool(SCRIPT_PATTERN.search(job_run_text(job)))
 
 
+FORGE_QUICK_FALLBACK = re.compile(
+    r"\$\{\{ vars\.FORGE_QUICK_LABELS != '' && .*fromJSON\(vars\.FORGE_QUICK_LABELS\) \|\| '([^']+)' \}\}"
+)
+
+
 def stdlib_only_job(job: dict) -> bool:
     """Every repo script is in `STDLIB_SCRIPTS`, on a versioned ubuntu image."""
     runs_on = job.get("runs-on")
-    if not isinstance(runs_on, str) or not VERSIONED_UBUNTU.fullmatch(runs_on):
+    if not isinstance(runs_on, str):
+        return False
+    # soldr#4351: the forge-quick kill switch (ci.yml RUN-004) falls back to
+    # a versioned ubuntu; the quick image ships its own pinned python3, and
+    # the stdlib scripts enforce their runtime floor themselves.
+    quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
+    if quick:
+        runs_on = quick.group(1)
+    if not VERSIONED_UBUNTU.fullmatch(runs_on):
         return False
     scripts = set(SCRIPT_PATTERN.findall(job_run_text(job)))
     return bool(scripts) and scripts <= STDLIB_SCRIPTS
