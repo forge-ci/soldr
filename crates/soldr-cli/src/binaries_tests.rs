@@ -703,3 +703,275 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// soldr#4402: one CARGO_HOME per host. Required tests 1-9.
+// ---------------------------------------------------------------------------
+
+const TOOLCHAIN_1981: &str = "1.98.1-x86_64-unknown-linux-gnu";
+
+/// A fake host: `<home>/.cargo/bin`, a host rustup and a managed rustup that
+/// both carry toolchain 1.98.1, and soldr's managed cargo home. Process env is
+/// pinned to it for the guard's lifetime.
+struct FakeHost {
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    host_cargo: PathBuf,
+    managed_cargo: PathBuf,
+    _guards: Vec<EnvVarGuard>,
+}
+
+impl Drop for FakeHost {
+    fn drop(&mut self) {
+        crate::cargo_home::TEST_USER_HOME.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+fn fake_host() -> FakeHost {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(home.join(".cargo").join("bin")).expect("host cargo home");
+    let host_cargo = make_exe(&home.join(".rustup"));
+    let managed_cargo = make_exe(&home.join(".soldr").join("rustup"));
+    std::fs::create_dir_all(home.join(".soldr").join("cargo")).expect("managed cargo home");
+    let guards = vec![
+        EnvVarGuard::set("SOLDR_CACHE_DIR", home.join(".soldr")),
+        EnvVarGuard::remove(crate::core::CARGO_HOME_ENV_VAR),
+        EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR),
+        EnvVarGuard::remove(crate::remote_build::auto::WORKER_BUILD_ENV),
+    ];
+    crate::cargo_home::TEST_USER_HOME.with(|slot| *slot.borrow_mut() = Some(home.clone()));
+    FakeHost {
+        _temp: temp,
+        home,
+        host_cargo,
+        managed_cargo,
+        _guards: guards,
+    }
+}
+
+fn make_exe(rustup_home: &Path) -> PathBuf {
+    let bin = rustup_home
+        .join("toolchains")
+        .join(TOOLCHAIN_1981)
+        .join("bin");
+    std::fs::create_dir_all(&bin).expect("toolchain bin");
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, b"").expect("cargo");
+    cargo
+}
+
+fn repo(host: &FakeHost, relative: &str, project_config: bool) -> PathBuf {
+    let dir = host.home.join(relative);
+    std::fs::create_dir_all(&dir).expect("repo");
+    if project_config {
+        std::fs::create_dir_all(dir.join(".cargo")).expect("repo .cargo");
+        std::fs::write(dir.join(".cargo").join("config.toml"), b"[build]\n").expect("config");
+    }
+    dir
+}
+
+/// The CARGO_HOME a soldr-launched `binary` really runs under: the value
+/// soldr exports, or the inherited one when soldr exports none.
+fn effective_cargo_home(binary: &Path, start_dir: &Path) -> Option<PathBuf> {
+    let mut command = std::process::Command::new(binary);
+    apply_resolved_toolchain_homes_from(&mut command, binary, Some(start_dir));
+    let exported = command
+        .get_envs()
+        .find(|(key, _)| *key == crate::core::CARGO_HOME_ENV_VAR)
+        .map(|(_, value)| value.map(PathBuf::from));
+    match exported {
+        Some(value) => value,
+        None => std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).map(PathBuf::from),
+    }
+}
+
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[test]
+fn managed_toolchain_uses_host_cargo_home() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    assert_eq!(
+        effective_cargo_home(&host.managed_cargo, &lokr),
+        Some(host.home.join(".cargo"))
+    );
+}
+
+#[test]
+fn host_rustup_toolchain_uses_same_cargo_home() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    let managed = effective_cargo_home(&host.managed_cargo, &lokr);
+    let caller = effective_cargo_home(&host.host_cargo, &lokr);
+    assert_eq!(caller, managed);
+    assert_eq!(caller, Some(host.home.join(".cargo")));
+}
+
+#[test]
+fn cargo_home_is_independent_of_path_order() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    // Both rustups carry 1.98.1; PATH order only decides which cargo soldr
+    // resolves. Exercise both resolutions without touching the shared PATH.
+    let mut seen = Vec::new();
+    for resolved in [&host.host_cargo, &host.managed_cargo] {
+        seen.push(effective_cargo_home(resolved, &lokr));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0], Some(host.home.join(".cargo")));
+}
+
+#[test]
+fn cargo_home_is_independent_of_checkout() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let dirs = [
+        repo(&host, "a/zccache", true),
+        repo(&host, "b/zccache-preprune", true),
+        repo(&host, "a/lokr", false),
+        repo(&host, "a/kernal-api", false),
+    ];
+    for binary in [&host.managed_cargo, &host.host_cargo] {
+        for dir in &dirs {
+            assert_eq!(
+                effective_cargo_home(binary, dir),
+                Some(host.home.join(".cargo")),
+                "{} from {}",
+                binary.display(),
+                dir.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_cargo_home_wins() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let custom = host.home.join("custom-cargo");
+    let _cargo_home = EnvVarGuard::set(crate::core::CARGO_HOME_ENV_VAR, &custom);
+    let lokr = repo(&host, "dev/lokr", false);
+    let zccache = repo(&host, "dev/zccache", true);
+    for binary in [&host.managed_cargo, &host.host_cargo] {
+        for dir in [&lokr, &zccache] {
+            assert_eq!(effective_cargo_home(binary, dir), Some(custom.clone()));
+        }
+    }
+}
+
+#[test]
+fn project_local_dot_cargo_still_respected() {
+    let _lock = env_lock();
+    let host = fake_host();
+    // A config-only `.cargo/` is project configuration: cargo still reads it
+    // from the working directory, and the cargo home stays the host's.
+    let configured = repo(&host, "dev/zccache", true);
+    assert_eq!(
+        effective_cargo_home(&host.managed_cargo, &configured),
+        Some(host.home.join(".cargo"))
+    );
+    // A real repo-local cargo home (it has `bin/`) is still used.
+    let vendored = repo(&host, "dev/vendored", true);
+    std::fs::create_dir_all(vendored.join(".cargo").join("bin")).expect("repo .cargo/bin");
+    assert_eq!(
+        effective_cargo_home(&host.managed_cargo, &vendored),
+        Some(vendored.join(".cargo"))
+    );
+    // `~/.cargo` is never a project ancestor.
+    let selected = crate::cargo_home::select_cargo_home(None, Some(&host.home), Some(&host.home))
+        .expect("selected");
+    assert_eq!(selected.source, crate::cargo_home::CargoHomeSource::Host);
+    let below = repo(&host, "dev/plain", false);
+    let selected = crate::cargo_home::select_cargo_home(None, Some(&below), Some(&host.home))
+        .expect("selected");
+    assert_eq!(selected.source, crate::cargo_home::CargoHomeSource::Host);
+}
+
+#[test]
+fn worker_env_and_interactive_env_agree() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    let interactive = effective_cargo_home(&host.managed_cargo, &lokr);
+    let _worker = EnvVarGuard::set(crate::remote_build::auto::WORKER_BUILD_ENV, "1");
+    assert_eq!(
+        effective_cargo_home(&host.managed_cargo, &lokr),
+        interactive
+    );
+}
+
+#[test]
+fn local_gate_home_does_not_fork_cargo_home() {
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    let shared = effective_cargo_home(&host.managed_cargo, &lokr);
+    // A local-gate run points soldr at its own root (separate daemon and
+    // state). Its managed cargo home exists, and must not be used.
+    let gate = host
+        .home
+        .join(".cache")
+        .join("soldr-local-gate")
+        .join("0123abcd");
+    std::fs::create_dir_all(gate.join("cargo")).expect("gate cargo home");
+    let _root = EnvVarGuard::set("SOLDR_CACHE_DIR", &gate);
+    assert_eq!(effective_cargo_home(&host.managed_cargo, &lokr), shared);
+    assert_eq!(shared, Some(host.home.join(".cargo")));
+    // Isolating the gate is opt-in and explicit: it exports CARGO_HOME.
+    let isolated = gate.join("cargo");
+    let _explicit = EnvVarGuard::set(crate::core::CARGO_HOME_ENV_VAR, &isolated);
+    assert_eq!(
+        effective_cargo_home(&host.managed_cargo, &lokr),
+        Some(isolated)
+    );
+}
+
+#[test]
+fn daemon_and_cli_agree() {
+    // The daemon and broker never choose a cargo home: rustc inherits the env
+    // cargo was launched with. So the value `soldr cargo` exports must equal
+    // the one `soldr doctor` reports and the one shim paths apply.
+    let _lock = env_lock();
+    let host = fake_host();
+    let lokr = repo(&host, "dev/lokr", false);
+    let cli = effective_cargo_home(&host.managed_cargo, &lokr);
+    let reported = crate::cargo_home::current_cargo_home(Some(&lokr)).map(|home| home.path);
+    let mut shim = std::process::Command::new("rustc");
+    crate::cargo_home::apply_cargo_home(&mut shim, Some(&lokr));
+    let shim_home = shim
+        .get_envs()
+        .find(|(key, _)| *key == crate::core::CARGO_HOME_ENV_VAR)
+        .and_then(|(_, value)| value.map(PathBuf::from));
+    assert_eq!(cli, reported);
+    assert_eq!(cli, shim_home);
+}
+
+#[test]
+fn doctor_reports_cargo_home_line() {
+    let selected = crate::cargo_home::SelectedCargoHome {
+        path: PathBuf::from("/home/u/.cargo"),
+        source: crate::cargo_home::CargoHomeSource::Host,
+    };
+    assert_eq!(
+        selected.status_line(),
+        "cargo home: /home/u/.cargo (source: host)"
+    );
+    let explicit = crate::cargo_home::select_cargo_home(
+        Some(std::ffi::OsStr::new("/custom")),
+        None,
+        Some(Path::new("/home/u")),
+    )
+    .expect("explicit");
+    assert_eq!(
+        explicit.status_line(),
+        "cargo home: /custom (source: explicit)"
+    );
+}

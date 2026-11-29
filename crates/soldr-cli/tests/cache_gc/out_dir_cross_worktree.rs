@@ -219,14 +219,14 @@ fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, home: &Path) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Outcome {
+pub(crate) enum Outcome {
     Hit,
     Miss,
 }
 
 /// The outcome soldr reported for `crate_name`'s library compile, from its
 /// `soldr[cache] <crate> [HIT!]` / `[MISS]` lines; `None` when it never ran.
-fn crate_outcome(output: &str, crate_name: &str) -> Option<Outcome> {
+pub(crate) fn crate_outcome(output: &str, crate_name: &str) -> Option<Outcome> {
     let tag = format!("soldr[cache] {crate_name} [");
     // soldr colours the `[HIT]`/`[MISS]` tag when it decides colour is on (it
     // does on GitHub Actions): `gen_dep \x1b[33m[MISS]`. Match on the text.
@@ -264,7 +264,7 @@ fn strip_ansi(text: &str) -> String {
 
 /// The rustup home the test process itself uses, so a soldr child with an
 /// isolated `HOME` still finds the pinned toolchain.
-fn caller_rustup_home() -> std::path::PathBuf {
+pub(crate) fn caller_rustup_home() -> std::path::PathBuf {
     if let Some(value) = std::env::var_os("RUSTUP_HOME").filter(|value| !value.is_empty()) {
         return std::path::PathBuf::from(value);
     }

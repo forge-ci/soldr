@@ -64,7 +64,8 @@
         "cli_gc_rustup_purge",
         "cli_gc_target",
         "cook_auto_gc",
-        "out_dir_cross_worktree"
+        "out_dir_cross_worktree",
+        "shared_cargo_home"
       ],
       "disposition": "native-linux-once",
       "reason": "These tests use temporary files and child commands to validate portable cache policy and traversal logic; platform-specific delete semantics have their own replay source."

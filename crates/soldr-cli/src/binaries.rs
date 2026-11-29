@@ -394,7 +394,7 @@ fn find_ancestor_dir(
     find_ancestor_dir_bounded(start_dir?, relative, user_home.as_deref())
 }
 
-fn find_ancestor_dir_bounded(
+pub(crate) fn find_ancestor_dir_bounded(
     start_dir: &std::path::Path,
     relative: &str,
     user_home: Option<&std::path::Path>,
@@ -554,13 +554,22 @@ pub(crate) fn apply_resolved_toolchain_homes(
     binary: &std::path::Path,
 ) {
     let start_dir = std::env::current_dir().ok();
-    crate::core::apply_implicit_toolchain_homes(command, start_dir.as_deref());
+    apply_resolved_toolchain_homes_from(command, binary, start_dir.as_deref());
+}
 
+/// [`apply_resolved_toolchain_homes`] against an explicit working directory.
+pub(crate) fn apply_resolved_toolchain_homes_from(
+    command: &mut std::process::Command,
+    binary: &std::path::Path,
+    start_dir: Option<&std::path::Path>,
+) {
+    crate::core::apply_implicit_toolchain_homes(command, start_dir);
+    crate::cargo_home::apply_cargo_home(command, start_dir); // soldr#4402
     let Ok(paths) = SoldrPaths::new() else {
         return;
     };
-    if home_origin_for_binary(binary, &paths) == HomeOrigin::Managed {
-        apply_managed_toolchain_homes_if_available(command, start_dir.as_deref());
+    if home_origin_for_binary_from(binary, &paths, start_dir) == HomeOrigin::Managed {
+        apply_managed_toolchain_homes_if_available(command, start_dir);
         apply_managed_toolchain_library_path_if_available(command, binary, &paths);
     } else {
         apply_rustup_toolchain_library_path_on_macos(command, binary);
@@ -645,7 +654,7 @@ fn apply_managed_toolchain_homes_if_available(
     let Ok(paths) = SoldrPaths::new() else {
         return;
     };
-    apply_managed_cargo_home_if_available_for_paths(command, start_dir, &paths);
+    crate::cargo_home::apply_cargo_home(command, start_dir); // one host home, soldr#4402
     apply_managed_rustup_home_if_available_for_paths(command, start_dir, &paths);
 }
 
@@ -704,34 +713,6 @@ fn managed_toolchain_library_dir(binary: &Path, paths: &SoldrPaths) -> Option<Pa
     };
     let library_dir = toolchains.join(channel).join("lib");
     library_dir.is_dir().then_some(library_dir)
-}
-
-/// Apply only Soldr's managed Cargo home when it is implicit and available.
-///
-/// Tool-acquisition paths use this after [`apply_resolved_toolchain_homes`]:
-/// plugins still install into Soldr's managed Cargo root, while a host-owned
-/// Cargo binary keeps its host Rustup context.
-pub(crate) fn apply_managed_cargo_home_if_available(command: &mut std::process::Command) {
-    let start_dir = std::env::current_dir().ok();
-    let Ok(paths) = SoldrPaths::new() else {
-        return;
-    };
-    apply_managed_cargo_home_if_available_for_paths(command, start_dir.as_deref(), &paths);
-}
-
-fn apply_managed_cargo_home_if_available_for_paths(
-    command: &mut std::process::Command,
-    start_dir: Option<&std::path::Path>,
-    paths: &SoldrPaths,
-) {
-    if std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).is_none()
-        && find_ancestor_dir(start_dir, ".cargo").is_none()
-    {
-        let managed = crate::fetch::managed_cargo_home(paths);
-        if managed.is_dir() {
-            command.env(crate::core::CARGO_HOME_ENV_VAR, managed);
-        }
-    }
 }
 
 fn apply_managed_rustup_home_if_available_for_paths(

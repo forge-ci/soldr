@@ -200,6 +200,7 @@ pub(crate) fn run_doctor(
                 "manifest: {} (present but no [toolchain] channel declared)",
                 manifest_path.display()
             );
+            print_cargo_home_line();
             print_zccache_sections(&bundle);
             crate::cache_health::print_human(&cache_health);
             crate::worktree_target::print_human(worktree_target.as_ref());
@@ -218,6 +219,7 @@ pub(crate) fn run_doctor(
                 "no rust-toolchain.toml found in {}",
                 workspace_root.display()
             );
+            print_cargo_home_line();
             print_zccache_sections(&bundle);
             crate::cache_health::print_human(&cache_health);
             crate::worktree_target::print_human(worktree_target.as_ref());
@@ -707,6 +709,15 @@ fn target_is_installed(declared: &str, installed: &[String]) -> bool {
     installed.iter().any(|entry| entry == declared)
 }
 
+/// soldr#4402: the next cargo-home split must be visible at a glance.
+fn print_cargo_home_line() {
+    let start_dir = std::env::current_dir().ok();
+    match crate::cargo_home::current_cargo_home(start_dir.as_deref()) {
+        Some(selected) => println!("{}", selected.status_line()),
+        None => println!("cargo home: unresolved (no CARGO_HOME and no user home)"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn print_doctor_human(
     manifest_path: &std::path::Path,
@@ -725,6 +736,7 @@ fn print_doctor_human(
 ) {
     println!("manifest: {}", manifest_path.display());
     println!("toolchain: {channel}");
+    print_cargo_home_line();
     println!(
         "  status: {}",
         if toolchain_installed {

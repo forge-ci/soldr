@@ -223,7 +223,7 @@ fn build_and_install_driver_from_source(
     let mut command = std::process::Command::new(&cargo);
     command.arg("build").current_dir(package);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
+    crate::cargo_home::apply_managed_cargo_home_if_available(&mut command);
     // This build must never re-enter Soldr's own rustc wrapper: a wrapper
     // inherited from an ambient `soldr cargo` session would route this
     // build's rustc invocations back through `wrapper.rs`, and

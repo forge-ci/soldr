@@ -23,4 +23,5 @@ mod cli_gc_target;
 mod cli_gc_target_subtrees;
 mod cook_auto_gc;
 mod out_dir_cross_worktree;
+mod shared_cargo_home;
 mod windows_delete_semantics;
