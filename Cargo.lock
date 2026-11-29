@@ -4018,7 +4018,6 @@ dependencies = [
  "getrandom 0.4.3",
  "globset",
  "interprocess",
- "iroh",
  "jwalk",
  "kernal-api",
  "libc",
