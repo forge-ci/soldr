@@ -24,6 +24,9 @@ const CLI_STACK_BYTES: usize = 16 * 1024 * 1024;
 // may legitimately run indefinitely (`soldr cargo watch`) (soldr#3836).
 #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
 fn main() -> std::process::ExitCode {
+    // soldr#4309: the daemon's spawn helper is this same image. It must take
+    // over before any thread exists, so it stays single-threaded.
+    soldr_platform::process::spawn_helper::run_if_requested();
     // Run on a thread we size ourselves rather than the OS-provided main
     // stack. Spawning costs microseconds against a process about to link
     // or compile.

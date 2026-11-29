@@ -51,7 +51,15 @@ pub(crate) struct ProcessAdapter {
 }
 
 /// Private state for the facade-owned streaming session.
-pub(crate) struct ProcessSessionAdapter {
+pub(crate) enum ProcessSessionAdapter {
+    Native(NativeSession),
+    /// Launched by the small spawn helper (soldr#4309).
+    #[cfg(target_os = "linux")]
+    Helper(crate::spawn_helper_session::HelperSession),
+}
+
+/// Session state from the native substrate.
+pub(crate) struct NativeSession {
     // The native split keeps this lane as the sole terminal owner. Declaring
     // it before the receiver ensures drop activates lifecycle cleanup before
     // facade output detaches.
@@ -218,6 +226,10 @@ fn bind_lifetime(
 enum OwnedChild {
     Process(Weak<AsyncProcess>),
     Session(Weak<AsyncProcessSessionControl>),
+    /// A helper-launched session. Only spawner-bound or unbound sessions go
+    /// through the helper, and those start no owner watcher.
+    #[cfg(target_os = "linux")]
+    Unwatched,
 }
 
 impl OwnedChild {
@@ -231,6 +243,8 @@ impl OwnedChild {
                 Some(control) => control.kill().await,
                 None => Ok(()),
             },
+            #[cfg(target_os = "linux")]
+            Self::Unwatched => Ok(()),
         }
     }
 }
@@ -260,6 +274,14 @@ pub(crate) async fn spawn_session(
     options: ProcessSessionOptions,
 ) -> io::Result<ProcessSession> {
     let owner = spec.lifetime_owner;
+    #[cfg(target_os = "linux")]
+    if let Some(session) = spawn_session_via_helper(&spec, options).await {
+        let session = session?;
+        return Ok(ProcessSession::new(
+            ProcessSessionAdapter::Helper(session),
+            bind_lifetime(owner, None, OwnedChild::Unwatched),
+        ));
+    }
     let watch = open_owner_watch(owner)?;
     let fallback = priority_fallback(&spec);
     let mut session = builder(spec).session(session_options(options));
@@ -277,13 +299,59 @@ pub(crate) async fn spawn_session(
     let control = Arc::new(control);
     let lifetime = bind_lifetime(owner, watch, OwnedChild::Session(Arc::downgrade(&control)));
     Ok(ProcessSession::new(
-        ProcessSessionAdapter {
+        ProcessSessionAdapter::Native(NativeSession {
             control,
             output: tokio::sync::Mutex::new(output),
             pid,
-        },
+        }),
         lifetime,
     ))
+}
+
+/// Launch a session through the spawn helper (soldr#4309). `None` keeps the
+/// in-process spawn: the helper is off, or the request needs an owner
+/// watcher, which only the in-process path can serve.
+#[cfg(target_os = "linux")]
+async fn spawn_session_via_helper(
+    spec: &SpawnSpec,
+    options: ProcessSessionOptions,
+) -> Option<io::Result<crate::spawn_helper_session::HelperSession>> {
+    if matches!(spec.lifetime_owner, Some(LifetimeOwner::Process(_))) {
+        return None;
+    }
+    let streams = crate::spawn_helper_session::Streams {
+        stdin: spec.stdin,
+        stdout: spec.stdout,
+        stderr: spec.stderr,
+    };
+    let attempt = |spec: &SpawnSpec| {
+        let (command, kill_when_owner_dies, priority) = std_command(spec);
+        let launch = crate::spawn_helper::Launch {
+            process_group: spec.create_process_group,
+            kill_when_owner_dies,
+            kill_on_close: false,
+            nice: priority.substrate_nice(),
+        };
+        (command, launch)
+    };
+    let (command, launch) = attempt(spec);
+    let result =
+        crate::spawn_helper_session::start(&command, spec.clear_env, &launch, &streams, options)
+            .await?;
+    match (result, priority_fallback(spec)) {
+        (Err(error), Some(fallback)) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let (command, launch) = attempt(&fallback);
+            crate::spawn_helper_session::start(
+                &command,
+                fallback.clear_env,
+                &launch,
+                &streams,
+                options,
+            )
+            .await
+        }
+        (result, _) => Some(result),
+    }
 }
 
 /// Run one short-lived command with contained, bounded capture.
@@ -348,6 +416,22 @@ fn run_bounded_once(
     output_limit: usize,
 ) -> Result<running_process::RunOutput, ProcessError> {
     let (command, kill_when_owner_dies, priority) = std_command(spec);
+    #[cfg(target_os = "linux")]
+    if let Some(timeout) = timeout {
+        // soldr#4309: launch through the small spawn helper so this process
+        // never forks itself. `None` means the helper could not take the
+        // request and nothing was spawned.
+        if let Some(result) = crate::spawn_helper::run_bounded(
+            &command,
+            spec.clear_env,
+            timeout,
+            output_limit,
+            kill_when_owner_dies,
+            priority.substrate_nice(),
+        ) {
+            return result;
+        }
+    }
     running_process::run_std_command_bounded_with_options(
         command,
         timeout,
@@ -421,6 +505,88 @@ impl ProcessAdapter {
 }
 
 impl ProcessSessionAdapter {
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            Self::Native(session) => session.pid(),
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.pid(),
+        }
+    }
+
+    pub(crate) async fn next_output(&self) -> Option<ProcessOutputEvent> {
+        match self {
+            Self::Native(session) => session.next_output().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.next_output().await,
+        }
+    }
+
+    pub(crate) async fn shutdown_output(&self) -> io::Result<()> {
+        match self {
+            Self::Native(session) => session.shutdown_output().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.shutdown_output().await,
+        }
+    }
+
+    pub(crate) async fn wait(&self) -> io::Result<ProcessSessionExit> {
+        match self {
+            Self::Native(session) => session.wait().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.wait().await,
+        }
+    }
+
+    pub(crate) async fn poll(&self) -> io::Result<Option<ProcessSessionExit>> {
+        match self {
+            Self::Native(session) => session.poll().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.poll().await,
+        }
+    }
+
+    pub(crate) async fn kill(&self) -> io::Result<()> {
+        match self {
+            Self::Native(session) => session.kill().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.kill().await,
+        }
+    }
+
+    pub(crate) async fn terminate_group_soft(&self) -> io::Result<bool> {
+        match self {
+            Self::Native(session) => session.terminate_group_soft().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.terminate_group_soft().await,
+        }
+    }
+
+    pub(crate) async fn write_stdin(&self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Native(session) => session.write_stdin(bytes).await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.write_stdin(bytes).await,
+        }
+    }
+
+    pub(crate) async fn close_stdin(&self) -> io::Result<()> {
+        match self {
+            Self::Native(session) => session.close_stdin().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.close_stdin().await,
+        }
+    }
+
+    pub(crate) async fn cpu_time(&self) -> io::Result<Option<Duration>> {
+        match self {
+            Self::Native(session) => session.cpu_time().await,
+            #[cfg(target_os = "linux")]
+            Self::Helper(session) => session.cpu_time().await,
+        }
+    }
+}
+
+impl NativeSession {
     pub(crate) fn pid(&self) -> u32 {
         self.pid
     }

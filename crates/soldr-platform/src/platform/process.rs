@@ -16,5 +16,6 @@ pub mod metadata;
 pub mod signal;
 pub mod spawn;
 pub mod spawn_exclusion;
+pub mod spawn_helper;
 pub mod terminate;
 pub mod test_child;
