@@ -18,8 +18,6 @@
 //! A builds first into its own fresh target dir, then B into another. `dep`
 //! must be a HIT in B.
 
-#![cfg(target_os = "linux")]
-
 use crate::agent_worktree_share::FixtureGuard;
 use crate::common;
 use crate::common::unique_temp_dir;
@@ -30,6 +28,13 @@ use std::process::Command;
 
 #[test]
 fn two_repos_share_registry_artifacts() {
+    // The fixture uses `tar` and `sha256sum`, and the canonical Linux lane owns it.
+    if !matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Linux
+    ) {
+        return;
+    }
     let workdir = unique_temp_dir("shared-cargo-home");
     let cache_dir = workdir.join("shared-cache");
     let home = workdir.join("home");
@@ -40,8 +45,13 @@ fn two_repos_share_registry_artifacts() {
     // caller's rustup home as this fixture's managed one, so both repos run
     // a *managed* cargo with no network or second toolchain install. That is
     // the fleet's case: lokr and zccache both ran ~/.soldr/rustup's cargo.
-    std::os::unix::fs::symlink(caller_rustup_home(), cache_dir.join("rustup"))
-        .expect("alias managed rustup home");
+    let rustup = caller_rustup_home();
+    soldr_platform::fs::links::create(
+        rustup.to_str().expect("UTF-8 rustup home"),
+        &cache_dir.join("rustup"),
+        true,
+    )
+    .expect("alias managed rustup home");
     let _broker = common::BrokerHomeGuard::new(&cache_dir, &home);
     let guard = FixtureGuard::new(workdir.clone(), cache_dir.clone()).with_home(home.clone());
 
