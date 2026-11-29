@@ -390,26 +390,17 @@ branch is merged.
 - **Always report the merge URL**: The final user-facing summary must include the PR URL the user should open to review and merge the work.
 - **Fallback if PR creation is blocked**: If the GitHub integration cannot open the PR directly, the agent must still push the branch and provide the exact GitHub URL the user needs to open or complete the PR manually.
 
-## Local Gate Rule (zackees/ci.yml#166, #168)
+## Push attestation (forge-ci/ci.yml GATE-003, GATE-014, GATE-019)
 
-**Every PR head must pass the local gate before it is pushed.** CI's first job
-(`ci-mode`) fails a PR whose head commit lacks a tree-bound `Local-Gate:`
-trailer, and every other job needs `ci-mode`.
+**Use `./push` for every PR head.** It runs `soldr lint --check --host-only`
+through prooft and records a tree-bound `Ci-Attestation:` trailer before
+pushing with a lease. CI verifies the proof using the PR base's policy for
+same-repository writer PRs. Older topic branches can still use their legacy
+local gate during the transition.
 
-**`./push` attests lint only; tests run in CI (ci.yml GATE-019, owner
-directive 2026-11-28).** `./push` execs `prooft --push`, which runs the
-`ci-lint` lane of `ci-attestations.yml` (`ci/push_gate.py` = `ci-lint local-gate
-run` over the lint-only lanes `py-static`, `guards`, `ci-lint`, `rust`),
-stamps HEAD's `Local-Gate:`/`Ci-Attestation:` trailers, pushes with a lease
-and opens the PR. An attested, in-policy head skips only the remote `Lint`
-job. `Linux x64` (nextest + doctests) always runs, on the self-hosted pool
-for same-repository PRs (`_build-and-test.yml` `pool`), as do the cross,
-Wine and Windows jobs. The policy is `[gate.trust]` in `local-gate.toml`,
-read from the PR's base. `Lint` still runs remotely on:
-- a change to `local-gate.toml`, `ci/local_gate.py`, `ci.yml`,
-  `_build-and-test.yml`, the actions they use, or a declared surface script;
-- a `ci-full` label, a fork, or an author without write access;
-- the 1-in-10 audit sample.
+CI runs Python lint, guards and the Python suite in the Lint job. The Linux
+x64 job runs dependency checks, nextest and doctests, using the self-hosted
+pool for same-repository PRs.
 
 Every push to `main` runs the jobs for real, and a release candidate runs
 full CI on its exact SHA.
