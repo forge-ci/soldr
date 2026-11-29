@@ -5501,9 +5501,9 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.24"
+version = "1.15.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e276d10041ff355e754f9a85ceb54077fa88109e8ada12833d6855f8158996e"
+checksum = "4d27fd8485828b0321bba0abda309d1784646e7fa5aa58d174256fdb4ca0e8e2"
 dependencies = [
  "arc-swap",
  "bincode",
