@@ -775,9 +775,9 @@ fn write_batch_on(handle: &StateDbHandle, buf: &[Event]) -> std::io::Result<()> 
         let id = start_id.saturating_add(i as u64);
         let bytes = prost_tagged_bytes(&wire::event_to_wire(event));
         tx.execute(
-            "INSERT INTO daemon_events(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![id as i64, bytes],
+            "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, session_id = excluded.session_id",
+            params![id as i64, bytes, crate::daemon::db::event_session_column(event)],
         )
         .map_err(sql_io)?;
     }

@@ -112,9 +112,9 @@ pub fn append_event_in(db: &Connection, event: &Event) -> Result<(), RegistryErr
     let id = next_event_id(db)?;
     let bytes = prost_tagged_bytes(&wire::event_to_wire(event));
     db.execute(
-        "INSERT INTO daemon_events(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![id as i64, bytes],
+        "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, session_id = excluded.session_id",
+        params![id as i64, bytes, event_session_column(event)],
     )?;
     Ok(())
 }
@@ -173,6 +173,72 @@ fn raw_build_rows(db: &Connection) -> Result<Vec<(i64, Vec<u8>)>, RegistryError>
 }
 
 /// Every `(event_id, value)` event row, raw.
+/// `daemon_events.session_id` for an event without a session (soldr#4354).
+/// `NULL` is reserved for "not indexed yet".
+const NO_SESSION: i64 = i64::MIN;
+
+/// The indexed `daemon_events.session_id` value for `event` (soldr#4354).
+pub(crate) fn event_session_column(event: &Event) -> i64 {
+    event.session_id.map_or(NO_SESSION, |id| id as i64)
+}
+
+/// Rows that may belong to `session_id`: its indexed rows plus any row not
+/// indexed yet. Callers still filter on the decoded event.
+fn session_event_rows(
+    db: &Connection,
+    session_id: u64,
+) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
+    let mut statement = db.prepare(
+        "SELECT key, value FROM daemon_events
+         WHERE session_id = ?1 OR session_id IS NULL ORDER BY key",
+    )?;
+    let rows = statement
+        .query_map(params![session_id as i64], |row| {
+            Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Index rows written before `daemon_events.session_id` existed, or by an
+/// older binary (soldr#4354). Works in short chunks so writers are never
+/// held off for long. Returns the number of rows indexed.
+pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
+    const CHUNK: i64 = 20_000;
+    let db = open_db(db_path)?;
+    let mut indexed = 0;
+    loop {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut statement = db.prepare(
+                "SELECT key, value FROM daemon_events WHERE session_id IS NULL LIMIT ?1",
+            )?;
+            let rows = statement
+                .query_map(params![CHUNK], |row| {
+                    Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if rows.is_empty() {
+            return Ok(indexed);
+        }
+        let tx = db.unchecked_transaction()?;
+        for (key, bytes) in &rows {
+            // An undecodable row can never match a session; index it so the
+            // backfill makes progress.
+            let session = decode_event_row(bytes)
+                .map(|event| event_session_column(&event))
+                .unwrap_or(NO_SESSION);
+            tx.execute(
+                "UPDATE daemon_events SET session_id = ?2 WHERE key = ?1",
+                params![key, session],
+            )?;
+        }
+        tx.commit()?;
+        indexed += rows.len() as u64;
+    }
+}
+
 fn raw_event_rows(db: &Connection) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
     let mut statement = db.prepare("SELECT key, value FROM daemon_events")?;
     let rows = statement
@@ -417,7 +483,7 @@ pub fn list_events_for_session_in(
     session_id: u64,
 ) -> Result<Vec<Event>, RegistryError> {
     let mut rows: Vec<Event> = Vec::new();
-    for (_, bytes) in raw_event_rows(db)? {
+    for (_, bytes) in session_event_rows(db, session_id)? {
         let event = decode_event_row(&bytes)?;
         if event.session_id == Some(session_id) {
             rows.push(event);
@@ -445,7 +511,7 @@ pub fn aggregate_session_in(
     let mut end_count: u32 = 0;
     let mut slowest_us: Option<u64> = None;
     let mut slowest_name: Option<String> = None;
-    for (_, bytes) in raw_event_rows(db)? {
+    for (_, bytes) in session_event_rows(db, session_id)? {
         let event = decode_event_row(&bytes)?;
         if event.session_id != Some(session_id) {
             continue;
@@ -498,3 +564,7 @@ pub fn prune_events_older_than(db_path: &Path, cutoff_ms: i64) -> Result<u64, Re
 pub fn db_path(paths: &crate::core::SoldrPaths) -> PathBuf {
     crate::cache_lib::data_db_path(paths)
 }
+
+#[cfg(test)]
+#[path = "db_session_index_tests.rs"]
+mod session_index_tests;
