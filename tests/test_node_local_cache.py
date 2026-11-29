@@ -66,7 +66,12 @@ def test_hosted_paths_and_keys_are_unchanged() -> None:
     trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
     assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
     domain = _step_body(workflow, "Select canonical host CI cache domain")
-    assert f'echo "SOLDR_CACHE_DIR={HOST_CI}" >> "$GITHUB_ENV"' in domain
+    assert f'host_ci="{HOST_CI}"' in domain
+    # Soldr refuses a symlinked cache root, so a node slot is exported resolved.
+    assert (
+        'if [ -L "$host_ci" ]; then host_ci="$(cd "$host_ci" && pwd -P)"; fi' in domain
+    )
+    assert 'echo "SOLDR_CACHE_DIR=${host_ci}" >> "$GITHUB_ENV"' in domain
     # The node mount is wired in before the domain is exported, so the
     # hook's SOLDR_CACHE_DIR is still visible to the script.
     assert domain.index("node_cache_domain.py acquire") < domain.index(

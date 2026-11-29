@@ -312,7 +312,12 @@ jobs:
           python3 .github/scripts/node_cache_domain.py acquire \
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
-          echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" >> "$GITHUB_ENV"
+          # On a Dell the domain is a symlink to the node slot, and Soldr
+          # refuses a symlinked cache root ("... is not a real directory"),
+          # which kills the daemon before its first compile. Export the slot.
+          host_ci="${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}"
+          if [ -L "$host_ci" ]; then host_ci="$(cd "$host_ci" && pwd -P)"; fi
+          echo "SOLDR_CACHE_DIR=${host_ci}" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
