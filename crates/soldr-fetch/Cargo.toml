@@ -22,6 +22,11 @@ tokio = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
+# soldr#4316: `soldr proxy` checks npm `integrity` (sha512, base64), which
+# kernal-api has no hasher for. Both versions are already in the lockfile
+# through kernal-api, so no new crate is compiled.
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
 
 [build-dependencies]
 kernal-api = { workspace = true, features = ["archive"] }

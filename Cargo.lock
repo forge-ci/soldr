@@ -4097,10 +4097,12 @@ dependencies = [
 name = "soldr-fetch"
 version = "0.9.63"
 dependencies = [
+ "base64 0.22.1",
  "kernal-api",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "soldr-core",
  "soldr-platform",
  "tempfile",

@@ -52,6 +52,12 @@ mod proxy_tests;
 #[path = "proxy_ops_tests.rs"]
 mod proxy_ops_tests;
 
+/// forge-ci/soldr#4316 — named endpoints, ecosystem verifiers, negative
+/// caching, stale indexes and per-route stats.
+#[cfg(test)]
+#[path = "proxy_eco_tests.rs"]
+mod proxy_eco_tests;
+
 /// forge-ci/soldr#4316 acceptance 1 — rustup through the proxy (network,
 /// opt-in with `SOLDR_PROXY_NETWORK_TESTS=1`).
 #[cfg(test)]
