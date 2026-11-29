@@ -119,6 +119,10 @@ pub mod source;
 /// Bounded, fallible operating-system entropy without token-format policy.
 #[cfg(feature = "secure-random")]
 pub mod random;
+#[cfg(feature = "crypto")]
+pub mod crypto;
+#[cfg(feature = "encoding")]
+pub mod encoding;
 #[cfg(feature = "text-similarity")]
 pub mod text;
 

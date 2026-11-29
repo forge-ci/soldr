@@ -2063,11 +2063,13 @@ dependencies = [
 name = "kernal-api"
 version = "0.1.42"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "bytes",
  "bzip2",
  "crash-handler",
  "dirs",
+ "ed25519-dalek",
  "flate2",
  "framehop",
  "futures-core",
@@ -2084,9 +2086,11 @@ dependencies = [
  "libc",
  "mach2",
  "memmap2",
+ "minisign-verify",
  "notify",
  "object",
  "reflink-copy",
+ "ring",
  "running-process",
  "rustls",
  "serde",
