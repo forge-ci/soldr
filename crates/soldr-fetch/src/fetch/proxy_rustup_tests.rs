@@ -15,7 +15,7 @@ fn enabled() -> bool {
 }
 
 fn install(base: &str, rustup_init: &std::path::Path) {
-    let homes = tempfile::tempdir().unwrap();
+    let homes = kernal_api::fs::TemporaryDirectory::new().unwrap();
     // rustup is the test subject here, not a toolchain command soldr wraps.
     let status = Command::new(rustup_init)
         .args(["-y", "--no-modify-path", "--profile", "minimal"])
@@ -59,7 +59,7 @@ fn rustup_installs_through_the_proxy() {
         return;
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = runtime
         .block_on(Proxy::bind_with_routes(
             "127.0.0.1:0".parse().unwrap(),
