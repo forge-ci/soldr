@@ -81,10 +81,7 @@ jobs:
   # `needs:`, so a janitor queued behind another sweep never delays a build.
   ci-pre:
     name: CI Pre
-    needs: fleet
     uses: ./.github/workflows/ci-pre.yml
-    with:
-      pool-runs-on: ${{ needs.fleet.outputs.runs-on }}
     permissions:
       contents: read
       actions: write
@@ -111,6 +108,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
+          # Reviewed base code decides routing on PR events.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts/fleet_route.py
           sparse-checkout-cone-mode: false

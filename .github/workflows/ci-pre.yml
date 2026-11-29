@@ -19,12 +19,6 @@ name: CI Pre
 
 on:
   workflow_call:
-    inputs:
-      pool-runs-on:
-        description: ci.yml `fleet` selector's JSON runs-on (empty means hosted).
-        type: string
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -138,10 +132,51 @@ jobs:
   # but only READS it (the code it runs is ci_lint from the pinned ci.yml
   # ref, never a PR-authored script), and it holds no `actions: write`;
   # cache saves use the runner's token, which GitHub scopes to this PR.
+  # ci.yml's `fleet` selector (Dell-outage fallback, fleet_route.py) for the
+  # attestations publisher: ci-pre waits on nothing in ci.yml
+  # (zackees/ci.yml#23), so it asks pool-select itself, off the critical path.
+  fleet:
+    name: Select runner fleet
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      runs-on: ${{ steps.route.outputs.runs-on }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          # Reviewed base code decides routing on PR events.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/fleet_route.py
+          sparse-checkout-cone-mode: false
+      - name: Ask signal whether forge-pool has room
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_MODE != 'pool' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          source: signal
+          count-room: "true"
+      - name: Route
+        id: route
+        env:
+          FLEET_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FLEET_SELECTED: ${{ steps.select.outputs.runs-on }}
+          FLEET_SAME_REPO: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: python3 .github/scripts/fleet_route.py
+
   attestations:
     name: Publish ci-attestations
+    needs: fleet
     if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool-runs-on != '' && fromJSON(inputs.pool-runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.runs-on != '' && fromJSON(needs.fleet.outputs.runs-on) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       contents: read

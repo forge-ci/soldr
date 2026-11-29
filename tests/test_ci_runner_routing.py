@@ -47,10 +47,7 @@ POOL = (
     f"${{{{ {SAME_REPO} && needs.fleet.outputs.runs-on != ''"
     " && fromJSON(needs.fleet.outputs.runs-on) || 'ubuntu-24.04' }}"
 )
-CI_PRE_POOL = (
-    f"${{{{ {SAME_REPO} && inputs.pool-runs-on != ''"
-    " && fromJSON(inputs.pool-runs-on) || 'ubuntu-24.04' }}"
-)
+CI_PRE_POOL = POOL
 
 EXPECTED = {
     "ci.yml": {
@@ -114,8 +111,9 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def test_fleet_selector_survives_a_dell_outage() -> None:
-    fleet = _jobs("ci.yml")["fleet"]
+@pytest.mark.parametrize("workflow", sorted(EXPECTED))
+def test_fleet_selector_survives_a_dell_outage(workflow: str) -> None:
+    fleet = _jobs(workflow)["fleet"]
     assert fleet["runs-on"] == QUICK
     assert fleet["timeout-minutes"] <= 2
     assert fleet["continue-on-error"] is True
@@ -131,13 +129,15 @@ def test_fleet_selector_survives_a_dell_outage() -> None:
 
 
 @pytest.mark.parametrize(
-    "job_id", sorted(j for j, r in EXPECTED["ci.yml"].items() if r == POOL)
+    ("workflow", "job_id"),
+    [(w, j) for w, jobs in sorted(EXPECTED.items()) for j, r in sorted(jobs.items()) if r == POOL],
 )
-def test_pool_jobs_read_the_one_selector(job_id: str) -> None:
-    assert "fleet" in _needs(_jobs("ci.yml")[job_id])
+def test_pool_jobs_read_the_selector(workflow: str, job_id: str) -> None:
+    assert "fleet" in _needs(_jobs(workflow)[job_id])
 
 
-def test_ci_pre_gets_the_selector_result() -> None:
-    ci_pre = _jobs("ci.yml")["ci-pre"]
-    assert "fleet" in _needs(ci_pre)
-    assert ci_pre["with"]["pool-runs-on"] == "${{ needs.fleet.outputs.runs-on }}"
+def test_ci_pre_selector_matches_ci_yml() -> None:
+    # ci-pre waits on nothing in ci.yml (zackees/ci.yml#23), so it carries
+    # an identical copy of the selector for its attestations publisher.
+    assert _jobs("ci-pre.yml")["fleet"] == _jobs("ci.yml")["fleet"]
+    assert "needs" not in _jobs("ci.yml")["ci-pre"]

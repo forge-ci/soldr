@@ -90,7 +90,7 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
             assert job["runs-on"] == (
                 "${{ (github.event_name != 'pull_request'"
                 " || github.event.pull_request.head.repo.full_name == github.repository)"
-                " && inputs.pool-runs-on != '' && fromJSON(inputs.pool-runs-on)"
+                " && needs.fleet.outputs.runs-on != '' && fromJSON(needs.fleet.outputs.runs-on)"
                 " || 'ubuntu-24.04' }}"
             ), job_id
         else:
