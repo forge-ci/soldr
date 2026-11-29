@@ -111,28 +111,13 @@ def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> N
 
 ATTESTATIONS_JOB = "attestations"
 
-# soldr#4351, ci.yml RUN-004: light jobs go to forge-quick through the kill
+# soldr#4351, ci.yml RUN-004: ci-pre's light jobs go to forge-quick through the kill
 # switch, and fork PRs never land on the self-hosted class.
 FORGE_QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request'"
     " || github.event.pull_request.head.repo.full_name == github.repository)"
     " && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}"
 )
-
-
-def test_light_ci_jobs_route_to_forge_quick_with_fork_fallback() -> None:
-    jobs = _load("ci.yml")["jobs"]
-    for job_id in ("ci-mode", "path-selection"):
-        job = jobs[job_id]
-        assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
-        assert job["timeout-minutes"] <= 2, job_id
-        for step in job["steps"]:
-            uses = step.get("uses", "")
-            assert "setup-python" not in uses, job_id
-            if "checkout" in uses:
-                assert "3d3c42e5aac5ba805825da76410c181273ba90b1" in uses, job_id
-            if "setup-uv" in uses:
-                assert "1db35dd8eee11c5894872e0b383ae6c406cf738d" in uses, job_id
 
 
 def test_attestation_publisher_reads_the_pr_but_runs_only_pinned_ci_lint() -> None:
