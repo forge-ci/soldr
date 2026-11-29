@@ -690,7 +690,20 @@ async fn flush_batch(
     // `buf` cannot grow while we await: `drain_loop` holds `&mut buf` across
     // this call, so inbound events queue in the bounded channel.
     let batch = std::mem::take(buf);
-    match writer.write(batch).await {
+    settle_write(writer.write(batch).await, buf, count, stats)
+}
+
+/// Turn the writer thread's reply into `flush_batch`'s result: restore the
+/// rows on a write error, count them as dropped when the writer panicked or
+/// is gone. Split out of [`flush_batch`] to keep it under clippy's
+/// cognitive-complexity ceiling.
+fn settle_write(
+    reply: Result<WriteReply, String>,
+    buf: &mut Vec<Event>,
+    count: usize,
+    stats: &BatcherStats,
+) -> Result<(), String> {
+    match reply {
         Ok((Ok(Ok(())), _consumed)) => Ok(()),
         Ok((Ok(Err(err)), batch)) => {
             // Put the rows back so the next flush retries them.
