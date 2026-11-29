@@ -799,12 +799,12 @@ fn fs_phase_barrier() {
         return;
     };
     let _ = std::fs::write(dir.join("sweeping"), b"");
+    // No self-release deadline: releasing early let phase 3 reopen the
+    // store while the parent's zero-busy-timeout probe was still writing,
+    // which a loaded host turned into a spurious SQLITE_BUSY. The parent
+    // always writes `release`; a hang is bounded by nextest's slow-timeout.
     let release = dir.join("release");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !release.exists() {
-        if std::time::Instant::now() >= deadline {
-            return;
-        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
