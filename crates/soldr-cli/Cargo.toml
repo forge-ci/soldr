@@ -50,7 +50,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "text-similarity"] }
+kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "p2p", "text-similarity"] }
 tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }

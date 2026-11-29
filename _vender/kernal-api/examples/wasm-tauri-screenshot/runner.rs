@@ -25,6 +25,27 @@ const IN_PROCESS_DEADLINE: Duration = RUN_BUDGET;
 /// Exit status for an elapsed in-process deadline.
 const DEADLINE_EXIT: i32 = 124;
 
+/// Environment variable naming a hang-dump program (CI sets it to
+/// `ci/hang_dump.py`). It receives this process's pid and dumps every thread
+/// of the runner and its WebKit children before the runner exits (#617).
+const HANG_DUMP_ENV: &str = "KERNAL_API_HANG_DUMP";
+
+/// Run the configured hang dump on the stuck runner, if any. Diagnostic only:
+/// a missing or failing dumper is reported and the deadline exit proceeds.
+fn dump_hang() {
+    let Some(program) = std::env::var_os(HANG_DUMP_ENV) else {
+        return;
+    };
+    let status = Command::new(&program)
+        .arg(std::process::id().to_string())
+        .arg("screenshot-runner")
+        .stdout(std::process::Stdio::null())
+        .status();
+    if let Err(error) = status {
+        eprintln!("kernal-screenshot-runner hang-dump failed to start: {error}");
+    }
+}
+
 /// Print webview trace events not yet printed. Called by the watchdog while
 /// the run is live and once at completion, so a hang still shows its trace.
 #[cfg(feature = "tauri-webview-test-support")]
@@ -224,6 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         progress,
         |message| {
             eprintln!("{message}");
+            dump_hang();
             std::process::exit(DEADLINE_EXIT);
         },
     );
