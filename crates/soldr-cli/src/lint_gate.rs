@@ -97,9 +97,9 @@ pub(crate) fn run(args: &[String]) -> Result<i32, SoldrError> {
         println!("{}", argv.join(" "));
         return Ok(0);
     }
-    let status = Command::new(&argv[0])
-        .args(&argv[1..])
-        .status()
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|e| SoldrError::Other(format!("lint gate: failed to start `uvx`: {e}")))?;
     Ok(status.code().unwrap_or(1))
 }
