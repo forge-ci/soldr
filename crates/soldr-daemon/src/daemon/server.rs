@@ -51,9 +51,38 @@ const COOK_DRIFT_LIMIT: usize = 8;
 // route and a daemon that then lives forever. A single run of this
 // repository's own suite left 63 of them resident.
 //
-// 1800s is the value that predates soldr#1782, restored rather than reinvented.
-const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(1800);
+// soldr#4335 lowered it from 1800s (the pre-soldr#1782 value) to 600s: a
+// warm restart costs about a second, while a 30-minute window let every
+// stray route hold a resident daemon for half an hour.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Idle window for a daemon whose route belongs to a throwaway soldr root
+/// (soldr#4335): a test fixture or a `soldr-local-gate` run. Every such root
+/// has its own route hash, so nothing will ever reuse the daemon once its
+/// build ends.
+pub const THROWAWAY_ROOT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The idle window a daemon gets when no `--idle-timeout-secs` is given,
+/// chosen from where its own image lives (soldr#4335).
+///
+/// The broker places the image under `<root>/.config/running-process/...`,
+/// so the executable path says which soldr root the route belongs to.
+pub fn default_idle_timeout_for_exe(exe: &std::path::Path, temp_dir: &std::path::Path) -> Duration {
+    if is_throwaway_soldr_path(exe, temp_dir) {
+        THROWAWAY_ROOT_IDLE_TIMEOUT
+    } else {
+        DEFAULT_IDLE_TIMEOUT
+    }
+}
+
+/// Does `path` lie in a soldr root that no later build will reuse: a test
+/// fixture under the temp directory, or a `soldr-local-gate` run's home?
+pub fn is_throwaway_soldr_path(path: &std::path::Path, temp_dir: &std::path::Path) -> bool {
+    path.starts_with(temp_dir)
+        || path
+            .components()
+            .any(|component| component.as_os_str() == "soldr-local-gate")
+}
 const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn positive_env_value<F>(name: &str, lookup: F) -> Option<usize>
@@ -557,12 +586,55 @@ mod lifetime_tests {
 
     /// The watchdog is only spawned when the timeout is not `Duration::MAX`
     /// (`server_runtime.rs`), so a default that never trips is the same thing
-    /// as no watchdog at all. Pin the value that predates soldr#1782.
+    /// as no watchdog at all. soldr#4335 pins 10 minutes.
     #[test]
-    fn the_default_daemon_lifetime_is_the_pre_1782_value() {
+    fn the_default_daemon_lifetime_is_ten_minutes() {
         assert_eq!(
             ServerOptions::default().idle_timeout,
-            Duration::from_secs(1800)
+            Duration::from_secs(600)
+        );
+    }
+
+    /// soldr#4335: under the leaking pattern -- one gate or test build every
+    /// `interval`, each on its own root and therefore its own route hash --
+    /// the resident population is `ceil(lifetime / interval)`. Measured on a
+    /// workstation: 12 daemons, most of them idle gate and fixture routes.
+    /// Pin that a throwaway root's daemon population stays small.
+    #[test]
+    fn throwaway_route_daemons_stay_bounded_under_the_leaking_pattern() {
+        let temp = std::path::Path::new("/tmp");
+        let gate_exe = std::path::Path::new(
+            "/home/u/.cache/soldr-local-gate/4b98fdddd1/home/.config/running-process/\
+             soldr-broker/routes/soldr-daemon-79b4/runtime/soldr-daemon/v0.9.61-809b/soldr-daemon",
+        );
+        let fixture_exe = std::path::Path::new(
+            "/tmp/soldr-gate-1000-34a5-tmp/sntd/soldr-gc-cache-1/test-daemon-runtime/soldr-daemon",
+        );
+        // One new throwaway root every 30 s, idle-exit polled every 30 s.
+        let interval = Duration::from_secs(30);
+        for exe in [gate_exe, fixture_exe] {
+            let lifetime = default_idle_timeout_for_exe(exe, temp) + IDLE_POLL_INTERVAL;
+            let resident = lifetime.as_secs().div_ceil(interval.as_secs());
+            assert!(
+                resident <= 4,
+                "{} resident daemons for {}: throwaway routes pile up",
+                resident,
+                exe.display()
+            );
+        }
+    }
+
+    /// The user's own long-lived route keeps the ordinary window: shortening
+    /// it would cost a cold daemon start between builds.
+    #[test]
+    fn the_users_own_route_keeps_the_ordinary_idle_window() {
+        let exe = std::path::Path::new(
+            "/home/u/.config/running-process/soldr-broker/routes/soldr-daemon-a514/\
+             runtime/soldr-daemon/v0.9.59/soldr-daemon",
+        );
+        assert_eq!(
+            default_idle_timeout_for_exe(exe, std::path::Path::new("/tmp")),
+            DEFAULT_IDLE_TIMEOUT
         );
     }
 

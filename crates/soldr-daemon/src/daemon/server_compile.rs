@@ -189,7 +189,8 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
             idle_timeout,
             inflight,
             state.maintenance_activity.is_active(),
-        ) {
+        ) || own_image_superseded()
+        {
             // Tag the exit reason BEFORE notifying so the main task's
             // post-shutdown lifecycle JSONL emit picks `died-idle`.
             state.exit_via_idle.store(true, Ordering::Relaxed);
@@ -197,6 +198,18 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
             return;
         }
     }
+}
+
+/// Has this daemon's own executable been deleted? (soldr#4335)
+///
+/// Gate and fixture roots are removed wholesale when their run ends. A daemon
+/// running from a deleted image has no future client: the next build on its
+/// route gets a fresh image and a fresh daemon. The maintenance loop's
+/// soldr#1987 stand-down catches the same state, but only after three
+/// five-minute ticks and whether or not work is in flight; the idle watchdog
+/// consults this only once nothing is in flight, so it can act at once.
+fn own_image_superseded() -> bool {
+    crate::daemon::lifecycle::daemon_image_present() == Some(false)
 }
 
 /// Exit as soon as the process that asked for this daemon is gone.
