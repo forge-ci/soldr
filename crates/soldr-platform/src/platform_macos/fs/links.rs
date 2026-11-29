@@ -21,6 +21,22 @@ pub fn create(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, dest)
 }
 
+/// True when [`replace`] swaps a link atomically: readers of `dest` always
+/// see either the old or the new link, never a missing path.
+pub const REPLACE_IS_ATOMIC: bool = true;
+
+/// Point the symlink at `dest` to `target`, creating it when absent. A
+/// staged link beside `dest` is renamed over it, so `dest` never
+/// disappears for a concurrent reader (soldr#4400).
+pub fn replace(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
+    let staged = crate::platform::fs::links::staged_link_path(dest)?;
+    let _ = std::fs::remove_file(&staged);
+    create(target, &staged, is_dir)?;
+    std::fs::rename(&staged, dest).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+    })
+}
+
 /// Remove a symlink itself (never its target).
 pub fn remove(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)

@@ -45,6 +45,27 @@ pub fn create(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
     }
 }
 
+/// True when [`replace`] swaps a link atomically. Windows cannot rename a
+/// directory link over another, so it removes and recreates instead.
+pub const REPLACE_IS_ATOMIC: bool = false;
+
+/// Point the link at `dest` to `target`, creating it when absent. A staged
+/// link is created first, so a failure leaves the old link in place; the
+/// swap itself is remove-then-rename and briefly leaves `dest` absent.
+pub fn replace(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
+    let staged = crate::platform::fs::links::staged_link_path(dest)?;
+    let _ = remove(&staged);
+    create(target, &staged, is_dir)?;
+    if std::fs::symlink_metadata(dest).is_ok() {
+        remove(dest).inspect_err(|_| {
+            let _ = remove(&staged);
+        })?;
+    }
+    std::fs::rename(&staged, dest).inspect_err(|_| {
+        let _ = remove(&staged);
+    })
+}
+
 /// Remove a symlink itself (never its target). A directory symlink must
 /// be removed with `remove_dir`; try file-removal first and fall back so
 /// both flavors are covered.
