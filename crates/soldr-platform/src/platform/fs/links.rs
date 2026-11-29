@@ -4,8 +4,23 @@
 use std::path::{Component, Path, PathBuf};
 
 pub use crate::platform_imp::fs::links::{
-    create, hard_link_count, is_link_or_reparse, remove, unpack_archive_entries,
+    create, hard_link_count, is_link_or_reparse, remove, replace, unpack_archive_entries,
+    REPLACE_IS_ATOMIC,
 };
+
+/// A unique sibling path for staging a link that [`replace`] renames over
+/// `dest`; the same directory keeps the rename on one filesystem.
+pub fn staged_link_path(dest: &Path) -> std::io::Result<PathBuf> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = dest
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("link path has no file name"))?;
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut staged = std::ffi::OsString::from(".");
+    staged.push(name);
+    staged.push(format!(".{}.{count}.link-tmp", std::process::id()));
+    Ok(dest.with_file_name(staged))
+}
 
 /// Lexically resolve a symlink `target` (as stored in an archive,
 /// `/`-separated and usually relative) against the link's parent

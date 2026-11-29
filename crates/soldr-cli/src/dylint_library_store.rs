@@ -296,9 +296,9 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
         std::fs::create_dir_all(parent)?;
     }
     match std::fs::symlink_metadata(&link) {
-        Ok(metadata) if crate::platform::fs::links::is_link_or_reparse(&metadata) => {
-            crate::platform::fs::links::remove(&link)?;
-        }
+        // soldr#4400: an existing link is swapped in place below, never
+        // removed first, so a concurrent reader never sees it missing.
+        Ok(metadata) if crate::platform::fs::links::is_link_or_reparse(&metadata) => {}
         Ok(metadata) if metadata.is_dir() => {
             if store.exists() || std::fs::rename(&link, store).is_err() {
                 std::fs::remove_dir_all(&link)?;
@@ -316,7 +316,7 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
     // to the absolute store path rather than losing the shared build tree.
     let target = crate::core::scope::relative_link_target(&link, store)
         .unwrap_or_else(|| store.to_path_buf());
-    crate::platform::fs::links::create(&target.to_string_lossy(), &link, true)
+    crate::platform::fs::links::replace(&target.to_string_lossy(), &link, true)
 }
 
 /// Active per-key coordination lease for a shared Dylint library store entry

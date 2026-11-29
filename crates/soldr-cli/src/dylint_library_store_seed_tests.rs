@@ -140,6 +140,15 @@ fn seeded_store_has_its_own_gc_lifetime() {
         .expect("the isolated store-wide GC lock should be available");
         (removed, skipped)
     };
+    // Older than the recent-use grace (soldr#4400), which would otherwise
+    // keep the donor before the busy and link checks are reached.
+    for store in [&source, &new] {
+        filetime::set_file_mtime(
+            store.join(".last-used"),
+            filetime::FileTime::from_unix_time(100, 0),
+        )
+        .unwrap();
+    }
     let donor_lock = gc::lock_key(&source).unwrap();
     let (removed, skipped) = prune();
     assert!(removed.is_empty(), "{removed:?}, {skipped:?}");
