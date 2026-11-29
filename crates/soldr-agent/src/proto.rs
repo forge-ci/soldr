@@ -4,19 +4,13 @@
 //! canonical external protocol. Its upstream fixture-test module is replaced
 //! by conformance coverage in this crate's single integration target.
 //! JSON phone-home protocol. All timestamps are Unix milliseconds.
-use base64::{engine::general_purpose::STANDARD, Engine};
+pub use kernal_api::encoding::{base64_decode as decode, base64_encode as encode};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub const TTL_MS: i64 = 15_000;
 pub const HEARTBEAT_S: u64 = 5;
 pub const MAX_MESSAGE: usize = 16 * 1024;
-pub fn encode(bytes: &[u8]) -> String {
-    STANDARD.encode(bytes)
-}
-pub fn decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    STANDARD.decode(text)
-}
 /// Sign the UTF-8 challenge string followed immediately by the enrolled name.
 pub fn signing_bytes(nonce: &str, name: &str) -> Vec<u8> {
     [nonce.as_bytes(), name.as_bytes()].concat()

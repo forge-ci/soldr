@@ -3,8 +3,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kernal_api::crypto::hmac::Sha256Key;
 use kernal_api::http_server::{Limits, Request, Response, Server as HttpServer};
-use ring::hmac;
 
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 
@@ -23,9 +23,9 @@ pub(crate) enum AttestationCommand {
 
 struct Server {
     database: PathBuf,
-    key: hmac::Key,
-    write_tag: hmac::Tag,
-    read_tag: hmac::Tag,
+    key: Sha256Key,
+    write_tag: [u8; 32],
+    read_tag: [u8; 32],
 }
 
 impl Server {
@@ -36,20 +36,20 @@ impl Server {
             ));
         }
         let mut seed = [0; 32];
-        getrandom::fill(&mut seed).map_err(io::Error::other)?;
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &seed);
+        kernal_api::random::SecureRandom::fill(&mut seed).map_err(io::Error::other)?;
+        let key = Sha256Key::new(&seed);
         Ok(Self {
             database,
-            write_tag: hmac::sign(&key, write.as_bytes()),
-            read_tag: hmac::sign(&key, read.as_bytes()),
+            write_tag: key.sign(write.as_bytes()),
+            read_tag: key.sign(read.as_bytes()),
             key,
         })
     }
 
-    fn authorized(&self, request: &Request, tag: &hmac::Tag) -> bool {
+    fn authorized(&self, request: &Request, tag: &[u8; 32]) -> bool {
         request
             .header("authorization")
-            .is_some_and(|header| hmac::verify(&self.key, header, tag.as_ref()).is_ok())
+            .is_some_and(|header| self.key.verify(header, tag))
     }
 }
 

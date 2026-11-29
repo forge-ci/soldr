@@ -480,7 +480,7 @@ fn broker_hello_retryable(error: &io::Error) -> bool {
 
 fn busy_jitter() -> std::time::Duration {
     let mut random = [0_u8; 8];
-    let value = if getrandom::fill(&mut random).is_ok() {
+    let value = if kernal_api::random::SecureRandom::fill(&mut random).is_ok() {
         u64::from_le_bytes(random)
     } else {
         0

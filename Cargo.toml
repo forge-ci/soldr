@@ -103,7 +103,6 @@ prost = "0.14"
 jwalk = "0.8"
 # soldr#3735: binstall minisign signature verification. Zero-dependency
 # verify-only crate by the minisign author.
-minisign-verify = "0.2"
 filetime = "0.2"
 # Jaro-Winkler scoring for the target-triple classifier now comes from the
 # shared kernal-api facade (`kernal_api::text::name_similarity`, feature

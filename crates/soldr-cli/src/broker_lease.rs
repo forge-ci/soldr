@@ -50,7 +50,7 @@ pub(crate) enum BrokerLeaseError {
         source: std::io::Error,
     },
     #[error("broker resurrection nonce generation failed: {0}")]
-    Random(getrandom::Error),
+    Random(kernal_api::random::RandomError),
 }
 
 impl BrokerLease {
@@ -68,7 +68,7 @@ impl BrokerLease {
         let owner_start_token = current_process_start_token();
         let boot_id = running_process::broker::host_identity::current().boot_id;
         let mut nonce = [0_u8; 16];
-        getrandom::fill(&mut nonce).map_err(BrokerLeaseError::Random)?;
+        kernal_api::random::SecureRandom::fill(&mut nonce).map_err(BrokerLeaseError::Random)?;
         let mut recovered_corruption = false;
         let mut last_known_holder = None;
         // The ceiling bounds *retrying*, not whether we try at all. Everything
@@ -437,7 +437,7 @@ fn recover_corrupt_database(path: &Path, deadline: Instant) -> std::io::Result<(
 
 fn full_jitter() -> Duration {
     let mut random = [0_u8; 8];
-    if getrandom::fill(&mut random).is_err() {
+    if kernal_api::random::SecureRandom::fill(&mut random).is_err() {
         return Duration::from_millis(JITTER_MIN_MS);
     }
     let span = JITTER_MAX_MS - JITTER_MIN_MS + 1;

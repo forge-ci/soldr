@@ -42,7 +42,8 @@ pub async fn run(config: Config, key: HostKey, mut shutdown: watch::Receiver<boo
                 .err()
                 .map_or_else(|| "signal connection closed".into(), |e| e.to_string());
             let mut random = [0; 4];
-            getrandom::fill(&mut random).map_err(|_| "retry randomness unavailable")?;
+            kernal_api::random::SecureRandom::fill(&mut random)
+                .map_err(|_| "retry randomness unavailable")?;
             let delay = backoff.next_delay(u32::from_le_bytes(random));
             eprintln!(
                 "soldr agent: warning: {url}: {detail}; retrying in {:.2}s",

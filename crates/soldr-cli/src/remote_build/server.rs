@@ -141,7 +141,7 @@ fn start(root: &Path, request: Start, access: &SessionAccess) -> io::Result<Vec<
     }
 
     let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    kernal_api::random::SecureRandom::fill(&mut random).map_err(io::Error::other)?;
     let id = crate::core::hex_lower(&random);
     let directory = root.join("sessions").join(&id);
     fs::create_dir(&directory)?;

@@ -1,5 +1,5 @@
-use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::{SinkExt, StreamExt};
+use kernal_api::crypto::ed25519::{verify_strict, SigningKey};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use soldr_agent::{
@@ -104,13 +104,16 @@ fn signature_vector_and_shared_peer_identity() {
         peer_key.public().to_string(),
         v["public_key_hex"].as_str().unwrap()
     );
-    let shared_public = ed25519_dalek::SigningKey::from_bytes(&peer_key.to_bytes()).verifying_key();
-    assert_eq!(shared_public.as_bytes().as_slice(), public);
-    let signature = Signature::from_slice(&sig).unwrap();
-    shared_public.verify_strict(&input, &signature).unwrap();
-    assert!(shared_public
-        .verify_strict(&signing_bytes(nonce, "other-host"), &signature)
-        .is_err());
+    let shared_public = SigningKey::from_seed(&peer_key.to_bytes()).public_key();
+    assert_eq!(shared_public.as_slice(), public);
+    let signature = sig.try_into().unwrap();
+    verify_strict(&shared_public, &input, &signature).unwrap();
+    assert!(verify_strict(
+        &shared_public,
+        &signing_bytes(nonce, "other-host"),
+        &signature
+    )
+    .is_err());
 }
 #[test]
 fn keygen_is_atomic_private_and_idempotent() {
@@ -228,13 +231,12 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
         let public: [u8; 32] = unhex(v["public_key_hex"].as_str().unwrap())
             .try_into()
             .unwrap();
-        VerifyingKey::from_bytes(&public)
-            .unwrap()
-            .verify_strict(
-                &signing_bytes(v["nonce"].as_str().unwrap(), &hello.name),
-                &Signature::from_slice(&decode(&hello.sig).unwrap()).unwrap(),
-            )
-            .unwrap();
+        verify_strict(
+            &public,
+            &signing_bytes(v["nonce"].as_str().unwrap(), &hello.name),
+            &decode(&hello.sig).unwrap().try_into().unwrap(),
+        )
+        .unwrap();
         assert!(!hello.boot_id.is_empty());
         assert_eq!(hello.role, Role::Shared);
         let heartbeat = ws.next().await.unwrap().unwrap().into_text().unwrap();

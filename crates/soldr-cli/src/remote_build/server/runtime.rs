@@ -161,7 +161,7 @@ pub(in crate::remote_build) async fn run_test_program(
     let cwd = std::env::current_dir()?.canonicalize()?;
     let cwd = cwd.strip_prefix(&source).map_err(io::Error::other)?;
     let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    kernal_api::random::SecureRandom::fill(&mut random).map_err(io::Error::other)?;
     let directory = requests.join(crate::core::hex_lower(&random));
     fs::create_dir(&directory)?;
     let staged = directory.join("executable");

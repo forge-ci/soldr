@@ -1,6 +1,6 @@
 //! One Ed25519 seed for enrollment and the peer identity.
 use crate::{proto, Result};
-use ed25519_dalek::{Signer, SigningKey};
+use kernal_api::crypto::ed25519::SigningKey;
 use kernal_api::p2p::SecretKey;
 use std::{
     io::{Read, Write},
@@ -11,14 +11,14 @@ use std::{
 pub struct HostKey(SigningKey);
 impl HostKey {
     pub fn public_key(&self) -> String {
-        proto::encode(self.0.verifying_key().as_bytes())
+        proto::encode(&self.0.public_key())
     }
     pub fn sign_challenge(&self, nonce: &str, name: &str) -> String {
-        proto::encode(&self.0.sign(&proto::signing_bytes(nonce, name)).to_bytes())
+        proto::encode(&self.0.sign(&proto::signing_bytes(nonce, name)))
     }
     /// Use the enrollment seed for the peer identity.
     pub fn peer_secret_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&self.0.to_bytes())
+        SecretKey::from_bytes(&self.0.to_seed())
     }
 }
 
@@ -34,15 +34,14 @@ pub fn load_or_create(path: &Path) -> Result<HostKey> {
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
         Err(error) => return Err(error),
     }
-    let mut seed = [0; 32];
-    getrandom::fill(&mut seed).map_err(|_| "host key randomness unavailable")?;
+    let key = SigningKey::generate().map_err(|_| "host key randomness unavailable")?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     soldr_platform::fs::permissions::restore_mode(staged.path(), Some(0o600))?;
-    staged.write_all(&seed)?;
+    staged.write_all(&key.to_seed())?;
     staged.as_file().sync_all()?;
     match staged.persist_noclobber(path) {
         Ok(_) => {}
@@ -59,5 +58,5 @@ fn load(path: &Path) -> Result<HostKey> {
     soldr_platform::fs::permissions::restore_mode(path, Some(0o600))?;
     let mut seed = [0; 32];
     std::fs::File::open(path)?.read_exact(&mut seed)?;
-    Ok(HostKey(SigningKey::from_bytes(&seed)))
+    Ok(HostKey(SigningKey::from_seed(&seed)))
 }
