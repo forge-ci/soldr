@@ -36,3 +36,8 @@ pub fn resolved_download_label(entry: &ManifestEntry) -> String {
 #[cfg(test)]
 #[path = "manifest_lookup_tests.rs"]
 mod tests;
+
+/// forge-ci/soldr#4315 — `SOLDR_DOWNLOAD_MIRROR` coverage.
+#[cfg(test)]
+#[path = "download_mirror_tests.rs"]
+mod download_mirror_tests;
