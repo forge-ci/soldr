@@ -187,12 +187,20 @@ def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:
 def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     verdict = _load("ci-pre.yml")["jobs"]["cache-budget"]
     assert verdict["name"] == "Repository Actions cache budget"
-    assert verdict["permissions"]["actions"] == "read"
+    # soldr#3047: the verdict prunes an over-budget family, so it can write,
+    # but only on same-repository events (REQUIRE_LIVE gates the flag).
+    assert verdict["permissions"]["actions"] == "write"
     # soldr#3342: the post-main-CI sweep event must not run a verdict that races
     # the deletions it triggers, while every other event keeps it.
     assert verdict["if"] == "${{ github.event_name != 'workflow_run' }}"
     run = " ".join(step.get("run", "") for step in verdict["steps"])
     assert "--event-name" in run and "--ref" in run
+    assert (
+        'if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget'
+        in run
+    )
+    env = verdict["steps"][-1]["env"]
+    assert "head.repo.full_name == github.repository" in env["REQUIRE_LIVE"]
 
 
 def test_only_the_janitor_is_serialized() -> None:

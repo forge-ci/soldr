@@ -420,10 +420,11 @@ is why every family is sized against the family total, not the ceiling.
 | `experiment-lanes` | `soldr-bin`, `perf-build`, `cache-delta-exp`, `bootstrap-release`, `zigbuild-toolchain`, `perf-cold-warm-zccache`, `soldr-baseline`, `soldr-cook`, `soldr-delta` |
 | `zccache-unit` | `zccache-unit` |
 
-`check_cache_budget.py` fails the build if a cache key matches no declared
-family — a new producer cannot appear without being declared in `ci.toml` in
+`check_cache_budget.py` warns (cache size is advisory: warn-only by owner
+policy, soldr#3047; over-budget families are pruned, never a red build) if a
+cache key matches no declared family — a new producer cannot appear without being declared in `ci.toml` in
 the same PR that adds it, and cannot be silently folded into an existing
-family's headroom by accident. Composing the budget also fails if a `ci.toml`
+family's headroom by accident. Composing the budget also warns if a `ci.toml`
 family belongs to no group or to two, or names a `via` that
 `cache_families.VIA_PREFIXES` cannot map to a prefix. Never list a live
 prefix in `[cache].retired` to silence ci-lint: that is CACHE-009 and tells
