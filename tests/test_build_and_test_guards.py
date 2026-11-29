@@ -562,7 +562,7 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     # that follows the scrub, so PR runs never write their own generation.
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
-    assert "if: ${{ github.ref == 'refs/heads/main' }}" in save
+    assert "if: ${{ env.FORGE_NODE_CACHE != '1' && github.ref == 'refs/heads/main' }}" in save
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save
     assert ZCCACHE_STORE_PATH in save
