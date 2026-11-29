@@ -78,7 +78,7 @@ run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate
 weight = "light"
 tools = ["uv", "node"]
 
-# soldr lint ci + dependency policy: seconds; reads CI surfaces and lockfiles.
+# CI policy scan + dependency policy: seconds; reads CI surfaces and lockfiles.
 [gate.lanes.ci-lint]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "ci-lint"]
 weight = "light"

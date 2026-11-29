@@ -482,7 +482,8 @@ full Cargo membership, in the same way
 the bare-Cargo trap complements the `rg` scan in soldr#2878.
 
 The clud command scanner (`block_bad_cmd`) can call
-`soldr lint ci --check-command '<argv>'` to apply the same decision to agent
+a `soldr lint` command-check mode (formerly sketched as `soldr lint ci
+--check-command '<argv>'`; `soldr lint ci` is deprecated, soldr#4340) to apply the same decision to agent
 shell commands. That is a follow-up in talos-hq/clud, not in this repo.
 
 ## 7. Rollout per repo

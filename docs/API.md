@@ -884,7 +884,8 @@ soldr ci-test --explain-plan --format json
 soldr ci-test --no-run --target aarch64-apple-darwin
 ```
 
-By default, the stable host chain runs formatting and `soldr lint ci`, Clippy, exactly one
+By default, the stable host chain runs formatting and the CI policy scan (the scan plain `soldr lint`
+runs), Clippy, exactly one
 Nextest test-profile build/run, and doctests. After Clippy, Nextest overlaps the
 serial Dylint libraries -> workspace analysis -> UI-test branch. Doctests start
 only after both branches complete. `soldr cargo check` is not run because

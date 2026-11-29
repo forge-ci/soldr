@@ -23,7 +23,7 @@ Lanes:
   `guards` (repository-scanning guard scripts, the Python tests) read
   everything. They are separate lanes so the gate can cache them separately
   (GATE-007, zackees/ci.yml#177).
-- `ci-lint`: `soldr lint ci` and dependency policy (deny bans, audit,
+- `ci-lint`: the CI policy scan and dependency policy (deny bans, audit,
   machete) -- seconds, CI surfaces and lockfiles.
 - `rust`: rustfmt, Clippy and Dylint -- ci-test's own commands, run by the
   host's soldr. Local only (the remote `build-linux-x64` job runs the same
@@ -646,7 +646,11 @@ def checks() -> list[Check]:
     # pass attests nothing.
     rust = [
         Check("rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), "rust"),
-        Check("soldr lint ci", ("soldr", "lint", "ci"), "ci-lint"),
+        # soldr#4340: plain `soldr lint` now runs this scan, but it also runs
+        # Clippy/Dylint (the `rust` lane's job). The light ci-lint lane keeps
+        # the scan-only form until soldr grows a scan-only entry point; it
+        # prints a one-line deprecation notice on stderr.
+        Check("CI policy scan", ("soldr", "lint", "ci"), "ci-lint"),
         Check(
             "cargo deny (bans)", ("soldr", "cargo", "deny", "check", "bans"), "ci-lint"
         ),
