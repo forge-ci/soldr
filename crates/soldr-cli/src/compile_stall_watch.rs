@@ -77,7 +77,7 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
             biased;
             output = &mut work => return Ok(output),
             result = tokio::time::timeout(budget, probe) => result
-                .map_err(std::io::Error::other)
+                .map_err(|elapsed| std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed))
                 .and_then(|r| r.map_err(std::io::Error::other))
                 .and_then(|r| r),
         };
@@ -90,6 +90,10 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
                 disconnected_since = None;
                 continue;
             }
+            // soldr#4354: a slow reply is "no information", never a dead
+            // daemon. A busy daemon on a loaded host can exceed the 2 s
+            // status bound for long stretches while compiling normally.
+            Err(error) if !counts_as_disconnect(&error) => continue,
             Err(error) => {
                 let since = disconnected_since.get_or_insert(probe_started);
                 if since.elapsed() < crate::session_transport::compile_liveness_deadline() {
@@ -142,8 +146,28 @@ fn probe_error(error: crate::daemon::client::ClientError) -> std::io::Error {
             std::io::ErrorKind::NotFound,
             "daemon endpoint not observable",
         ),
+        crate::daemon::client::ClientError::Io(error) => error,
         other => std::io::Error::other(format!("{other:?}")),
     }
+}
+
+/// Only an endpoint that refuses or drops the connection is evidence the
+/// daemon is gone (soldr#4354). Timeouts and other failures are "no
+/// information" and never count toward the liveness deadline.
+fn counts_as_disconnect(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, NotConnected,
+        UnexpectedEof,
+    };
+    matches!(
+        error.kind(),
+        ConnectionRefused
+            | ConnectionReset
+            | ConnectionAborted
+            | BrokenPipe
+            | NotConnected
+            | UnexpectedEof
+    )
 }
 
 #[derive(Default)]
@@ -261,6 +285,34 @@ mod tests {
             .kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn slow_status_reply_is_not_a_disconnect() {
+        use crate::daemon::client::ClientError;
+        use std::io::{Error, ErrorKind};
+        // The observed failure: `read reply ... (timeout 2000 ms)` (soldr#4354).
+        let slow = probe_error(ClientError::Io(Error::new(
+            ErrorKind::WouldBlock,
+            "read reply",
+        )));
+        assert!(!counts_as_disconnect(&slow));
+        assert!(!counts_as_disconnect(&Error::new(
+            ErrorKind::TimedOut,
+            "deadline has elapsed"
+        )));
+        assert!(!counts_as_disconnect(&probe_error(ClientError::Protocol(
+            "busy".into()
+        ))));
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+        ] {
+            assert!(counts_as_disconnect(&probe_error(ClientError::Io(
+                Error::from(kind)
+            ))));
+        }
     }
 
     #[test]
