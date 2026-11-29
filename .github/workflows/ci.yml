@@ -95,7 +95,7 @@ jobs:
   cancel-superseded:
     name: Cancel superseded queue runs
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -116,7 +116,7 @@ jobs:
 
   ci-mode:
     name: CI mode
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
     # commit, the compare to the base, and the queued PR over the API.
@@ -184,7 +184,7 @@ jobs:
 
   path-selection:
     name: CI path selection
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
@@ -224,8 +224,8 @@ jobs:
     name: Lint (docs no-op)
     needs: [ci-mode, path-selection]
     if: ${{ needs.ci-mode.outputs.mode != 'full' && (needs.path-selection.outputs.docs_only == 'true' || needs.ci-mode.outputs.skip_lint == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
@@ -239,7 +239,7 @@ jobs:
     # requiring a chase-PR to unbreak main. PR-side Lint failure is the
     # cheap fix; required-status branch protection is the structural
     # fix and lives in repo settings.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # soldr#1978: bounded, but it had no headroom and was cancelling healthy
     # runs. Measured over the last 20 ci.yml runs:
     #
@@ -502,7 +502,7 @@ jobs:
     name: Windows E2E policy
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     outputs:
       run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
@@ -531,7 +531,7 @@ jobs:
     name: bootstrap soldr for darwin/msvc cross-builds
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode != 'minimal' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     timeout-minutes: 15
     env:
@@ -898,7 +898,7 @@ jobs:
     name: wheel lane policy
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.policy.outputs.matrix }}
@@ -1106,7 +1106,7 @@ jobs:
     name: reld dogfood proof (linux x64)
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: always
@@ -1301,7 +1301,7 @@ jobs:
     name: Full coverage
     needs: [ci-mode, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1338,7 +1338,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1379,8 +1379,8 @@ jobs:
     name: Cancel run (bootstrap soldr failed)
     needs: e2e-cross-bootstrap-soldr
     if: failure() && github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       actions: write
     steps:
@@ -1396,8 +1396,8 @@ jobs:
     name: Cancel run (e2e-linux-x64 build failed)
     needs: e2e-linux-x64
     if: failure() && github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       actions: write
     steps:
@@ -1425,7 +1425,7 @@ jobs:
     name: End-of-queue cache janitor
     needs: [cancel-superseded, ci-pre, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     concurrency:
       group: cache-janitor
