@@ -52,6 +52,9 @@ pub(crate) async fn run() -> Result<(), SoldrError> {
     credential
         .persist(root.join("forge-ci-registration"))
         .map_err(|error| error.error)?;
+    // A new pairing may bring a usable worker: forget any cached
+    // "no worker" result (soldr#4311).
+    crate::remote_build::auto::unavailable::clear_in(&root);
     println!("Registered");
     Ok(())
 }
