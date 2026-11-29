@@ -500,7 +500,7 @@ fn prewarm_error_is_swallowed_and_hook_runs_once() {
 #[test]
 fn probe_target_dir_honors_target_dir_flag_config_and_workspace_root() {
     use crate::core::cargo_target_dir::CargoTargetDirInputs;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = dir.path().join("ws");
     let member = ws.join("member");
     std::fs::create_dir_all(member.join("src")).unwrap();
