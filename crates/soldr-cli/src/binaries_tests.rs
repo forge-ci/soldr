@@ -705,7 +705,7 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
 }
 
 struct CargoHomeFixture {
-    _temp: tempfile::TempDir,
+    _temp: kernal_api::fs::TemporaryDirectory,
     _env: Vec<EnvVarGuard>,
     _lock: std::sync::MutexGuard<'static, ()>,
     home: PathBuf,
@@ -718,7 +718,7 @@ impl CargoHomeFixture {
         let lock = TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let home = temp.path().join("home");
         let state = home.join(".soldr");
         let paths = SoldrPaths::with_root(state.clone());
