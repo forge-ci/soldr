@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -268,6 +270,42 @@ def lookup_current_pull_request(
         return None
 
 
+def prooft_eligible(
+    event_name: str,
+    event: dict,
+    repository: str,
+    permission: str | None,
+    *,
+    replay: bool,
+) -> bool:
+    if (
+        event_name != "pull_request"
+        or replay
+        or permission not in {"write", "maintain", "admin"}
+    ):
+        return False
+    head_repo = (event["pull_request"]["head"].get("repo") or {}).get("full_name")
+    return bool(repository and head_repo == repository)
+
+
+def verify_prooft(sha: str, source: Path) -> bool:
+    # The verifier is pinned in ci.yml and this gate contract comes from the
+    # PR base's selector. The candidate cannot change the validation policy.
+    sys.path.insert(0, str(source.resolve()))
+    try:
+        prooft = importlib.import_module("prooft")
+        policy = prooft.Policy.parse(
+            "version: 1\ngates:\n  rust/all/lint: {lane: ci-lint}\n"
+        )
+        verdict = prooft.open(".").verify(sha, policy=policy)
+        return not verdict.malformed and verdict.ok("rust/all/lint")
+    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+        print(f"[GATE-003] prooft verification unavailable: {exc}")
+        return False
+    finally:
+        sys.path.pop(0)
+
+
 def verify_checkout(expected_sha: str, checked_out_sha: str) -> None:
     if checked_out_sha.lower() != expected_sha:
         raise ValueError(f"checked out {checked_out_sha}, expected {expected_sha}")
@@ -308,10 +346,25 @@ def main() -> int:
     )
     mode, sha = selection.mode, selection.checkout_sha
     verify_checkout(sha, args.checked_out_sha)
+    prooft_source = os.environ.get("PROOFT_SOURCE")
+    prooft_attested = bool(
+        prooft_source
+        and prooft_eligible(
+            args.event_name,
+            event,
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            permission,
+            replay=os.environ.get("ACT", "").strip().lower() == "true",
+        )
+        and verify_prooft(sha, Path(prooft_source))
+    )
+    if prooft_attested:
+        print(f"[GATE-003] {sha[:12]} verified prooft lint attestation")
     if not args.github_output:
         raise ValueError("GITHUB_OUTPUT is required")
     with Path(args.github_output).open("a", encoding="utf-8") as output:
         output.write(f"mode={mode}\ncheckout_sha={sha}\n")
+        output.write(f"prooft_attested={str(prooft_attested).lower()}\n")
         output.write(f"selector_schema={SELECTOR_SCHEMA}\n")
         output.write(f"author_permission={permission or 'unknown'}\n")
     print(

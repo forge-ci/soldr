@@ -27,6 +27,37 @@ def _job(name: str) -> str:
     return workflow[match.start() : match.end() + end.start() if end else None]
 
 
+@pytest.mark.parametrize(
+    ("event", "permission", "head_repo", "replay", "expected"),
+    [
+        ("pull_request", "write", "forge-ci/soldr", False, True),
+        ("pull_request", "admin", "forge-ci/soldr", False, True),
+        ("pull_request", "write", "fork/soldr", False, False),
+        ("pull_request", "read", "forge-ci/soldr", False, False),
+        ("pull_request", "write", "forge-ci/soldr", True, False),
+        ("push", "write", "forge-ci/soldr", False, False),
+        ("workflow_dispatch", "write", "forge-ci/soldr", False, False),
+        ("merge_group", "write", "forge-ci/soldr", False, False),
+    ],
+)
+def test_prooft_is_used_only_for_eligible_prs(
+    event: str, permission: str, head_repo: str, replay: bool, expected: bool
+) -> None:
+    payload = {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}
+    assert (
+        MODE.prooft_eligible(
+            event, payload, "forge-ci/soldr", permission, replay=replay
+        )
+        == expected
+    )
+
+
+def test_prooft_verification_precedes_legacy_gate() -> None:
+    job = _job("ci-mode")
+    assert "steps.mode.outputs.prooft_attested != 'true'" in job
+    assert job.index("id: mode") < job.index("id: gate")
+
+
 def test_mode_is_decided_once_and_dispatch_requires_candidate_sha() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "format('CI full {0}', inputs.candidate_sha)" in workflow
