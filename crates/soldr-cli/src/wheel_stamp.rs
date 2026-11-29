@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn stamps_generator_and_rewrites_record() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let wheel_path = tmp
             .path()
             .join("demo-0.1.0-cp310-abi3-manylinux_2_17_x86_64.whl");
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn already_stamped_wheel_is_left_untouched() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let wheel_path = tmp
             .path()
             .join("demo-0.1.0-cp310-abi3-manylinux_2_17_x86_64.whl");
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn missing_dist_info_is_an_error_not_a_panic() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let wheel_path = tmp.path().join("not-a-wheel.whl");
         std::fs::write(&wheel_path, make_wheel(&[("readme.txt", b"hi")])).unwrap();
 

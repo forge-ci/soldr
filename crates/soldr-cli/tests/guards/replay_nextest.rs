@@ -17,7 +17,7 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
     ) {
         return;
     }
-    let tmp = tempfile::tempdir().expect("temporary test directory");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temporary test directory");
     let runner = tmp.path().join("cargo-nextest");
     let marker = tmp.path().join("invoked");
     std::fs::write(

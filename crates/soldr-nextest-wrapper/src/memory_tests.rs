@@ -38,7 +38,7 @@ fn vm_stat_counts_reclaimable_pages() {
 
 #[test]
 fn cgroup_ceiling_prepares_a_leaf_and_reports_peak_and_oom() {
-    let root = tempfile::tempdir().expect("delegated root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("delegated root");
     std::fs::write(
         root.path().join("cgroup.subtree_control"),
         "cpu memory pids\n",
@@ -70,7 +70,7 @@ fn cgroup_ceiling_prepares_a_leaf_and_reports_peak_and_oom() {
 #[test]
 fn cgroup_leaf_pins_swap_to_zero_when_swap_is_accounted() {
     // Hosted runners have swap: without this the overflow pages out unpunished.
-    let leaf = tempfile::tempdir().expect("leaf");
+    let leaf = kernal_api::fs::TemporaryDirectory::new().expect("leaf");
     std::fs::write(leaf.path().join("memory.swap.max"), "max\n").expect("swap.max");
     configure_leaf(leaf.path(), 256 * MIB).expect("configure");
     assert_eq!(
@@ -81,7 +81,7 @@ fn cgroup_leaf_pins_swap_to_zero_when_swap_is_accounted() {
 
 #[test]
 fn cgroup_ceiling_declines_a_root_without_the_memory_controller() {
-    let root = tempfile::tempdir().expect("undelegated root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("undelegated root");
     std::fs::write(root.path().join("cgroup.subtree_control"), "cpu pids\n").expect("controllers");
     assert!(CgroupCeiling::create(root.path(), 256 * MIB, 1).is_none());
 }

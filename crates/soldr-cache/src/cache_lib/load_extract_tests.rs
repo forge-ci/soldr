@@ -78,7 +78,7 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (archive, restore) = archive_with_executable(root.path());
 
     let (opened_tx, opened_rx) = mpsc::channel::<()>();

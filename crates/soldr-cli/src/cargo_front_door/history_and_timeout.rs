@@ -484,19 +484,18 @@ fn scrub_cached_fallback_diagnostics_once(
     // soldr#2760: never jwalk's default pool. It aborts the walk after one
     // second when the ambient rayon pool cannot serve it, which on a loaded
     // machine turns a correct scrub into `Io(ThreadpoolBusy)`.
-    for entry in jwalk::WalkDir::new(target_dir)
-        .follow_links(false)
+    for entry in kernal_api::fs::DirectoryWalk::new(target_dir.to_path_buf())
         .max_depth(6)
-        .skip_hidden(false)
         .parallelism(crate::cache_lib::save::walk_parallelism(None))
+        .walk()
     {
         let entry = entry.map_err(std::io::Error::other)?;
-        if !entry.file_type().is_file()
+        if !entry.is_file()
             || !entry.file_name().to_string_lossy().starts_with("output-")
         {
             continue;
         }
-        let path = entry.path();
+        let path = entry.into_path();
         if !path
             .components()
             .any(|component| component.as_os_str() == std::ffi::OsStr::new(".fingerprint"))
@@ -514,7 +513,7 @@ fn scrub_cached_fallback_diagnostics_once(
         no_cache_detach::prepare_path_for_replacement(&path)?;
         let parent = path.parent().unwrap_or(target_dir);
         let permissions = std::fs::metadata(&path)?.permissions();
-        let mut replacement = tempfile::NamedTempFile::new_in(parent)?;
+        let mut replacement = kernal_api::fs::TemporaryFile::new_in(parent)?;
         replacement.write_all(&filtered)?;
         replacement.flush()?;
         replacement.persist(&path).map_err(|error| error.error)?;

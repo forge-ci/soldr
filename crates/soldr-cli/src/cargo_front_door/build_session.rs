@@ -329,7 +329,7 @@ mod tests {
     // stalls for one record.
     #[test]
     fn a_session_start_fallback_opens_the_state_db_once() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
 
         let before = crate::cache_lib::state_store::state_db_open_count();
@@ -475,7 +475,7 @@ mod tests {
     // still lose the row, which is the warning soldr#2223 reported.
     #[test]
     fn a_session_end_fallback_opens_the_state_db_once() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let db_path = crate::cache_lib::data_db_path(&paths);
 

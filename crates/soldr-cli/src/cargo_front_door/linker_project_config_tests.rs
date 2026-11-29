@@ -77,7 +77,7 @@ fn assert_generated_linux_linker(command: &std::process::Command, context: &str)
 /// `linker::project_root`'s ancestor walk falls back to the fixture directory
 /// itself — the config file soldr reads is the one written here.
 fn apply_from_project_with_config(body: &str) -> std::process::Command {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     std::fs::create_dir_all(project.join(".cargo")).expect("mkdir .cargo");
@@ -185,10 +185,12 @@ fn explicit_linker_request_still_overrides_project_target_config() {
 /// `[workspace.metadata.soldr] linker = "reld"` (soldr#3276 §6 dogfooding),
 /// then run `apply_linker_override` from inside it.
 fn apply_from_project_with_cargo_toml_metadata_linker(reld_bin: &Path) -> std::process::Command {
-    // `.keep()` rather than a `TempDir` guard: the linker shim is materialized
+    // `.persist()` rather than a `TempDir` guard: the linker shim is materialized
     // under `paths.bin` and read back by the caller after this function
     // returns, so the directory must outlive the local `TempDir` drop.
-    let root = tempfile::tempdir().expect("tempdir").keep();
+    let root = kernal_api::fs::TemporaryDirectory::new()
+        .expect("tempdir")
+        .persist();
     let paths = SoldrPaths::with_root(root.join("soldr"));
     let project = root.join("project");
     std::fs::create_dir_all(&project).expect("mkdir project");
@@ -237,7 +239,7 @@ fn cargo_toml_metadata_linker_reld_resolves_absolute_path_end_to_end() {
     let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
 
-    let reld_dir = tempfile::tempdir().expect("reld tempdir");
+    let reld_dir = kernal_api::fs::TemporaryDirectory::new().expect("reld tempdir");
     let reld_bin = reld_dir.path().join(format!(
         "reld{}",
         crate::platform::executable::name::script_suffix()
@@ -315,7 +317,7 @@ fn dylint_scope_resolves_through_the_declared_lint_library_config() {
     let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     let lint = workspace_with_declared_lint(&project);
@@ -356,7 +358,7 @@ fn dylint_scope_never_injects_the_automatic_linker() {
     let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     let lint = workspace_with_declared_lint(&project);
@@ -403,7 +405,7 @@ fn dylint_scope_without_any_declared_config_still_injects_nothing() {
     let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     // Declared, but with no `.cargo/config.toml` at all: nothing for the
@@ -439,7 +441,7 @@ fn dylint_scope_still_honors_an_explicit_linker_request() {
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
     let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     workspace_with_declared_lint(&project);
@@ -477,7 +479,7 @@ fn plain_builds_do_not_read_lint_library_configs() {
     let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
     let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let project = root.path().join("project");
     let lint = workspace_with_declared_lint(&project);

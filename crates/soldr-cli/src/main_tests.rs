@@ -31,7 +31,7 @@ fn subprocess_maturin_build_lease_then_exit() {
 
 #[test]
 fn maturin_build_lease_defers_gc_and_survives_abrupt_exit() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let direct_args = vec!["build".to_string()];
     let lease = acquire_maturin_build_lease(&paths, &direct_args)
@@ -97,7 +97,7 @@ fn maturin_xwin_policy_prefers_blessed_toolchain_unless_overridden() {
 #[test]
 fn prepend_path_dirs_preserves_declared_priority() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let shim = tmp.path().join("clang-shim");
     let llvm = tmp.path().join("llvm").join("bin");
     let inherited = tmp.path().join("inherited").join("bin");

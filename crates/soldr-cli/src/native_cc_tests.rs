@@ -393,7 +393,7 @@ fn inject_uses_shim_wrapper_and_absolute_compiler() {
     // run via setup-soldr's pinned soldr (which ships no shim sibling)
     // don't ENOENT every -sys crate. Create the shim as a real file
     // inside a tempdir so this test exercises the injection path.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let shim = tmp.path().join("zccache-soldr");
     std::fs::write(&shim, b"#!/bin/sh\nexec \"$@\"\n").unwrap();
     let shim_str = shim.to_string_lossy().to_string();

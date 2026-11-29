@@ -5,15 +5,16 @@ use std::os::windows::io::{AsHandle as _, AsRawHandle as _, FromRawHandle as _};
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-pub fn bind_listener(endpoint: &str, _backlog: i32) -> io::Result<interprocess::local_socket::tokio::Listener> {
+pub fn bind_listener(
+    endpoint: &str,
+    _backlog: i32,
+) -> io::Result<interprocess::local_socket::tokio::Listener> {
     use interprocess::local_socket::ListenerOptions;
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
-    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 
     let name = running_process::broker::server::singleton_bind::wrap_socket_name(endpoint)
         .map_err(io::Error::other)?;
-    let sddl = widestring::U16CString::from_str("D:P(A;;GA;;;OW)").map_err(io::Error::other)?;
-    let descriptor = SecurityDescriptor::deserialize(&sddl).map_err(io::Error::other)?;
+    let descriptor = super::peer::pipe_security_descriptor("D:P(A;;GA;;;OW)")?;
     ListenerOptions::new()
         .name(name)
         .security_descriptor(descriptor)
@@ -58,5 +59,8 @@ pub fn endpoint_identity(_endpoint: &str) -> Option<(u64, u64, i128)> {
 pub fn retire_endpoint_if_identity(_endpoint: &str, _identity: Option<(u64, u64, i128)>) {}
 
 pub fn seed_stale_endpoint(_endpoint: &std::path::Path) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "Windows named pipes do not leave stale filesystem endpoints"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows named pipes do not leave stale filesystem endpoints",
+    ))
 }

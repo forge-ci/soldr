@@ -131,7 +131,7 @@ fn write_fixture_crate(dir: &std::path::Path, name: &str) {
 fn install_dry_run_prints_plan_and_does_not_fetch() {
     // A local-path dry-run resolves with no network and produces no
     // installed binary.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = synthetic_paths(tmp.path());
     let crate_dir = tmp.path().join("fixture");
     write_fixture_crate(&crate_dir, "soldr-install-fixture-dry");
@@ -162,7 +162,7 @@ fn install_local_dot_end_to_end() {
     // Build a tiny fixture crate and install it from a local path into
     // a synthetic SoldrPaths; assert a runnable binary lands under
     // bin/installed/<name>/.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = synthetic_paths(tmp.path());
     let name = "soldrinstallfixture";
     let crate_dir = tmp.path().join("fixture");

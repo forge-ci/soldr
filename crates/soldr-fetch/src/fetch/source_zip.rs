@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn extract_zip_tree_writes_full_tree() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let zip = make_zip(&[
             ("repo-abc123/Cargo.toml", b"[package]"),
             ("repo-abc123/src/main.rs", b"fn main() {}"),
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn extract_zip_tree_rejects_zip_slip() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let zip = make_zip(&[("../escape.txt", b"pwned")]);
         let err = extract_zip_tree(std::io::Cursor::new(zip), tmp.path())
             .expect_err("zip-slip must be rejected");
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn extract_zip_tree_rejects_rooted_names() {
         for name in ["/abs.txt", "\\abs.txt", "C:/abs.txt"] {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let zip = make_zip(&[(name, b"pwned")]);
             // Guard against a vacuous pass: the archive must really carry
             // the rooted name rather than a writer-normalised one.
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn single_top_level_dir_requires_exactly_one() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir(tmp.path().join("a")).unwrap();
         std::fs::create_dir(tmp.path().join("b")).unwrap();
         assert!(single_top_level_dir(tmp.path()).is_err());

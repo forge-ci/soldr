@@ -37,7 +37,7 @@ async fn fake_install(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_concurrent_fetchers_install_once_and_the_second_sees_the_stamp() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     let installs = Arc::new(AtomicUsize::new(0));
     let corrupted = Arc::new(AtomicUsize::new(0));
@@ -69,7 +69,7 @@ async fn two_concurrent_fetchers_install_once_and_the_second_sees_the_stamp() {
 
 #[tokio::test]
 async fn a_complete_install_is_returned_without_touching_the_lock_or_ensure() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     std::fs::create_dir_all(&install_dir).unwrap();
     write_stamp(&install_dir);
@@ -82,7 +82,7 @@ async fn a_complete_install_is_returned_without_touching_the_lock_or_ensure() {
 
 #[tokio::test]
 async fn a_failed_fetch_surfaces_the_ensure_error_on_the_waiter() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     let error = wait_for_install(&install_dir, Duration::from_secs(5), || async {
         Err(SoldrError::Other("catalogue offline".into()))
@@ -94,7 +94,7 @@ async fn a_failed_fetch_surfaces_the_ensure_error_on_the_waiter() {
 
 #[tokio::test]
 async fn a_killed_fetcher_with_no_stamp_makes_the_waiter_run_ensure_itself() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     // The fetcher died holding nothing and leaving a half-extracted tree.
     std::fs::create_dir_all(install_dir.join("half")).unwrap();
@@ -114,7 +114,7 @@ async fn a_killed_fetcher_with_no_stamp_makes_the_waiter_run_ensure_itself() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hung_fetcher_hits_the_wait_limit_with_a_clear_error() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     let _held = lock_install(&install_dir).await.unwrap();
     let started = Instant::now();
@@ -133,7 +133,7 @@ async fn a_hung_fetcher_hits_the_wait_limit_with_a_clear_error() {
 
 #[tokio::test]
 async fn an_ensure_that_outlives_the_budget_is_cut_off() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let install_dir = temp.path().join("llvm-test");
     let error = wait_for_install(&install_dir, Duration::from_millis(200), || async {
         tokio::time::sleep(Duration::from_secs(30)).await;

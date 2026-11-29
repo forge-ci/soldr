@@ -75,7 +75,7 @@ fn cache_symlinks_roundtrip_into_fresh_root() {
     ) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     write(&cache.join("deps/libfoo.rlib"), b"rlib-bytes");
     symlink("libfoo.rlib", cache.join("deps/libfoo-link.rlib")).unwrap();
@@ -139,7 +139,7 @@ fn load_restores_retargeted_symlink_to_archived_target() {
     ) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     write(&cache.join("a.bin"), b"content-a");
     write(&cache.join("b.bin"), b"content-b");
@@ -169,7 +169,7 @@ fn save_skips_absolute_escaping_and_broken_symlinks_loudly() {
     ) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     let outside = dir.path().join("outside.txt");
     fs::write(&outside, b"external secret").unwrap();
@@ -216,7 +216,7 @@ fn load_refuses_crafted_escaping_symlink_manifest() {
     // Adversarial archive: manifest symlink entries that point outside
     // the restore root. `load` must re-validate and refuse them even
     // though save-side validation never produced them.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let manifest = Manifest {
         version: 1,
         saved_at_ms: 0,
@@ -308,7 +308,7 @@ fn workspace_symlinked_source_surfaced_via_target_content() {
     ) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = dir.path().join("ws");
     let outside = dir.path().join("outside.rs");
     fs::write(&outside, b"pub fn external() {}\n").unwrap();
@@ -363,7 +363,7 @@ fn delta_load_tombstones_removed_symlink() {
     ) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = dir.path().join("cache");
     write(&cache.join("keep.bin"), b"kept");
     symlink("keep.bin", cache.join("stay-link")).unwrap();

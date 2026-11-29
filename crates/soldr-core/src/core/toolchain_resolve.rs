@@ -392,8 +392,8 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory;
     use std::{ffi::OsString, fs};
-    use tempfile::tempdir;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn detects_target_override_from_cargo_config() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let cargo_dir = dir.path().join(".cargo");
         std::fs::create_dir_all(&cargo_dir).unwrap();
         std::fs::write(
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn detects_single_element_array_target_from_cargo_config() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         write_cargo_config(
             dir.path(),
             "[build]\ntarget = [\"x86_64-unknown-linux-musl\"]\n",
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn ambiguous_array_target_in_cargo_config_yields_no_override() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         write_cargo_config(dir.path(), "[build]\ntarget = []\n");
 
         assert_eq!(read_explicit_target_override(Some(dir.path())), None);
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn malformed_cargo_config_falls_through_to_toolchain_target() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         write_cargo_config(dir.path(), "[build\ntarget=");
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn detects_gnu_override_from_rust_toolchain_toml() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\ntargets = [\"x86_64-pc-windows-gnu\"]\n",
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn detects_msvc_override_from_rust_toolchain_toml() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\ntargets = [\"x86_64-pc-windows-msvc\"]\n",
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn detects_macos_override_from_rust_toolchain_toml() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\ntargets = [\"aarch64-apple-darwin\"]\n",
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn detects_override_from_parent_directory() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\ntargets = [\"aarch64-apple-darwin\"]\n",
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn ignores_ambiguous_toolchain_target_list() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\ntargets = [\"x86_64-pc-windows-msvc\", \"aarch64-pc-windows-msvc\"]\n",
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn implicit_toolchain_homes_detect_repo_local_directories_from_ancestors() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(dir.path().join(".cargo").join("bin")).unwrap();
         std::fs::create_dir_all(dir.path().join(".rustup")).unwrap();
         let nested = dir.path().join("workspace").join("crate");
@@ -665,7 +665,7 @@ mod tests {
     /// repository (`<repo>/.cargo/registry`, hundreds of MB).
     #[test]
     fn a_project_config_dir_is_not_a_cargo_home() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let project = dir.path().join("project");
         let config_dir = project.join(".cargo");
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn implicit_toolchain_homes_only_fill_missing_env_vars() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let repo_cargo_home = dir.path().join(".cargo");
         let repo_rustup_home = dir.path().join(".rustup");
         std::fs::create_dir_all(repo_cargo_home.join("bin")).unwrap();
@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn implicit_toolchain_homes_treat_empty_env_as_explicit() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(dir.path().join(".cargo").join("bin")).unwrap();
         std::fs::create_dir_all(dir.path().join(".rustup")).unwrap();
 
@@ -732,7 +732,7 @@ mod tests {
     #[test]
     fn resolve_runtime_rustc_prefers_path_before_rustup() {
         let _env_lock = lock_env();
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let tool_dir = dir.path().join("tools");
         fs::create_dir_all(&tool_dir).unwrap();
         let log_path = dir.path().join("rustup.log");
@@ -789,7 +789,7 @@ mod tests {
     #[test]
     fn resolve_runtime_rustc_prefers_explicit_rustup_home_toolchain_before_rustup() {
         let _env_lock = lock_env();
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let explicit_rustup_home = dir.path().join("explicit-rustup-home");
         let rustc = fake_script_path(
             &explicit_rustup_home
@@ -819,7 +819,7 @@ mod tests {
     #[test]
     fn resolve_runtime_rustc_prefers_repo_local_rustup_home_toolchain_before_rustup() {
         let _env_lock = lock_env();
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let nested = dir.path().join("workspace").join("crate");
         fs::create_dir_all(&nested).unwrap();
 
@@ -845,7 +845,7 @@ mod tests {
     #[test]
     fn resolve_runtime_rustc_prefers_repo_local_rustup_home_before_explicit_cargo_home_shim() {
         let _env_lock = lock_env();
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let nested = dir.path().join("workspace").join("crate");
         fs::create_dir_all(&nested).unwrap();
 

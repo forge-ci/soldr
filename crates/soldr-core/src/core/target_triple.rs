@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn host_ignores_project_target_override() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let cargo_dir = dir.path().join(".cargo");
         std::fs::create_dir_all(&cargo_dir).unwrap();
         let override_triple = if crate::platform::host::facts::os()
@@ -327,7 +327,7 @@ mod tests {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let target = TargetTriple::detect_in_dir(dir.path()).unwrap();
         // Runtime arch: Windows runners come in x86_64 AND aarch64 on
         // GitHub Actions. Both are valid host triples — the test must
@@ -380,7 +380,7 @@ mod tests {
         // no .cargo/config, no rust-toolchain.toml). The fallback path
         // is what the Alpine docker repro hits — there's no rustc on
         // PATH yet because the user just downloaded soldr.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         // Wipe RUSTUP_TOOLCHAIN/PATH-driven probes by pointing at the
         // temp dir, which has no .cargo/.rustup so detect_runtime_rustc
         // is short-circuited unless the runner happens to have a global

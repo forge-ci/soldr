@@ -478,7 +478,7 @@ fn execute(
             });
             continue;
         }
-        let key_file = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+        let key_file = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
         let mut command = crate::lint_steps::cargo_step_command(soldr, &item.args, cache, trust);
         command
             .current_dir(root)
@@ -519,7 +519,7 @@ fn execute(
         autofixed: Vec::new(),
     };
     let json = serde_json::to_string(&evidence).map_err(error)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
     use std::io::Write;
     writeln!(temp, "{json}").map_err(error)?;
     temp.persist(dir.join(format!("{tree}.json")))

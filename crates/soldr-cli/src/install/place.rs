@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn place_binary_lands_executable_and_respects_force() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let src = tmp.path().join("mytool");
         std::fs::write(&src, b"#!/bin/sh\necho hi\n").unwrap();
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {

@@ -11,7 +11,7 @@ const POLL: Duration = Duration::from_millis(20);
 
 #[test]
 fn different_broker_generations_can_hold_the_same_product_root() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let global = RootOwnershipGuard::try_acquire(&paths)
         .unwrap()
@@ -33,7 +33,7 @@ fn different_broker_generations_can_hold_the_same_product_root() {
 /// `root-owner.lock` returned by `root_owner_lock_path`.
 #[test]
 fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     set_generation_override(Some("soldr-daemon-generation-lock-path".into()));
     let lock = crate::daemon::lifecycle::root_owner_lock_path(&paths);
@@ -52,7 +52,7 @@ fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
 
 #[test]
 fn free_lock_is_acquired_without_waiting() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let outcome =
         RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(5), POLL, || None)
@@ -62,7 +62,7 @@ fn free_lock_is_acquired_without_waiting() {
 
 #[test]
 fn busy_lock_with_a_serving_daemon_backs_off_immediately() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let _held = RootOwnershipGuard::try_acquire(&paths)
         .expect("io ok")
@@ -84,7 +84,7 @@ fn busy_lock_with_a_serving_daemon_backs_off_immediately() {
 
 #[test]
 fn busy_lock_released_within_budget_is_acquired() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let held = RootOwnershipGuard::try_acquire(&paths)
         .expect("io ok")
@@ -107,7 +107,7 @@ fn busy_lock_released_within_budget_is_acquired() {
 
 #[test]
 fn busy_lock_never_released_times_out_after_the_budget() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let _held = RootOwnershipGuard::try_acquire(&paths)
         .expect("io ok")

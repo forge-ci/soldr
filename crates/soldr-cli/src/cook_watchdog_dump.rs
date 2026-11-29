@@ -399,14 +399,15 @@ mod retention_tests {
     use super::*;
     #[test]
     fn dump_rate_limit_dedup_and_pruning() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         for n in 0..25 {
             let dir = tmp.path().join(format!("cook-stall-{n:03}"));
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("generation.txt"), "generation").unwrap();
             std::fs::write(dir.join("fingerprint.txt"), "same").unwrap();
             let age = std::time::SystemTime::now() - Duration::from_secs(900 - n);
-            filetime::set_file_mtime(&dir, filetime::FileTime::from_system_time(age)).unwrap();
+            kernal_api::fs::set_file_mtime(&dir, kernal_api::fs::FileTime::from_system_time(age))
+                .unwrap();
         }
         assert!(reusable_dump(tmp.path(), "generation", "changed")
             .unwrap()
@@ -415,7 +416,7 @@ mod retention_tests {
             .unwrap()
             .is_some());
         let newest = tmp.path().join("cook-stall-024");
-        filetime::set_file_mtime(&newest, filetime::FileTime::now()).unwrap();
+        kernal_api::fs::set_file_mtime(&newest, kernal_api::fs::FileTime::now()).unwrap();
         assert!(reusable_dump(tmp.path(), "generation", "changed")
             .unwrap()
             .is_some());

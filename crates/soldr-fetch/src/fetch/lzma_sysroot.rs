@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn ensure_lzma_sysroot_rejects_unknown_target() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let result = tokio::runtime::Runtime::new()
             .unwrap()

@@ -11,8 +11,8 @@ use super::{
 };
 
 /// An xwin cache laid out the way the real tarball is.
-fn xwin_cache() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+fn xwin_cache() -> kernal_api::fs::TemporaryDirectory {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     for arch in ["x64", "arm64"] {
         std::fs::create_dir_all(tmp.path().join("crt").join("lib").join(arch)).unwrap();
         std::fs::create_dir_all(tmp.path().join("sdk").join("lib").join("um").join(arch)).unwrap();
@@ -126,7 +126,7 @@ fn rustflags_outranks_the_target_key_which_outranks_ambient_encoded() {
 
 #[test]
 fn cargo_config_rustflags_reads_target_and_build_tables() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
     std::fs::write(
         tmp.path().join(".cargo/config.toml"),
@@ -143,7 +143,7 @@ fn cargo_config_rustflags_reads_target_and_build_tables() {
 
 #[test]
 fn cargo_config_target_table_is_more_specific_than_build() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
     std::fs::write(
         tmp.path().join(".cargo/config.toml"),
@@ -163,7 +163,7 @@ fn cargo_config_target_table_is_more_specific_than_build() {
 /// absent config must degrade to "said nothing" rather than fail a build.
 #[test]
 fn malformed_or_absent_config_yields_nothing() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     assert!(cargo_config_rustflags(tmp.path(), "x86_64-pc-windows-msvc").is_empty());
 
     std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
@@ -173,7 +173,7 @@ fn malformed_or_absent_config_yields_nothing() {
 
 #[test]
 fn another_targets_rustflags_are_not_borrowed() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
     std::fs::write(
         tmp.path().join(".cargo/config.toml"),

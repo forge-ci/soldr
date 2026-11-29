@@ -326,8 +326,8 @@ mod tests {
 
     /// Builds `<root>/Cargo.toml` with the given `libraries` array body plus a
     /// `rust-toolchain.toml` in each named directory.
-    fn workspace(libraries: &str, lints: &[(&str, &str)]) -> tempfile::TempDir {
-        let temp = tempfile::tempdir().expect("workspace tempdir");
+    fn workspace(libraries: &str, lints: &[(&str, &str)]) -> kernal_api::fs::TemporaryDirectory {
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
         let manifest = format!(
             "[workspace]\nmembers=[]\n[workspace.metadata.dylint]\nlibraries=[{libraries}]\n"
         );
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_workspace_without_dylint_libraries_reports_no_libraries() {
-        let temp = tempfile::tempdir().expect("workspace tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
         std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n")
             .expect("write workspace manifest");
         assert_eq!(
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn a_workspace_without_a_manifest_reports_no_libraries() {
-        let temp = tempfile::tempdir().expect("workspace tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
         assert_eq!(
             toolchain_state(temp.path()).expect("read pins"),
             LibraryToolchainState::NoLibraries

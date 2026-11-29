@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn archive_writes_to_output_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let sources = synthesize_sources(&stage, "x86_64-unknown-linux-gnu");
@@ -677,7 +677,7 @@ mod tests {
 
     #[test]
     fn archive_errors_when_binary_missing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         // SoldrPaths::with_root is the test-construction path used by
         // integration tests — it produces a synthetic-root layout
         // that doesn't touch the real ~/.soldr.
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn archive_includes_expected_runtime_entries_without_shim_sidecars() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let sources = synthesize_sources(&stage, "x86_64-unknown-linux-gnu");
@@ -759,7 +759,7 @@ mod tests {
         // include their own suffix in ArchiveEntry::archive_name; the
         // synthesis helper used here mirrors the non-suffix case for
         // simplicity, so we only assert the soldr entry was renamed.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         let mut sources = synthesize_sources(&stage, "x86_64-pc-windows-msvc");
@@ -790,7 +790,7 @@ mod tests {
 
     #[test]
     fn stage_dir_archive_preserves_existing_manifest() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         write_fake(&stage, "soldr", b"fake-soldr-bin");
@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn stage_dir_archive_includes_nested_sidecar_files() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         let nested = stage
             .join("soldr.dSYM")
@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn extract_archive_round_trips_stage_dir_archive() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         std::fs::create_dir_all(&stage).unwrap();
         write_fake(&stage, "soldr", b"fake-soldr-bin");

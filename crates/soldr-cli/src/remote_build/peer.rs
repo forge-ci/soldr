@@ -29,7 +29,7 @@ pub(super) fn identity(path: &Path) -> io::Result<SecretKey> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(parent)?;
     crate::platform::fs::permissions::restore_mode(file.path(), Some(0o600))?;
     file.write_all(&SecretKey::generate().to_bytes())?;
     file.as_file().sync_all()?;
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn peer_identity_loads_existing_seed_and_peer_id() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = dir.path().join("peer.key");
         let seed = [0; 32];
         std::fs::write(&path, seed).unwrap();

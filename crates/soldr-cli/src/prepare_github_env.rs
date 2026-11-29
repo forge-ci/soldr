@@ -123,7 +123,7 @@ mod tests {
             ..Default::default()
         };
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let file = tmp.path().join("github.env");
         let pairs =
             apply_blessed_prep_env(Some(&file), &prep, "made-up-cross-triple").expect("apply");

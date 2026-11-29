@@ -380,7 +380,7 @@ pub fn write_redirect_cache(
         "manifest_url": manifest_url,
         "manifest": body,
     });
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temporary = kernal_api::fs::TemporaryFile::new_in(parent)?;
     std::io::Write::write_all(&mut temporary, record.to_string().as_bytes())?;
     temporary
         .persist(cache_file)

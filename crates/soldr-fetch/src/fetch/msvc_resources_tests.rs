@@ -66,7 +66,7 @@ fn seed(root: &Path, complete: bool) -> (SoldrPaths, PathBuf, ManifestIndex) {
 
 #[tokio::test]
 async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let resource = ensure_from_index(&paths, &original, &index).await.unwrap();
     assert!(resource.starts_with(paths.root.join("sdk").canonicalize().unwrap()));
@@ -107,7 +107,7 @@ async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
 
 #[tokio::test]
 async fn missing_builtins_never_publishes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), false);
     assert!(ensure_from_index(&paths, &original, &index).await.is_err());
     let parent = paths.root.join("sdk/windows-msvc/clang-resources");
@@ -118,7 +118,7 @@ async fn missing_builtins_never_publishes() {
 
 #[test]
 fn concurrent_slots_publish_one_complete_tree() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, resource, index) = seed(temp.path(), true);
     let threads: Vec<_> = (0..6)
         .map(|_| {
@@ -141,7 +141,7 @@ fn concurrent_slots_publish_one_complete_tree() {
 // unreachable (restored prepared state, air-gapped runner).
 #[tokio::test]
 async fn offline_reuses_a_tree_verified_online() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let online = ensure_from_index(&paths, &original, &index).await.unwrap();
     // The downloaded bundle need not survive the restore.
@@ -156,7 +156,7 @@ async fn offline_reuses_a_tree_verified_online() {
 
 #[tokio::test]
 async fn offline_without_a_verified_tree_still_refuses() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, _) = seed(temp.path(), true);
     let error = ensure_from_index(&paths, &original, &ManifestIndex::empty())
         .await
@@ -166,7 +166,7 @@ async fn offline_without_a_verified_tree_still_refuses() {
 
 #[tokio::test]
 async fn offline_refuses_a_tree_whose_record_does_not_match_its_identity() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let online = ensure_from_index(&paths, &original, &index).await.unwrap();
     let root = online.ancestors().nth(4).unwrap().to_path_buf();

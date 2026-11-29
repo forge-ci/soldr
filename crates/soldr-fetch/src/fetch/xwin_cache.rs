@@ -157,9 +157,8 @@ pub async fn ensure_xwin_cache(
          for {target_triple} sha256={digest}"
     );
 
-    let staging = tempfile::Builder::new()
-        .prefix(".xwin-cache.staging-")
-        .tempdir_in(install_parent)?;
+    let staging =
+        kernal_api::fs::TemporaryDirectory::in_directory(install_parent, ".xwin-cache.staging-")?;
     extract_tar_zst_tree(std::fs::File::open(downloaded.path())?, staging.path())?;
 
     let staged_cache_dir = resolve_xwin_cache_dir(staging.path()).ok_or_else(|| {
@@ -504,7 +503,7 @@ mod tests {
     #[test]
     fn cache_root_accepts_legacy_forge_and_flat_layouts() {
         for relative in [Some("xwin"), Some("package"), None] {
-            let tmp = tempfile::tempdir().expect("tmpdir");
+            let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
             let root =
                 relative.map_or_else(|| tmp.path().to_path_buf(), |dir| tmp.path().join(dir));
             std::fs::create_dir_all(root.join("crt")).expect("crt");
@@ -530,7 +529,7 @@ mod tests {
         // `driverspecs.h` (lowercase) while `kernelspecs.h` references
         // `#include "DriverSpecs.h"` — every `windows.h` compile on a
         // case-sensitive filesystem died with "file not found".
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let xwin = tmp.path().join("xwin");
         let shared = xwin.join("sdk").join("include").join("shared");
         std::fs::create_dir_all(&shared).expect("mkdir shared");
@@ -557,7 +556,7 @@ mod tests {
     fn documented_spelling_alias_materializes_basetsd_for_user_code() {
         // soldr#3415: libssh-rs-sys includes `<BaseTsd.h>`; the SDK only ever
         // includes `basetsd.h`, so scanning the SDK finds no reference.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let xwin = tmp.path().join("xwin");
         let shared = xwin.join("sdk").join("include").join("shared");
         std::fs::create_dir_all(&shared).expect("mkdir shared");
@@ -574,7 +573,7 @@ mod tests {
 
     #[test]
     fn include_scan_handles_angle_subdir_and_whitespace() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let xwin = tmp.path().join("xwin");
         let um = xwin.join("sdk").join("include").join("um");
         std::fs::create_dir_all(&um).expect("mkdir um");
@@ -623,7 +622,7 @@ mod tests {
 
     #[test]
     fn unsupported_target_yields_unsupported_platform() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let result = tokio::runtime::Runtime::new()
             .unwrap()

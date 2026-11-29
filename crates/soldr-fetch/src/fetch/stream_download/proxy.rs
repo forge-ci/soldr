@@ -716,7 +716,8 @@ async fn fetch_and_store(inner: &Inner, req: &Req<'_>, expect: &Expect) -> Resul
         }
         _ => return Err(502),
     }
-    let mut temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp")).map_err(|_| 502u16)?;
+    let mut temp =
+        kernal_api::fs::TemporaryFile::new_in(inner.store.join("tmp")).map_err(|_| 502u16)?;
     let mut hasher = Sha256Hasher::new();
     let mut sha512 = Sha512::default();
     let mut upstream = 0u64;

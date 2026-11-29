@@ -23,9 +23,15 @@ use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 /// Build a tempdir-anchored test bed and return `(tempdir, manifest_dir,
 /// cargo_home)`. We override `CARGO_HOME` and `HOME` per test so the
 /// walker can't reach into the developer's real `~/.cargo`.
-fn temp_layout(label: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+fn temp_layout(
+    label: &str,
+) -> (
+    kernal_api::fs::TemporaryDirectory,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let _ = label;
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manifest_dir = tmp.path().join("proj");
     fs::create_dir_all(&manifest_dir).expect("create manifest dir");
     let cargo_home = tmp.path().join("cargo-home");

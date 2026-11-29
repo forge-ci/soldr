@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn cargo_debug_warning_is_once_per_repo() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let db = StateDb::open(&dir.path().join(STATE_DB_FILE)).unwrap();
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn cargo_debug_warning_cleanup_removes_old_inactive_repos() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let stale_repo = dir.path().join("stale");
         let active_repo = dir.path().join("active");
         std::fs::create_dir_all(&stale_repo).unwrap();

@@ -5,8 +5,8 @@ use super::*;
 use crate::cli_args::{Cli, Commands};
 use clap::Parser;
 
-fn temp_config() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn temp_config() -> (kernal_api::fs::TemporaryDirectory, std::path::PathBuf) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join("config.toml");
     (dir, path)
 }

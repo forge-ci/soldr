@@ -12,7 +12,7 @@ fn default_pin_matches_soldrs_own_ci_toml() {
 
 #[test]
 fn malformed_pin_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(dir.path().join("ci.toml"), "linter = \"nope\"\n").unwrap();
     assert!(resolve_pin(dir.path()).is_err());
 }

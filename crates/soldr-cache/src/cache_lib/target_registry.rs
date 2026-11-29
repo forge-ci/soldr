@@ -503,7 +503,7 @@ pub fn workspace_root_for_target(target_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use kernal_api::fs::TemporaryDirectory;
 
     fn fixed_now() -> i64 {
         1_700_000_000
@@ -521,7 +521,7 @@ mod tests {
         // Before #1662 the per-entry check used `DirEntry::metadata`, which
         // follows the link, so `is_symlink()` never fired and this recursed
         // until the stack blew.
-        let root = tempdir().expect("tempdir");
+        let root = TemporaryDirectory::new().expect("tempdir");
         let inner = root.path().join("inner");
         std::fs::create_dir_all(&inner).expect("mkdir");
         std::fs::write(inner.join("real.bin"), b"0123456789").expect("write");
@@ -538,8 +538,8 @@ mod tests {
 
     #[test]
     fn directory_size_ignores_a_symlink_pointing_outside_the_tree() {
-        let root = tempdir().expect("tempdir");
-        let outside = tempdir().expect("tempdir");
+        let root = TemporaryDirectory::new().expect("tempdir");
+        let outside = TemporaryDirectory::new().expect("tempdir");
         std::fs::write(outside.path().join("huge.bin"), vec![0u8; 4096]).expect("write");
         std::fs::write(root.path().join("small.bin"), b"abc").expect("write");
 
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn directory_size_and_files_is_symlink_safe() {
-        let root = tempdir().expect("tempdir");
+        let root = TemporaryDirectory::new().expect("tempdir");
         let inner = root.path().join("inner");
         std::fs::create_dir_all(&inner).expect("mkdir");
         std::fs::write(inner.join("a.bin"), b"12345").expect("write");
@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn open_persists_to_disk() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let db_path = dir.path().join("state.sqlite3");
         {
             let registry = TargetRegistry::open(&db_path).unwrap();
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn directory_size_sums_files() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), b"hello").unwrap();
         std::fs::write(dir.path().join("b.bin"), vec![0u8; 1024]).unwrap();
         let nested = dir.path().join("sub");
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn with_relative_env_resolves_against_cwd() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let deps = tmp.path().join("out/debug/deps");
         std::fs::create_dir_all(&deps).unwrap();
         std::fs::write(tmp.path().join("out/CACHEDIR.TAG"), "x").unwrap();
@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn with_no_env_finds_marked_non_target_name() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let deps = tmp.path().join("build/debug/deps");
         std::fs::create_dir_all(&deps).unwrap();
         std::fs::write(tmp.path().join("build/CACHEDIR.TAG"), "x").unwrap();
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn with_no_markers_and_no_target_is_none() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let d = tmp.path().join("a/b/c");
         std::fs::create_dir_all(&d).unwrap();
         let args = vec!["--out-dir".to_string(), d.to_string_lossy().to_string()];
@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn with_target_named_dir_and_absolute_env() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let deps = tmp.path().join("target/debug/deps");
         std::fs::create_dir_all(&deps).unwrap();
         let args = vec!["--out-dir".to_string(), deps.to_string_lossy().to_string()];
@@ -772,14 +772,14 @@ mod tests {
         );
         let abs = tmp.path().join("target");
         let env = abs.as_os_str();
-        let other = tempdir().unwrap();
+        let other = TemporaryDirectory::new().unwrap();
         let got = resolve_workspace_target_dir_with(&args, Some(env), Some(other.path()));
         assert_eq!(got, Some(std::fs::canonicalize(&abs).unwrap()));
     }
 
     #[test]
     fn looks_like_cargo_target_requires_a_marker() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let impostor = dir.path().join("target");
         std::fs::create_dir_all(&impostor).expect("mkdir");
         assert!(
@@ -829,7 +829,7 @@ mod tests {
 
     #[test]
     fn allowlist_guard_short_circuits_outside_dev_roots() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let target_dir = dir.path().join("repo").join("target");
         std::fs::create_dir_all(&target_dir).unwrap();
         let workspace = target_dir.parent().unwrap().to_path_buf();
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn allowlist_guard_passes_when_target_is_under_root() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let target_dir = dir.path().join("repo").join("target");
         std::fs::create_dir_all(&target_dir).unwrap();
         let workspace = target_dir.parent().unwrap().to_path_buf();
@@ -863,7 +863,7 @@ mod tests {
 
     #[test]
     fn cargo_build_lock_skips_candidate() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let target_dir = dir.path().join("repo").join("target");
         std::fs::create_dir_all(&target_dir).unwrap();
         let workspace = target_dir.parent().unwrap().to_path_buf();
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn fresh_cargo_lock_skips_candidate() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let target_dir = dir.path().join("repo").join("target");
         std::fs::create_dir_all(&target_dir).unwrap();
         let workspace = target_dir.parent().unwrap().to_path_buf();

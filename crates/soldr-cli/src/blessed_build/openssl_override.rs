@@ -292,7 +292,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
         let _inputs = clear_openssl_inputs(MSVC_INPUTS);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let package = seed_bundle(&paths, "windows-x64");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -364,7 +364,7 @@ mod tests {
             "AARCH64_PC_WINDOWS_MSVC_OPENSSL_INCLUDE_DIR",
             "AARCH64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR",
         ]);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -396,7 +396,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
         let _inputs = clear_openssl_inputs(MSVC_INPUTS);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         seed_bundle(&paths, "windows-x64");
         let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
@@ -424,7 +424,7 @@ mod tests {
             "X86_64_UNKNOWN_LINUX_GNU_OPENSSL_INCLUDE_DIR",
             "X86_64_UNKNOWN_LINUX_GNU_OPENSSL_NO_VENDOR",
         ]);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let workspace = tmp.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
         let _cwd = CwdGuard::enter(&workspace);

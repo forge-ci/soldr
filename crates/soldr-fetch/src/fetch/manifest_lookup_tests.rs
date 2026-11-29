@@ -190,7 +190,7 @@ fn catalogue_diagnostics_redact_url_credentials_and_queries() {
 
 #[test]
 fn content_addressed_cache_is_warm_and_repairs_corruption() {
-    let dir = tempfile::tempdir().expect("cache dir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("cache dir");
     let bytes = b"catalogue cache bytes";
     let sha = super::super::trust::sha256_of(bytes);
     let source = dir.path().join("source");
@@ -218,9 +218,9 @@ fn content_addressed_cache_is_warm_and_repairs_corruption() {
 
 #[test]
 fn cache_promotion_never_exposes_interrupted_temp_files() {
-    let dir = tempfile::tempdir().expect("cache dir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("cache dir");
     let sha = super::super::trust::sha256_of(b"complete");
-    let partial = tempfile::NamedTempFile::new_in(dir.path()).expect("partial temp");
+    let partial = kernal_api::fs::TemporaryFile::new_in(dir.path()).expect("partial temp");
     // Dropping an unpromoted temp models an interrupted writer.  The
     // content-addressed final name remains absent, so a retry is safe.
     drop(partial);
@@ -590,7 +590,7 @@ fn multipart_entry_matches_legacy_pinned_assets_url_by_source_path() {
 
 #[test]
 fn v1_unknown_size_sentinel_still_requires_sha_but_accepts_actual_length() {
-    let dir = tempfile::tempdir().expect("cache dir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("cache dir");
     let bytes = b"legacy v1 asset with no advertised size";
     let sha = super::super::trust::sha256_of(bytes);
     let object = dir.path().join(&sha);
@@ -1223,11 +1223,11 @@ fn process_wide_part_coordinator_round_robins_and_releases_on_drop() {
 
 #[test]
 fn multipart_copy_hashes_without_whole_file_buffering() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = dir.path().join("source");
     std::fs::write(&source, vec![0x5a; 128 * 1024 + 7]).unwrap();
     let mut input = std::fs::File::open(source).unwrap();
-    let mut output = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let mut output = kernal_api::fs::TemporaryFile::new_in(dir.path()).unwrap();
     let mut hash = Sha256Hasher::new();
     let bytes = copy_and_hash(&mut input, &mut output, &mut hash).unwrap();
     assert_eq!(bytes, 128 * 1024 + 7);
@@ -1265,7 +1265,7 @@ fn multipart_part_tail_probe_accepts_exact_206_without_nested_fanout() {
                     let _ = socket.shutdown().await;
                 }
             });
-            let dir = tempfile::tempdir().unwrap();
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let object = dir.path().join("sha-key");
             let url = format!("http://{address}/part?credential=never-persisted");
             assert!(download_catalogue_part(&url, &object, 8).await.is_err());
@@ -1305,7 +1305,7 @@ fn multipart_part_transport_refuses_redirects() {
                 .await
                 .unwrap();
         });
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut file = kernal_api::fs::TemporaryFile::new().unwrap();
         let error = download_catalogue_part_response(
             &format!("http://{address}/part"),
             None,
@@ -1339,7 +1339,7 @@ fn multipart_http_429_preserves_capped_retry_after_without_url_credentials() {
             let response = super::super::stream_download::send_asset_request(
                 super::super::stream_download::get_request(&client, &url), &url, Duration::from_secs(1)
             ).await.unwrap();
-            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let mut file = kernal_api::fs::TemporaryFile::new().unwrap();
             let error = super::super::stream_download::stream_catalogue_part_into_file(response, &url, file.as_file_mut())
                 .await.expect_err("429 must remain a scheduler-visible error");
             let text = error.to_string();
@@ -1383,7 +1383,7 @@ fn multipart_tail_ignored_or_malformed_restarts_whole_part() {
                         let _ = socket.shutdown().await;
                     }
                 });
-                let dir = tempfile::tempdir().unwrap();
+                let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
                 let object = dir.path().join("sha-key");
                 let url = format!("http://{address}/part");
                 assert!(download_catalogue_part(&url, &object, 8).await.is_err());
@@ -1414,7 +1414,7 @@ fn cancelling_streaming_part_keeps_only_unverified_sha_partial() {
                 .unwrap();
             tokio::time::sleep(Duration::from_secs(60)).await;
         });
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let object = dir.path().join("sha-key");
         let url = format!("http://{address}/part");
         let task = tokio::spawn({

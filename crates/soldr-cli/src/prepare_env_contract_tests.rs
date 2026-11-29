@@ -103,7 +103,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         "SOLDR_GNU_LINUX_TOOLCHAIN_ROOT".to_string(),
     ];
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let fake_bin = dir.path().join("fake-bin");
     std::fs::create_dir_all(&fake_bin).expect("create fake bin");
     let fake_rustup = fake_bin.join("rustup");
@@ -306,7 +306,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
         "SOLDR_MUSL_LINUX_TOOLCHAIN_ROOT".to_string(),
     ];
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let fake_bin = dir.path().join("fake-bin");
     std::fs::create_dir_all(&fake_bin).expect("create fake bin");
     let fake_rustup = fake_bin.join("rustup");
@@ -446,7 +446,7 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
         .map(DynamicEnvVarGuard::remove)
         .collect();
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
     let seed = |slug: &str| {
         let install_root = paths
@@ -565,7 +565,7 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
         "-C link-arg=/LIBPATH:/soldr/sdk".to_string(),
     ));
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let github_env = dir.path().join("github.env");
     apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
         .expect("apply prep env");
@@ -666,7 +666,7 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
     let target_u = target.replace('-', "_");
     let rustflags_key = format!("CARGO_TARGET_{}_RUSTFLAGS", target_u.to_ascii_uppercase());
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let fake_rustup = dir.path().join("rustup");
     write_executable(&fake_rustup, "#!/bin/sh\nexit 0\n");
     let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
@@ -761,7 +761,7 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
     let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
     let _legacy_sys = EnvVarGuard::remove(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR);
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = dir.path().join("soldr");
     let _cache_dir = EnvVarGuard::set(
         crate::core::SOLDR_CACHE_DIR_ENV_VAR,

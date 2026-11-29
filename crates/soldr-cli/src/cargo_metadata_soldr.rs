@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn reads_workspace_metadata() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -426,7 +426,7 @@ targets = [
 
     #[test]
     fn reads_package_metadata_when_no_workspace() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -444,7 +444,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 
     #[test]
     fn workspace_metadata_wins_over_package() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -468,7 +468,7 @@ targets = ["x86_64-pc-windows-msvc"]
 
     #[test]
     fn no_metadata_returns_empty() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -483,7 +483,7 @@ version = "0.1.0"
 
     #[test]
     fn declared_targets_from_reads_the_workspace_list_given_the_manifest_file() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -505,7 +505,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn declared_targets_from_walks_up_from_a_directory() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         write_fixture(
             tmp.path(),
             "[workspace]\n\n[workspace.metadata.soldr]\ntargets = [\"x86_64-unknown-linux-musl\"]\n",
@@ -518,7 +518,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn declared_targets_from_is_empty_when_the_section_is_absent() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             "[package]\nname = \"thing\"\nversion = \"0.1.0\"\n",
@@ -533,7 +533,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
         // `find_cargo_toml_returns_none_when_missing`, this only needs to
         // observe "no panic and no error", since a real Cargo.toml might
         // exist above the OS temp directory on some hosts.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let nested = tmp.path().join("nothing-here");
         std::fs::create_dir_all(&nested).expect("mkdir");
         let _ = declared_targets_from(&nested);
@@ -541,7 +541,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn reads_prefer_newer_global() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let root = tmp.path().join("workspace");
         let nested = root.join("member").join("src");
         std::fs::create_dir_all(&nested).expect("nested workspace member");
@@ -560,7 +560,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn malformed_toml_errors_with_path() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(tmp.path(), "this is = = not valid toml");
         let err = read_soldr_metadata(&p).expect_err("malformed");
         let msg = err.to_string();
@@ -570,7 +570,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn find_cargo_toml_walks_up() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(tmp.path(), "[package]\nname = \"x\"\nversion = \"0\"\n");
         // create a nested subdir
         let nested = tmp.path().join("a").join("b").join("c");
@@ -581,7 +581,7 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
     #[test]
     fn reads_workspace_linker() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -597,7 +597,7 @@ linker = "reld"
 
     #[test]
     fn reads_package_linker_when_no_workspace() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -615,7 +615,7 @@ linker = "mold"
 
     #[test]
     fn no_metadata_linker_is_none() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -630,7 +630,7 @@ version = "0.1.0"
 
     #[test]
     fn find_cargo_toml_returns_none_when_missing() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let nested = tmp.path().join("nothing-here");
         std::fs::create_dir_all(&nested).expect("mkdir");
         // tmp is under TEMP which has no Cargo.toml ancestor on a
@@ -644,7 +644,7 @@ version = "0.1.0"
 
     #[test]
     fn lint_table_absent_means_todays_behavior() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(tmp.path(), "[workspace]\n");
         let (config, root) = lint_config_from(&p).expect("config");
         assert_eq!(config, LintConfig::default());
@@ -653,7 +653,7 @@ version = "0.1.0"
 
     #[test]
     fn lint_table_parses_steps_in_order_and_extras() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"
@@ -677,7 +677,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
 
     #[test]
     fn lint_extra_without_steps_keeps_every_builtin() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             "[workspace]\n[workspace.metadata.soldr.lint]\nextra = [[\"ruff\"]]\n",
@@ -699,7 +699,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
                 name: "ruff".into()
             })
         );
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             "[workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"fmt\", \"ruff\"]\n",
@@ -730,7 +730,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
 
     #[test]
     fn lint_table_rejects_unknown_keys() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             "[workspace]\n[workspace.metadata.soldr.lint]\nstep = [\"fmt\"]\n",

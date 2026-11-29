@@ -2,11 +2,11 @@
 //! production-source ceiling.
 
 use super::*;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 use std::{
     ffi::{OsStr, OsString},
     sync::Mutex,
 };
-use tempfile::TempDir;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -701,8 +701,8 @@ fn gc_never_touches_the_compile_cache_tree() {
 #[cfg(test)]
 mod reexec_hop_tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use std::sync::Mutex;
-    use tempfile::TempDir;
 
     // Shares the module's env barrier: these read/write the marker variable
     // that the tests above also disturb.
@@ -809,7 +809,7 @@ mod reexec_hop_tests {
 /// which the reported progress stage states directly on every platform.
 #[test]
 fn staging_hardlinks_instead_of_copying_when_possible() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
 
     // Probe: can this filesystem hardlink at all? If not, the link path is
     // legitimately unavailable and there is nothing to assert.
@@ -849,7 +849,7 @@ fn staging_hardlinks_instead_of_copying_when_possible() {
 /// cannot link (or a cross-device destination, `EXDEV`) is never worse off.
 #[test]
 fn staging_falls_back_to_a_byte_copy_when_the_link_cannot_be_made() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let source = dir.path().join("soldr-daemon");
     std::fs::write(&source, b"payload").expect("write source");
 

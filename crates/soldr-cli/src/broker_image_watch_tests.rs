@@ -89,7 +89,7 @@ fn an_external_shutdown_ends_the_watch() {
 
 #[test]
 fn install_directory_presence_follows_the_directory_not_the_image() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let directory = temp.path().join(".soldr").join("broker");
     let executable = directory.join("soldr-broker");
     std::fs::create_dir_all(&directory).expect("broker directory");

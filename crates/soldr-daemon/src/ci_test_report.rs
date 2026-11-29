@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn concurrent_compiler_replies_leave_parseable_jsonl_records() {
-        let directory = tempfile::tempdir().expect("report directory");
+        let directory = kernal_api::fs::TemporaryDirectory::new().expect("report directory");
         let path = directory.path().join("events.jsonl");
         let mut threads = Vec::new();
         for index in 0..64 {

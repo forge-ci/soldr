@@ -678,7 +678,7 @@ mod tests {
     fn filter_path_removes_aliases_of_a_symlinked_shim_directory() {
         use crate::platform::host::facts::{os, HostOs};
 
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let real = root.path().join("real-shims");
         let alias = root.path().join("alias");
         let alternate = root.path().join("alternate");

@@ -1,7 +1,12 @@
 //! Windows peer surface: the owner-only named-pipe server used by the
 //! private control endpoint, plus peer-process observation.
 
+use std::ffi::c_void;
 use std::io;
+use std::ptr::NonNull;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
 /// The accepted Windows named-pipe server, held as the concrete tokio
 /// type inside the platform tree. The daemon drives it through the
@@ -14,48 +19,13 @@ pub type PipeServer = tokio::net::windows::named_pipe::NamedPipeServer;
 /// connected). Owner+SYSTEM access is enforced through a security
 /// descriptor so other users cannot dial the daemon control endpoint.
 pub fn create_owner_only_windows_pipe(endpoint: &str, first: bool) -> io::Result<PipeServer> {
-    use std::ffi::c_void;
     use tokio::net::windows::named_pipe::ServerOptions;
 
-    #[repr(C)]
-    struct SecurityAttributes {
-        length: u32,
-        descriptor: *mut c_void,
-        inherit: i32,
-    }
-    extern "system" {
-        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            source: *const u16,
-            revision: u32,
-            descriptor: *mut *mut c_void,
-            size: *mut u32,
-        ) -> i32;
-        fn LocalFree(memory: *mut c_void) -> *mut c_void;
-    }
-
-    let wide: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut descriptor = std::ptr::null_mut();
-    // SAFETY: the UTF-16 input is NUL-terminated and both output pointers are
-    // valid for the duration of this call.
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide.as_ptr(),
-            1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-        || descriptor.is_null()
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let mut attributes = SecurityAttributes {
-        length: std::mem::size_of::<SecurityAttributes>() as u32,
-        descriptor,
-        inherit: 0,
+    let descriptor = ParsedPipeSecurityDescriptor::new("D:P(A;;GA;;;OW)(A;;GA;;;SY)")?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0.as_ptr(),
+        bInheritHandle: 0,
     };
     let mut options = ServerOptions::new();
     options
@@ -63,16 +33,12 @@ pub fn create_owner_only_windows_pipe(endpoint: &str, first: bool) -> io::Result
         .reject_remote_clients(true);
     // SAFETY: `attributes` and its descriptor remain alive through the create
     // call; Windows copies the descriptor into the new pipe object.
-    let result = unsafe {
+    unsafe {
         options.create_with_security_attributes_raw(
             endpoint,
             std::ptr::addr_of_mut!(attributes).cast(),
         )
-    };
-    // SAFETY: ConvertStringSecurityDescriptor allocated this block with
-    // LocalAlloc and LocalFree is its documented matching release.
-    unsafe { LocalFree(descriptor) };
-    result
+    }
 }
 
 /// Await a client connection on the server instance. The daemon races
@@ -137,4 +103,46 @@ pub fn process_executable(pid: u32) -> Option<String> {
     let ok = unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) };
     unsafe { CloseHandle(process) };
     (ok != 0).then(|| String::from_utf16_lossy(&path[..len as usize]))
+}
+
+pub(super) fn pipe_security_descriptor(
+    sddl: &str,
+) -> io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+    use interprocess::os::windows::security_descriptor::{
+        AsSecurityDescriptorExt, BorrowedSecurityDescriptor,
+    };
+    let descriptor = ParsedPipeSecurityDescriptor::new(sddl)?;
+    // SAFETY: the parsed descriptor remains alive until the owned copy is made.
+    unsafe { BorrowedSecurityDescriptor::from_ptr(descriptor.0.as_ptr()) }.to_owned_sd()
+}
+
+struct ParsedPipeSecurityDescriptor(NonNull<c_void>);
+
+impl ParsedPipeSecurityDescriptor {
+    fn new(sddl: &str) -> io::Result<Self> {
+        let wide = kernal_api::fs::windows_strings::encode(sddl)?;
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: the text is NUL-terminated and the output pointer is writable.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        NonNull::new(descriptor)
+            .map(Self)
+            .ok_or_else(|| io::Error::other("Windows returned a null security descriptor"))
+    }
+}
+
+impl Drop for ParsedPipeSecurityDescriptor {
+    fn drop(&mut self) {
+        // SAFETY: the parser allocated this descriptor with LocalAlloc.
+        unsafe { LocalFree(self.0.as_ptr()) };
+    }
 }

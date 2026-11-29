@@ -84,7 +84,7 @@ fn vector_key(path: &Path) -> host_identity::HostKey {
 }
 #[test]
 fn signature_vector_and_shared_peer_identity() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let key = vector_key(&dir.path().join("host.key"));
     let v = fixture("signing-vector");
     let nonce = v["nonce"].as_str().unwrap();
@@ -117,7 +117,7 @@ fn signature_vector_and_shared_peer_identity() {
 }
 #[test]
 fn keygen_is_atomic_private_and_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join("host.key");
     let threads: Vec<_> = (0..8)
         .map(|_| {
@@ -143,7 +143,7 @@ fn config(url: &str, root: &Path) -> Config {
 }
 #[test]
 fn config_requires_secure_signal_and_lan_health() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let c = config("https://signal.forge-ci.com", root.path());
     assert_eq!(
         c.connect_url().unwrap().as_str(),
@@ -199,7 +199,7 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let key = vector_key(&dir.path().join("host.key"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let c = config(
@@ -266,7 +266,7 @@ fn load_failure_fails_open_with_warning_and_health_is_fresh() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let mut c = config("ws://127.0.0.1:1", dir.path());
         let load = dir.path().join("load.json");
         c.host_load_file = Some(load.clone());
@@ -326,7 +326,7 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let marker = dir.path().join("escaped");
         let script = format!(
             "echo probe-stderr >&2; (sleep 1; touch '{}') & wait",

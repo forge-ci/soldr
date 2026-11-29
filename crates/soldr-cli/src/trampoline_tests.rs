@@ -27,7 +27,7 @@ fn strips_no_trampoline_flag() {
 
 #[test]
 fn resolves_manifest_default_run_with_multiple_binaries() {
-    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manifest = directory.path().join("Cargo.toml");
     std::fs::write(
         &manifest,
@@ -211,7 +211,7 @@ fn sidecar_roundtrips_through_toml() {
 
 #[test]
 fn write_sidecar_writes_atomically() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = dir.path().join("sub").join("foo.toml");
     let data = Sidecar {
         binary_path: "x".into(),
@@ -311,7 +311,7 @@ fn trailing_user_args_extracts_after_separator() {
 
 #[test]
 fn compute_file_hash_stable_for_same_content() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let a = tmp.path().join("a.txt");
     let b = tmp.path().join("b.txt");
     fs::write(&a, b"identical content").unwrap();
@@ -324,7 +324,7 @@ fn compute_file_hash_stable_for_same_content() {
 
 #[test]
 fn compute_file_hash_changes_when_content_changes() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let f = tmp.path().join("f.txt");
     fs::write(&f, b"before").unwrap();
     let h1 = compute_file_hash(&f).unwrap();
@@ -361,7 +361,7 @@ fn self_heal_updates_only_drifted_mtime_size_not_hashes() {
     // Construct a sidecar with a known hash and drifted mtime+size.
     // self_heal_sidecar should rewrite mtime+size but leave hash
     // unchanged so the next invocation's fast-skip path matches.
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let sidecar_path = tmp.path().join("foo.toml");
     let original = Sidecar {
         binary_path: "target/debug/foo".into(),
@@ -405,7 +405,7 @@ fn probe_rustc_identity(
     stderr: &str,
     code: i32,
 ) -> (Result<String, SoldrError>, String, String) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let rustc =
         crate::core::tool_output::write_fake_tool(temp.path(), "rustc", stdout, stderr, code);
     let log = temp.path().join("small-tools.jsonl");

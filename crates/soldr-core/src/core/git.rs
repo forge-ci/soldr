@@ -298,8 +298,8 @@ mod tests {
         assert!(status.success());
     }
 
-    fn init_test_repo() -> tempfile::TempDir {
-        let repo = tempfile::tempdir().expect("tempdir");
+    fn init_test_repo() -> kernal_api::fs::TemporaryDirectory {
+        let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let status = std::process::Command::new("git")
             .arg("-C")
             .arg(repo.path())
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn branch_lineage_dedups_current_main() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let status = std::process::Command::new("git")
             .arg("-C")
             .arg(dir.path())

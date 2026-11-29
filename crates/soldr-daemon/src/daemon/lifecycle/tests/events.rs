@@ -2,9 +2,9 @@
 mod lifecycle_event_tests {
     use crate::core::SoldrPaths;
     use crate::daemon::lifecycle::*;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use running_process::broker::backend_handle::DaemonProcess;
     use running_process::broker::protocol::Endpoint;
-    use tempfile::TempDir;
 
     pub(super) fn write_route_claim(paths: &SoldrPaths, pid: u32, exe_path: &std::path::Path) {
         let endpoint = if crate::platform::host::facts::os()
@@ -422,7 +422,7 @@ mod status_retry_tests {
 
     #[test]
     fn shutdown_diagnostic_reports_the_latest_phase_for_the_responder() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let pid = std::process::id();
         append_lifecycle_event_with(
@@ -460,7 +460,7 @@ mod root_ownership_diagnostic_tests {
     use super::lifecycle_event_tests::write_route_claim;
     use crate::core::SoldrPaths;
     use crate::daemon::lifecycle::*;
-    use tempfile::TempDir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
 
     fn write_legacy_pid_file(paths: &SoldrPaths, pid: u32, exe_path: &std::path::Path) {
         let daemon_dir = crate::cache_lib::soldr_daemon_dir(paths);

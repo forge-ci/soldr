@@ -315,7 +315,7 @@ fn delivery_capability_conversion_matches_zccache_mode() {
 #[test]
 fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
     use crate::platform::fs::delivery_probe::DeliveryCapability;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = dir.path().join("store-blob");
     std::fs::write(&store, b"cached rmeta").unwrap();
     let mut sealed = std::fs::metadata(&store).unwrap().permissions();

@@ -11,7 +11,7 @@ use super::*;
 
 #[test]
 fn missing_dylint_driver_fails_before_tool_launch() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = crate::dylint_toolchain::DylintToolchainPlan::identity(
         "nightly-2026-05-28".to_string(),

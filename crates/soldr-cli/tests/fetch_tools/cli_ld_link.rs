@@ -114,7 +114,7 @@ fn darwin_soldr_ld_links_macho() {
     if !should_run() {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let objc = temp.path().join("hello.m");
     std::fs::write(
         &objc,
@@ -188,7 +188,7 @@ fn msvc_soldr_link_links_pe_and_print_rc_runs() {
     if !should_run() {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     for (target, arm64) in [("win-x64", false), ("win-arm64", true)] {
         assert_print_flags("cc", target);
         assert_print_flags("c++", target);
@@ -265,7 +265,7 @@ fn soldr_ld_links_and_runs_elf_with_every_linker() {
         return;
     }
     let target = "linux-x64-glibc_2_17";
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let obj = temp.path().join("hello.o");
     assert_success(
         "compile",
@@ -360,7 +360,7 @@ fn cmake_cross_builds_through_the_printed_shims() {
         return;
     }
     let fixture = common::workspace_root().join("ci/fixtures/soldr-cc-cmake");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     for (target, system, exe, check) in [
         (
             "mac-arm64",

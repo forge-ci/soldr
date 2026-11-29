@@ -334,7 +334,7 @@ mod tests {
     // cover the removal it deliberately left out.
     #[test]
     fn removal_deletes_the_shadowing_file_and_spares_the_installed_one() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let running = tmp.path().join("soldr");
         let installed = tmp.path().join("soldr.exe");
         // Different lengths: that is what `detect_shadowing_at` keys on.
@@ -354,7 +354,7 @@ mod tests {
     // would delete a perfectly good alias.
     #[test]
     fn removal_leaves_a_matching_pair_alone() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let running = tmp.path().join("soldr");
         let installed = tmp.path().join("soldr.exe");
         std::fs::write(&running, b"same").expect("w1");
@@ -369,7 +369,7 @@ mod tests {
     // affected. Must not report a removal it did not perform.
     #[test]
     fn removal_is_a_no_op_without_a_managed_sibling() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let running = tmp.path().join("soldr");
         std::fs::write(&running, b"lonely").expect("write");
 
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn no_sibling_on_disk_is_not_shadowing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let running = tmp.path().join("soldr");
         std::fs::write(&running, b"only-me").expect("write");
         assert_eq!(detect_shadowing_at(&running), None);
@@ -480,7 +480,7 @@ mod tests {
     // problem would make the check pure noise on every correct install.
     #[test]
     fn a_matching_sibling_is_the_healthy_case_not_a_warning() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let running = tmp.path().join("soldr");
         let installed = tmp.path().join("soldr.exe");
         std::fs::write(&running, b"same-bytes").expect("write");
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_differing_sibling_is_reported_with_both_paths() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let running = tmp.path().join("soldr");
         let installed = tmp.path().join("soldr.exe");
         std::fs::write(&running, b"stale-old-build").expect("write");

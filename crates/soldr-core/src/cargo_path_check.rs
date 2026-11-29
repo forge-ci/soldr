@@ -291,7 +291,7 @@ mod tests {
         // Build an isolated PATH and a fake cargo binary; verify the
         // detector finds it. Restore PATH at the end so we don't
         // pollute downstream tests.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let bin = tmp.path().join("scoop").join("shims");
         std::fs::create_dir_all(&bin).unwrap();
         let exe_name = if crate::platform::host::facts::os()

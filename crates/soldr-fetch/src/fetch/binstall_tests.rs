@@ -82,7 +82,7 @@ fn serve(listener: TcpListener, routes: HashMap<String, Vec<u8>>) {
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     target: TargetTriple,
     crates_base: String,
@@ -94,7 +94,7 @@ struct Fixture {
 async fn fixture(pkg_url: &str, pkg_fmt: Option<&str>, asset_suffix: &str, zstd: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().expect("host triple");
     let binary = archive::desired_binary_names(&[CRATE], &target)
@@ -369,7 +369,7 @@ const WRONG_KEY_SIG: &[u8] =
 const TEST_PUBKEY: &str = include_str!("../../tests/fixtures/binstall_minisign/test.pub");
 
 struct Served {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     target: TargetTriple,
     crates_base: String,
@@ -380,7 +380,7 @@ struct Served {
 async fn serve_crate(extra_toml: &str, routes: Vec<(String, Vec<u8>)>) -> Served {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().expect("host triple");
     let cargo_toml = format!(

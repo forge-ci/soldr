@@ -166,7 +166,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .parent()
         .ok_or_else(|| std::io::Error::other("record path has no parent"))?;
     std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut tmp = kernal_api::fs::TemporaryFile::new_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.persist(path).map_err(|err| err.error)?;
     Ok(())

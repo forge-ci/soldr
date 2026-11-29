@@ -469,7 +469,7 @@ mod tests {
     /// exactly that commit; `git clone --branch <sha>` rejects a sha.
     #[test]
     fn shallow_clone_rev_checks_out_exact_sha() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         git(&work, &["init", "-q", "-b", "main"]);

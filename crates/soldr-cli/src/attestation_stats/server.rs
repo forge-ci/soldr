@@ -223,7 +223,7 @@ mod tests {
 
     #[tokio::test]
     async fn stats_http_separates_credentials_and_deduplicates_worker_events() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let database = scratch.path().join("stats.sqlite");
         let read = "read";
         let write = "write";

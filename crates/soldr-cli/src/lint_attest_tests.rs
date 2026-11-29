@@ -6,7 +6,7 @@ fn fixture(body: &str) -> toml::Value {
 
 #[test]
 fn parse_expands_aliases_without_tools_on_path() {
-    let empty = tempfile::tempdir().unwrap();
+    let empty = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let _path = crate::EnvVarGuard::set("PATH", empty.path());
     let mut value = fixture(
         r#"schema = 1
@@ -128,7 +128,7 @@ fn git_ok(root: &Path, args: &[&str]) {
 
 #[test]
 fn dirty_tree_cannot_bind_evidence() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(temp.path(), &["init", "--quiet"]);
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     git_ok(temp.path(), &["add", "."]);
@@ -194,7 +194,7 @@ checks = [{ id = "rust/{target}/test", step = "test", targets = "cross" }]"#,
 
 #[test]
 fn contract_drift_is_rejected() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         temp.path().join("ci-attestations.yml"),
         "gates:\n  rust/all/fmt: {}\n",
@@ -209,7 +209,7 @@ fn contract_drift_is_rejected() {
 
 #[test]
 fn workspace_is_canonical_from_member_directory() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     let member = temp.path().join("crates/member");
     std::fs::create_dir_all(&member).unwrap();
@@ -219,7 +219,7 @@ fn workspace_is_canonical_from_member_directory() {
 
 #[tokio::test]
 async fn dirty_attestation_exits_three_before_running_commands() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(temp.path(), &["init", "--quiet"]);
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     assert_eq!(run_at(temp.path(), true, false).await.unwrap(), 3);
@@ -227,7 +227,7 @@ async fn dirty_attestation_exits_three_before_running_commands() {
 
 #[tokio::test]
 async fn bad_declaration_and_usage_exit_two() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         temp.path().join("Cargo.toml"),
         "[workspace.metadata.soldr.attest]\nschema=2\nchecks=[]\n",
@@ -245,7 +245,7 @@ async fn bad_declaration_and_usage_exit_two() {
 
 #[test]
 fn nonexistent_destination_is_resolved_without_writing() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = temp.path().join("missing/attest");
     assert_eq!(resolve_destination(&path).unwrap(), path);
     assert!(!path.exists());
@@ -256,8 +256,8 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let repo = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
+    let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let state = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(repo.path(), &["init", "--quiet"]);
     std::fs::write(repo.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     git_ok(repo.path(), &["add", "."]);
@@ -329,7 +329,7 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
 #[test]
 fn offline_attestation_refuses_missing_plugins_without_fetching() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK.lock();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let _path = crate::EnvVarGuard::set("PATH", temp.path());
     let _offline = crate::EnvVarGuard::set("SOLDR_ATTEST_OFFLINE", "1");
     let paths = SoldrPaths::with_root(temp.path().join("state"));

@@ -32,7 +32,7 @@ impl TemporaryDirectory {
     /// # Errors
     /// Reports native creation failures. No existing directory is overwritten.
     pub fn new() -> io::Result<Self> {
-        Self::in_directory(&std::env::temp_dir(), "kernal-")
+        Self::in_directory(std::env::temp_dir(), "kernal-")
     }
 
     /// Create under an existing directory, with the default prefix.

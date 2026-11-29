@@ -41,7 +41,7 @@ fn cli_parses_logs_prune_keep_and_view() {
 
 #[test]
 fn history_root_is_the_logs_paths_build_history_entry() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let expected = crate::logs_cmd::build_log_paths_output(&paths)
         .paths
@@ -54,7 +54,7 @@ fn history_root_is_the_logs_paths_build_history_entry() {
 
 #[test]
 fn prune_keeps_newest_n_launches_and_nothing_else() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let history = tmp.path().join("history");
     let old = make_launch(&history, 11, 1_000, "{}\n");
     let mid = make_launch(&history, 22, 2_000, "{}\n");
@@ -81,7 +81,7 @@ fn prune_keeps_newest_n_launches_and_nothing_else() {
 
 #[test]
 fn prune_skips_launches_still_publishing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let history = tmp.path().join("history");
     let active = make_launch(&history, 1, 1_000, "{}\n");
     std::fs::write(active.join(".publishing-v2"), "publishing\n").unwrap();
@@ -98,14 +98,14 @@ fn prune_skips_launches_still_publishing() {
 
 #[test]
 fn prune_on_missing_history_root_is_a_noop() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let report = prune_history(&tmp.path().join("absent"), 1, false).unwrap();
     assert!(report.removed.is_empty() && report.kept.is_empty());
 }
 
 #[test]
 fn view_streams_the_launch_journal_by_exact_or_unique_prefix() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let history = tmp.path().join("history");
     make_launch(&history, 4242, 1_000, "{\"a\":1}\n{\"b\":2}\n");
     make_launch(&history, 9999, 2_000, "{\"z\":0}\n");

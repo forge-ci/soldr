@@ -1074,7 +1074,7 @@ fn stalled_segment_retry_does_not_leak_pool_permits() {
                     &url,
                     0,
                     9,
-                    &tempfile::tempfile().expect("tempfile"),
+                    &kernal_api::fs::temporary_file().expect("tempfile"),
                     SegmentedDownloadConfig {
                         enabled: true,
                         segment_count: 1,
@@ -1111,7 +1111,7 @@ fn hung_connect_trips_connect_timeout_and_releases_permit() {
             &url,
             0,
             9,
-            &tempfile::tempfile().expect("tempfile"),
+            &kernal_api::fs::temporary_file().expect("tempfile"),
             Duration::from_secs(30),
             Duration::from_millis(300),
             &pool,
@@ -1164,7 +1164,7 @@ fn slow_header_fast_body_succeeds() {
                 &url,
                 0,
                 63,
-                &tempfile::tempfile().expect("tempfile"),
+                &kernal_api::fs::temporary_file().expect("tempfile"),
                 Duration::from_secs(5),
                 Duration::from_secs(2),
                 &pool,
@@ -1222,7 +1222,7 @@ fn redirect_hop_resets_connect_clock() {
                 &url,
                 0,
                 31,
-                &tempfile::tempfile().expect("tempfile"),
+                &kernal_api::fs::temporary_file().expect("tempfile"),
                 Duration::from_secs(5),
                 Duration::from_secs(2),
                 &pool,
@@ -1277,7 +1277,7 @@ fn cross_origin_redirect_does_not_forward_bearer_token() {
                 &url,
                 0,
                 3,
-                &tempfile::tempfile().expect("tempfile"),
+                &kernal_api::fs::temporary_file().expect("tempfile"),
                 Duration::from_secs(5),
                 Duration::from_secs(5),
                 &SocketPool::new(1),
@@ -1322,7 +1322,7 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
 
         let pool_a = Arc::clone(&pool);
         let client_a = client.clone();
-        let file_a = tempfile::tempfile().expect("tempfile a");
+        let file_a = kernal_api::fs::temporary_file().expect("tempfile a");
         let seg_a = tokio::spawn(async move {
             fetch_segment_once(
                 &client_a,
@@ -1347,7 +1347,7 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
             segment_retries: 0,
             global_timeout: None,
         };
-        let file_b = tempfile::tempfile().expect("tempfile b");
+        let file_b = kernal_api::fs::temporary_file().expect("tempfile b");
         let result_b =
             fetch_segment_with_retries(&client, &url_b, 0, 15, &file_b, config, Arc::clone(&pool))
                 .await;
@@ -1383,7 +1383,7 @@ fn uniformly_slow_contention_still_completes_not_spins() {
             global_timeout: None,
         };
         let client = test_client();
-        let file = Arc::new(tempfile::tempfile().expect("tempfile"));
+        let file = Arc::new(kernal_api::fs::temporary_file().expect("tempfile"));
 
         let plan = compute_segments(body.len() as u64, 3);
         let started = Instant::now();

@@ -116,7 +116,7 @@ fn msvc_link_args_set_machine_and_libpaths() {
 
 #[test]
 fn elf_search_args_only_name_existing_sysroot_dirs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(tmp.path().join("usr/lib")).unwrap();
     let args = elf_search_args(tmp.path());
     assert_eq!(args[0], format!("--sysroot={}", tmp.path().display()));

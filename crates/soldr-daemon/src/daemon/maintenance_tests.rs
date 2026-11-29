@@ -13,7 +13,7 @@ const SWEEP_CHILD_TEST: &str = "daemon::maintenance::tests::sweep_fs_phase_child
 
 #[test]
 fn pressure_uses_capacity_headroom_and_preserves_custom_absolute_config() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let gib = crate::cache_lib::auto_gc::GIB;
     assert!(root_below_pressure_threshold(
@@ -85,7 +85,7 @@ fn sweep_fs_phase_child_holds_the_barrier() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn sweep_never_holds_state_db_across_filesystem_work() {
-    let fixture = tempfile::tempdir().expect("tempdir");
+    let fixture = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = fixture.path().join("soldr-root");
     let barrier = fixture.path().join("barrier");
     std::fs::create_dir_all(&barrier).expect("barrier dir");
@@ -128,7 +128,7 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     .expect("fixture config");
 
     let stale = SystemTime::now() - Duration::from_secs(90 * 24 * 60 * 60);
-    filetime::set_file_mtime(&target, filetime::FileTime::from_system_time(stale))
+    kernal_api::fs::set_file_mtime(&target, kernal_api::fs::FileTime::from_system_time(stale))
         .expect("age the target dir");
     {
         let registry = TargetRegistry::open(&db_path).expect("seed registry");
@@ -283,7 +283,7 @@ fn schedule_has_five_minute_pressure_and_daily_catchup() {
 
 #[test]
 fn failed_full_attempt_is_backed_off_without_claiming_success() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let attempt = UNIX_EPOCH + Duration::from_secs(10 * 24 * 60 * 60);
     record_last_full_attempt(&paths, attempt).unwrap();
@@ -309,7 +309,7 @@ fn failed_full_attempt_is_backed_off_without_claiming_success() {
 
 #[test]
 fn maintenance_paths_are_distinct_for_prod_dev_custom_and_standalone() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let prod = SoldrPaths::with_root(temp.path().join(".soldr"));
     let dev = SoldrPaths::with_root(temp.path().join(".soldr-dev"));
     let custom = SoldrPaths::with_root(temp.path().join("custom"));
@@ -349,7 +349,7 @@ fn shutdown_waits_for_an_already_started_pass() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).unwrap();
         let shutdown = Arc::new(ShutdownSignal::default());
@@ -399,7 +399,7 @@ fn deferred_full_pass_remains_due_on_next_pressure_tick() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).unwrap();
         let shutdown = Arc::new(ShutdownSignal::default());
@@ -440,7 +440,7 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).unwrap();
         let shutdown = Arc::new(ShutdownSignal::default());
@@ -476,7 +476,7 @@ fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
 
 #[test]
 fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let workspace = temp.path().join("workspace");
     let target = workspace.join("target");
@@ -510,7 +510,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
 
 #[test]
 fn invalid_config_does_not_disable_independent_collectors() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     std::fs::create_dir_all(paths.root.join("trash-C/item")).unwrap();
     std::fs::write(paths.root.join("trash-C/item/stale"), b"delete").unwrap();
@@ -672,7 +672,7 @@ fn a_failed_zccache_measurement_is_not_hidden_behind_a_stale_report() {
 /// measured-at field existed, then a deferred pass persisted over it.
 #[test]
 fn a_deferred_pass_persisted_over_an_older_status_file_keeps_its_usage() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let mut legacy = serde_json::to_value(completed_pass(100, 64 << 30)).expect("encode");
     legacy
@@ -751,7 +751,7 @@ fn store_pass_under_a_build_is_throttled_unless_the_store_is_over_budget() {
 /// store as maintained.
 #[test]
 fn full_pass_markers_are_keyed_by_the_embedded_zccache_version() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 60 * 60);
     let stamp = format!("{}\n", unix_millis(now));
@@ -788,7 +788,7 @@ fn store_test_daemon_identity() -> running_process::broker::backend_handle::Daem
 /// Age every entry under `root`, directories included, so the retired-store
 /// sweep's newest-mtime gate sees the whole tree as old.
 fn age_tree(root: &Path, age: Duration) {
-    let old = filetime::FileTime::from_system_time(SystemTime::now() - age);
+    let old = kernal_api::fs::FileTime::from_system_time(SystemTime::now() - age);
     let mut entries = vec![root.to_path_buf()];
     let mut index = 0;
     while index < entries.len() {
@@ -801,7 +801,7 @@ fn age_tree(root: &Path, age: Duration) {
     }
     // Deepest first, so aging a child does not refresh its parent afterwards.
     for path in entries.iter().rev() {
-        filetime::set_file_mtime(path, old).expect("age entry");
+        kernal_api::fs::set_file_mtime(path, old).expect("age entry");
     }
 }
 
@@ -818,7 +818,7 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(
@@ -900,7 +900,7 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
 /// cache's own link is removed, and `bytes_reclaimed` counts only the former.
 #[test]
 fn pressure_tick_expires_the_host_shaped_retired_store() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let now = SystemTime::now();
     let fixture = crate::zccache_embedded::retired_store_tests::host_shaped_stores(&paths, now);
@@ -974,7 +974,7 @@ fn status_reports_retired_store_bytes() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(
@@ -1041,7 +1041,7 @@ fn deferred_full_pass_escapes_starvation_after_threshold() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(

@@ -43,7 +43,7 @@ impl Drop for ConnectionOutputs {
 
 pub(super) struct OutputDirectory {
     _lock: fs::File,
-    directory: tempfile::TempDir,
+    directory: kernal_api::fs::TemporaryDirectory,
     owner: Weak<ConnectionOutputs>,
     id: String,
 }
@@ -89,9 +89,7 @@ impl Connection {
                 "remote session already has an output lease",
             ));
         }
-        let directory = tempfile::Builder::new()
-            .prefix(PREFIX)
-            .tempdir_in(temp_root(root))?;
+        let directory = kernal_api::fs::TemporaryDirectory::in_directory(temp_root(root), PREFIX)?;
         let lock = fs::File::create_new(directory.path().join("lease"))?;
         wait::lock_exclusive_for(&lock, LEASE_TIMEOUT)?;
         let directory = Arc::new(OutputDirectory {
@@ -181,7 +179,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn outputs_are_connection_scoped_and_expire_after_four_hours() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         prepare(root.path()).unwrap();
         let owner = Connection::default();
         let output = owner.allocate(root.path(), "session").unwrap();

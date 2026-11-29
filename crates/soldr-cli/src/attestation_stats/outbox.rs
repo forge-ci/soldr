@@ -103,7 +103,7 @@ pub(super) fn enqueue(directory: &Path, event: &Completion) -> io::Result<()> {
     if pending(directory)?.take(MAX_PENDING).count() == MAX_PENDING {
         return Err(io::Error::other("attestation stats outbox is full"));
     }
-    let mut staging = tempfile::NamedTempFile::new_in(directory)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(directory)?;
     serde_json::to_writer(&mut staging, event)?;
     staging.flush()?;
     staging.as_file().sync_all()?;

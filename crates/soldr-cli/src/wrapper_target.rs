@@ -169,7 +169,7 @@ mod memo_tests {
     fn memo_returns_false_when_env_unset() {
         let _lock = ENV_LOCK.lock();
         let _g = EnvGuard::remove(TARGET_REGISTRY_RECORDED_ENV_VAR);
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(!target_registry_memo_matches(temp.path()));
     }
 
@@ -177,14 +177,14 @@ mod memo_tests {
     fn memo_returns_false_when_env_empty() {
         let _lock = ENV_LOCK.lock();
         let _g = EnvGuard::set(TARGET_REGISTRY_RECORDED_ENV_VAR, "");
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(!target_registry_memo_matches(temp.path()));
     }
 
     #[test]
     fn memo_matches_exact_path() {
         let _lock = ENV_LOCK.lock();
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let _g = EnvGuard::set(TARGET_REGISTRY_RECORDED_ENV_VAR, temp.path().as_os_str());
         assert!(target_registry_memo_matches(temp.path()));
     }
@@ -192,8 +192,8 @@ mod memo_tests {
     #[test]
     fn memo_rejects_unrelated_path() {
         let _lock = ENV_LOCK.lock();
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
+        let a = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let b = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let _g = EnvGuard::set(TARGET_REGISTRY_RECORDED_ENV_VAR, a.path().as_os_str());
         assert!(!target_registry_memo_matches(b.path()));
     }
@@ -203,7 +203,7 @@ mod memo_tests {
         // Build a path with redundant components (e.g. trailing dot-slash)
         // that canonicalizes to the same dir as the env-var value.
         let _lock = ENV_LOCK.lock();
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let canonical = std::fs::canonicalize(temp.path()).unwrap();
         let _g = EnvGuard::set(TARGET_REGISTRY_RECORDED_ENV_VAR, canonical.as_os_str());
         // The wrapper's `resolved` may come in as the non-canonical

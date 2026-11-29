@@ -74,7 +74,7 @@ fn asset_name(target: &TargetTriple) -> String {
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     target: TargetTriple,
     base: String,
@@ -82,7 +82,7 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().expect("host triple");
     let binary = archive::desired_binary_names(&[CRATE], &target)
@@ -232,7 +232,7 @@ fn resolver_order_gates_quickinstall() {
 #[test]
 fn excluded_hop_returns_the_api_error_without_network() {
     runtime().block_on(async {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let target = TargetTriple::host().expect("host triple");
         let err = fallback_after_api(

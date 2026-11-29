@@ -63,7 +63,7 @@ fn classification_matrix() {
 
 #[test]
 fn probe_reports_missing_partial_and_ready() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let home = temp.path();
     let host = "x86_64-unknown-linux-gnu";
     // The std check applies only to a directory named for the running host.
@@ -174,7 +174,7 @@ fn caller_selected_partial_toolchain_has_non_destructive_recovery_guidance() {
 /// toolchain". The Dylint Cache Acceptance lane went red on exactly this.
 #[test]
 fn listed_toolchain_without_channel_manifest_is_not_trusted() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let home = temp.path();
     let name = "nightly-2026-08-15-x86_64-unknown-linux-gnu";
     let toolchain = home.join("toolchains").join(name);

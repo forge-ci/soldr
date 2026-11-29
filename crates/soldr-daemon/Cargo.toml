@@ -21,7 +21,6 @@ running-process = { version = "=4.10.21", default-features = false, features = [
 serde = { workspace = true }
 serde_json = { workspace = true }
 kernal-api = { workspace = true, features = ["hash-sha256"] }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true }
@@ -35,9 +34,6 @@ console-subscriber = { workspace = true, optional = true }
 # (`daemon::rss_ceiling`) reads the allocator counters via
 # `zccache::mimalloc_pprof::prof::stats()` (soldr#3053).
 zccache = { workspace = true, features = ["mimalloc-allocator"] }
-
-[dev-dependencies]
-filetime = { workspace = true }
 
 [features]
 # Opt-in tokio-console support for the daemon and embedded zccache

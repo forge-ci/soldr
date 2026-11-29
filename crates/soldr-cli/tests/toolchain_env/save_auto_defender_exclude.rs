@@ -59,7 +59,7 @@ fn load_auto_defender_exclude_adds_then_removes_on_drop() {
     }
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let ws = dir.path().join("workspace");
     let cache = dir.path().join("cache");
     let archive = dir.path().join("snap.tar.zst");

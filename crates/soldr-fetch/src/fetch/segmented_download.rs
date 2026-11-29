@@ -562,7 +562,7 @@ pub(crate) async fn try_segmented_download(
         return Err(SegmentedFailure::fallback("empty segment plan"));
     }
 
-    let named = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())
+    let named = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())
         .map_err(|e| SegmentedFailure::fallback(format!("tempfile create failed: {e}")))?;
     named
         .as_file()

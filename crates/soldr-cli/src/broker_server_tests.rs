@@ -216,7 +216,7 @@ fn macos_listener_restricts_socket_permissions_after_bind() {
         return;
     }
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let socket = temp.path().join("soldr-broker.sock");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

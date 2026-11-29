@@ -253,7 +253,7 @@ mod tests {
         if !crate::platform::process::exit::is_signal_termination(-1) {
             return; // the classification is Unix-only; covered there.
         }
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(dir.path().join("sqlite3.c"), vec![b'x'; 8_000_000]).expect("fixture");
         let args = vec!["-O3".to_string(), "-c".into(), "sqlite3.c".into()];
 
@@ -277,7 +277,7 @@ mod tests {
         if !crate::platform::process::exit::is_signal_termination(-1) {
             return;
         }
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(dir.path().join("util.c"), vec![b'x'; 2_048]).expect("fixture");
         let args = vec!["-c".to_string(), "util.c".into()];
 
@@ -327,7 +327,7 @@ mod tests {
         if !crate::platform::process::exit::is_signal_termination(-1) {
             return;
         }
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(dir.path().join("sqlite3.c"), vec![b'x'; 8_000_000]).expect("fixture");
         let args = vec!["-O3".to_string(), "-c".into(), "sqlite3.c".into()];
 

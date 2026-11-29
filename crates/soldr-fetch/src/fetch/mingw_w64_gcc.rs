@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn runtime_dlls_are_found_in_both_bundle_layouts() {
         // WinLibs layout: DLLs in bin/.
-        let winlibs = tempfile::tempdir().unwrap();
+        let winlibs = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(winlibs.path().join("bin")).unwrap();
         for name in ["libstdc++-6.dll", "libwinpthread-1.dll", "gcc.exe"] {
             std::fs::write(winlibs.path().join("bin").join(name), b"").unwrap();
@@ -334,7 +334,7 @@ mod tests {
 
         // conda-forge cross layout: DLLs in x86_64-w64-mingw32/{lib,bin};
         // a name present in both directories is reported once (bin wins).
-        let cross = tempfile::tempdir().unwrap();
+        let cross = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let target = cross.path().join(MINGW_W64_CROSS_PREFIX);
         std::fs::create_dir_all(target.join("lib")).unwrap();
         std::fs::create_dir_all(target.join("bin")).unwrap();
@@ -349,7 +349,7 @@ mod tests {
             ]
         );
 
-        assert!(runtime_dlls(tempfile::tempdir().unwrap().path()).is_empty());
+        assert!(runtime_dlls(kernal_api::fs::TemporaryDirectory::new().unwrap().path()).is_empty());
     }
 
     #[test]

@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn owned_directory_rejects_linked_collection_root() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let boundary = temp.path().join("owned");
         let external = temp.path().join("external");
         std::fs::create_dir_all(&boundary).unwrap();

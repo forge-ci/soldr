@@ -6,7 +6,7 @@ use kernal_api::archive::streaming;
 
 #[test]
 fn projected_snapshot_uses_portable_paths_in_full_and_delta_archives() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let snapshot = root.path().join("snapshot");
     let restored = root.path().join("restored");
@@ -94,7 +94,7 @@ fn projected_snapshot_uses_portable_paths_in_full_and_delta_archives() {
 
 #[test]
 fn projected_snapshot_rejects_escaping_and_overlapping_source_paths() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let snapshot = root.path().join("snapshot");
     std::fs::create_dir_all(&cache).unwrap();
@@ -115,7 +115,7 @@ fn projected_snapshot_rejects_escaping_and_overlapping_source_paths() {
 
 #[test]
 fn projected_snapshot_preserves_opaque_output_names_under_cook_profile() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let snapshot = root.path().join("snapshot");
     std::fs::create_dir_all(&cache).unwrap();
@@ -146,7 +146,7 @@ fn projected_snapshot_preserves_opaque_output_names_under_cook_profile() {
 
 #[test]
 fn projected_snapshot_delta_preserves_private_store_from_legacy_base() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let snapshot = root.path().join("snapshot");
     let restored = root.path().join("restored");
@@ -210,7 +210,7 @@ fn projected_snapshot_delta_preserves_private_store_from_legacy_base() {
 
 #[test]
 fn full_profile_excludes_soldr_daemon_runtime_state() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path();
     std::fs::create_dir_all(cache.join("soldr-daemon")).unwrap();
     std::fs::create_dir_all(cache.join("zccache/artifacts")).unwrap();
@@ -293,7 +293,7 @@ fn full_profile_never_archives_live_runtime_coordination_files() {
 // entirely.
 #[test]
 fn a_file_that_vanishes_after_the_walk_is_skipped_not_fatal() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cache = tmp.path();
     let missing = cache.join("gone.bin");
     assert!(
@@ -351,7 +351,7 @@ fn zccache_tmp_scratch_names_are_excluded_from_every_profile() {
 // payload and never the in-flight `.metadata.bin.tmp-*`.
 #[test]
 fn full_walk_never_collects_an_inflight_metadata_temp_file() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cache = tmp.path();
     let payload = cache.join("zccache/objects/ab/cdef.o");
     std::fs::create_dir_all(payload.parent().expect("parent")).expect("mkdir");
@@ -372,7 +372,7 @@ fn full_walk_never_collects_an_inflight_metadata_temp_file() {
 // the save there either.
 #[test]
 fn exclusion_accounting_survives_a_file_vanished_after_the_walk() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let gone = tmp.path().join(".metadata.bin.tmp-9-1");
     assert_eq!(excluded_file_len(&gone).expect("vanished is skippable"), 0);
 
@@ -387,7 +387,7 @@ fn exclusion_accounting_survives_a_file_vanished_after_the_walk() {
 // permissions error or bad disk still fails the save loudly.
 #[test]
 fn a_hash_error_for_a_vanished_file_is_skippable_but_only_notfound() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let missing = tmp.path().join(".metadata.bin.tmp-2869-6");
     let err = hash_file(&missing).expect_err("a missing file cannot be hashed");
     assert!(
@@ -418,7 +418,7 @@ fn a_hash_error_for_a_vanished_file_is_skippable_but_only_notfound() {
 // whole save; afterwards the append is skipped and the save continues.
 #[test]
 fn a_file_that_vanishes_before_the_append_is_skipped_not_fatal() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cache = tmp.path();
     let abs = cache.join("zccache/objects/ab/cdef.o");
     std::fs::create_dir_all(abs.parent().expect("parent")).expect("mkdir");
@@ -466,7 +466,7 @@ fn a_file_that_vanishes_before_the_append_is_skipped_not_fatal() {
 
 #[test]
 fn legacy_archive_cannot_mutate_live_daemon_runtime() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let archived_cache = root.path().join("archived-cache");
     let restore_cache = root.path().join("restore-cache");
     let archived_runtime = archived_cache.join("soldr-daemon");
@@ -529,7 +529,7 @@ fn legacy_archive_cannot_mutate_live_daemon_runtime() {
 
 #[test]
 fn delta_ignores_daemon_runtime_from_legacy_base_manifest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let base = Manifest {
@@ -569,7 +569,7 @@ fn delta_ignores_daemon_runtime_from_legacy_base_manifest() {
 
 #[test]
 fn cargo_input_inventory_selects_declared_inputs() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let workspace = root.path().join("workspace");
     let target = workspace.join("target");
     let source = workspace.join("src/main.rs");
@@ -597,7 +597,7 @@ fn cargo_input_inventory_selects_declared_inputs() {
 
 #[test]
 fn cargo_input_inventory_falls_back_on_malformed_dep_info() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let workspace = root.path().join("workspace");
     let target = workspace.join("target/debug/deps");
     std::fs::create_dir_all(&target).unwrap();
@@ -674,7 +674,7 @@ fn profile_line_handles_empty_latencies() {
 // crates/soldr-cli/tests/toolchain_env/save_roundtrip.rs.
 #[test]
 fn extract_one_returns_error_with_failing_path() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let blocking_file = tmp.path().join("not-a-dir");
     std::fs::write(&blocking_file, b"i am a file").unwrap();
 
@@ -712,7 +712,7 @@ fn extract_one_returns_error_with_failing_path() {
 // unambiguous signal. The nextest budget bounds it.
 #[test]
 fn dropping_dispatch_without_finish_still_waits_for_workers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let pool = build_pool(Some(2)).expect("pool");
     let err_slot: Arc<Mutex<Option<SaveLoadError>>> = Arc::new(Mutex::new(None));
     let counter = Arc::new(AtomicU64::new(0));
@@ -827,7 +827,7 @@ fn symlink_target_validation_rejects_unsafe_targets() {
 // source basenames).
 #[test]
 fn walk_workspace_files_hashes_nested_dir_literally_named_target() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
 
     // Legitimate source: a package sub-module directory that happens
@@ -883,7 +883,7 @@ fn walk_workspace_files_hashes_nested_dir_literally_named_target() {
 // `<workspace>/target`.
 #[test]
 fn walk_workspace_files_excludes_cargo_target_dir_env_override() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), b"// real source").unwrap();
@@ -909,7 +909,7 @@ fn walk_workspace_files_excludes_cargo_target_dir_env_override() {
 // must never be excluded, including deeper nesting than one level.
 #[test]
 fn walk_workspace_files_hashes_deeply_nested_target_named_dirs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("crates/foo/src/target")).unwrap();
     std::fs::write(
@@ -981,7 +981,7 @@ mod etxtbsy_tests {
     fn extract_leaves_no_staging_file_behind() {
         // A stray `.soldr-tmp` inside target/ would survive into the next
         // build and confuse cargo.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dest = tmp.path().join("build-script-build");
         extract_one(&regular_job(dest.clone(), b"#!/bin/sh\n", None)).expect("extract");
 
@@ -999,7 +999,7 @@ mod etxtbsy_tests {
     fn extract_replaces_an_existing_destination_atomically() {
         // Restores land on top of a previous build's artifacts. The rename
         // must replace the old inode rather than fail on it.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dest = tmp.path().join("artifact.bin");
         std::fs::write(&dest, b"stale contents").unwrap();
 
@@ -1016,7 +1016,7 @@ mod etxtbsy_tests {
         }
         // The mode is applied to the staging file; `rename` must carry it
         // over, or #587/#1889 would regress silently.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dest = tmp.path().join("build-script-build");
         extract_one(&regular_job(
             dest.clone(),
@@ -1039,7 +1039,7 @@ mod etxtbsy_tests {
         }
         // The end-to-end property the issue is about: after extract_one
         // returns, the file is immediately runnable -- no ETXTBSY, no EACCES.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dest = tmp.path().join("build-script-build");
         extract_one(&regular_job(
             dest.clone(),
@@ -1077,7 +1077,7 @@ mod etxtbsy_tests {
 // `timeout() == None` and are immune, which is the fix.
 #[test]
 fn walk_workspace_files_survives_a_saturated_ambient_pool() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), b"pub fn noop() {}").unwrap();
@@ -1109,7 +1109,7 @@ fn walk_parallelism_is_never_the_aborting_default() {
         assert!(
             matches!(
                 walk_parallelism(threads),
-                jwalk::Parallelism::RayonNewPool(_)
+                kernal_api::fs::DirectoryWalkParallelism::DedicatedPool { .. }
             ),
             "threads={threads:?} must select a dedicated pool"
         );
@@ -1127,7 +1127,7 @@ fn walk_parallelism_is_never_the_aborting_default() {
 #[test]
 fn every_jwalk_walker_in_this_module_selects_its_own_pool() {
     let src = include_str!("save_inventory.rs");
-    let walkers = src.matches("jwalk::WalkDir::new").count();
+    let walkers = src.matches("DirectoryWalk::new").count();
     let pooled = src.matches("parallelism(walk_parallelism").count();
     assert_eq!(
         walkers, pooled,
@@ -1206,7 +1206,7 @@ fn cook_profile_walk_archives_the_dep_graph_of_a_real_target_tree() {
     // Exercises the walk itself, not just the path predicate, on a tree
     // shaped like the one zackees/setup-soldr#499 measured: a cook slice
     // with a completed build layered on top.
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = temp.path();
     for dir in [
         "debug/deps",
@@ -1274,7 +1274,7 @@ fn cook_profile_walk_archives_the_dep_graph_of_a_real_target_tree() {
 // archive byte-for-byte intact and no partial file beside it.
 #[test]
 fn a_failed_save_preserves_the_previous_archive_and_leaves_no_partial() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let out = root.path().join("cache.tar.zst");
     std::fs::write(&out, b"previous good archive").unwrap();
     let err = write_archive_file(&out, |mut file| -> Result<()> {
@@ -1295,7 +1295,7 @@ fn a_failed_save_preserves_the_previous_archive_and_leaves_no_partial() {
 
 #[test]
 fn a_successful_save_replaces_the_previous_archive() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let out = root.path().join("nested").join("cache.tar.zst");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     std::fs::write(&out, b"old").unwrap();

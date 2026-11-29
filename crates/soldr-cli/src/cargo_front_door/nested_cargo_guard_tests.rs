@@ -79,7 +79,7 @@ fn a_target_dir_naming_the_outer_target_is_a_hazard() {
 
 #[test]
 fn a_symlinked_alias_of_the_outer_target_is_a_hazard() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = dir.path().join("target");
     let script_dir = target.join("debug/build/outer-0123456789abcdef");
     std::fs::create_dir_all(&script_dir).expect("script dir");
@@ -345,7 +345,7 @@ fn the_mode_variable_fails_closed() {
 
 #[test]
 fn canonicalish_resolves_the_existing_prefix() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let real = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
     assert_eq!(
         canonicalish(&dir.path().join("missing/child")),
@@ -359,7 +359,7 @@ fn canonicalish_resolves_the_existing_prefix() {
 
 #[test]
 fn an_enforced_hazard_trips_the_guard_and_writes_one_audit_record() {
-    let audit = tempfile::tempdir().expect("audit dir");
+    let audit = kernal_api::fs::TemporaryDirectory::new().expect("audit dir");
     let guard = NestedCargoGuard::new(GuardMode::Enforce, false, Some(audit.path().to_path_buf()));
     guard.bind_root(ROOT);
     {
@@ -397,7 +397,7 @@ fn an_enforced_hazard_trips_the_guard_and_writes_one_audit_record() {
 
 #[test]
 fn the_permit_records_the_hazard_without_tripping() {
-    let audit = tempfile::tempdir().expect("audit dir");
+    let audit = kernal_api::fs::TemporaryDirectory::new().expect("audit dir");
     let guard = NestedCargoGuard::new(GuardMode::Allow, false, Some(audit.path().to_path_buf()));
     guard.bind_root(ROOT);
     {
@@ -472,7 +472,7 @@ fn the_child_walk_tracks_starts_exits_and_skips_compiler_and_soldr_subtrees() {
 /// if the tick still holds it, so the check is deterministic, not timed.
 #[test]
 fn a_tick_runs_every_host_probe_with_the_state_lock_released() {
-    let audit = tempfile::tempdir().expect("audit dir");
+    let audit = kernal_api::fs::TemporaryDirectory::new().expect("audit dir");
     let guard = NestedCargoGuard::new(GuardMode::Enforce, true, Some(audit.path().to_path_buf()));
     guard.bind_root(ROOT);
     let calls = std::cell::RefCell::new(Vec::<&'static str>::new());

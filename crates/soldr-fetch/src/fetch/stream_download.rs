@@ -535,7 +535,7 @@ pub(crate) fn with_json_body<T: serde::Serialize>(
 
 #[derive(Debug)]
 pub(crate) struct DownloadedAsset {
-    pub(crate) file: tempfile::NamedTempFile,
+    pub(crate) file: kernal_api::fs::TemporaryFile,
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
 }
@@ -785,7 +785,7 @@ async fn stream_response_to_temp_file_inner_direct(
     let mut permit = pool.acquire().await;
     permit.mark_streaming();
 
-    let mut file = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     let mut hasher = Sha256Hasher::new();
     let mut bytes = 0_u64;
     let started = tokio::time::Instant::now();

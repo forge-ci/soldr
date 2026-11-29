@@ -538,7 +538,7 @@ async fn async_main() -> Result<()> {
         }
     );
 
-    let workdir = tempfile::tempdir()?;
+    let workdir = kernal_api::fs::TemporaryDirectory::new()?;
 
     // results[(url_label, method)] = Vec<RunOutcome>
     let mut results: BTreeMap<(&'static str, Method), Vec<RunOutcome>> = BTreeMap::new();

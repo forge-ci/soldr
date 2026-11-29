@@ -31,15 +31,10 @@ soldr-daemon = { path = "../soldr-daemon" }
 soldr-core = { path = "../soldr-core" }
 soldr-fetch = { path = "../soldr-fetch" }
 soldr-platform = { path = "../soldr-platform" }
-cap-fs-ext = { workspace = true }
-cap-std = { workspace = true }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 clap = { workspace = true }
-filetime = { workspace = true }
-globset = "0.4"
 interprocess = { version = "2", features = ["tokio"] }
-jwalk = { workspace = true }
 prost = { workspace = true }
 rayon = { workspace = true }
 
@@ -48,7 +43,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
 kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity"] }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
@@ -75,7 +69,6 @@ zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-widestring = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
@@ -87,9 +80,7 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 soldr-platform = { path = "../soldr-platform" }
-filetime = { workspace = true }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.
 tokio = { workspace = true, features = ["test-util"] }
 

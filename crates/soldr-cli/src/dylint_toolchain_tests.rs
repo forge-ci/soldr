@@ -211,8 +211,8 @@ fn stub_partial_toolchain(rustup_home: &Path, channel: &str) -> PathBuf {
 
 #[test]
 fn prepared_marker_roundtrip_hits_when_fresh_and_installed() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let plan = sample_plan();
     stub_installed_toolchain(rustup_home.path(), &plan.channel);
 
@@ -230,8 +230,8 @@ fn prepared_marker_roundtrip_hits_when_fresh_and_installed() {
 
 #[test]
 fn prepared_marker_accepts_fully_qualified_toolchain_directory() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let mut plan = sample_plan();
     plan.channel.push_str("-x86_64-unknown-linux-gnu");
     let directory = rustup_home.path().join("toolchains").join(&plan.channel);
@@ -251,8 +251,8 @@ fn prepared_marker_accepts_fully_qualified_toolchain_directory() {
 
 #[test]
 fn prepared_marker_rejected_when_ttl_expired() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let plan = sample_plan();
     stub_installed_toolchain(rustup_home.path(), &plan.channel);
 
@@ -273,8 +273,8 @@ fn prepared_marker_rejected_when_ttl_expired() {
 
 #[test]
 fn prepared_marker_ttl_zero_never_trusts_marker() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let plan = sample_plan();
     stub_installed_toolchain(rustup_home.path(), &plan.channel);
 
@@ -292,8 +292,8 @@ fn prepared_marker_ttl_zero_never_trusts_marker() {
 
 #[test]
 fn prepared_marker_rejected_when_malformed() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     stub_installed_toolchain(rustup_home.path(), "nightly-2026-01-18");
 
     let path = prepared_marker_path(soldr_root.path(), "1.94");
@@ -312,9 +312,9 @@ fn prepared_marker_rejected_when_malformed() {
 
 #[test]
 fn prepared_marker_rejected_when_toolchain_dir_missing() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
     // No stubbed toolchain directory under this rustup_home.
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let plan = sample_plan();
 
     write_prepared_marker_at(soldr_root.path(), "1.94", &plan, false).expect("write marker");
@@ -331,7 +331,7 @@ fn prepared_marker_rejected_when_toolchain_dir_missing() {
 
 #[test]
 fn dylint_readiness_matrix_requires_manifest_and_compiler() {
-    let rustup_home = tempfile::tempdir().expect("manager home tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("manager home tempdir");
     let channel = "nightly-2026-01-18";
     assert_eq!(
         dylint_toolchain_readiness_at(rustup_home.path(), channel),
@@ -374,8 +374,8 @@ fn dylint_readiness_matrix_requires_manifest_and_compiler() {
 
 #[test]
 fn prepared_marker_rejects_a_partial_toolchain() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let manager_home = tempfile::tempdir().expect("manager home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let manager_home = kernal_api::fs::TemporaryDirectory::new().expect("manager home tempdir");
     let plan = sample_plan();
     stub_partial_toolchain(manager_home.path(), &plan.channel);
     write_prepared_marker_at(soldr_root.path(), "1.94", &plan, false).expect("write marker");
@@ -395,7 +395,7 @@ fn prepared_marker_rejects_a_partial_toolchain() {
 
 #[test]
 fn manager_exit_zero_but_partial_toolchain_fails_without_deleting_it() {
-    let manager_home = tempfile::tempdir().expect("manager home tempdir");
+    let manager_home = kernal_api::fs::TemporaryDirectory::new().expect("manager home tempdir");
     let channel = "nightly-2026-01-18";
     let partial = manager_home
         .path()
@@ -426,7 +426,7 @@ fn manager_exit_zero_but_partial_toolchain_fails_without_deleting_it() {
 
 #[test]
 fn clean_manager_install_is_accepted_after_readiness_recheck() {
-    let manager_home = tempfile::tempdir().expect("manager home tempdir");
+    let manager_home = kernal_api::fs::TemporaryDirectory::new().expect("manager home tempdir");
     let channel = "nightly-2026-01-18";
     ensure_dylint_toolchain_ready_at(manager_home.path(), channel, || {
         stub_installed_toolchain(manager_home.path(), channel);
@@ -565,8 +565,8 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
 
 /// A workspace shaped like this repo: a stable root pin, and lint libraries
 /// declared through a glob that pin a nightly.
-fn library_workspace(library_channel: &str) -> tempfile::TempDir {
-    let temp = tempfile::tempdir().expect("workspace tempdir");
+fn library_workspace(library_channel: &str) -> kernal_api::fs::TemporaryDirectory {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
     std::fs::write(
         temp.path().join("Cargo.toml"),
         "[workspace]\nmembers=[]\n[workspace.metadata.dylint]\nlibraries=[{path='dylints/*'}]\n",
@@ -587,8 +587,8 @@ fn library_workspace(library_channel: &str) -> tempfile::TempDir {
     temp
 }
 
-fn inherited_library_workspace(root_channel: Option<&str>) -> tempfile::TempDir {
-    let temp = tempfile::tempdir().expect("workspace tempdir");
+fn inherited_library_workspace(root_channel: Option<&str>) -> kernal_api::fs::TemporaryDirectory {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
     std::fs::write(
         temp.path().join("Cargo.toml"),
         "[workspace]\nmembers=[]\n[workspace.metadata.dylint]\nlibraries=[{path='dylints/inherited'}]\n",
@@ -720,7 +720,7 @@ fn a_workspace_without_lint_libraries_still_falls_back_to_root_then_map() {
     let _configured = EnvVarGuard::unset(CONFIGURED_TOOLCHAIN_ENV_VAR);
     let _rustup = EnvVarGuard::unset("RUSTUP_TOOLCHAIN");
 
-    let temp = tempfile::tempdir().expect("workspace tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n")
         .expect("write workspace manifest");
     assert_eq!(
@@ -829,7 +829,7 @@ fn dylint_readiness_reads_the_home_the_install_writes_to() {
     let _cwd_lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = tempfile::tempdir().expect("temp soldr root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp soldr root");
     // Home resolution walks up from the cwd for a repo-local `.rustup`. The
     // test's own cwd is the checkout, and a checkout under `$HOME` finds the
     // caller's real `~/.rustup` there -- the very home this test proves the
@@ -881,7 +881,7 @@ fn apply_to_command_strips_dylint_link_copy_library_env() {
 #[test]
 fn prepared_library_child_leaves_parent_marker_untouched() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
     let mut plan = sample_plan();
     plan.channel.push_str("-x86_64-unknown-linux-gnu");

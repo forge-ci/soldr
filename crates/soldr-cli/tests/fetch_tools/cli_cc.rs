@@ -36,7 +36,8 @@ fn standalone_cc_compiles_direct_and_cmake_projects() {
 
     let soldr = common::soldr_bin();
     let fixture = common::workspace_root().join("ci/fixtures/soldr-cc-cmake");
-    let temp = tempfile::tempdir().expect("create standalone compiler test directory");
+    let temp = kernal_api::fs::TemporaryDirectory::new()
+        .expect("create standalone compiler test directory");
     let direct_binary = temp.path().join("soldr-cc-hello");
 
     let direct = Command::new(&soldr)

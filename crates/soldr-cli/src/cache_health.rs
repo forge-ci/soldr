@@ -200,7 +200,7 @@ fn read_spawn_events(paths: &SoldrPaths) -> Vec<(i64, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
 
     #[test]
     fn storm_needs_three_consecutive_large_zero_hit_sessions() {

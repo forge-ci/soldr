@@ -144,7 +144,7 @@ use crate::CwdGuard;
 
 #[test]
 fn append_env_creates_file_and_appends() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let p = tmp.path().join("env");
     append_env(Some(&p), "FOO", "bar").expect("append");
     append_env(Some(&p), "BAZ", "/some/path").expect("append");
@@ -165,7 +165,7 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
     let _mingw = EnvVarGuard::remove("MINGW_W64_GCC_ROOT");
     let _pkg_config = EnvVarGuard::remove("PKG_CONFIG_PATH_x86_64-pc-windows-gnu");
 
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let github_env = tmp.path().join("github-env");
     let mingw_bin = tmp.path().join("mingw").join("bin");
     let pkgconfig = tmp
@@ -217,7 +217,7 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
     let _xwin = EnvVarGuard::remove(crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR);
     let _path = EnvVarGuard::set("PATH", "");
 
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let github_env = tmp.path().join("github-env");
     let shim_dir = tmp.path().join("clang-shim");
     let llvm_bin = tmp.path().join("llvm").join("bin");
@@ -293,7 +293,7 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
 fn darwin_prepare_exports_blessed_env_for_deferred_cook() {
     let _lock = ENV_LOCK.lock();
     let _flag_globals = scrub_flag_globals();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let soldr_root = tmp.path().join("soldr-root");
     let github_env = tmp.path().join("github-env");
     let sdk = tmp.path().join("MacOSX.fake.sdk");
@@ -402,7 +402,7 @@ fn darwin_prepare_exports_blessed_env_for_deferred_cook() {
 
 #[test]
 fn xwin_cache_case_aliases_mixed_case_sdk_files() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let xwin = tmp.path().join("xwin");
     let lib = xwin.join("sdk").join("lib").join("um").join("x86_64");
     let include = xwin.join("sdk").join("include").join("um");
@@ -448,7 +448,7 @@ fn xwin_cache_case_aliases_mixed_case_sdk_files() {
 #[test]
 fn rustup_add_target_uses_soldr_managed_rustup_state() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let soldr_root = tmp.path().join("soldr-root");
     let log = tmp.path().join("rustup.log");
     let fake_rustup = tmp.path().join(
@@ -524,7 +524,7 @@ fn rustup_add_target_uses_soldr_managed_rustup_state() {
 #[test]
 fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let soldr_root = tmp.path().join("soldr-root");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).expect("project dir");

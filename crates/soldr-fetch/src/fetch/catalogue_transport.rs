@@ -57,7 +57,7 @@ pub(crate) async fn materialize_catalogue_entry(
         }
         AssetTransport::Multipart { parts } => {
             materialize_catalogue_parts(&cache, parts).await?;
-            let mut output = tempfile::NamedTempFile::new_in(cache.join("assets"))?;
+            let mut output = kernal_api::fs::TemporaryFile::new_in(cache.join("assets"))?;
             let mut hasher = Sha256Hasher::new();
             let mut bytes = 0u64;
             for part in parts {
@@ -527,7 +527,7 @@ pub(crate) fn cached_asset(
         let _ = std::fs::remove_file(path);
         return Ok(None);
     }
-    let mut temp = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     std::io::copy(&mut std::fs::File::open(path)?, &mut temp)?;
     temp.flush()?;
     Ok(Some(super::stream_download::DownloadedAsset {
@@ -569,7 +569,7 @@ pub(super) fn promote_cached_asset(
     name: &str,
     source: &Path,
 ) -> Result<(), SoldrError> {
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir)?;
     std::io::copy(&mut std::fs::File::open(source)?, &mut temp)?;
     temp.flush()?;
     promote_named_temp(dir, name, temp)
@@ -578,7 +578,7 @@ pub(super) fn promote_cached_asset(
 fn promote_named_temp(
     dir: &Path,
     name: &str,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
 ) -> Result<(), SoldrError> {
     let final_path = dir.join(name);
     match temp.persist_noclobber(&final_path) {
@@ -819,7 +819,7 @@ fn valid_part_tail_response(
 fn downloaded_from_partial(
     partial: &Path,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
-    let mut temp = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     std::io::copy(&mut std::fs::File::open(partial)?, &mut temp)?;
     temp.flush()?;
     let (sha256, bytes) = sha256_file(partial)?;

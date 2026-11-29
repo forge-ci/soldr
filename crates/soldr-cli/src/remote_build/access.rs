@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn remote_worker_grants_isolate_sessions_across_connections() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let id = "0".repeat(32);
         let directory = root.path().join("sessions").join(&id);
         fs::create_dir_all(&directory).unwrap();

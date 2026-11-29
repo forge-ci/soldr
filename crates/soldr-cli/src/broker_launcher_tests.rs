@@ -46,7 +46,7 @@ fn claim_probe_error(
     )
 }
 
-fn seeded_claim(temp: &tempfile::TempDir) -> (crate::core::SoldrPaths, PathBuf) {
+fn seeded_claim(temp: &kernal_api::fs::TemporaryDirectory) -> (crate::core::SoldrPaths, PathBuf) {
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
     let claim = crate::daemon::backend_handle_adoption::broker_route_claim_path(&paths);
     std::fs::create_dir_all(claim.parent().expect("claim parent")).expect("claim dir");
@@ -57,7 +57,7 @@ fn seeded_claim(temp: &tempfile::TempDir) -> (crate::core::SoldrPaths, PathBuf) 
 #[test]
 fn probe_timeout_keeps_route_claim() {
     use running_process::broker::backend_lifecycle::probe::EndpointProbeError;
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (paths, claim) = seeded_claim(&temp);
     let pruned = prune_route_claim_after_probe_failure(
         &paths,
@@ -72,7 +72,7 @@ fn probe_timeout_keeps_route_claim() {
 #[test]
 fn definitive_probe_failure_prunes_route_claim() {
     use running_process::broker::backend_lifecycle::probe::EndpointProbeError;
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (paths, claim) = seeded_claim(&temp);
     let refused =
         EndpointProbeError::Connect(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
@@ -87,7 +87,7 @@ fn definitive_probe_failure_prunes_route_claim() {
 
 #[test]
 fn changed_registered_image_is_rejected_before_spawn() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let binary = temp.path().join("soldr-daemon");
     std::fs::write(&binary, b"changed image").expect("write image");
     let root = temp.path().join("root");
@@ -111,7 +111,7 @@ fn changed_registered_image_is_rejected_before_spawn() {
 
 #[test]
 fn daemon_launch_failure_surfaces_the_startup_log() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("daemon-spawn.log");
     std::fs::write(
         &log,
@@ -134,7 +134,7 @@ fn daemon_launch_failure_surfaces_the_startup_log() {
 
 #[test]
 fn foreign_live_route_claim_survives_replacement_preflight() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = temp.path().join("root");
     let paths = crate::core::SoldrPaths::with_root(root.clone());
     let endpoint = running_process::broker::protocol::Endpoint::unix_socket(
@@ -182,7 +182,7 @@ fn foreign_live_route_claim_survives_replacement_preflight() {
 /// under the broker that spawned it.
 #[test]
 fn an_exited_daemon_child_is_reaped_rather_than_left_a_zombie() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let log = crate::broker_spawn::open_append(&temp.path().join("daemon-spawn.log"))
         .expect("daemon log");
     // The test binary itself is a portable short-lived child: `--list`
@@ -222,7 +222,7 @@ fn an_exited_daemon_child_is_reaped_rather_than_left_a_zombie() {
 /// route's runtime tree, so a later launch must reuse that copy instead of
 /// refusing the route because the registered path is gone.
 fn registered_then_vanished_image(
-    temp: &tempfile::TempDir,
+    temp: &kernal_api::fs::TemporaryDirectory,
     image: &[u8],
 ) -> (PathBuf, String, PathBuf) {
     let shim_dir = temp.path().join("soldr-shims-session");
@@ -248,7 +248,7 @@ fn place_copy(runtime: &std::path::Path, generation: &str, image: &[u8]) -> Path
 
 #[test]
 fn a_vanished_registered_image_reuses_the_broker_placed_copy() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let image = b"daemon image shared by every session";
     let (registered, hash, runtime) = registered_then_vanished_image(&temp, image);
     place_copy(&runtime, "v0.0.0-older", b"an older generation's image");
@@ -271,7 +271,7 @@ fn a_vanished_registered_image_reuses_the_broker_placed_copy() {
 
 #[test]
 fn a_vanished_registered_image_without_a_matching_copy_is_still_refused() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (registered, hash, runtime) = registered_then_vanished_image(&temp, b"route image");
     place_copy(&runtime, "v0.0.0-other", b"a different image");
     let root = temp.path().join("root");
@@ -295,7 +295,7 @@ fn a_vanished_registered_image_without_a_matching_copy_is_still_refused() {
 
 #[test]
 fn a_present_registered_image_is_used_as_registered() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let image = b"route image";
     let (registered, hash, runtime) = registered_then_vanished_image(&temp, image);
     place_copy(&runtime, &format!("v0.0.0-{hash}"), image);

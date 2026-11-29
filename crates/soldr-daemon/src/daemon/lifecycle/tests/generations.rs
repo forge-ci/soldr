@@ -15,9 +15,9 @@ mod generation_tests {
         claimed_daemon_occupies_route, pid_exe_stem_matches, pid_is_alive,
         preflight_should_displace,
     };
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use running_process::broker::backend_handle::DaemonProcess;
     use running_process::broker::protocol::Endpoint;
-    use tempfile::TempDir;
 
     use crate::daemon::backend_handle_adoption::set_generation_override;
 

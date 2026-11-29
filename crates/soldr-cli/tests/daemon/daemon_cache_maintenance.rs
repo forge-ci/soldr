@@ -102,7 +102,7 @@ fn stop_daemon(root: &Path, home: &Path, child: &mut Child) {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn prod_dev_daemons_and_manual_orphan_maintenance_are_isolated() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let home = temp.path().join("home");
     let prod = temp.path().join(".soldr");
     let dev = temp.path().join(".soldr-dev");
@@ -239,7 +239,7 @@ fn prod_dev_daemons_and_manual_orphan_maintenance_are_isolated() {
 
 #[test]
 fn delegated_pep517_pipe_lease_defers_maintenance_and_releases_on_eof() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let home = temp.path().join("home");
     let root = temp.path().join("delegated-root");
     std::fs::create_dir_all(&home).unwrap();

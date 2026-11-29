@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn plain_files_sum_their_lengths_and_count() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(dir.path().join("a"), vec![0u8; 100]).unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub").join("b"), vec![0u8; 50]).unwrap();
@@ -125,7 +125,7 @@ mod tests {
         if !reports_link_counts() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let first = dir.path().join("a");
         std::fs::write(&first, vec![0u8; 1000]).unwrap();
         std::fs::hard_link(&first, dir.path().join("b")).unwrap();
@@ -137,8 +137,8 @@ mod tests {
         if !reports_link_counts() {
             return;
         }
-        let outside = tempfile::tempdir().unwrap();
-        let tree = tempfile::tempdir().unwrap();
+        let outside = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let tree = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let cached = outside.path().join("cached");
         std::fs::write(&cached, vec![0u8; 1000]).unwrap();
         std::fs::hard_link(&cached, tree.path().join("out")).unwrap();

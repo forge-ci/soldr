@@ -93,7 +93,7 @@ pub(super) async fn try_test(args: &[String], cache_enabled: bool) -> io::Result
         return Ok(Some(code));
     }
 
-    let staging = tempfile::tempdir_in(&root)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(&root)?;
     let metadata = staging.path().join("metadata");
     artifacts::download(&client, &session.id, &metadata, vec![INVENTORY.into()]).await?;
     let inventory = serde_json::from_slice(&std::fs::read(metadata.join(INVENTORY))?)?;
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn standalone_test_routing_preserves_implicit_doctests() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let project = root.path().join("project");
         std::fs::create_dir_all(project.join("src")).unwrap();
         let manifest = project.join("Cargo.toml");

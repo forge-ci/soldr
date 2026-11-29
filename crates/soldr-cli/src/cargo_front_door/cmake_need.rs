@@ -22,12 +22,13 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(time)).unwrap();
+        kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(time))
+            .unwrap();
     }
 
     /// Project with a lock containing `lock_body`, lock newer than manifest.
-    fn project(lock_body: Option<&str>) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
+    fn project(lock_body: Option<&str>) -> kernal_api::fs::TemporaryDirectory {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let old = SystemTime::now() - Duration::from_secs(1000);
         let manifest = tmp.path().join("Cargo.toml");
         std::fs::write(&manifest, "[package]\nname = \"x\"\n").unwrap();
@@ -121,7 +122,7 @@ mod tests {
 
     /// Workspace whose root lists `members = [<pattern>]`, with one member
     /// at `crates/m`; every file older than the lock.
-    fn workspace(pattern: &str) -> tempfile::TempDir {
+    fn workspace(pattern: &str) -> kernal_api::fs::TemporaryDirectory {
         let tmp = project(Some(NO_CMAKE));
         let old = SystemTime::now() - Duration::from_secs(1000);
         let root = tmp.path().join("Cargo.toml");

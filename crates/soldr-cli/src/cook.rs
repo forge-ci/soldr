@@ -96,7 +96,7 @@ pub(crate) struct CookContext {
     #[allow(dead_code)]
     pub manifest_dir: PathBuf,
     pub recipe_path: PathBuf,
-    /// True when the recipe lives inside a `tempfile::TempDir` that we own
+    /// True when the recipe lives inside a `kernal_api::fs::TemporaryDirectory` that we own
     /// and should clean up on exit (unless `--keep-recipe` is set).
     pub recipe_owned_tempdir: bool,
 }
@@ -214,7 +214,7 @@ pub(crate) fn resolve_manifest_dir(start: &Path) -> Result<PathBuf, SoldrError> 
 pub(crate) fn build_cook_context(
     cwd: &Path,
     args: &CookArgs,
-) -> Result<(CookContext, Option<tempfile::TempDir>), SoldrError> {
+) -> Result<(CookContext, Option<kernal_api::fs::TemporaryDirectory>), SoldrError> {
     let manifest_dir = resolve_manifest_dir(cwd)?;
 
     let lockfile = manifest_dir.join("Cargo.lock");
@@ -241,7 +241,7 @@ pub(crate) fn build_cook_context(
             (manifest_dir.join("recipe.json"), None, false)
         }
         (None, false) => {
-            let tmp = tempfile::tempdir().map_err(|e| {
+            let tmp = kernal_api::fs::TemporaryDirectory::new().map_err(|e| {
                 SoldrError::Other(format!("soldr cook: failed to create temp dir: {e}"))
             })?;
             let recipe = tmp.path().join("recipe.json");

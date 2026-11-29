@@ -312,14 +312,15 @@ fn llvm_tree_complete(install_dir: &Path) -> bool {
 
 /// Extract the verified LLVM archive into a fresh sibling of `install_dir`
 /// (same filesystem, so the final rename is atomic) and restore exec bits.
-fn stage_llvm_tree(archive: &Path, install_dir: &Path) -> Result<tempfile::TempDir, SoldrError> {
+fn stage_llvm_tree(
+    archive: &Path,
+    install_dir: &Path,
+) -> Result<kernal_api::fs::TemporaryDirectory, SoldrError> {
     let parent = install_dir
         .parent()
         .ok_or_else(|| SoldrError::Archive("LLVM install path has no parent".into()))?;
     std::fs::create_dir_all(parent).map_err(io_at("create", parent))?;
-    let staged = tempfile::Builder::new()
-        .prefix(".llvm-staging-")
-        .tempdir_in(parent)
+    let staged = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".llvm-staging-")
         .map_err(io_at("create staging dir in", parent))?;
     let file = std::fs::File::open(archive).map_err(io_at("open", archive))?;
     extract_tar_zst_tree(file, staged.path())?;
@@ -370,9 +371,12 @@ fn clear_install_path(path: &Path) -> Result<(), SoldrError> {
 /// there (EEXIST/ENOTEMPTY/ENOTDIR, or Windows' access denied): accept it when
 /// it is a complete stamped install (another installer won), otherwise
 /// replace it and retry.
-fn promote_llvm_tree(staged: tempfile::TempDir, install_dir: &Path) -> Result<(), SoldrError> {
+fn promote_llvm_tree(
+    staged: kernal_api::fs::TemporaryDirectory,
+    install_dir: &Path,
+) -> Result<(), SoldrError> {
     const ATTEMPTS: usize = 5;
-    let staged = staged.keep();
+    let staged = staged.persist();
     let mut last_error = None;
     for _ in 0..ATTEMPTS {
         match std::fs::rename(&staged, install_dir) {
@@ -485,7 +489,7 @@ fn stamp_contents(host_libs: bool) -> String {
 /// shares the inode complete, so those roots would skip their own repair.
 fn write_stamp(stamp: &Path, host_libs: bool) -> Result<(), SoldrError> {
     let dir = stamp.parent().unwrap_or_else(|| Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    let mut staged = kernal_api::fs::TemporaryFile::new_in(dir)?;
     std::io::Write::write_all(&mut staged, stamp_contents(host_libs).as_bytes())?;
     staged
         .persist(stamp)
@@ -567,7 +571,7 @@ mod tests {
     /// `create_dir_all` fail with a bare `File exists (os error 17)`.
     #[test]
     fn place_llvm_tree_replaces_a_dangling_link_at_the_install_path() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let archive = fake_llvm_archive(tmp.path());
         let install_dir = tmp.path().join("bin").join("llvm-21.1.5-r1");
         std::fs::create_dir_all(install_dir.parent().unwrap()).expect("mkdir");
@@ -592,7 +596,7 @@ mod tests {
     /// soldr#4295: a regular file left at the install path is replaced, too.
     #[test]
     fn place_llvm_tree_replaces_a_file_at_the_install_path() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let archive = fake_llvm_archive(tmp.path());
         let install_dir = tmp.path().join("llvm-21.1.5-r1");
         std::fs::write(&install_dir, b"leftover").expect("write");
@@ -608,7 +612,7 @@ mod tests {
     /// and nothing from it survives.
     #[test]
     fn place_llvm_tree_replaces_a_partial_install() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let archive = fake_llvm_archive(tmp.path());
         let install_dir = tmp.path().join("llvm-21.1.5-r1");
         std::fs::create_dir_all(install_dir.join("hardlinked").join("lib")).expect("mkdir");
@@ -626,7 +630,7 @@ mod tests {
     /// locks do not see each other) all succeed with a complete tree.
     #[test]
     fn concurrent_place_llvm_tree_calls_all_succeed() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let archive = fake_llvm_archive(tmp.path());
         let install_dir = tmp.path().join("llvm-21.1.5-r1");
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -651,7 +655,7 @@ mod tests {
     /// soldr#4295: an IO failure names the path it hit.
     #[test]
     fn place_llvm_tree_error_names_the_archive_path() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let missing = tmp.path().join("missing.tar.zst");
         let err = place_llvm_tree(&missing, &tmp.path().join("llvm")).expect_err("missing archive");
         assert!(
@@ -681,7 +685,7 @@ mod tests {
         let _guard = LLVM_DIR_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let fake_bin = tmp.path().join("hardlinked").join("bin");
         std::fs::create_dir_all(&fake_bin).expect("mk");
         let prev = std::env::var_os(LLVM_DIR_ENV_VAR);
@@ -714,7 +718,7 @@ mod tests {
 
     #[test]
     fn restore_bin_exec_bits_makes_archive_tools_runnable() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let bin = tmp.path().join("hardlinked").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let clang = bin.join("clang");
@@ -739,7 +743,7 @@ mod tests {
         // links bin/ across runner slots). Repairing one root's stamp must
         // replace that root's file, not write through the shared inode into
         // every other root, which would then skip its own repair.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stamp = tmp.path().join(".complete");
         write_stamp(&stamp, false).unwrap();
         let other_root = tmp.path().join("other-root.complete");

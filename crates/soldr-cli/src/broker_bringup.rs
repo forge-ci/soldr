@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn phases_append_one_line_each_as_they_complete() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let mut recorder = BringupRecorder::new(Some(dir.path()));
         recorder.phase(phase::SECURE_DIRECTORIES);
         recorder.phase(phase::BIND_LISTENER);

@@ -118,7 +118,7 @@ async fn run_request(
             "remote test directory escapes the checkout",
         ));
     }
-    let staging = Arc::new(tempfile::tempdir_in(root)?);
+    let staging = Arc::new(kernal_api::fs::TemporaryDirectory::new_in(root)?);
     let executable = artifacts::download_test_executable(
         client,
         session,

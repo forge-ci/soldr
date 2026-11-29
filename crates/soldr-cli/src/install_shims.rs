@@ -192,8 +192,8 @@ fn emit_human(output: &ShimsOutput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use std::path::PathBuf;
-    use tempfile::TempDir;
 
     fn fake_shim_source(tmp: &TempDir) -> PathBuf {
         let bin = tmp.path().join("soldr-fake");

@@ -3,8 +3,8 @@
 
 use super::super::target_registry::TargetRegistry;
 use super::*;
+use kernal_api::fs::TemporaryDirectory;
 use std::path::PathBuf;
-use tempfile::tempdir;
 
 fn candidate(path: &str, in_worktree: bool, age_seconds: i64, size_bytes: u64) -> GcCandidate {
     GcCandidate {
@@ -21,7 +21,7 @@ fn candidate(path: &str, in_worktree: bool, age_seconds: i64, size_bytes: u64) -
 fn a_linked_worktree_target_is_recognised_by_its_git_file() {
     // A linked worktree's root holds `.git` as a FILE; a primary
     // checkout holds it as a directory. That is the whole signal.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let (worktree_root, worktree_target) = make_workspace(dir.path(), "wt", 16);
     std::fs::write(
         worktree_root.join(".git"),
@@ -40,7 +40,7 @@ fn a_linked_worktree_target_is_recognised_by_its_git_file() {
 fn a_checkout_with_no_git_at_all_is_not_a_worktree() {
     // Tarball/zip checkouts are ordinary repos as far as this is
     // concerned -- absence of `.git` must not read as "ephemeral".
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let (_, target) = make_workspace(dir.path(), "plain", 16);
     assert!(!in_linked_git_worktree(&target));
 }
@@ -62,7 +62,7 @@ fn a_checkout_with_no_git_at_all_is_not_a_worktree() {
 /// the hottest cache on the volume. Pin the interaction.
 #[test]
 fn a_freshly_built_worktree_target_is_never_a_candidate() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (worktree_root, fresh_target) = make_workspace(dir.path(), "hot-worktree", 4096);
     std::fs::write(
@@ -201,7 +201,7 @@ fn make_workspace(root: &Path, name: &str, size_bytes: u64) -> (PathBuf, PathBuf
 /// without a transaction no longer excludes other writers.
 #[test]
 fn snapshot_releases_the_handle_before_long_work() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let db = dir.path().join("state.sqlite3");
     let (_, target) = make_workspace(dir.path(), "repo-a", 512);
     {
@@ -253,7 +253,7 @@ fn snapshot_releases_the_handle_before_long_work() {
 
 #[test]
 fn scan_drops_missing_rows_and_keeps_candidates() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "repo-a", 512);
     let missing = dir.path().join("ghost").join("target");
@@ -282,7 +282,7 @@ fn scan_drops_missing_rows_and_keeps_candidates() {
 
 #[test]
 fn scan_filters_by_age_and_size() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target_small) = make_workspace(dir.path(), "small", 16);
     let (_, target_big) = make_workspace(dir.path(), "big", 4096);
@@ -313,7 +313,7 @@ fn scan_filters_by_age_and_size() {
 /// signals.
 fn backdate(path: &Path, seconds_ago: u64) {
     let when = SystemTime::now() - Duration::from_secs(seconds_ago);
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(when))
+    kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(when))
         .expect("backdate target mtime");
 }
 
@@ -323,7 +323,7 @@ fn effective_age_takes_the_more_recent_of_registry_and_mtime() {
     // stale while a directory stays hot (bare `cargo`, or a lost daemon
     // touch). Whichever signal is more recent wins, so a hot cache cannot
     // be ranked cold by a stale stamp alone.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let (_, target) = make_workspace(dir.path(), "repo", 64);
     let now = current_unix_seconds().unwrap();
 
@@ -349,7 +349,7 @@ fn scan_still_evicts_a_target_that_is_cold_by_both_signals() {
     // The control for the fix: sparing hot caches must not turn into
     // sparing everything. Stale stamp AND stale mtime => still a
     // candidate.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "cold", 4096);
 
@@ -379,7 +379,7 @@ fn scan_spares_a_hot_target_whose_registry_stamp_is_stale() {
     // The reported failure: a 57.7 GB cache written minutes earlier was
     // purged because its registry row was old, while a merged worktree's
     // was kept. Age must not come from the stamp alone.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "hot", 4096);
 
@@ -406,7 +406,7 @@ fn scan_spares_a_hot_target_whose_registry_stamp_is_stale() {
 
 #[test]
 fn dry_run_purge_does_not_delete() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "repo", 256);
     registry.upsert_with_time(&target, 100).unwrap();
@@ -422,7 +422,7 @@ fn dry_run_purge_does_not_delete() {
 fn purge_refuses_a_directory_that_only_looks_like_a_target() {
     // #1671: resolution is name-based, so GC must not delete a directory
     // just because it is called `target`.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let impostor = dir.path().join("some-repo").join("target");
     std::fs::create_dir_all(&impostor).unwrap();
@@ -441,7 +441,7 @@ fn purge_refuses_a_directory_that_only_looks_like_a_target() {
 
 #[test]
 fn purge_deletes_directory_and_row() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "repo", 256);
     registry.upsert_with_time(&target, 100).unwrap();
@@ -454,7 +454,7 @@ fn purge_deletes_directory_and_row() {
 
 #[test]
 fn purge_outcomes_remove_only_successful_rows() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, ok_target) = make_workspace(dir.path(), "ok", 256);
     let (_, failed_target) = make_workspace(dir.path(), "failed", 512);
@@ -526,7 +526,7 @@ fn daemon_purge_summary_removes_already_absent_rows_without_counting_bytes() {
 
 #[test]
 fn gc_error_log_includes_failure_details() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let target = dir.path().join("repo").join("target");
     let failure = GcPurgeFailure {
         candidate: GcCandidate {
@@ -562,7 +562,7 @@ fn gc_log_cleanup_removes_entries_past_retention() {
     // the cleanup wall-clock crossed the retention boundary for both
     // files. `FileTimes::set_modified` is millisecond-precise on every
     // supported platform.
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let stale = dir.path().join("stale.log");
     let fresh = dir.path().join("fresh.log");
     std::fs::write(&stale, b"old").unwrap();
@@ -594,7 +594,7 @@ fn gc_log_cleanup_removes_entries_past_retention() {
 
 #[test]
 fn safety_guard_short_circuits_on_active_lock() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
     let (_, target) = make_workspace(dir.path(), "repo", 4096);
     let cargo_lock = std::fs::File::options()
@@ -642,7 +642,7 @@ fn parse_size_handles_units() {
 
 #[test]
 fn startup_warning_throttle_blocks_repeats() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let marker = dir.path().join(".gc_warning_marker");
     // First call: due.
     assert!(startup_warning_due(&marker).unwrap());
@@ -653,7 +653,7 @@ fn startup_warning_throttle_blocks_repeats() {
 
 #[test]
 fn empty_startup_scan_is_throttled() {
-    let dir = tempdir().unwrap();
+    let dir = TemporaryDirectory::new().unwrap();
     let marker = dir.path().join(".gc_warning_marker");
     let registry = TargetRegistry::open_in_memory().unwrap();
     let opts = GcOptions {
@@ -673,7 +673,7 @@ fn empty_startup_scan_is_throttled() {
 
 #[test]
 fn detached_target_reclamation_leaves_recreated_build_path_intact() {
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = scratch.path().join("target");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172").unwrap();

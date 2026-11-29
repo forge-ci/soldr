@@ -63,7 +63,7 @@ fn unix_daemon_session_mapping_is_executable_sibling() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let executable = temp.path().join("soldr-daemon");
     std::fs::write(&executable, b"daemon").expect("daemon image");
     let executable = std::fs::canonicalize(executable).expect("canonical daemon");
@@ -86,7 +86,7 @@ fn unix_daemon_session_mapping_distinguishes_executable_leaves() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let first_executable = temp.path().join("soldr-daemon-a");
     let second_executable = temp.path().join("soldr-daemon-b");
     std::fs::write(&first_executable, b"a").expect("first image");
@@ -114,7 +114,7 @@ fn canonical_existing_ancestor_collapses_symlinked_home_spelling() {
         return;
     }
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let real = temp.path().join("real-home");
     let alias = temp.path().join("alias-home");
     std::fs::create_dir_all(&real).expect("real home");
@@ -137,7 +137,7 @@ fn unix_daemon_session_overflow_uses_a_short_path_derived_name() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let directory = temp.path().join("long-route-segment".repeat(8));
     std::fs::create_dir_all(&directory).expect("long route directory");
     let executable = directory.join("soldr-daemon");

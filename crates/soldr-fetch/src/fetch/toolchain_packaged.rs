@@ -358,7 +358,7 @@ mod tests {
     /// copy (DLL resolution goes through PATH there).
     #[test]
     fn staged_driver_layout_is_loader_portable() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let source = temp.path().join("fetched-driver");
         std::fs::write(&source, b"driver-payload").expect("source");
         let root = temp.path().join("drivers");
@@ -397,7 +397,7 @@ mod tests {
     /// Restaging over an existing installation must replace both files.
     #[test]
     fn restaging_replaces_an_existing_driver() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let source_one = temp.path().join("driver-one");
         let source_two = temp.path().join("driver-two");
         std::fs::write(&source_one, b"one").expect("source one");
@@ -427,7 +427,7 @@ mod tests {
     /// rename time drop to empty and the test fails.
     #[test]
     fn install_renames_over_the_destination_without_deleting_it_first() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let destination = temp.path().join("dylint-driver-real");
         let temporary = temp.path().join(".dylint-driver-real.part-test");
         std::fs::write(&destination, b"old-driver").expect("old driver");
@@ -457,7 +457,7 @@ mod tests {
     /// only after the rename has actually failed, never preemptively.
     #[test]
     fn replace_installed_file_falls_back_to_remove_then_rename_when_rename_refuses() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let destination = temp.path().join("dylint-driver");
         let temporary = temp.path().join(".dylint-driver.part-test");
         std::fs::write(&destination, b"old-driver").expect("old driver");
@@ -492,7 +492,7 @@ mod tests {
     /// silent success — and the caller cleans up the part-file.
     #[test]
     fn replace_installed_file_propagates_the_error_when_no_destination_blocks_the_rename() {
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let destination = temp.path().join("dylint-driver");
         let temporary = temp.path().join(".dylint-driver.part-test");
         std::fs::write(&temporary, b"new-driver").expect("staged driver");
@@ -528,7 +528,7 @@ mod tests {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let temp = tempfile::TempDir::new().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let source_one = temp.path().join("driver-one");
         let source_two = temp.path().join("driver-two");
         std::fs::write(&source_one, b"one").expect("source one");
@@ -645,7 +645,7 @@ mod tests {
     /// host-qualified toolchain's libraries, since rustup only installs that.
     #[test]
     fn bare_channel_driver_loads_the_qualified_toolchain() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let source = dir.path().join("dylint-driver");
         std::fs::write(&source, b"driver").unwrap();
         let root = dir.path().join("drivers");
@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn driver_installation_is_extensionless_on_every_host() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let source = dir.path().join("dylint-driver.exe");
         std::fs::write(&source, b"driver").unwrap();
         let destination = install_extensionless_driver(
@@ -698,7 +698,7 @@ mod tests {
 
     #[test]
     fn catalogued_dylint_binary_is_smoked_and_evicted() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let bogus = dir.path().join("cargo-dylint");
         std::fs::write(&bogus, b"not an executable").unwrap();
         let target = TargetTriple::host().unwrap();

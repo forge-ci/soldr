@@ -8,8 +8,8 @@ use crate::cargo_front_door::cache_annotations::DeferredCacheDrain;
 use crate::core::SoldrPaths;
 use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
-fn temp_paths() -> (tempfile::TempDir, SoldrPaths) {
-    let dir = tempfile::tempdir().expect("temp dir");
+fn temp_paths() -> (kernal_api::fs::TemporaryDirectory, SoldrPaths) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let paths = SoldrPaths::with_root(dir.path().to_path_buf());
     (dir, paths)
 }

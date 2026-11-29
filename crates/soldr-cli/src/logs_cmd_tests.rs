@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn build_log_paths_output_carries_schema_version_one() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     assert_eq!(output.schema_version, 1);
@@ -15,7 +15,7 @@ fn build_log_paths_output_carries_schema_version_one() {
 
 #[test]
 fn build_log_paths_output_names_embedded_zccache_paths() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     let embedded_root = crate::zccache_embedded::embedded_cache_root(&paths);
@@ -63,7 +63,7 @@ fn build_log_paths_output_names_embedded_zccache_paths() {
 
 #[test]
 fn build_log_paths_output_names_soldr_daemon_runtime() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     let entry = output
@@ -77,7 +77,7 @@ fn build_log_paths_output_names_soldr_daemon_runtime() {
 
 #[test]
 fn build_log_paths_output_names_cargo_abort_log() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     let entry = output
@@ -104,7 +104,7 @@ fn build_log_paths_output_names_cargo_abort_log() {
 
 #[test]
 fn build_log_paths_output_marks_missing_dirs() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     // Fresh tmpdir → no soldr install → most entries should be
@@ -141,7 +141,7 @@ fn wrap_description_handles_long_text() {
 
 #[test]
 fn json_output_is_valid_json() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let output = build_log_paths_output(&paths);
     let s = serde_json::to_string(&output).expect("serialize");
@@ -197,7 +197,7 @@ fn seeded_build(session_id: u64, started_at_ms: i64) -> BuildRecord {
 
 #[test]
 fn logs_list_requires_the_daemon_query() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let db_path = db::db_path(&paths);
     db::upsert_build(&db_path, &seeded_build(42, 1_000)).expect("upsert");

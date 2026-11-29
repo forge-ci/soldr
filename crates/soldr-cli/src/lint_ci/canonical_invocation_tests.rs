@@ -1,8 +1,8 @@
 use super::*;
 use crate::lint_ci;
 
-fn fixture(profile: bool) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn fixture(profile: bool) -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let mut manifest = "[workspace]\nmembers = ['crates/*']\n".to_owned();
     if profile {
         manifest.push_str("[workspace.metadata.soldr.cargo]\nenforce = 'refuse'\ntarget = 'implicit'\nunify = 'off'\nfeatures = ['a', 'b']\n[workspace.metadata.soldr.cargo.alternates.narrow]\npackages = ['a']\nfeatures = ['other']\n");

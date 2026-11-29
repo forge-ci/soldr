@@ -302,7 +302,7 @@ mod tests {
     fn a_manifestless_dir_resolves_without_spawning_cargo() {
         // The point is that this returns promptly and does not depend
         // on a cargo binary being resolvable at all.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let provider = resolve(tmp.path(), "mimalloc", "x86_64-pc-windows-msvc", &[]);
         match provider {
             LinksProvider::Unknown(reason) => assert!(

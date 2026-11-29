@@ -21,7 +21,7 @@ fn bytes_excerpt_truncates_and_trims() {
 
 #[test]
 fn failure_error_carries_stderr_marker_and_is_logged() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let tool = write_fake_tool(temp.path(), "faketool", "", "MARKER_FAIL_3389", 1);
     let log = temp.path().join("logs").join("small-tools.jsonl");
     let mut forwarded = Vec::new();
@@ -54,7 +54,7 @@ fn failure_error_carries_stderr_marker_and_is_logged() {
 
 #[test]
 fn success_forwards_stderr_and_logs_both_streams() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let tool = write_fake_tool(temp.path(), "faketool", "OUT_OK", "MARKER_OK_3389", 0);
     let log = temp.path().join("small-tools.jsonl");
     let mut forwarded = Vec::new();
@@ -88,7 +88,7 @@ fn success_forwards_stderr_and_logs_both_streams() {
 
 #[test]
 fn rustc_version_line_error_carries_fake_rustc_stderr() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let rustc = write_fake_tool(temp.path(), "rustc", "", "MARKER_RUSTC_V_3381", 1);
     let mut forwarded = Vec::new();
     let err = rustc_version_line_with_sinks(
@@ -105,7 +105,7 @@ fn rustc_version_line_error_carries_fake_rustc_stderr() {
 
 #[test]
 fn rustc_version_line_success_returns_first_line() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let rustc = write_fake_tool(temp.path(), "rustc", "rustc 9.9.9 (fake)", "", 0);
     let mut forwarded = Vec::new();
     let line = rustc_version_line_with_sinks(
@@ -121,7 +121,7 @@ fn rustc_version_line_success_returns_first_line() {
 
 #[test]
 fn spawn_failure_names_the_missing_binary_and_is_logged() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let log = temp.path().join("small-tools.jsonl");
     let mut forwarded = Vec::new();
     let mut command = Command::new("/definitely/not/a/tool-3389");

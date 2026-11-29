@@ -25,7 +25,7 @@ fn try_link(target: &Path, link: &Path, is_dir: bool) -> bool {
 
 #[test]
 fn readonly_shared_file_is_detached_without_unprotecting_blob() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let target = root.path().join("target");
     std::fs::create_dir_all(&cache).unwrap();
@@ -50,7 +50,7 @@ fn readonly_shared_file_is_detached_without_unprotecting_blob() {
 
 #[test]
 fn writable_shared_file_is_detached_to_prevent_cache_poisoning() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let target = root.path().join("target");
     std::fs::create_dir_all(&cache).unwrap();
@@ -69,7 +69,7 @@ fn writable_shared_file_is_detached_to_prevent_cache_poisoning() {
 
 #[test]
 fn final_rename_failure_preserves_the_private_copy() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = root.path().join("cache");
     let target = root.path().join("target");
     std::fs::create_dir_all(&cache).unwrap();
@@ -118,7 +118,7 @@ fn final_rename_failure_preserves_the_private_copy() {
 
 #[test]
 fn private_readonly_file_becomes_writable_without_copy() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     let output = target.join("artifact");
@@ -135,7 +135,7 @@ fn private_readonly_file_becomes_writable_without_copy() {
 
 #[test]
 fn symlinks_are_not_followed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let outside = root.path().join("outside");
     let target = root.path().join("target");
     std::fs::create_dir_all(&outside).unwrap();
@@ -158,7 +158,7 @@ fn symlinks_are_not_followed() {
 
 #[test]
 fn active_build_lock_refuses_the_preflight() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     let lock_path = target.join(".cargo-lock");
@@ -176,7 +176,7 @@ fn active_build_lock_refuses_the_preflight() {
 
 #[test]
 fn persistent_but_unlocked_build_lock_is_allowed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join(".cargo-lock"), b"").unwrap();
@@ -187,7 +187,7 @@ fn persistent_but_unlocked_build_lock_is_allowed() {
 
 #[test]
 fn acquired_build_locks_remain_held_until_guard_drop() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     let lock_path = target.join(".cargo-lock");
@@ -209,7 +209,7 @@ fn acquired_build_locks_remain_held_until_guard_drop() {
 
 #[test]
 fn nested_cross_target_build_lock_refuses_the_preflight() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     let profile = target.join("aarch64-pc-windows-msvc/debug");
     std::fs::create_dir_all(&profile).unwrap();
@@ -228,7 +228,7 @@ fn nested_cross_target_build_lock_refuses_the_preflight() {
 
 #[test]
 fn detach_temporaries_are_not_scanned_or_mutated() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     let stale_temp = target.join(format!("{DETACH_TEMP_PREFIX}stale"));
@@ -246,7 +246,7 @@ fn detach_temporaries_are_not_scanned_or_mutated() {
 
 #[test]
 fn vanished_snapshot_entry_is_tolerated() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     std::fs::create_dir_all(&target).unwrap();
     let vanished = target.join("vanished");
@@ -262,7 +262,7 @@ fn vanished_snapshot_entry_is_tolerated() {
 
 #[test]
 fn direct_no_follow_open_rejects_a_file_symlink() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let outside = root.path().join("outside");
     let link = root.path().join("link");
     std::fs::write(&outside, b"outside").unwrap();
@@ -285,7 +285,7 @@ fn direct_no_follow_open_rejects_a_file_symlink() {
 
 #[test]
 fn symlinked_target_root_is_resolved_and_prepared() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let physical = root.path().join("physical-target");
     let target_link = root.path().join("target-link");
     std::fs::create_dir_all(&physical).unwrap();
@@ -308,7 +308,7 @@ fn symlinked_target_root_is_resolved_and_prepared() {
 
 #[test]
 fn opened_directory_capability_survives_ancestor_swap() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = root.path().join("target");
     let child = target.join("child");
     let displaced = target.join("displaced-child");
@@ -363,7 +363,7 @@ fn opened_directory_capability_survives_ancestor_swap() {
 
 #[test]
 fn test_cargo_override_uses_default_target_without_metadata() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let missing_tool = root.path().join("fake-cargo-does-not-exist");
     let child_command = std::process::Command::new(&missing_tool);
     let selected_target = root.path().join("selected-target");

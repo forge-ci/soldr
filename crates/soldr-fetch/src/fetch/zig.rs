@@ -179,9 +179,10 @@ fn install_zig_archive(bin_dir: &Path, archive: &Path, asset: &str) -> Result<Pa
 
     // Extract into a sibling staging dir and promote it whole, so no
     // partial tree ever sits under the canonical name.
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(".{dir_name}-staging-"))
-        .tempdir_in(bin_dir)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        bin_dir,
+        &format!(".{dir_name}-staging-"),
+    )?;
     if asset.ends_with(".zip") {
         extract_zip_tree(std::fs::File::open(archive)?, staging.path())?;
     } else {
@@ -202,7 +203,7 @@ fn install_zig_archive(bin_dir: &Path, archive: &Path, asset: &str) -> Result<Pa
     crate::platform::fs::permissions::make_executable_from(&resolved, &source)?;
     std::fs::write(staging.path().join(".complete"), MANAGED_ZIG_VERSION)?;
 
-    let staging_path = staging.keep();
+    let staging_path = staging.persist();
     if let Err(error) = super::archive::promote_staged_tool_dir(&staging_path, &install_dir) {
         let _ = std::fs::remove_dir_all(&staging_path);
         return Err(error);
@@ -417,7 +418,7 @@ mod tests {
         use std::io::Write;
         let opts = streaming::SimpleFileOptions::default();
 
-        let outer = tempfile::tempdir().unwrap();
+        let outer = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dest = outer.path().join("dest");
         std::fs::create_dir(&dest).unwrap();
 
@@ -500,7 +501,7 @@ mod tests {
         // Even if upstream changes the directory naming AGAIN in a future
         // release without soldr getting a coordinated bump, the scan
         // fallback should locate the binary. soldr#1032 hardening.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         // Create a directory whose name does NOT match the constructed
         // one, containing the zig binary.
         let surprise = tmp.path().join("zig-some-weird-future-naming-0.99.0");
@@ -516,7 +517,7 @@ mod tests {
 
     #[test]
     fn env_var_overrides_path_and_managed_install() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let exe = tmp.path().join(zig_binary_filename());
         std::fs::write(&exe, b"#!/bin/sh\necho fake-zig\n").expect("write");
         let prev = std::env::var_os(ZIG_ENV_VAR);
@@ -600,7 +601,7 @@ mod tests {
 
     #[test]
     fn concurrent_installs_do_not_corrupt_the_tree() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = fixture_zig_tar_xz(tmp.path());
         let bin_dir = tmp.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
