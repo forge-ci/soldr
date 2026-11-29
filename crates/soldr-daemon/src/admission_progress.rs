@@ -15,11 +15,16 @@ struct Registry {
     admissions: u64,
     completions: u64,
     recent: VecDeque<Instant>,
+    weighted_grants: u64,
+    full_width_grants: u64,
 }
 struct Entry {
     token: String,
     since: Instant,
     phase: u32,
+    /// Compiler slots this request asks for (soldr#4331); 1 until weighed.
+    weight: u32,
+    full_width: bool,
 }
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -46,6 +51,8 @@ pub(crate) fn register(token: String) -> CompileGuard {
             token,
             since: Instant::now(),
             phase: 0,
+            weight: 1,
+            full_width: false,
         },
     );
     CompileGuard(id)
@@ -71,9 +78,27 @@ pub(crate) fn phase(phase: u32) {
             if phase == 2 {
                 entry.since = Instant::now();
             }
+            let (weight, full_width) = (entry.weight, entry.full_width);
             if phase == 2 {
                 r.admissions += 1;
+                if weight > 1 {
+                    r.weighted_grants += 1;
+                }
+                if full_width {
+                    r.full_width_grants += 1;
+                }
             }
+        }
+    });
+}
+
+/// Record how many compiler slots the current request asks for
+/// (soldr#4331). `full_width` marks a request for every slot.
+pub(crate) fn weigh(weight: u32, full_width: bool) {
+    let _ = CURRENT.try_with(|id| {
+        if let Some(entry) = registry().lock().entries.get_mut(id) {
+            entry.weight = weight.max(1);
+            entry.full_width = full_width;
         }
     });
 }
@@ -92,6 +117,7 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
     let mut position = 0;
     let mut oldest = 0;
     let mut running = 0;
+    let (mut weighted_waiting, mut weighted_running, mut slots_held) = (0, 0, 0);
     let waits = r
         .entries
         .values()
@@ -99,7 +125,14 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
             let waited_secs = entry.since.elapsed().as_secs();
             if entry.phase == 2 {
                 running += 1;
+                slots_held += entry.weight;
+                if entry.weight > 1 {
+                    weighted_running += 1;
+                }
             } else {
+                if entry.phase == 1 && entry.weight > 1 {
+                    weighted_waiting += 1;
+                }
                 position += 1;
                 oldest = oldest.max(waited_secs);
             }
@@ -119,6 +152,11 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
         completions: r.completions,
         completions_last_minute: r.recent.len() as u64,
         waits,
+        weighted_waiting,
+        weighted_running,
+        slots_held,
+        weighted_grants: r.weighted_grants,
+        full_width_grants: r.full_width_grants,
     }
 }
 

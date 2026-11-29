@@ -357,7 +357,7 @@ impl SoldrZccacheService {
     pub async fn acquire_resident_capacity(
         &self,
         permits: u32,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, EmbeddedServiceError> {
+    ) -> Result<crate::resident_compile_admission::ResidentPermit, EmbeddedServiceError> {
         self.compile_admission
             .acquire_resident(permits)
             .await

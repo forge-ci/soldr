@@ -74,6 +74,18 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             "  running: {} of {} slots (host admitted)",
             a.running, info.compile_jobs
         );
+        // soldr#4331: weighted admission. A heavy unit holds k slots instead
+        // of draining the daemon, so `slots held` can exceed `running`.
+        println!(
+            "  weighted: {} waiting, {} running, slots held {} of {} \
+             (grants: {} weighted, {} full-width)",
+            a.weighted_waiting,
+            a.weighted_running,
+            a.slots_held,
+            info.compile_jobs,
+            a.weighted_grants,
+            a.full_width_grants
+        );
         println!(
             "  completions in last minute: {}",
             a.completions_last_minute

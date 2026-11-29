@@ -18,7 +18,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use zccache::compiler::CompilerFamily;
+#[cfg(test)]
 use zccache::embedded::{HostAdmissionClassifier, HostAdmissionError, HostCompilerRequest};
 
 /// Sources at least this large are treated as amalgamations.
@@ -147,30 +149,31 @@ impl Amalgamation {
 /// zccache invokes this only after every cache-hit path has missed. The return
 /// value is combined with zccache's built-in C/C++ and Rust predicates before
 /// zccache acquires its own capacity semaphore and fair resource lock.
+/// Test-only adapter that feeds the cold-start predicate to zccache's hook,
+/// pinning where the embedded callback runs. Production weighs these units in
+/// `resident_compile_admission` instead of asking for zccache's exclusive
+/// resource lock (soldr#4331).
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct SoldrHostAdmissionClassifier;
 
+#[cfg(test)]
 impl HostAdmissionClassifier for SoldrHostAdmissionClassifier {
     fn requires_exclusive(
         &self,
         request: &HostCompilerRequest<'_>,
     ) -> Result<bool, HostAdmissionError> {
-        let exclusive = request.family() == CompilerFamily::Rustc
-            && soldr_rust_crate_requires_exclusive_access(request.args());
-        if exclusive {
-            // zccache owns the actual permit and emits its acquisition at
-            // `tracing::info!`, while Soldr's detached daemon deliberately
-            // records WARN-and-above. Keep this one-line request diagnostic:
-            // it is rare, identifies the policy decision, and lets an
-            // operator distinguish a classifier miss from an admission-gate
-            // failure without turning on per-compile trace logging.
-            eprintln!(
-                "soldr-daemon: compiler admission requests exclusive access for Rustc crate {}",
-                rust_crate_name(request.args()).unwrap_or("<unnamed>")
-            );
-        }
-        Ok(exclusive)
+        Ok(request.family() == CompilerFamily::Rustc
+            && soldr_rust_crate_requires_exclusive_access(request.args()))
     }
+}
+
+/// Cold-start rule (soldr#4331): a Rust unit this machine has no trusted
+/// memory history for takes every compiler slot when it matches the name
+/// lists or the heavy `--test` link size above. A trusted history replaces
+/// this answer with a measured weight.
+pub(crate) fn cold_start_requires_full_width(args: &[String]) -> bool {
+    soldr_rust_crate_requires_exclusive_access(args)
 }
 
 fn soldr_rust_crate_requires_exclusive_access(args: &[String]) -> bool {
