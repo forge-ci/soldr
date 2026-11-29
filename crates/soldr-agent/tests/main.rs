@@ -83,7 +83,7 @@ fn vector_key(path: &Path) -> host_identity::HostKey {
     host_identity::load_or_create(path).unwrap()
 }
 #[test]
-fn signature_vector_and_shared_iroh_identity() {
+fn signature_vector_and_shared_peer_identity() {
     let dir = tempfile::tempdir().unwrap();
     let key = vector_key(&dir.path().join("host.key"));
     let v = fixture("signing-vector");
@@ -99,8 +99,12 @@ fn signature_vector_and_shared_iroh_identity() {
     assert_eq!(signing_bytes(nonce, name), input);
     assert_eq!(decode(&key.public_key()).unwrap(), public);
     assert_eq!(decode(&key.sign_challenge(nonce, name)).unwrap(), sig);
-    let shared_public =
-        ed25519_dalek::SigningKey::from_bytes(&key.iroh_secret_bytes()).verifying_key();
+    let peer_key = key.peer_secret_key();
+    assert_eq!(
+        peer_key.public().to_string(),
+        v["public_key_hex"].as_str().unwrap()
+    );
+    let shared_public = ed25519_dalek::SigningKey::from_bytes(&peer_key.to_bytes()).verifying_key();
     assert_eq!(shared_public.as_bytes().as_slice(), public);
     let signature = Signature::from_slice(&sig).unwrap();
     shared_public.verify_strict(&input, &signature).unwrap();

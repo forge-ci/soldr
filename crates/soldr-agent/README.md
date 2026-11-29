@@ -10,7 +10,7 @@ The parent directory must exist, belong to the service account and be private.
 The command prints only the base64 public key and never replaces an existing key.
 Private keys are raw 32-byte Ed25519 seeds, atomically published with mode 0600.
 `host_identity::load_or_create(path) -> HostKey` is the shared identity API;
-`HostKey::iroh_secret_bytes()` supplies the same seed to dist's iroh node.
+`HostKey::peer_secret_key()` derives the peer identity from the same seed.
 Wiring dist serve to this API is a follow-up, not a second key generation step.
 
 Run `soldr agent run --config /etc/soldr-agent.toml`, or start the `soldr-agent`
