@@ -646,10 +646,11 @@ def checks() -> list[Check]:
     # pass attests nothing.
     rust = [
         Check("rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), "rust"),
-        # soldr#4340/#4347: plain `soldr lint` runs this scan plus Clippy and
-        # Dylint (the `rust` lane's job); the light ci-lint lane runs the
-        # scan alone through `--ci-only`.
-        Check("CI policy scan", ("soldr", "lint", "--ci-only"), "ci-lint"),
+        # soldr#4340: plain `soldr lint` now runs this scan, but it also runs
+        # Clippy/Dylint (the `rust` lane's job). The light ci-lint lane keeps
+        # the scan-only form until the host soldr ships `soldr lint --ci-only`
+        # (soldr#4347); it prints a one-line deprecation notice on stderr.
+        Check("CI policy scan", ("soldr", "lint", "ci"), "ci-lint"),
         Check(
             "cargo deny (bans)", ("soldr", "cargo", "deny", "check", "bans"), "ci-lint"
         ),

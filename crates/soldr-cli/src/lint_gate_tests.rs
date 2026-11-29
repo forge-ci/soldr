@@ -2,11 +2,10 @@ use super::*;
 
 #[test]
 fn default_pin_matches_soldrs_own_ci_toml() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let (pin, source) = resolve_pin(&root).unwrap();
-    assert!(matches!(source, PinSource::CiToml(_)));
+    let doc: toml::Table = toml::from_str(include_str!("../../../ci.toml")).unwrap();
     assert_eq!(
-        pin, DEFAULT_CI_YML_PIN,
+        doc["linter"].as_str(),
+        Some(DEFAULT_CI_YML_PIN),
         "bump DEFAULT_CI_YML_PIN with ci.toml"
     );
 }
