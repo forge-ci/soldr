@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 
 use super::catalogue_model::Part;
 use super::catalogue_transport::materialize_catalogue_part;
@@ -25,10 +25,10 @@ async fn spawn_upstream(body: &'static [u8], delay: Duration) -> (String, Arc<At
     let base = format!("http://{}", listener.local_addr().unwrap());
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 2048];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -37,7 +37,7 @@ async fn spawn_upstream(body: &'static [u8], delay: Duration) -> (String, Arc<At
                         Ok(read) => request.extend_from_slice(&chunk[..read]),
                     }
                 }
-                tokio::time::sleep(delay).await;
+                kernal_api::rt::tokio::time::sleep(delay).await;
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -80,7 +80,7 @@ async fn start_proxy(
     .unwrap();
     let base = format!("http://{}", proxy.local_addr().unwrap());
     let stats = proxy.stats();
-    tokio::spawn(proxy.serve());
+    kernal_api::rt::tokio::spawn(proxy.serve());
     (base, stats, store)
 }
 
@@ -112,8 +112,8 @@ fn walk(dir: &std::path::Path) -> usize {
     })
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -141,7 +141,7 @@ fn concurrent_misses_share_one_upstream_fetch() {
         let (upstream, count) = spawn_upstream(BODY, Duration::from_millis(300)).await;
         let (mirror, _stats, _store) = start_proxy(&upstream).await;
         let _env = MirrorEnv::set(&mirror, true);
-        let (a, b, c, d) = tokio::join!(
+        let (a, b, c, d) = kernal_api::rt::tokio::join!(
             client_download(),
             client_download(),
             client_download(),

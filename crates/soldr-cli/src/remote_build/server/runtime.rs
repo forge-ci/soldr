@@ -188,15 +188,15 @@ pub(in crate::remote_build) async fn run_test_program(
 }
 
 async fn await_result(path: &Path) -> io::Result<TestRuntimeResult> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1800);
-    tokio::time::timeout_at(deadline, async {
+    let deadline = kernal_api::rt::tokio::time::Instant::now() + Duration::from_secs(1800);
+    kernal_api::rt::tokio::time::timeout_at(deadline, async {
         loop {
-            match tokio::fs::read(path).await {
+            match kernal_api::rt::tokio::fs::read(path).await {
                 Ok(bytes) => return wire::decode(&bytes),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await

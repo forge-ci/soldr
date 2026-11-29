@@ -64,7 +64,7 @@ fn seed(root: &Path, complete: bool) -> (SoldrPaths, PathBuf, ManifestIndex) {
     (paths, resource, index)
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
@@ -105,7 +105,7 @@ async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
         .is_file());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn missing_builtins_never_publishes() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), false);
@@ -124,7 +124,7 @@ fn concurrent_slots_publish_one_complete_tree() {
         .map(|_| {
             let (paths, resource, index) = (paths.clone(), resource.clone(), index.clone());
             std::thread::spawn(move || {
-                tokio::runtime::Runtime::new()
+                kernal_api::rt::tokio::runtime::Runtime::new()
                     .unwrap()
                     .block_on(ensure_from_index(&paths, &resource, &index))
                     .unwrap()
@@ -139,7 +139,7 @@ fn concurrent_slots_publish_one_complete_tree() {
 
 // soldr#4174: a tree verified online must be reusable when the catalogue is
 // unreachable (restored prepared state, air-gapped runner).
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_reuses_a_tree_verified_online() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
@@ -154,7 +154,7 @@ async fn offline_reuses_a_tree_verified_online() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_without_a_verified_tree_still_refuses() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, _) = seed(temp.path(), true);
@@ -164,7 +164,7 @@ async fn offline_without_a_verified_tree_still_refuses() {
     assert!(error.to_string().contains("Refs #4167"), "{error}");
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_refuses_a_tree_whose_record_does_not_match_its_identity() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);

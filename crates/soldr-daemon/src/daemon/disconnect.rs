@@ -105,7 +105,7 @@ pub(crate) async fn race_compile_with_lifecycle<R, F>(
     event_batcher: &crate::daemon::event_batcher::EventBatcher,
 ) -> DispatchOutcome<F::Output>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     F: std::future::Future,
 {
     let started = std::time::Instant::now();
@@ -203,13 +203,13 @@ pub(crate) async fn race_against_disconnect<R, F>(
     fut: F,
 ) -> DispatchOutcome<F::Output>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     F: std::future::Future,
 {
-    use tokio::io::AsyncReadExt;
-    tokio::pin!(fut);
+    use kernal_api::rt::tokio::io::AsyncReadExt;
+    kernal_api::rt::tokio::pin!(fut);
     let mut probe = [0_u8; 1];
-    tokio::select! {
+    kernal_api::rt::tokio::select! {
         biased;
         read = reader.read(&mut probe) => {
             // Ok(0) = clean EOF, Err = broken pipe / reset, Ok(n>0) =
@@ -334,7 +334,7 @@ mod cancel_on_disconnect_tests {
 
     #[test]
     fn successful_compile_records_exactly_start_and_end() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
@@ -342,8 +342,8 @@ mod cancel_on_disconnect_tests {
             let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
-            let (server, _client) = tokio::io::duplex(64);
-            let (mut reader, _writer) = tokio::io::split(server);
+            let (server, _client) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut reader, _writer) = kernal_api::rt::tokio::io::split(server);
             let lifecycle = test_lifecycle(101);
             let outcome = race_compile_with_lifecycle(
                 &mut reader,
@@ -363,7 +363,7 @@ mod cancel_on_disconnect_tests {
 
     #[test]
     fn compile_service_error_still_records_end() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
@@ -371,8 +371,8 @@ mod cancel_on_disconnect_tests {
             let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
-            let (server, _client) = tokio::io::duplex(64);
-            let (mut reader, _writer) = tokio::io::split(server);
+            let (server, _client) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut reader, _writer) = kernal_api::rt::tokio::io::split(server);
             let lifecycle = test_lifecycle(102);
             let outcome = race_compile_with_lifecycle(
                 &mut reader,
@@ -391,7 +391,7 @@ mod cancel_on_disconnect_tests {
 
     #[test]
     fn client_disconnect_records_start_without_completion() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
@@ -399,16 +399,16 @@ mod cancel_on_disconnect_tests {
             let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = temp.path().join("state.sqlite3");
             let batcher = crate::daemon::event_batcher::EventBatcher::start(db_path.clone());
-            let (server, client) = tokio::io::duplex(64);
-            let (mut reader, _writer) = tokio::io::split(server);
+            let (server, client) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut reader, _writer) = kernal_api::rt::tokio::io::split(server);
             let lifecycle = test_lifecycle(103);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::spawn(async move {
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
                 drop(client);
             });
             let outcome = race_compile_with_lifecycle(
                 &mut reader,
-                async { tokio::time::sleep(Duration::from_secs(3600)).await },
+                async { kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await },
                 Some(&lifecycle),
                 &batcher,
             )
@@ -430,7 +430,7 @@ mod cancel_on_disconnect_tests {
     /// It was 500ms, and a loaded win-gnu runner produced 597ms with every
     /// other assertion in the test passing. Widened, because the tight value
     /// could not have been buying anything: [`race_against_disconnect`] is a
-    /// bare `tokio::select!` over `reader.read()` with **no timer anywhere in
+    /// bare `kernal_api::rt::tokio::select!` over `reader.read()` with **no timer anywhere in
     /// the path**, so a regression cannot make detection merely *slow*. It has
     /// exactly two reachable states --
     ///
@@ -446,7 +446,7 @@ mod cancel_on_disconnect_tests {
     /// defect. Verified by mutation: serializing the probe hangs the test
     /// outright rather than producing a large number.
     ///
-    /// Note too that this harness measures `tokio::io::duplex`, an in-memory
+    /// Note too that this harness measures `kernal_api::rt::tokio::io::duplex`, an in-memory
     /// pipe. It never touches the named pipe or Unix socket the daemon really
     /// serves, so the figure is not the product's disconnect latency and
     /// cannot stand in for an SLO on it. No such SLO is documented in-tree.
@@ -478,13 +478,13 @@ mod cancel_on_disconnect_tests {
         // race_against_disconnect parks the calling task on the
         // select!. A current-thread runtime would serialize them,
         // making the latency measurement uninterpretable.
-        let rt = tokio::runtime::Builder::new_multi_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            // tokio::io::duplex gives us a paired in-memory
+            // kernal_api::rt::tokio::io::duplex gives us a paired in-memory
             // bidirectional stream — exactly the shape of the
             // daemon's per-connection AsyncRead+AsyncWrite stream
             // (Unix socket / Windows named pipe) without the OS
@@ -492,8 +492,8 @@ mod cancel_on_disconnect_tests {
             // other half return Ok(0) immediately, which is the
             // disconnect signal `race_against_disconnect` is built
             // around.
-            let (server_side, client_side) = tokio::io::duplex(64);
-            let (mut server_reader, _server_writer) = tokio::io::split(server_side);
+            let (server_side, client_side) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut server_reader, _server_writer) = kernal_api::rt::tokio::io::split(server_side);
 
             let aborted = Arc::new(AtomicBool::new(false));
             let polled_once = Arc::new(AtomicBool::new(false));
@@ -515,7 +515,7 @@ mod cancel_on_disconnect_tests {
                     completed: false,
                 };
                 polled_inner.store(true, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
                 tracker.completed = true;
                 "compile_done"
             };
@@ -530,8 +530,8 @@ mod cancel_on_disconnect_tests {
             // state-machine drop runs `CancelTracker::drop`,
             // setting `aborted = true` — proving the cancellation
             // really did happen mid-execution.
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            kernal_api::rt::tokio::spawn(async move {
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(50)).await;
                 drop(client_side);
             });
 
@@ -592,13 +592,13 @@ mod cancel_on_disconnect_tests {
     // future ran to its natural end (no spurious cancellation).
     #[test]
     fn race_against_disconnect_returns_completed_on_happy_path() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let (server_side, _client_side) = tokio::io::duplex(64);
-            let (mut server_reader, _server_writer) = tokio::io::split(server_side);
+            let (server_side, _client_side) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut server_reader, _server_writer) = kernal_api::rt::tokio::io::split(server_side);
 
             let aborted = Arc::new(AtomicBool::new(false));
             let aborted_inner = Arc::clone(&aborted);
@@ -607,7 +607,7 @@ mod cancel_on_disconnect_tests {
                     aborted: aborted_inner,
                     completed: false,
                 };
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(5)).await;
                 tracker.completed = true;
                 42_u32
             };
@@ -635,13 +635,13 @@ mod cancel_on_disconnect_tests {
     // the finished result must win.
     #[test]
     fn completed_compile_is_not_discarded_by_a_simultaneous_disconnect() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let (server_side, client_side) = tokio::io::duplex(64);
-            let (mut server_reader, _server_writer) = tokio::io::split(server_side);
+            let (server_side, client_side) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut server_reader, _server_writer) = kernal_api::rt::tokio::io::split(server_side);
             // Client is gone before the race even starts: the read
             // probe resolves to EOF on its very first poll.
             drop(client_side);
@@ -682,23 +682,23 @@ mod cancel_on_disconnect_tests {
     // the record has to be able to tell them apart.
     #[test]
     fn stray_bytes_mid_compile_are_recorded_as_a_protocol_violation() {
-        use tokio::io::AsyncWriteExt;
-        let rt = tokio::runtime::Builder::new_current_thread()
+        use kernal_api::rt::tokio::io::AsyncWriteExt;
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
         rt.block_on(async {
-            let (server_side, mut client_side) = tokio::io::duplex(64);
-            let (mut server_reader, _server_writer) = tokio::io::split(server_side);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+            let (server_side, mut client_side) = kernal_api::rt::tokio::io::duplex(64);
+            let (mut server_reader, _server_writer) = kernal_api::rt::tokio::io::split(server_side);
+            kernal_api::rt::tokio::spawn(async move {
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
                 let _ = client_side.write_all(b"x").await;
                 // Hold the connection open so this is unambiguously
                 // "stray bytes", not "EOF".
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(30)).await;
             });
             let outcome = race_against_disconnect(&mut server_reader, async {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
             })
             .await;
             match outcome {

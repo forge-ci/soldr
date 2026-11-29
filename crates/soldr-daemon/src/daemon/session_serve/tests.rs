@@ -6,13 +6,13 @@
 //! — with **no spawned child at the session layer** (zccache owns any rustc
 //! child internally).
 
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use running_process::broker::backend_handle::DaemonProcess;
 use running_process::broker::protocol::Endpoint;
 use running_process::broker::protocol_v2::{
     session_frame, SessionEnvVar, SessionExit, SessionFrame,
 };
 use running_process::broker::session_codec::{encode_session_frame, try_decode_session_frame};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::serve_session_compile;
 use crate::core::SoldrPaths;
@@ -36,7 +36,7 @@ fn test_daemon_identity() -> DaemonProcess {
 /// aborted for client-disconnect must NOT ship an `Exit` (the wrapper is gone).
 async fn drain_frames_saw_exit<R>(client: &mut R) -> bool
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -61,7 +61,7 @@ where
 /// accumulated stdout and the exit frame.
 async fn read_until_exit<R>(client: &mut R) -> (Vec<u8>, SessionExit)
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -87,7 +87,7 @@ where
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn session_compile_e2e_real_rustc_through_the_bridge() {
-    tokio::runtime::Builder::new_multi_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -168,7 +168,7 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
 
             // Drive the bridge and the client concurrently over one duplex
             // (join!, not spawn: the bridge borrows &service/&paths).
-            let (mut client, server) = tokio::io::duplex(1 << 20);
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(1 << 20);
             let client_fut = async {
                 let hello = encode_session_frame(
                     &SessionFrame {
@@ -182,7 +182,7 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
                 read_until_exit(&mut client).await
             };
 
-            let (bridge_res, (stdout, exit)) = tokio::join!(
+            let (bridge_res, (stdout, exit)) = kernal_api::rt::tokio::join!(
                 serve_session_compile(server, &service, &paths, Some(&batcher)),
                 client_fut
             );
@@ -229,7 +229,7 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
 
 #[test]
 fn session_client_disconnect_mid_compile_aborts_without_reply() {
-    tokio::runtime::Builder::new_multi_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -295,7 +295,7 @@ fn session_client_disconnect_mid_compile_aborts_without_reply() {
                 .await
                 .expect("start embedded zccache service");
 
-            let (mut client, server) = tokio::io::duplex(1 << 20);
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(1 << 20);
             let client_fut = async {
                 let hello = encode_session_frame(
                     &SessionFrame {
@@ -316,7 +316,7 @@ fn session_client_disconnect_mid_compile_aborts_without_reply() {
                 drain_frames_saw_exit(&mut client).await
             };
 
-            let (bridge_res, saw_exit) = tokio::join!(
+            let (bridge_res, saw_exit) = kernal_api::rt::tokio::join!(
                 serve_session_compile(server, &service, &paths, None),
                 client_fut
             );

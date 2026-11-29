@@ -92,7 +92,7 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -142,7 +142,7 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -185,7 +185,7 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -226,7 +226,7 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -276,7 +276,7 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("dylint --all"),

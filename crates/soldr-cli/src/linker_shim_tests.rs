@@ -250,7 +250,7 @@ fn no_llvm_fetch_when_rustc_supplies_lld_and_a_system_clang_exists() {
     let _path = crate::EnvVarGuard::set("PATH", clang.parent().unwrap());
     let _llvm_dir = crate::EnvVarGuard::remove("SOLDR_LLVM_DIR");
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
-    let resolved = tokio::runtime::Runtime::new()
+    let resolved = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(super::resolve_driver_clang_for_tests(&paths, true, true))
         .expect("the system clang drives the link");
@@ -312,7 +312,7 @@ fn the_shim_is_identical_whether_the_fetch_is_pending_or_complete() {
     let _path = crate::EnvVarGuard::set("PATH", &empty_path);
     let _llvm_dir = crate::EnvVarGuard::remove("SOLDR_LLVM_DIR");
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     let shim_for = |clang: &Path| {
         let mut injection = crate::linker::LinkerInjection {
             linker: Some("clang".to_string()),

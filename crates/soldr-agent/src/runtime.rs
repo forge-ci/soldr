@@ -3,13 +3,13 @@ use crate::{
     backoff::Backoff, checks, config::Config, host_identity::HostKey, proto::*, status::Status,
     Result,
 };
-use futures_util::{SinkExt, StreamExt};
-use std::{sync::Arc, time::Duration};
-use tokio::{
+use kernal_api::rt::futures_util::{SinkExt, StreamExt};
+use kernal_api::rt::tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::watch,
 };
+use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::{
     tungstenite::{
         handshake::{client::generate_key, derive_accept_key},
@@ -50,12 +50,12 @@ pub async fn run(config: Config, key: HostKey, mut shutdown: watch::Receiver<boo
                 delay.as_secs_f64()
             );
             Status::write(&config.state_dir, "disconnected", &url, &detail)?;
-            tokio::time::sleep(delay).await;
+            kernal_api::rt::tokio::time::sleep(delay).await;
         }
         #[allow(unreachable_code)]
         Ok::<(), crate::Error>(())
     };
-    tokio::select! {
+    kernal_api::rt::tokio::select! {
         result = health => result?,
         result = phone_home => result?,
         _ = async { if !*shutdown.borrow() { let _ = shutdown.changed().await; } } => {}
@@ -76,14 +76,14 @@ async fn session_with_status(
         url,
         "hello sent; signal protocol has no authentication acknowledgement",
     )?;
-    let started = tokio::time::Instant::now();
-    let mut interval = tokio::time::interval_at(
+    let started = kernal_api::rt::tokio::time::Instant::now();
+    let mut interval = kernal_api::rt::tokio::time::interval_at(
         started + Duration::from_secs(HEARTBEAT_S),
         Duration::from_secs(HEARTBEAT_S),
     );
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = interval.tick() => {
                 let (load, dist, _) = checks::capacity(config).await;
                 send(&mut socket, &FromHost::Heartbeat { load, dist }).await?;
@@ -112,7 +112,7 @@ async fn connect(config: &Config, key: &HostKey, url: &str) -> Result<Socket> {
         send(&mut socket, &FromHost::Hello(hello)).await?;
         Ok(socket)
     };
-    tokio::time::timeout(Duration::from_secs(5), handshake)
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), handshake)
         .await
         .map_err(|_| "signal handshake timed out after 5s")?
 }
@@ -169,7 +169,7 @@ async fn send(socket: &mut Socket, message: &FromHost) -> Result<()> {
     if text.len() > MAX_MESSAGE {
         return Err("agent message exceeds protocol limit".into());
     }
-    tokio::time::timeout(IO_LIMIT, socket.send(Message::Text(text.into())))
+    kernal_api::rt::tokio::time::timeout(IO_LIMIT, socket.send(Message::Text(text.into())))
         .await
         .map_err(|_| "signal send timed out")?
         .map_err(connection_error)
@@ -180,20 +180,22 @@ async fn receive(socket: &mut Socket) -> Result<ToHost> {
             Some(Ok(Message::Text(text))) if text.len() <= MAX_MESSAGE => {
                 return serde_json::from_str(&text).map_err(|_| "invalid signal message".into())
             }
-            Some(Ok(Message::Ping(_))) => tokio::time::timeout(IO_LIMIT, socket.flush())
-                .await
-                .map_err(|_| "WebSocket ping flush timed out")?
-                .map_err(connection_error)?,
+            Some(Ok(Message::Ping(_))) => {
+                kernal_api::rt::tokio::time::timeout(IO_LIMIT, socket.flush())
+                    .await
+                    .map_err(|_| "WebSocket ping flush timed out")?
+                    .map_err(connection_error)?
+            }
             Some(Ok(Message::Pong(_))) => {}
             _ => return Err("signal socket closed or sent an invalid frame".into()),
         }
     }
 }
 pub async fn health_server(listener: TcpListener, config: Arc<Config>) -> Result<()> {
-    let permits = Arc::new(tokio::sync::Semaphore::new(8));
-    let mut tasks = tokio::task::JoinSet::new();
+    let permits = Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(8));
+    let mut tasks = kernal_api::rt::tokio::task::JoinSet::new();
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue; };
@@ -210,7 +212,7 @@ pub async fn health_server(listener: TcpListener, config: Arc<Config>) -> Result
     }
 }
 async fn health_request(mut stream: TcpStream, config: &Config) -> Result<()> {
-    tokio::time::timeout(IO_LIMIT, async {
+    kernal_api::rt::tokio::time::timeout(IO_LIMIT, async {
         let mut request = Vec::new();
         while !request.windows(4).any(|w| w == b"\r\n\r\n") {
             let mut buf = [0; 512];
@@ -254,7 +256,7 @@ mod tests {
 
     // The test server callback has a fixed tungstenite error type.
     #[allow(clippy::result_large_err)]
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn rejects_an_upgrade_with_the_wrong_accept_key() {
         use tokio_tungstenite::tungstenite::{
             handshake::server::{Request, Response},
@@ -263,7 +265,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
+        let server = kernal_api::rt::tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
                 response.headers_mut().insert(
@@ -276,7 +278,7 @@ mod tests {
             .unwrap();
         });
 
-        let error = tokio::time::timeout(IO_LIMIT, open_socket(&url))
+        let error = kernal_api::rt::tokio::time::timeout(IO_LIMIT, open_socket(&url))
             .await
             .expect("client upgrade deadline")
             .expect_err("invalid accept key must be rejected");

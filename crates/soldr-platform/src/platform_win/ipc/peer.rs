@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 /// The accepted Windows named-pipe server, held as the concrete tokio
 /// type inside the platform tree. The daemon drives it through the
 /// facade functions below and the generic async frame codec.
-pub type PipeServer = tokio::net::windows::named_pipe::NamedPipeServer;
+pub type PipeServer = kernal_api::rt::tokio::net::windows::named_pipe::NamedPipeServer;
 
 /// Create the owner-only named-pipe server for the private control
 /// endpoint. `first` marks the first pool instance (Windows then fails
@@ -19,7 +19,7 @@ pub type PipeServer = tokio::net::windows::named_pipe::NamedPipeServer;
 /// connected). Owner+SYSTEM access is enforced through a security
 /// descriptor so other users cannot dial the daemon control endpoint.
 pub fn create_owner_only_windows_pipe(endpoint: &str, first: bool) -> io::Result<PipeServer> {
-    use tokio::net::windows::named_pipe::ServerOptions;
+    use kernal_api::rt::tokio::net::windows::named_pipe::ServerOptions;
 
     let descriptor = ParsedPipeSecurityDescriptor::new("D:P(A;;GA;;;OW)(A;;GA;;;SY)")?;
     let mut attributes = SECURITY_ATTRIBUTES {
@@ -107,8 +107,8 @@ pub fn process_executable(pid: u32) -> Option<String> {
 
 pub(super) fn pipe_security_descriptor(
     sddl: &str,
-) -> io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
-    use interprocess::os::windows::security_descriptor::{
+) -> io::Result<kernal_api::ipc::raw::os::windows::security_descriptor::SecurityDescriptor> {
+    use kernal_api::ipc::raw::os::windows::security_descriptor::{
         AsSecurityDescriptorExt, BorrowedSecurityDescriptor,
     };
     let descriptor = ParsedPipeSecurityDescriptor::new(sddl)?;

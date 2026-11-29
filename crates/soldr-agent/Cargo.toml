@@ -7,20 +7,18 @@ license.workspace = true
 publish = false
 
 [dependencies]
-futures-util = { version = "=0.3.34", features = ["sink"] }
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 soldr-fetch = { path = "../soldr-fetch" }
-kernal-api = { workspace = true, features = ["crypto", "encoding", "p2p"] }
+kernal-api = { workspace = true, features = ["crypto", "encoding", "p2p", "rt"] }
 soldr-platform = { path = "../soldr-platform" }
-tokio.workspace = true
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 toml.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+kernal-api = { workspace = true, features = ["rt-test-util"] }
 
 [lints]
 workspace = true

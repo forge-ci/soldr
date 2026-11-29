@@ -319,7 +319,7 @@ fn dead_route_endpoints_are_removed_and_live_ones_are_not() {
     // which is all this test needs — a peer that answers `connect`.
     let mut listeners = Vec::new();
     {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio runtime");
@@ -571,11 +571,11 @@ fn maintenance_probe_defers_reaping_then_reaps_after_an_idle_window() {
 #[test]
 fn an_idle_daemon_that_takes_the_shutdown_request_is_not_signalled() {
     use crate::daemon::protocol::{Request, Response, ShutdownAck};
-    use interprocess::local_socket::traits::tokio::Listener as _;
+    use kernal_api::ipc::raw::local_socket::traits::tokio::Listener as _;
 
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let endpoint = temp.path().join("control.sock").display().to_string();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     let listener = runtime
         .block_on(async { crate::daemon::session_endpoint::bind_session_listener(&endpoint) })
         .unwrap();

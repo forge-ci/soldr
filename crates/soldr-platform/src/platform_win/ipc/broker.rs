@@ -8,9 +8,9 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 pub fn bind_listener(
     endpoint: &str,
     _backlog: i32,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
-    use interprocess::local_socket::ListenerOptions;
-    use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+    use kernal_api::ipc::raw::local_socket::ListenerOptions;
+    use kernal_api::ipc::raw::os::windows::local_socket::ListenerOptionsExt as _;
 
     let name = running_process::broker::server::singleton_bind::wrap_socket_name(endpoint)
         .map_err(io::Error::other)?;
@@ -22,9 +22,9 @@ pub fn bind_listener(
 }
 
 pub fn duplicate_stream(
-    stream: &interprocess::local_socket::tokio::Stream,
-) -> io::Result<interprocess::local_socket::Stream> {
-    let interprocess::local_socket::tokio::Stream::NamedPipe(stream) = stream;
+    stream: &kernal_api::ipc::raw::local_socket::tokio::Stream,
+) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
+    let kernal_api::ipc::raw::local_socket::tokio::Stream::NamedPipe(stream) = stream;
     let process = unsafe { GetCurrentProcess() };
     let mut duplicated: HANDLE = std::ptr::null_mut();
     let result = unsafe {
@@ -42,7 +42,7 @@ pub fn duplicate_stream(
         return Err(io::Error::last_os_error());
     }
     let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(duplicated.cast()) };
-    interprocess::os::windows::named_pipe::local_socket::Stream::try_from(owned)
+    kernal_api::ipc::raw::os::windows::named_pipe::local_socket::Stream::try_from(owned)
         .map(Into::into)
         .map_err(|error| error.to_io_error())
 }

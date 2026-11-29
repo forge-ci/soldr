@@ -9,10 +9,10 @@ use crate::platform::ipc::connect::{BoxedSyncStream, PipeOpen};
 
 /// Connect an interprocess local socket through the platform boundary.
 pub async fn connect_local_socket(
-    name: interprocess::local_socket::Name<'_>,
-) -> io::Result<interprocess::local_socket::tokio::Stream> {
-    use interprocess::local_socket::tokio::prelude::*;
-    interprocess::local_socket::tokio::Stream::connect(name).await
+    name: kernal_api::ipc::raw::local_socket::Name<'_>,
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Stream> {
+    use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
+    kernal_api::ipc::raw::local_socket::tokio::Stream::connect(name).await
 }
 
 /// Connect an AF_UNIX socket to `path` with the given socket timeouts.
@@ -31,7 +31,7 @@ pub fn connect_unix(path: &Path, read_timeout: Duration, write_timeout: Duration
 /// runtime on Windows paths that the Linux host never executes; present
 /// so the facade surface is uniform.
 pub async fn open_pipe_with_retry(path: &Path) -> io::Result<PipeOpen> {
-    let stream = tokio::net::UnixStream::connect(path).await?;
+    let stream = kernal_api::rt::tokio::net::UnixStream::connect(path).await?;
     Ok(PipeOpen {
         stream: Box::new(stream),
         busy_retries: 0,

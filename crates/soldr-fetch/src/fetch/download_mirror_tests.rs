@@ -7,8 +7,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 
 use super::catalogue_model::Part;
 use super::catalogue_transport::materialize_catalogue_part;
@@ -31,7 +31,7 @@ async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             // Read the whole request head: closing with unread bytes makes
             // Windows (and wine) reset the connection under the client.
@@ -108,8 +108,8 @@ impl Drop for MirrorEnv {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()

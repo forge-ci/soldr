@@ -40,7 +40,7 @@ impl SessionAccess {
     ) -> io::Result<Arc<super::retention::OutputDirectory>> {
         let root = root.to_owned();
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || {
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
             self.check(&root, &id)?;
             connection.allocate(&root, &id)
         })

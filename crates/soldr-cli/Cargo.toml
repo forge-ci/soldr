@@ -31,10 +31,7 @@ soldr-daemon = { path = "../soldr-daemon" }
 soldr-core = { path = "../soldr-core" }
 soldr-fetch = { path = "../soldr-fetch" }
 soldr-platform = { path = "../soldr-platform" }
-bytes = "1"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
 clap = { workspace = true }
-interprocess = { version = "2", features = ["tokio"] }
 prost = { workspace = true }
 rayon = { workspace = true }
 
@@ -42,9 +39,8 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity"] }
+kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity", "ipc-raw", "rt"] }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
@@ -82,7 +78,7 @@ windows-sys = { version = "0.61", features = [
 soldr-platform = { path = "../soldr-platform" }
 serde_json = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.
-tokio = { workspace = true, features = ["test-util"] }
+kernal-api = { workspace = true, features = ["rt-test-util"] }
 
 [features]
 # Opt-in tokio-console support for the soldr daemon and embedded zccache

@@ -7,8 +7,8 @@ use std::time::Duration;
 use crate::core::SoldrError;
 use crate::platform::sync::Mutex;
 use kernal_api::hash::Sha256Hasher;
-use tokio::sync::Notify;
-use tokio::task::JoinSet;
+use kernal_api::rt::tokio::sync::Notify;
+use kernal_api::rt::tokio::task::JoinSet;
 
 // Segmented download (setup-soldr feat/segmented-download-experiment, soldr#2320)
 // =============================================================================
@@ -233,7 +233,7 @@ pub(crate) fn quick_pool() -> Arc<SocketPool> {
 }
 
 struct PendingEntry {
-    since: tokio::time::Instant,
+    since: kernal_api::rt::tokio::time::Instant,
     preemptions: u32,
     preempt: Arc<Notify>,
 }
@@ -287,9 +287,9 @@ impl SocketPool {
         // overhead for a pool whose entire point is "no bookkeeping".
         if pool.capacity.is_some() {
             let scheduler_pool = Arc::clone(&pool);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(SCHEDULER_TICK).await;
+                    kernal_api::rt::tokio::time::sleep(SCHEDULER_TICK).await;
                     scheduler_pool.maybe_preempt();
                 }
             });
@@ -309,7 +309,7 @@ impl SocketPool {
         if inner.waiting == 0 {
             return;
         }
-        let now = tokio::time::Instant::now();
+        let now = kernal_api::rt::tokio::time::Instant::now();
         let victim = inner
             .pending
             .iter()
@@ -349,7 +349,7 @@ impl SocketPool {
             // that window: any `notify_waiters()` after this line marks
             // this future ready and our `.await` returns promptly.
             let notified = self.wake.notified();
-            tokio::pin!(notified);
+            kernal_api::rt::tokio::pin!(notified);
             notified.as_mut().enable();
             {
                 let mut inner = self.inner.lock();
@@ -360,7 +360,7 @@ impl SocketPool {
                     inner.pending.insert(
                         id,
                         PendingEntry {
-                            since: tokio::time::Instant::now(),
+                            since: kernal_api::rt::tokio::time::Instant::now(),
                             preemptions: 0,
                             preempt: Arc::clone(&preempt),
                         },
@@ -418,7 +418,7 @@ impl PoolPermit {
     /// this permit's preemption signal. `Err(())` means preempted --
     /// callers must not call this again after [`mark_streaming`].
     async fn race_preemption<F: std::future::Future>(&self, fut: F) -> Result<F::Output, ()> {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             biased;
             _ = self.preempt.notified() => Err(()),
             out = fut => Ok(out),
@@ -506,7 +506,7 @@ async fn send_with_hop_timeout(
     let mut url = initial_url.to_string();
     for redirects_followed in 0..=MAX_REDIRECT_HOPS {
         let req = build_request(client, &url);
-        let resp = match tokio::time::timeout(connect_timeout, req.send()).await {
+        let resp = match kernal_api::rt::tokio::time::timeout(connect_timeout, req.send()).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => return Err("connect/send failed".to_string()),
             Err(_) => return Err(format!("connect/TTFB exceeded {connect_timeout:?}")),
@@ -584,14 +584,15 @@ pub(crate) async fn try_segmented_download(
     );
     let outcome = match config.global_timeout {
         Some(gt) => {
-            let deadline = tokio::time::Instant::now() + gt;
-            match tokio::time::timeout(gt, run).await {
+            let deadline = kernal_api::rt::tokio::time::Instant::now() + gt;
+            match kernal_api::rt::tokio::time::timeout(gt, run).await {
                 Ok(inner) => inner,
                 Err(_elapsed) => {
                     // `run` (and its JoinSet) is dropped here, which aborts
                     // every still-running segment task -- their PoolPermit
                     // Drop impls release their slots.
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let remaining = deadline
+                        .saturating_duration_since(kernal_api::rt::tokio::time::Instant::now());
                     return if remaining >= MEANINGFUL_FALLBACK_MIN {
                         Err(SegmentedFailure::Fallback {
                             reason: format!(
@@ -835,19 +836,20 @@ async fn fetch_segment_once(
     let mut offset = start;
     let mut written = 0u64;
     loop {
-        let chunk = match tokio::time::timeout(stall_timeout, resp.next_chunk()).await {
-            Ok(Ok(Some(c))) => c,
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                return SegmentAttemptOutcome::Failed(written, format!("read failed: {e}"))
-            }
-            Err(_) => {
-                return SegmentAttemptOutcome::Failed(
-                    written,
-                    format!("stalled: no progress for {stall_timeout:?}"),
-                )
-            }
-        };
+        let chunk =
+            match kernal_api::rt::tokio::time::timeout(stall_timeout, resp.next_chunk()).await {
+                Ok(Ok(Some(c))) => c,
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => {
+                    return SegmentAttemptOutcome::Failed(written, format!("read failed: {e}"))
+                }
+                Err(_) => {
+                    return SegmentAttemptOutcome::Failed(
+                        written,
+                        format!("stalled: no progress for {stall_timeout:?}"),
+                    )
+                }
+            };
         let remaining = cap - written;
         let chunk = chunk.as_ref();
         let take = (chunk.len() as u64).min(remaining) as usize;

@@ -61,8 +61,8 @@ impl Drop for TargetEnvScrub {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Runtime::new().expect("runtime")
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime")
 }
 
 #[test]

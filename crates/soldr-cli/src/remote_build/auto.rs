@@ -225,7 +225,7 @@ async fn try_run_remote(
     finish_client_timing(&root, &session.id, started, attestation_ms, true);
     // Keep the downloaded executable alive until the user's program exits.
     crate::exit_guard::mark_spoke();
-    let status = tokio::process::Command::new(&executable)
+    let status = kernal_api::rt::tokio::process::Command::new(&executable)
         .args(&parsed.trailing)
         .status()
         .await;
@@ -651,7 +651,7 @@ where
 }
 
 async fn probe_request<T>(request: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    tokio::time::timeout(PROBE_DEADLINE, request)
+    kernal_api::rt::tokio::time::timeout(PROBE_DEADLINE, request)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "worker probe expired"))?
 }
@@ -806,7 +806,10 @@ async fn workspace_subdirectory(root: &Path, cwd: &Path) -> Option<String> {
         .env_remove("MAKEFLAGS")
         .env_remove("CARGO_MAKEFLAGS")
         .current_dir(cwd);
-    let result = tokio::process::Command::from(probe).output().await.ok()?;
+    let result = kernal_api::rt::tokio::process::Command::from(probe)
+        .output()
+        .await
+        .ok()?;
     let manifest = std::str::from_utf8(&result.stdout)
         .ok()?
         .trim_end_matches(['\r', '\n']);

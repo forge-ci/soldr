@@ -122,7 +122,7 @@ async fn run_downloaded_tests(
     for (executable, cwd) in tests {
         let path = output.join(&executable);
         eprintln!("Running {}", executable);
-        let mut command = tokio::process::Command::new(path);
+        let mut command = kernal_api::rt::tokio::process::Command::new(path);
         command.current_dir(cwd).args(test_args);
         crate::exit_guard::mark_spoke();
         let status = command.status().await?;

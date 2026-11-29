@@ -39,9 +39,9 @@ fn start_sender(root: &Path) -> io::Result<()> {
     };
     let directory = root.join(DIRECTORY);
     fs::create_dir_all(&directory)?;
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    kernal_api::rt::tokio::spawn(async move {
+        let mut interval = kernal_api::rt::tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
             if let Err(error) = deliver(&directory, &client, &token).await {
@@ -124,7 +124,7 @@ pub(super) async fn deliver(
 ) -> io::Result<()> {
     for entry in pending(directory)?.take(64) {
         let body = fs::read(entry.path())?;
-        let response = tokio::time::timeout(
+        let response = kernal_api::rt::tokio::time::timeout(
             Duration::from_secs(3),
             client.post_stream(
                 "/v1/attestations/completions",

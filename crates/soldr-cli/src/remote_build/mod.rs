@@ -294,7 +294,7 @@ async fn serve(
     let address = listener.local_addr()?;
     let serve = server::serve(listener, root, auth, slots, artifact_streams);
     if let Some(key) = peer_key {
-        let (code, ()) = tokio::try_join!(serve, peer::serve(&key, address))?;
+        let (code, ()) = kernal_api::rt::tokio::try_join!(serve, peer::serve(&key, address))?;
         Ok(code)
     } else {
         serve.await
@@ -417,7 +417,7 @@ impl Client {
 
     async fn finish_run(&self, session: &str, attestation: &std::path::Path) -> io::Result<i32> {
         let code = control::receive(self, session).await?;
-        let compressed = tokio::time::timeout(
+        let compressed = kernal_api::rt::tokio::time::timeout(
             std::time::Duration::from_secs(60),
             self.http.get(
                 &format!("/v1/sessions/{session}/artifact"),
@@ -439,9 +439,9 @@ impl Client {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
         {
-            tokio::fs::create_dir_all(parent).await?;
+            kernal_api::rt::tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(attestation, bytes).await?;
+        kernal_api::rt::tokio::fs::write(attestation, bytes).await?;
         Ok(code)
     }
 

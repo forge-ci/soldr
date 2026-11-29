@@ -4,9 +4,9 @@ async fn handle_connection<S>(
     peer: crate::daemon::ipc_peer::PeerIdentity,
 ) -> std::io::Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncReadExt;
+    use kernal_api::rt::tokio::io::AsyncReadExt;
 
     let Some(req) = read_control_request(&mut stream, &mut control).await else {
         return Ok(());
@@ -45,10 +45,10 @@ where
     // instead of holding its task and socket until a wedged handler returns.
     // Clients never write after the request frame (they never half-close), so
     // any read completing here -- EOF or stray bytes -- ends the request.
-    let (mut reader, writer) = tokio::io::split(stream);
-    let mut writer = tokio::io::join(tokio::io::empty(), writer);
+    let (mut reader, writer) = kernal_api::rt::tokio::io::split(stream);
+    let mut writer = kernal_api::rt::tokio::io::join(kernal_api::rt::tokio::io::empty(), writer);
     let mut probe = [0_u8; 1];
-    tokio::select! {
+    kernal_api::rt::tokio::select! {
         result = dispatch_request(req, &mut control, peer, &mut writer) => result,
         _ = reader.read(&mut probe) => {
             tracing::debug!("soldr-daemon: client hung up; abandoning read-only request");
@@ -59,11 +59,11 @@ where
 
 async fn read_control_request<S>(stream: &mut S, control: &mut ControlContext) -> Option<Request>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
     use running_process::broker::backend_sdk::MuxPoll;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use kernal_api::rt::tokio::time::timeout;
 
     let mux = soldr_backend_endpoint_mux(control.daemon_identity.clone());
     let mut prefix = [0_u8; CONTROL_FRAME_HEADER_BYTES];
@@ -172,9 +172,9 @@ async fn dispatch_request<S>(
     mut stream: &mut S,
 ) -> std::io::Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncReadExt;
+    use kernal_api::rt::tokio::io::AsyncReadExt;
     let Some(state) = control.state().await else {
         return Ok(());
     };
@@ -185,7 +185,7 @@ where
     match req {
         Request::ListTargetRegistry => {
             let db_path = state.db_path.clone();
-            let response = tokio::task::spawn_blocking(move || {
+            let response = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 TargetRegistry::open(&db_path)
                     .and_then(|registry| registry.list())
                     .map(|rows| {
@@ -208,7 +208,7 @@ where
         }
         Request::RemoveTargetRegistry { paths } => {
             let db_path = state.db_path.clone();
-            let response = tokio::task::spawn_blocking(move || {
+            let response = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 let paths = paths
                     .into_iter()
                     .map(std::path::PathBuf::from)
@@ -250,7 +250,7 @@ where
             // audit).
             let acquire = state.compile_service.acquire_resident_capacity(permits);
             let mut probe = [0_u8; 1];
-            let acquired = tokio::select! {
+            let acquired = kernal_api::rt::tokio::select! {
                 acquired = acquire => acquired,
                 _ = stream.read(&mut probe) => {
                     tracing::debug!(permits, "resident-capacity client left while queued");
@@ -305,7 +305,7 @@ where
             // a wedged holder still ends the attempt silently at the
             // deadline, unchanged semantics.
             let db_path = state.db_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 loop {
                     match TargetRegistry::open(&db_path) {
@@ -340,7 +340,7 @@ where
             .await;
         }
         Request::Status => {
-            let info = tokio::task::spawn_blocking(move || state.status()).await.map_err(std::io::Error::other)?;
+            let info = kernal_api::rt::tokio::task::spawn_blocking(move || state.status()).await.map_err(std::io::Error::other)?;
             let _ = write_frame_async(&mut stream, &Response::Status(info)).await;
         }
         Request::Shutdown => {
@@ -525,7 +525,7 @@ where
             // soldr#2224: `StateDb::open` is the same exclusive `state.sqlite3`
             // open as everything else here, so it belongs on the blocking
             // pool rather than a tokio worker.
-            let emit = tokio::task::spawn_blocking(move || {
+            let emit = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 crate::cache_lib::state_db::StateDb::open(&db_path)
                     .and_then(|db| {
                         db.should_emit_cargo_debug_default_warning(std::path::Path::new(&repo_root))
@@ -577,7 +577,7 @@ where
             // concurrent readers; the gaps between queries can admit a
             // writer, so the advisory drift list is not one atomic snapshot.
             let lookup_state = state.clone();
-            let reply = tokio::task::spawn_blocking(move || {
+            let reply = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 let state = lookup_state;
                 match cook_index::lookup(&state.db_path, &key) {
                     Ok(Some(entry)) => {
@@ -680,7 +680,7 @@ where
             };
             let db_path = state.db_path.clone();
             let result =
-                tokio::task::spawn_blocking(move || cook_index::upsert(&db_path, &key, &entry))
+                kernal_api::rt::tokio::task::spawn_blocking(move || cook_index::upsert(&db_path, &key, &entry))
                     .await
                     .unwrap_or_else(|error| {
                         Err(crate::cache_lib::target_registry::RegistryError::Io(
@@ -705,7 +705,7 @@ where
             // acknowledged (soldr#3169). Silent on failure — the caller
             // already moved on.
             let db_path = state.db_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 cook_index::touch(&db_path, &sha256, current_unix_ms())
             })
             .await;
@@ -723,7 +723,7 @@ async fn serve_resident_capacity_lease<S, G>(
     resident_capacity: G,
 ) -> std::io::Result<bool>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
     write_frame_async(
         &mut *stream,
@@ -778,12 +778,12 @@ mod resident_capacity_tests {
         }
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn explicit_release_drops_capacity_before_ack() {
-        let (mut client, mut server) = tokio::io::duplex(1024);
+        let (mut client, mut server) = kernal_api::rt::tokio::io::duplex(1024);
         let dropped = Arc::new(AtomicBool::new(false));
         let server_dropped = dropped.clone();
-        let task = tokio::spawn(async move {
+        let task = kernal_api::rt::tokio::spawn(async move {
             serve_resident_capacity_lease(&mut server, 2, DropProbe(server_dropped)).await
         });
 
@@ -807,12 +807,12 @@ mod resident_capacity_tests {
         assert!(task.await.expect("server task").expect("serve lease"));
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn disconnect_drops_capacity_without_release() {
-        let (mut client, mut server) = tokio::io::duplex(1024);
+        let (mut client, mut server) = kernal_api::rt::tokio::io::duplex(1024);
         let dropped = Arc::new(AtomicBool::new(false));
         let server_dropped = dropped.clone();
-        let task = tokio::spawn(async move {
+        let task = kernal_api::rt::tokio::spawn(async move {
             serve_resident_capacity_lease(&mut server, 1, DropProbe(server_dropped)).await
         });
 

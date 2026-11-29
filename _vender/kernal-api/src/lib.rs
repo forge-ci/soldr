@@ -305,6 +305,12 @@ mod runtime;
 /// The indexes intentionally expose no operations yet: phase 2 establishes
 /// ownership names before later phases move a capability behind them.
 pub mod platform;
+
+#[cfg(feature = "ipc")]
+pub use platform::ipc;
+
+#[cfg(feature = "rt")]
+pub mod rt;
 /// Filesystem operations and owned filesystem resources.
 #[cfg(feature = "fs")]
 pub use platform::fs;

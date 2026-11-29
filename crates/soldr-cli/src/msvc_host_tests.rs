@@ -313,7 +313,7 @@ fn ensure_msvc_env_for_native_is_noop_on_non_msvc_target() {
     // This test runs on every platform and proves the early-out
     // for non-MSVC targets. Even on Windows, asking for a
     // non-MSVC target must skip discovery.
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
     let applied = rt
         .block_on(ensure_msvc_env_for_native("x86_64-unknown-linux-gnu"))
         .expect("noop should not error");
@@ -445,7 +445,7 @@ fn ensure_msvc_env_for_native_is_noop_on_non_windows_host() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
     let applied = rt
         .block_on(ensure_msvc_env_for_native("x86_64-pc-windows-msvc"))
         .expect("noop should not error");

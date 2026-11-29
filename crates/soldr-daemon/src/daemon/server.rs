@@ -124,7 +124,7 @@ async fn test_pause_before_serving_control() {
     else {
         return;
     };
-    tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(milliseconds)).await;
 }
 
 #[cfg(not(debug_assertions))]
@@ -204,7 +204,7 @@ mod shutdown_backstop_tests {
         use crate::daemon::maintenance::ShutdownSignal;
         use std::sync::Arc;
 
-        let rt = tokio::runtime::Builder::new_multi_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
             .build()
@@ -213,16 +213,16 @@ mod shutdown_backstop_tests {
         rt.block_on(async {
             for iteration in 0..500 {
                 let signal = Arc::new(ShutdownSignal::default());
-                let waiter = tokio::spawn({
+                let waiter = kernal_api::rt::tokio::spawn({
                     let signal = signal.clone();
                     async move { signal.wait().await }
                 });
                 // Let the waiter get as close to its flag check as possible
                 // before the request lands.
-                tokio::task::yield_now().await;
+                kernal_api::rt::tokio::task::yield_now().await;
                 signal.request();
 
-                tokio::time::timeout(Duration::from_secs(10), waiter)
+                kernal_api::rt::tokio::time::timeout(Duration::from_secs(10), waiter)
                     .await
                     .unwrap_or_else(|_| {
                         panic!("wait() missed the request on iteration {iteration}")

@@ -277,16 +277,16 @@ mod tests {
     use crate::fetch::trust;
     use kernal_api::archive::streaming;
     use kernal_api::hash::Sha256Hasher;
+    use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use kernal_api::rt::tokio::net::TcpListener;
     use std::io::Write as _;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     /// Serialised: these tests mutate process env (`SOLDR_TRUST_MODE`,
     /// `SOLDR_CHECKSUMS_FILE`).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
+    fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+        kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("build test runtime")
@@ -325,7 +325,7 @@ mod tests {
         let address = listener.local_addr().expect("addr");
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let hits_clone = hits.clone();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;

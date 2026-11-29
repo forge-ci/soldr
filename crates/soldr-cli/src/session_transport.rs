@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::tokio::Stream;
+use kernal_api::ipc::raw::local_socket::tokio::Stream;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use prost::Message;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use running_process::broker::protocol::{
     encode_framed, hello_reply::Result as HelloReplyResult, try_decode_framed, FrameKind,
@@ -242,13 +242,13 @@ pub(crate) fn ensure_broker_route(
 }
 
 fn ensure_broker_route_on_runtime(service_name: &str, timeout: Duration) -> io::Result<ReadyRoute> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     crate::platform::wait::block_on_for(
         &runtime,
         async {
-            tokio::time::timeout(timeout, async {
+            kernal_api::rt::tokio::time::timeout(timeout, async {
                 let endpoint = session_socket_path()?;
                 let name = local_session_name(&endpoint)?;
                 let mut stream = connect_broker_with_busy_retry(name).await?;
@@ -292,7 +292,7 @@ pub(crate) fn session_socket_path() -> io::Result<String> {
 
 pub(crate) fn local_session_name(
     socket_path: &str,
-) -> io::Result<interprocess::local_socket::Name<'_>> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::Name<'_>> {
     running_process::broker::server::singleton_bind::wrap_socket_name(socket_path)
         .map_err(io::Error::other)
 }
@@ -355,7 +355,7 @@ fn run_session_compile_for_service(
     env: Vec<SessionEnvVar>,
 ) -> Result<SessionCompileOutcome, SessionError> {
     let run = || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(SessionError::pre_output)?;
@@ -377,7 +377,7 @@ fn run_session_compile_for_service(
     // direct compiler commands are dispatched from that runtime. Tokio rejects
     // nested `block_on` calls there. Move only that direct-command bridge to a
     // short-lived ordinary thread, leaving the hot wrapper path unchanged.
-    if tokio::runtime::Handle::try_current().is_ok() {
+    if kernal_api::rt::tokio::runtime::Handle::try_current().is_ok() {
         std::thread::scope(|scope| {
             scope.spawn(run).join().unwrap_or_else(|_| {
                 Err(SessionError::pre_output(std::io::Error::other(
@@ -402,8 +402,8 @@ async fn run_session_compile_async(
             .ok()
             .as_deref(),
     );
-    let deadline = tokio::time::Instant::now() + setup_timeout;
-    let mut stream = match tokio::time::timeout_at(
+    let deadline = kernal_api::rt::tokio::time::Instant::now() + setup_timeout;
+    let mut stream = match kernal_api::rt::tokio::time::timeout_at(
         deadline,
         establish_session(service_name, rustc_argv, cwd, env, deadline),
     )
@@ -431,18 +431,18 @@ async fn run_session_compile_async(
 }
 
 async fn connect_broker_with_busy_retry(
-    name: interprocess::local_socket::Name<'_>,
+    name: kernal_api::ipc::raw::local_socket::Name<'_>,
 ) -> io::Result<Stream> {
-    let started = tokio::time::Instant::now();
+    let started = kernal_api::rt::tokio::time::Instant::now();
     let deadline = started + crate::broker_deadlines::BrokerDeadlines::from_env().busy_budget;
     loop {
         match crate::platform::ipc::connect::connect_local_socket(name.clone()).await {
             Ok(stream) => return Ok(stream),
             Err(error)
                 if broker_connect_is_busy(&error, started.elapsed())
-                    && tokio::time::Instant::now() < deadline =>
+                    && kernal_api::rt::tokio::time::Instant::now() < deadline =>
             {
-                tokio::time::sleep(busy_jitter()).await;
+                kernal_api::rt::tokio::time::sleep(busy_jitter()).await;
             }
             Err(error) => return Err(error),
         }
@@ -491,7 +491,7 @@ fn busy_jitter() -> std::time::Duration {
 /// Read and validate the broker's framed `Negotiated` reply.
 async fn read_negotiated<S>(stream: &mut S, expected_request_id: u64) -> io::Result<ReadyRoute>
 where
-    S: tokio::io::AsyncRead + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     read_negotiated_with_deadlines(
         stream,
@@ -508,10 +508,10 @@ async fn read_negotiated_with_deadlines<S>(
     deadlines: crate::broker_deadlines::BrokerDeadlines,
 ) -> io::Result<ReadyRoute>
 where
-    S: tokio::io::AsyncRead + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     use prost::Message as _;
-    let started = tokio::time::Instant::now();
+    let started = kernal_api::rt::tokio::time::Instant::now();
     let route_ceiling = started + deadlines.route_ceiling;
     let mut response_deadline = started + deadlines.first_response;
     let mut pending_handoff: Option<(Vec<u8>, u64, ReadyRoute)> = None;
@@ -558,7 +558,8 @@ where
                     );
                 }
                 last_progress = Some(progress);
-                response_deadline = tokio::time::Instant::now() + deadlines.progress_silence;
+                response_deadline =
+                    kernal_api::rt::tokio::time::Instant::now() + deadlines.progress_silence;
                 continue;
             }
             if FrameKind::try_from(frame.kind) == Ok(FrameKind::Event)
@@ -609,7 +610,7 @@ where
                             negotiated.connection_id,
                             route,
                         ));
-                        response_deadline = tokio::time::Instant::now()
+                        response_deadline = kernal_api::rt::tokio::time::Instant::now()
                             + running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE
                             + std::time::Duration::from_millis(100);
                         continue;
@@ -662,7 +663,9 @@ where
                 }),
             )
         };
-        let n = match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+        let n = match kernal_api::rt::tokio::time::timeout_at(deadline, stream.read(&mut chunk))
+            .await
+        {
             Ok(Ok(0)) => {
                 eprintln!(
                     "soldr: broker closed before handshake completed ({})",
@@ -716,10 +719,10 @@ async fn pump_session_output_with_timeout<S>(
     probe: &mut RelayProbe,
 ) -> Result<SessionCompileOutcome, SessionError>
 where
-    S: tokio::io::AsyncRead + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     let output_started = Arc::new(AtomicBool::new(false));
-    match tokio::time::timeout(
+    match kernal_api::rt::tokio::time::timeout(
         reply_timeout,
         pump_session_output(stream, Arc::clone(&output_started), probe),
     )
@@ -753,12 +756,12 @@ async fn pump_session_output<S>(
     probe: &mut RelayProbe,
 ) -> Result<SessionCompileOutcome, SessionError>
 where
-    S: tokio::io::AsyncRead + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
-    let mut stdout = tokio::io::stdout();
-    let mut stderr = tokio::io::stderr();
+    let mut stdout = kernal_api::rt::tokio::io::stdout();
+    let mut stderr = kernal_api::rt::tokio::io::stderr();
     let mut output_started = false;
     let tag = |output_started: bool, e: io::Error| SessionError {
         output_started,

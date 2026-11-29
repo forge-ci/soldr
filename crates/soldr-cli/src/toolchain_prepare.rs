@@ -149,7 +149,7 @@ where
     F: std::future::Future<Output = Result<T, SoldrError>> + Send + 'static,
 {
     let handle = std::thread::spawn(move || -> Result<T, SoldrError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| {

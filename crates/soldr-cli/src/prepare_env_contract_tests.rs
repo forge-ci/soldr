@@ -167,7 +167,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     }
     std::fs::write(bundle.join(".complete"), "test bundle").expect("write bundle stamp");
 
-    let prep = tokio::runtime::Runtime::new()
+    let prep = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(crate::target_lifecycle::prepare_target(&paths, target, &[]))
         .expect("prepare managed GNU target");
@@ -228,7 +228,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     // Setdefault: with CXXSTDLIB now present in the process env (exported by
     // the first preparation above), a re-preparation must treat it as a
     // caller decision and inject no stdlib pin at all.
-    let reprep = tokio::runtime::Runtime::new()
+    let reprep = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(crate::target_lifecycle::prepare_target(&paths, target, &[]))
         .expect("re-prepare managed GNU target");
@@ -361,7 +361,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     }
     std::fs::write(bundle.join(".complete"), "test bundle").expect("write bundle stamp");
 
-    let prep = tokio::runtime::Runtime::new()
+    let prep = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(crate::target_lifecycle::prepare_target(&paths, target, &[]))
         .expect("prepare managed musl target");
@@ -462,7 +462,7 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
     };
     let msvc_package = seed("windows-x64");
     let gnu_package = seed("linux-x64-gnu");
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
     // Export one graph for one target, returning the GitHub env file body.
     let export = |workspace: &str, triple: &str, packages: &str| {
@@ -691,7 +691,7 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
     seed_fake_gnu_bundle(&paths, slug, target_prefix);
     let uuid_root = seed_fake_libuuid_bundle(&paths, slug);
 
-    let prep = tokio::runtime::Runtime::new()
+    let prep = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(crate::target_lifecycle::prepare_target(&paths, target, &[]))
         .expect("prepare managed GNU target");
@@ -798,7 +798,7 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
     let out = runtime
         .block_on(crate::target_lifecycle::prepare_cargo_invocation(
             args.clone(),

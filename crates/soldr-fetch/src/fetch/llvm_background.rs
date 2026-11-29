@@ -118,7 +118,7 @@ fn acquire_blocking(
 /// Take the install lock without blocking the async runtime.
 pub(super) async fn lock_install(install_dir: &Path) -> Result<InstallLock, SoldrError> {
     let dir = install_dir.to_path_buf();
-    let lock = tokio::task::spawn_blocking(move || acquire_blocking(&dir, None))
+    let lock = kernal_api::rt::tokio::task::spawn_blocking(move || acquire_blocking(&dir, None))
         .await
         .map_err(|error| SoldrError::Other(format!("LLVM install lock task failed: {error}")))??;
     lock.ok_or_else(|| SoldrError::Other("LLVM install lock: unreachable timeout".into()))
@@ -151,9 +151,10 @@ where
     }
     let deadline = Instant::now() + timeout;
     let dir = install_dir.to_path_buf();
-    let held = tokio::task::spawn_blocking(move || acquire_blocking(&dir, Some(deadline)))
-        .await
-        .map_err(|error| SoldrError::Other(format!("LLVM wait task failed: {error}")))??;
+    let held =
+        kernal_api::rt::tokio::task::spawn_blocking(move || acquire_blocking(&dir, Some(deadline)))
+            .await
+            .map_err(|error| SoldrError::Other(format!("LLVM wait task failed: {error}")))??;
     let Some(lock) = held else {
         return Err(wait_timeout_error(timeout));
     };
@@ -162,7 +163,7 @@ where
         return Ok(());
     }
     let remaining = deadline.saturating_duration_since(Instant::now());
-    match tokio::time::timeout(remaining, ensure()).await {
+    match kernal_api::rt::tokio::time::timeout(remaining, ensure()).await {
         Ok(result) => result,
         Err(_) => Err(wait_timeout_error(timeout)),
     }
@@ -215,7 +216,7 @@ pub fn start_background_llvm_fetch(paths: &SoldrPaths) -> Result<PathBuf, SoldrE
 }
 
 fn run_fetch_thread(paths: &SoldrPaths) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let runtime = match kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {

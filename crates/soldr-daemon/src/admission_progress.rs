@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 pub const CLIENT_TOKEN: &str = "SOLDR_ADMISSION_CLIENT";
-tokio::task_local! { pub(crate) static CURRENT: u64; }
+kernal_api::rt::tokio::task_local! { pub(crate) static CURRENT: u64; }
 
 #[derive(Default)]
 struct Registry {
@@ -166,55 +166,57 @@ mod tests {
     use std::future::Future;
     #[test]
     fn resident_compile_admission_queued_clients_progress_and_cancel_cleanly() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let gate = crate::resident_compile_admission::ResidentCompileAdmission::new(1);
-            let held = gate.acquire_compiler().await.unwrap();
-            let mut guards: Vec<_> = (0..3)
-                .map(|n| register(format!("queue-test-{n}")))
-                .collect();
-            let mut waiters: Vec<_> = guards
-                .iter()
-                .map(|guard| Box::pin(CURRENT.scope(guard.0, gate.acquire_compiler())))
-                .collect();
-            for waiter in &mut waiters {
-                let polled =
-                    std::future::poll_fn(|cx| std::task::Poll::Ready(waiter.as_mut().poll(cx)))
-                        .await;
-                assert!(polled.is_pending());
-            }
-            let queued = snapshot();
-            let own: Vec<_> = queued
-                .waits
-                .iter()
-                .filter(|w| w.token.starts_with("queue-test-"))
-                .collect();
-            assert_eq!(own.len(), 3);
-            assert!(own.iter().all(|w| w.phase == 1));
-            drop(waiters.remove(1));
-            drop(guards.remove(1));
-            assert_eq!(
-                snapshot()
+        kernal_api::rt::tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async {
+                let gate = crate::resident_compile_admission::ResidentCompileAdmission::new(1);
+                let held = gate.acquire_compiler().await.unwrap();
+                let mut guards: Vec<_> = (0..3)
+                    .map(|n| register(format!("queue-test-{n}")))
+                    .collect();
+                let mut waiters: Vec<_> = guards
+                    .iter()
+                    .map(|guard| Box::pin(CURRENT.scope(guard.0, gate.acquire_compiler())))
+                    .collect();
+                for waiter in &mut waiters {
+                    let polled =
+                        std::future::poll_fn(|cx| std::task::Poll::Ready(waiter.as_mut().poll(cx)))
+                            .await;
+                    assert!(polled.is_pending());
+                }
+                let queued = snapshot();
+                let own: Vec<_> = queued
                     .waits
                     .iter()
                     .filter(|w| w.token.starts_with("queue-test-"))
-                    .count(),
-                2
-            );
-            drop(held);
-            for (waiter, guard) in waiters.into_iter().zip(guards) {
-                let permit = waiter.await.unwrap();
-                let admitted = snapshot();
-                assert!(admitted
+                    .collect();
+                assert_eq!(own.len(), 3);
+                assert!(own.iter().all(|w| w.phase == 1));
+                drop(waiters.remove(1));
+                drop(guards.remove(1));
+                assert_eq!(
+                    snapshot()
+                        .waits
+                        .iter()
+                        .filter(|w| w.token.starts_with("queue-test-"))
+                        .count(),
+                    2
+                );
+                drop(held);
+                for (waiter, guard) in waiters.into_iter().zip(guards) {
+                    let permit = waiter.await.unwrap();
+                    let admitted = snapshot();
+                    assert!(admitted
+                        .waits
+                        .iter()
+                        .any(|w| w.token.starts_with("queue-test-") && w.phase == 2));
+                    guard.complete();
+                    drop(permit);
+                }
+                assert!(!snapshot()
                     .waits
                     .iter()
-                    .any(|w| w.token.starts_with("queue-test-") && w.phase == 2));
-                guard.complete();
-                drop(permit);
-            }
-            assert!(!snapshot()
-                .waits
-                .iter()
-                .any(|w| w.token.starts_with("queue-test-")));
-        });
+                    .any(|w| w.token.starts_with("queue-test-")));
+            });
     }
 }

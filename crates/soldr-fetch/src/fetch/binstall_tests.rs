@@ -5,10 +5,10 @@
 use super::*;
 use crate::fetch::binstall_template::{self, PkgFmt, TemplateVars};
 use kernal_api::archive::streaming;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 use std::collections::HashMap;
 use std::io::Write as _;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const CRATE: &str = "fixture-bin";
 const VERSION: &str = "1.2.3";
@@ -44,13 +44,13 @@ fn crate_file(cargo_toml: &str) -> Vec<u8> {
 
 /// Serve `routes` (HEAD + GET); every other path is 404.
 fn serve(listener: TcpListener, routes: HashMap<String, Vec<u8>>) {
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
             let routes = routes.clone();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0_u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -135,8 +135,8 @@ async fn fixture(pkg_url: &str, pkg_fmt: Option<&str>, asset_suffix: &str, zstd:
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")

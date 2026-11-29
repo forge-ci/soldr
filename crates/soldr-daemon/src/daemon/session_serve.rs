@@ -15,7 +15,7 @@
 //! the distinct [`SESSION_INFRA_EXIT_CODE`] — never a silent close, and never a
 //! bare compiler verdict.
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use kernal_api::rt::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use running_process::broker::protocol_v2::{session_frame, SessionStart};
 use running_process::broker::session_codec::try_decode_session_frame;
@@ -109,7 +109,7 @@ async fn test_pause_after_session_start(start: &SessionStart) {
     if let Some(path) = value("SOLDR_TEST_SESSION_COMPILE_READY_FILE") {
         let _ = std::fs::write(path, b"session-started\n");
     }
-    tokio::time::sleep(std::time::Duration::from_millis(milliseconds)).await;
+    kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(milliseconds)).await;
 }
 
 /// Run `req` through the embedded zccache service and stream its output as

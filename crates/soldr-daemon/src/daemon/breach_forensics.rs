@@ -35,7 +35,7 @@
 //!   always available to an unprivileged daemon. The kernel-capability gap
 //!   is recorded verbatim in the output JSON so a reader never mistakes the
 //!   approximation for the real thing.
-//! - **Task inventory has two tiers.** `tokio::runtime::Handle::metrics()`
+//! - **Task inventory has two tiers.** `kernal_api::rt::tokio::runtime::Handle::metrics()`
 //!   is stable, needs no feature flag, and always answers "how many workers,
 //!   how many alive tasks, how deep is the global queue" when this process
 //!   is inside a tokio runtime. Per-task detail (which task, how long
@@ -437,7 +437,7 @@ fn capture_task_inventory_impl(dir: &Path, console_record_path: Option<&Path>) -
 /// written (either because a tokio runtime was current, or because the
 /// write of an "unavailable" placeholder still counts as informative).
 fn write_tokio_runtime_json(dest: &Path) -> bool {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    let Ok(handle) = kernal_api::rt::tokio::runtime::Handle::try_current() else {
         return false;
     };
     let metrics = handle.metrics();

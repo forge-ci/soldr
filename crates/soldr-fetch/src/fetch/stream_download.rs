@@ -256,6 +256,7 @@ use std::time::Duration;
 use crate::core::SoldrError;
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::http::{Chunk, Client, Limits, Method, Protocol, Request, Response};
+use kernal_api::rt::tokio;
 
 pub(crate) const ASSET_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const ASSET_HEADER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -953,10 +954,10 @@ pub(crate) use super::segmented_download::{
 
 #[cfg(test)]
 mod websocket_tests {
-    use super::open_signal_websocket;
+    use super::{open_signal_websocket, tokio};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn websocket_upgrade_preserves_buffered_bytes() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/signal", listener.local_addr().unwrap());

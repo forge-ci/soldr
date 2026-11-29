@@ -251,7 +251,7 @@ fn try_embedded_manifest_v6_misses_on_empty_blob() {
         os: crate::core::Os::Linux,
         env: crate::core::Env::Gnu,
     };
-    let result = tokio::runtime::Runtime::new()
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(try_embedded_manifest_v6(
             &paths,

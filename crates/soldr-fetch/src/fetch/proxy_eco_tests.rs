@@ -2,6 +2,7 @@
 //! (PyPI, npm, crates, GitHub), Go pass-through, negative caching, stale
 //! indexes and per-route stats, against loopback fake upstreams.
 
+use kernal_api::rt::tokio;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

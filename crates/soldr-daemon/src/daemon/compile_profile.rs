@@ -18,7 +18,7 @@ use soldr_core::startup_profile::{
     emit_line, format_daemon_compile_line, unix_ms_now, DaemonCompileTimings,
 };
 
-tokio::task_local! {
+kernal_api::rt::tokio::task_local! {
     static CURRENT: Arc<Mutex<DaemonCompileTimings>>;
 }
 
@@ -59,7 +59,7 @@ mod tests {
         mark_compile_end();
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn scope_collects_marks_from_inside() {
         let seen = scope("syn".to_string(), 7, async {
             mark_compile_start();

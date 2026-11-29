@@ -320,7 +320,7 @@ pub(super) fn apply_linker_override_blocking(
     explicit_target: Option<&str>,
     paths: &SoldrPaths,
 ) -> Result<(), SoldrError> {
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .map_err(|error| SoldrError::Other(error.to_string()))?
         .block_on(apply_linker_override(
             command,

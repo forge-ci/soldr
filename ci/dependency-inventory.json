@@ -3,12 +3,10 @@
   "comment": "Direct third-party dependencies per workspace crate (soldr#2752 Rule A). Regenerate with `python .github/scripts/check_dependency_inventory.py --write`, and expect the diff to be reviewed: adding an entry is adding a dependency.",
   "crates": {
     "soldr-agent": [
-      "futures-util",
       "kernal-api",
       "prost",
       "serde",
       "serde_json",
-      "tokio",
       "tokio-tungstenite",
       "toml",
       "url"
@@ -26,10 +24,7 @@
       "zccache"
     ],
     "soldr-cli": [
-      "bytes",
       "clap",
-      "futures-util",
-      "interprocess",
       "kernal-api",
       "libc",
       "prost",
@@ -40,7 +35,6 @@
       "serde",
       "serde_json",
       "thiserror",
-      "tokio",
       "toml",
       "toml_edit",
       "tracing",
@@ -60,7 +54,6 @@
     ],
     "soldr-daemon": [
       "console-subscriber",
-      "interprocess",
       "kernal-api",
       "libc",
       "prost",
@@ -69,7 +62,6 @@
       "serde",
       "serde_json",
       "thiserror",
-      "tokio",
       "tracing",
       "tracing-appender",
       "tracing-subscriber",
@@ -84,7 +76,6 @@
       "serde_json",
       "sha2",
       "thiserror",
-      "tokio",
       "toml",
       "url"
     ],
@@ -92,14 +83,12 @@
       "kernal-api"
     ],
     "soldr-platform": [
-      "interprocess",
       "kernal-api",
       "libc",
       "running-process",
       "serde",
       "serde_json",
       "thiserror",
-      "tokio",
       "windows-sys"
     ]
   }

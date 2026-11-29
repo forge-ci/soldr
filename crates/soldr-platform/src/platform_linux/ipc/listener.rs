@@ -26,7 +26,7 @@ pub fn claim_control_endpoint_at(sock: &Path) -> io::Result<(BoxedControlListene
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let listener = tokio::net::UnixListener::bind(sock)?;
+    let listener = kernal_api::rt::tokio::net::UnixListener::bind(sock)?;
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
@@ -72,7 +72,7 @@ pub fn remove_unix_socket_if_matches(path: &Path, expected: SocketIdentity) -> i
 }
 
 struct UnixControlListener {
-    listener: tokio::net::UnixListener,
+    listener: kernal_api::rt::tokio::net::UnixListener,
 }
 
 impl ControlListener for UnixControlListener {
@@ -110,9 +110,9 @@ impl ControlListener for UnixControlListener {
 /// reclaims a stale socket exactly like the broker's own SESSION bind.
 pub fn bind_owner_only_listener(
     socket_path: &str,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
-    use interprocess::local_socket::ListenerOptions;
-    use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+    use kernal_api::ipc::raw::local_socket::ListenerOptions;
+    use kernal_api::ipc::raw::os::unix::local_socket::ListenerOptionsExt as _;
     use running_process::broker::server::singleton_bind::{
         bind_singleton_with, BindSingletonError, wrap_socket_name,
     };
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn session_listener_creates_missing_parent() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn endpoint_retirement_is_identity_fenced() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");

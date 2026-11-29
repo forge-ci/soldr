@@ -107,7 +107,7 @@ mod tests {
             env: Vec::new(),
             cargo_args: Vec::new(),
         };
-        tokio::runtime::Runtime::new()
+        kernal_api::rt::tokio::runtime::Runtime::new()
             .expect("runtime")
             .block_on(inject(
                 &args(&["test", "--manifest-path", &manifest]),

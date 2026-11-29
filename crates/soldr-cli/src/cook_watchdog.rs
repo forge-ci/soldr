@@ -17,7 +17,7 @@
 //!
 //! The pure decision logic (`heartbeat_due`, `timed_out`, `progressed`) is
 //! dependency-injectable and covered by non-sleeping unit tests; the real
-//! driver (`run_with_watchdog`) is a thin `tokio::select!` loop around it.
+//! driver (`run_with_watchdog`) is a thin `kernal_api::rt::tokio::select!` loop around it.
 
 use crate::core::{SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // The loop sleeps on tokio's clock, so it must measure elapsed time on the
 // same clock. With `std::time::Instant`, a paused-time test advances the
 // sleeps but never the elapsed time, and the no-progress timeout never fires.
-use tokio::time::Instant;
+use kernal_api::rt::tokio::time::Instant;
 
 /// Env var controlling the no-progress deadline. `0` disables the watchdog.
 pub const NO_PROGRESS_ENV_VAR: &str = "SOLDR_COOK_NO_PROGRESS_SECS";
@@ -210,7 +210,7 @@ where
         return fut.await;
     };
 
-    tokio::pin!(fut);
+    kernal_api::rt::tokio::pin!(fut);
     let mut probe = TargetDirProbe::new(target_dir);
     let mut daemon_counters = None;
     let mut last_marker = probe.sample();
@@ -219,10 +219,10 @@ where
     let mut artifacts_since_heartbeat: u64 = 0;
 
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             biased;
             result = &mut fut => return result,
-            _ = tokio::time::sleep(SAMPLE_INTERVAL) => {
+            _ = kernal_api::rt::tokio::time::sleep(SAMPLE_INTERVAL) => {
                 let marker = probe.sample();
                 if progressed(last_marker, marker) {
                     artifacts_since_heartbeat = artifacts_since_heartbeat.saturating_add(1);
@@ -232,9 +232,9 @@ where
 
                 let now = Instant::now();
                 if heartbeat_due(now.duration_since(last_heartbeat), HEARTBEAT_INTERVAL) {
-                    let status = tokio::select! {
+                    let status = kernal_api::rt::tokio::select! {
                         result = &mut fut => return result,
-                        status = tokio::task::spawn_blocking(crate::compile_stall_watch::daemon_progress) => status,
+                        status = kernal_api::rt::tokio::task::spawn_blocking(crate::compile_stall_watch::daemon_progress) => status,
                     };
                     if let Ok(Ok(status)) = status {
                         if let Some(a) = status.admission {

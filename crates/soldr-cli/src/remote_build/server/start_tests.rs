@@ -1,7 +1,7 @@
 use super::*;
 use crate::remote_build::auth::RunnerAuth;
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let id = "a".repeat(32);
@@ -11,11 +11,13 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
     let contents = b"streamed artifact\n".repeat(10_000);
     fs::write(output.join("log + build.txt"), &contents).unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = kernal_api::rt::tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap();
     let client =
         soldr_fetch::fetch::RemoteBuildHttpClient::with_http2(listener.local_addr().unwrap(), true)
             .unwrap();
-    let worker = tokio::spawn(serve(
+    let worker = kernal_api::rt::tokio::spawn(serve(
         listener,
         root.path().to_owned(),
         RunnerAuth::tunnel("test"),
@@ -62,7 +64,7 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
     worker.abort();
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn finished_output_survives_a_disconnected_stream() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     retention::prepare(root.path()).unwrap();
@@ -71,8 +73,8 @@ async fn finished_output_survives_a_disconnected_stream() {
     let archive = connection.allocate(root.path(), &id).unwrap();
     let output = archive.path().join("output");
     fs::create_dir(&output).unwrap();
-    let (start, wait) = tokio::sync::oneshot::channel();
-    let (done, finished) = tokio::sync::oneshot::channel();
+    let (start, wait) = kernal_api::rt::tokio::sync::oneshot::channel();
+    let (done, finished) = kernal_api::rt::tokio::sync::oneshot::channel();
     let session = id.clone();
     let response = control::stream_run(move |sink| {
         wait.blocking_recv().unwrap();

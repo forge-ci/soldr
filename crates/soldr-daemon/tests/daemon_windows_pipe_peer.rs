@@ -16,7 +16,7 @@ fn accepted_pipe_reports_the_os_observed_client() {
     use soldr_daemon::daemon::ipc_peer::PeerIdentity;
     use soldr_daemon::daemon::lifecycle::LifecycleSource;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
@@ -32,7 +32,7 @@ fn accepted_pipe_reports_the_os_observed_client() {
         let mut server =
             soldr_platform::ipc::peer::create_owner_only_windows_pipe(&pipe_name, true)
                 .expect("server");
-        let (connected, client) = tokio::join!(
+        let (connected, client) = kernal_api::rt::tokio::join!(
             soldr_platform::ipc::peer::pipe_server_connect(&mut server),
             soldr_platform::ipc::connect::open_pipe_with_retry(std::path::Path::new(&pipe_name)),
         );

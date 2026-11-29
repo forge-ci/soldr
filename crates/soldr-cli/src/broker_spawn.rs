@@ -31,6 +31,7 @@
 //! invocation) has already returned -- caught by hand while smoke-testing
 //! this against the real binary, not by any written test.
 
+use kernal_api::rt::tokio;
 use running_process::{DaemonStdio, DaemonStdioSource, EnvironmentPolicy};
 use std::time::{Duration, Instant};
 

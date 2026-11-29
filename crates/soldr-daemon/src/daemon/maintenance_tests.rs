@@ -343,7 +343,7 @@ fn daemon_maintenance_never_installs_an_os_scheduler() {
 
 #[test]
 fn shutdown_waits_for_an_already_started_pass() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -353,14 +353,14 @@ fn shutdown_waits_for_an_already_started_pass() {
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).unwrap();
         let shutdown = Arc::new(ShutdownSignal::default());
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let (started_tx, started_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let release = Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(0));
         let completed = paths.root.join("pass-completed");
         let task_paths = paths.clone();
         let task_shutdown = Arc::clone(&shutdown);
         let task_release = Arc::clone(&release);
         let task_completed = completed.clone();
-        let handle = tokio::spawn(async move {
+        let handle = kernal_api::rt::tokio::spawn(async move {
             let mut started_tx = Some(started_tx);
             run_loop_inner(
                 &task_paths,
@@ -384,7 +384,7 @@ fn shutdown_waits_for_an_already_started_pass() {
         });
         started_rx.await.unwrap();
         shutdown.request();
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         assert!(!handle.is_finished(), "active maintenance was cancelled");
         release.add_permits(1);
         handle.await.unwrap();
@@ -394,7 +394,7 @@ fn shutdown_waits_for_an_already_started_pass() {
 
 #[test]
 fn deferred_full_pass_remains_due_on_next_pressure_tick() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -435,7 +435,7 @@ fn deferred_full_pass_remains_due_on_next_pressure_tick() {
 
 #[test]
 fn acquired_failed_full_pass_is_backed_off_without_success_marker() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -812,7 +812,7 @@ fn age_tree(root: &Path, age: Duration) {
 /// soldr's own collectors stay deferred.
 #[test]
 fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -968,7 +968,7 @@ fn pressure_tick_expires_the_host_shaped_retired_store() {
 /// `usage_before_bytes` next to a huge retired store is never read alone.
 #[test]
 fn status_reports_retired_store_bytes() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -1035,7 +1035,7 @@ fn status_reports_retired_store_bytes() {
 /// `FULL_STARVATION_DEFERRALS` times in a row still runs its build-safe work.
 #[test]
 fn deferred_full_pass_escapes_starvation_after_threshold() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()

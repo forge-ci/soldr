@@ -15,7 +15,7 @@ fn remote_errors_become_a_local_build() {
     assert_eq!(local_fallback(Ok(Some(3))).unwrap(), Some(3));
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn a_failed_probe_is_cached_so_the_next_build_skips_discovery() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = unavailable::path_in(dir.path());
@@ -52,7 +52,7 @@ async fn a_failed_probe_is_cached_so_the_next_build_skips_discovery() {
     assert_eq!(calls.get(), 2, "the record expires after its TTL");
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn discovery_and_probe_failures_are_retried_with_a_fresh_grant() {
     let mut grants = [
         Err(io::Error::new(

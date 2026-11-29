@@ -28,7 +28,7 @@ pub(crate) enum CargoCachePlanPrefetch {
     /// Caching disabled — no fetch was scheduled.
     Disabled,
     /// Caching enabled — a background task is resolving the wrapper plan.
-    Pending(tokio::task::JoinHandle<Result<RustcWrapperPlan, SoldrError>>),
+    Pending(kernal_api::rt::tokio::task::JoinHandle<Result<RustcWrapperPlan, SoldrError>>),
 }
 
 impl CargoCachePlanPrefetch {
@@ -55,8 +55,9 @@ impl CargoCachePlanPrefetch {
         let paths = paths.clone();
         // soldr#4382: the delivery probe needs cargo's real target dir.
         let cargo_args = cargo_args.to_vec();
-        let handle =
-            tokio::spawn(async move { prepare_rustc_wrapper_plan(&paths, &cargo_args).await });
+        let handle = kernal_api::rt::tokio::spawn(async move {
+            prepare_rustc_wrapper_plan(&paths, &cargo_args).await
+        });
         Self::Pending(handle)
     }
 }

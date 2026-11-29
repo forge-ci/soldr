@@ -199,7 +199,7 @@ fn read_reject_record_sync<R: Read>(r: &mut R, body_len: u32) -> io::Error {
 
 pub async fn write_frame_async<W, T>(w: &mut W, msg: &T) -> io::Result<()>
 where
-    W: tokio::io::AsyncWrite + Unpin,
+    W: kernal_api::rt::tokio::io::AsyncWrite + Unpin,
     T: WireBody,
 {
     write_frame_async_for_version(w, msg, PROTOCOL_VERSION).await
@@ -211,11 +211,11 @@ pub(crate) async fn write_frame_async_for_version<W, T>(
     protocol_version: u32,
 ) -> io::Result<()>
 where
-    W: tokio::io::AsyncWrite + Unpin,
+    W: kernal_api::rt::tokio::io::AsyncWrite + Unpin,
     T: WireBody,
 {
-    use tokio::io::AsyncWriteExt;
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::io::AsyncWriteExt;
+    use kernal_api::rt::tokio::time::timeout;
     let frame = encode_frame_for_version(msg, protocol_version)?;
     timeout(ASYNC_FRAME_WRITE_TIMEOUT, w.write_all(&frame))
         .await
@@ -228,7 +228,7 @@ where
 
 pub async fn read_frame_async<R, T>(r: &mut R) -> io::Result<T>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     T: WireBody,
 {
     read_frame_async_for_version(r, PROTOCOL_VERSION).await
@@ -239,7 +239,7 @@ pub(crate) async fn read_frame_async_for_version<R, T>(
     expected_version: u32,
 ) -> io::Result<T>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     T: WireBody,
 {
     read_frame_async_with_prefix_for_version(r, &[], expected_version).await
@@ -247,7 +247,7 @@ where
 
 pub async fn read_frame_async_with_prefix<R, T>(r: &mut R, prefix: &[u8]) -> io::Result<T>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     T: WireBody,
 {
     read_frame_async_with_prefix_for_version(r, prefix, PROTOCOL_VERSION).await
@@ -259,11 +259,11 @@ async fn read_frame_async_with_prefix_for_version<R, T>(
     expected_version: u32,
 ) -> io::Result<T>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
     T: WireBody,
 {
-    use tokio::io::AsyncReadExt;
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::io::AsyncReadExt;
+    use kernal_api::rt::tokio::time::timeout;
     if prefix.len() > HEADER_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

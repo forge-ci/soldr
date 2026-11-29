@@ -176,7 +176,7 @@ fn provisioning_host() -> bool {
     runnable
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
     if !provisioning_host() {
         return;
@@ -256,7 +256,7 @@ async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn mismatched_sdk_or_missing_debug_tool_never_publishes_and_preserves_previous() {
     if !provisioning_host() {
         return;
@@ -310,7 +310,7 @@ async fn mismatched_sdk_or_missing_debug_tool_never_publishes_and_preserves_prev
     assert!(tool.dsymutil.is_file());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn wrong_logical_hash_fails_verification_before_promotion() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, mut index) = seeded(tmp.path(), SDK_VERSION);
@@ -346,7 +346,7 @@ fn six_slots_converge_on_one_complete_install() {
             let paths = paths.clone();
             let index = index.clone();
             std::thread::spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
+                kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap()

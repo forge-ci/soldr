@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kernal_api::rt::tokio::sync::{mpsc, oneshot, watch};
 use rusqlite::{params, Connection, OptionalExtension};
-use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::cache_lib::target_registry::RegistryError;
 use crate::core::wire::{prost_tagged_bytes, proto::WireUnitMemory, REDB_TAG_PROST};
@@ -213,7 +213,7 @@ impl UnitMemoryHistory {
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (loaded_tx, loaded) = watch::channel(false);
         let load_done = Arc::new((Mutex::new(false), Condvar::new()));
-        tokio::spawn(drain(
+        kernal_api::rt::tokio::spawn(drain(
             db_path,
             Arc::clone(&units),
             rx,
@@ -320,7 +320,7 @@ async fn drain(
 ) {
     let load_path = db_path.clone();
     let signal = Arc::clone(&load_done);
-    let load = tokio::task::spawn_blocking(move || {
+    let load = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let stored = load_stored(&load_path);
         {
             let mut map = units.lock();
@@ -389,7 +389,7 @@ async fn write_batch(db_path: PathBuf, batch: Vec<(String, u64, u64, i64)>) -> R
     if batch.is_empty() {
         return Ok(());
     }
-    tokio::task::spawn_blocking(move || {
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         let db = crate::cache_lib::state_store::open_state_db(&db_path)
             .map_err(|error| error.to_string())?;
         // soldr#3288/#3290: this used to be up to MAX_BATCH_ROWS (256)

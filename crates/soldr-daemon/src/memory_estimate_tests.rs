@@ -303,7 +303,7 @@ fn schema_three_rows_carry_the_units_remembered_peak() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn shadow_looks_up_the_units_history_by_unit_key() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");

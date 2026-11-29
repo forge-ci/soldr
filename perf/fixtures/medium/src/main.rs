@@ -42,31 +42,28 @@ struct Response {
 }
 
 #[instrument]
-async fn fetch(url: &str, timeout: Duration) -> Result<String> {
-    let client = reqwest::Client::builder()
+fn fetch(url: &str, timeout: Duration) -> Result<String> {
+    let client = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .build()
         .context("build reqwest client")?;
     let body = client
         .get(url)
         .send()
-        .await
         .context("send request")?
         .text()
-        .await
         .context("read body")?;
     Ok(body)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
     let request_id = Uuid::new_v4();
     info!(?cli, %request_id, "starting");
 
     let timeout = Duration::from_secs(cli.timeout_secs);
-    match fetch(&cli.url, timeout).await {
+    match fetch(&cli.url, timeout) {
         Ok(body) => {
             let preview: String = body.chars().take(128).collect();
             let resp = Response {

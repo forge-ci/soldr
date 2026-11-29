@@ -20,11 +20,14 @@ thread_local! {
 /// Run one blocking task on `builder`'s runtime and report whether its pool
 /// thread exited within `wait`. The runtime stays alive for the whole wait,
 /// so an exit can only be keep-alive retirement, never shutdown.
-fn pool_thread_exits_within(builder: &mut tokio::runtime::Builder, wait: Duration) -> bool {
+fn pool_thread_exits_within(
+    builder: &mut kernal_api::rt::tokio::runtime::Builder,
+    wait: Duration,
+) -> bool {
     let runtime = builder.enable_all().build().expect("tokio runtime");
     let exited = Arc::new(AtomicBool::new(false));
     let armed = exited.clone();
-    // Spawn through the runtime handle: `tokio::task::spawn_blocking` would
+    // Spawn through the runtime handle: `kernal_api::rt::tokio::task::spawn_blocking` would
     // need an entered runtime context, which `block_on` only provides later.
     let task = runtime.spawn_blocking(move || {
         PROBE.with(|probe| *probe.borrow_mut() = Some(ThreadExitProbe(armed)));
@@ -41,7 +44,7 @@ fn pool_thread_exits_within(builder: &mut tokio::runtime::Builder, wait: Duratio
 /// `PR_SET_PDEATHSIG` to a compiler the thread spawned.
 #[test]
 fn a_short_keep_alive_retires_an_idle_pool_thread() {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let mut builder = kernal_api::rt::tokio::runtime::Builder::new_multi_thread();
     builder
         .worker_threads(1)
         .thread_keep_alive(Duration::from_millis(50));
@@ -55,7 +58,7 @@ fn a_short_keep_alive_retires_an_idle_pool_thread() {
 /// survives.
 #[test]
 fn the_daemon_policy_keeps_an_idle_pool_thread_alive() {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let mut builder = kernal_api::rt::tokio::runtime::Builder::new_multi_thread();
     builder
         .worker_threads(1)
         .thread_keep_alive(Duration::from_millis(50));

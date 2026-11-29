@@ -687,9 +687,10 @@ mod tests {
                 let handles: Vec<_> = (0..4)
                     .map(|_| {
                         scope.spawn(|| {
-                            let runtime = tokio::runtime::Builder::new_current_thread()
-                                .build()
-                                .expect("runtime");
+                            let runtime =
+                                kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+                                    .build()
+                                    .expect("runtime");
                             barrier.wait();
                             runtime
                                 .block_on(download_and_extract_with_pin_inner(

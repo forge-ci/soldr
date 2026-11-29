@@ -295,7 +295,7 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let package = seed_bundle(&paths, "windows-x64");
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         let cases = [
             ("openssl-sys provides it", OPENSSL_SYS_GRAPH, true),
@@ -367,7 +367,7 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         // Not seeded, and the network is refused: the fetch fails.
         let mut prep = BlessedPrep::default();
@@ -400,7 +400,7 @@ mod tests {
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         seed_bundle(&paths, "windows-x64");
         let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         for key in ["OPENSSL_DIR", "X86_64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR"] {
             let _caller = EnvVarGuard::set(key, "/opt/caller-openssl");
@@ -436,7 +436,7 @@ mod tests {
         );
         let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
         let package = seed_bundle(&paths, "linux-x64-gnu");
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         let prep = {
             let _opt_out = EnvVarGuard::remove(super::super::USE_LEGACY_VENDORED_SYS_ENV_VAR);

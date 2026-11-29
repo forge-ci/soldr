@@ -12,10 +12,10 @@ use crate::platform::ipc::connect::{
 
 /// Connect an interprocess local socket through the platform boundary.
 pub async fn connect_local_socket(
-    name: interprocess::local_socket::Name<'_>,
-) -> io::Result<interprocess::local_socket::tokio::Stream> {
-    use interprocess::local_socket::tokio::prelude::*;
-    interprocess::local_socket::tokio::Stream::connect(name).await
+    name: kernal_api::ipc::raw::local_socket::Name<'_>,
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Stream> {
+    use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
+    kernal_api::ipc::raw::local_socket::tokio::Stream::connect(name).await
 }
 
 /// Open the named-pipe client at `path`, retrying `ERROR_PIPE_BUSY`
@@ -31,7 +31,7 @@ pub async fn connect_local_socket(
 /// Windows-only `daemon registry query: NotRunning` failure the msvc
 /// target-run lanes kept reporting against a demonstrably live daemon.
 pub async fn open_pipe_with_retry(path: &Path) -> io::Result<PipeOpen> {
-    use tokio::net::windows::named_pipe::ClientOptions;
+    use kernal_api::rt::tokio::net::windows::named_pipe::ClientOptions;
     let mut not_found_attempts: u32 = 0;
     for attempt in 0..PIPE_BUSY_RETRY_LIMIT {
         match ClientOptions::new().open(path) {
@@ -45,7 +45,7 @@ pub async fn open_pipe_with_retry(path: &Path) -> io::Result<PipeOpen> {
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
                     && attempt + 1 < PIPE_BUSY_RETRY_LIMIT =>
             {
-                tokio::time::sleep(busy_pipe_retry_delay(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(busy_pipe_retry_delay(attempt)).await;
             }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
@@ -53,7 +53,7 @@ pub async fn open_pipe_with_retry(path: &Path) -> io::Result<PipeOpen> {
                     && attempt + 1 < PIPE_BUSY_RETRY_LIMIT =>
             {
                 not_found_attempts += 1;
-                tokio::time::sleep(busy_pipe_retry_delay(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(busy_pipe_retry_delay(attempt)).await;
             }
             Err(error) => return Err(error),
         }

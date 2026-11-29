@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::watch;
+use kernal_api::rt::tokio::sync::watch;
 
 use crate::platform::{sync::Mutex, wait};
 
@@ -35,7 +35,7 @@ impl Default for ConnectionOutputs {
 impl Drop for ConnectionOutputs {
     fn drop(&mut self) {
         let outputs = std::mem::take(&mut *self.entries.lock());
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Ok(runtime) = kernal_api::rt::tokio::runtime::Handle::try_current() {
             runtime.spawn_blocking(move || drop(outputs));
         }
     }
@@ -66,15 +66,16 @@ impl OutputDirectory {
         let mut closed = owner.closed.subscribe();
         let owner = self.owner.clone();
         let id = self.id.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = tokio::time::sleep(RETENTION) => {}
+        kernal_api::rt::tokio::spawn(async move {
+            kernal_api::rt::tokio::select! {
+                _ = kernal_api::rt::tokio::time::sleep(RETENTION) => {}
                 _ = closed.changed() => return,
             }
             if let Some(owner) = owner.upgrade() {
                 let expired = owner.entries.lock().remove(&id);
                 if let Some(expired) = expired {
-                    let _ = tokio::task::spawn_blocking(move || drop(expired)).await;
+                    let _ =
+                        kernal_api::rt::tokio::task::spawn_blocking(move || drop(expired)).await;
                 }
             }
         });
@@ -160,13 +161,15 @@ fn collect(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn maintain(root: PathBuf) {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
+    kernal_api::rt::tokio::spawn(async move {
+        let mut interval = kernal_api::rt::tokio::time::interval(Duration::from_secs(60));
         interval.tick().await;
         loop {
             interval.tick().await;
             let root = root.clone();
-            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || prepare(&root)).await {
+            if let Ok(Err(error)) =
+                kernal_api::rt::tokio::task::spawn_blocking(move || prepare(&root)).await
+            {
                 eprintln!("soldr remote: archive cleanup failed: {error}");
             }
         }
@@ -177,7 +180,7 @@ pub(super) fn maintain(root: PathBuf) {
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
     async fn outputs_are_connection_scoped_and_expire_after_four_hours() {
         let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         prepare(root.path()).unwrap();
@@ -186,15 +189,15 @@ mod tests {
         assert!(output.path().is_dir());
         assert!(owner.output("session").is_some());
         assert!(Connection::default().output("session").is_none());
-        tokio::time::advance(RETENTION).await;
+        kernal_api::rt::tokio::time::advance(RETENTION).await;
         assert!(
             owner.output("session").is_some(),
             "active builds do not expire"
         );
         output.mark_ready();
-        tokio::task::yield_now().await;
-        tokio::time::advance(RETENTION).await;
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
+        kernal_api::rt::tokio::time::advance(RETENTION).await;
+        kernal_api::rt::tokio::task::yield_now().await;
         assert!(owner.output("session").is_none());
     }
 }

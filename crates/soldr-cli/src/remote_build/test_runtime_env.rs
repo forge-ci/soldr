@@ -42,7 +42,7 @@ pub(super) fn capture(root: &Path) -> BTreeMap<String, String> {
 }
 
 pub(super) fn apply(
-    command: &mut tokio::process::Command,
+    command: &mut kernal_api::rt::tokio::process::Command,
     root: &Path,
     fields: BTreeMap<String, String>,
 ) -> io::Result<()> {
@@ -79,7 +79,7 @@ mod tests {
         let manifest = package.join("Cargo.toml");
         std::fs::write(&manifest, "")?;
 
-        let mut command = tokio::process::Command::new("test-harness");
+        let mut command = kernal_api::rt::tokio::process::Command::new("test-harness");
         apply(
             &mut command,
             &root,
