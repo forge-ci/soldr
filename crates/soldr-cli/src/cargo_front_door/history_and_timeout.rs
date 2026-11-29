@@ -779,7 +779,7 @@ fn wait_for_cargo_child_guarded(
         if crate::platform::process::signal::forward_child_termination(child.id())
             .map_err(|err| SoldrError::Other(format!("forward termination to {context}: {err}")))?
         {
-            let _ = crate::platform::wait::try_wait_for(child, Duration::from_millis(100));
+            let _ = crate::platform::wait::try_wait_for(child, FORWARDED_SIGNAL_GRACE);
             let detail = kill_cargo_process_tree(child);
             let _ = crate::platform::wait::try_wait_for(child, Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS));
             return Err(SoldrError::Other(format!(
