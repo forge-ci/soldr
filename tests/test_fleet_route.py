@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ POOL = '["self-hosted","forge-pool"]'
 HOSTED = '"ubuntu-24.04"'
 
 
-def decide(**kw: str) -> "fr.Route":
+def decide(**kw: str) -> Any:
     args = {"mode": "", "labels": POOL, "selected": "", "same_repo": "true"} | kw
     return fr.decide(**args)
 
