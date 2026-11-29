@@ -84,8 +84,11 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
             assert forbidden not in steps, (job_id, forbidden)
         assert job["timeout-minutes"] <= 2, job_id
         if job_id == ATTESTATIONS_JOB:
-            # actions/cache/save is not on the forge-quick allowlist.
-            assert job["runs-on"] == "ubuntu-24.04", job_id
+            # actions/cache/save is not on the forge-quick allowlist, so the
+            # publisher runs on the Dell pool (same kill switch, fork-safe).
+            assert job["runs-on"] == FORGE_QUICK_RUNS_ON.replace(
+                "FORGE_QUICK_LABELS", "FORGE_POOL_LABELS"
+            ), job_id
         else:
             assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]

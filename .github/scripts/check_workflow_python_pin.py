@@ -236,7 +236,7 @@ def job_runs_repo_python(job: dict) -> bool:
 
 
 FORGE_QUICK_FALLBACK = re.compile(
-    r"\$\{\{ vars\.FORGE_QUICK_LABELS != '' && .*fromJSON\(vars\.FORGE_QUICK_LABELS\) \|\| '([^']+)' \}\}"
+    r"\$\{\{ vars\.(FORGE_QUICK_LABELS|FORGE_POOL_LABELS) != '' && .*fromJSON\(vars\.\1\) \|\| '([^']+)' \}\}"
 )
 
 
@@ -245,12 +245,12 @@ def stdlib_only_job(job: dict) -> bool:
     runs_on = job.get("runs-on")
     if not isinstance(runs_on, str):
         return False
-    # soldr#4351: the forge-quick kill switch (ci.yml RUN-004) falls back to
+    # soldr#4351: the forge-quick and forge-pool kill switches fall back to
     # a versioned ubuntu; the quick image ships its own pinned python3, and
     # the stdlib scripts enforce their runtime floor themselves.
     quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
     if quick:
-        runs_on = quick.group(1)
+        runs_on = quick.group(2)
     if not VERSIONED_UBUNTU.fullmatch(runs_on):
         return False
     scripts = set(SCRIPT_PATTERN.findall(job_run_text(job)))
