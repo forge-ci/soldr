@@ -49,6 +49,30 @@ pub fn run(root: &Path, format: OutputFormat) -> Result<i32, SoldrError> {
     Ok(report.exit_code())
 }
 
+/// soldr#4340: the CI policy scan as a step of plain `soldr lint` and of
+/// `soldr lint rust --attest`. A clean scan prints nothing, so stdout stays
+/// free for porcelain/evidence JSON; findings go to stderr. `Json` prints the
+/// full report to stdout (`soldr lint --ci-format json`).
+pub fn gate(root: &Path, format: OutputFormat) -> Result<i32, SoldrError> {
+    let report = analyze(root);
+    match format {
+        OutputFormat::Json => render_json(&report)?,
+        OutputFormat::Human => {
+            for finding in &report.findings {
+                eprintln!("{}", finding.render_human());
+            }
+            if !report.findings.is_empty() {
+                eprintln!(
+                    "soldr lint: CI policy scan: {} finding(s){}",
+                    report.findings.len(),
+                    if report.ok { " (warnings only)" } else { "" }
+                );
+            }
+        }
+    }
+    Ok(report.exit_code())
+}
+
 /// Scan `root`, run every rule, apply suppressions, and build the report.
 pub fn analyze(root: &Path) -> CiLintReport {
     let files: Vec<ScannedFile> = scan::discover(root)

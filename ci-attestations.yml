@@ -29,7 +29,7 @@ gates:
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
   rust/all/fmt: {lane: rust}               # rustfmt --check
-  rust/all/deps: {lane: ci-lint}           # soldr lint ci, cargo deny/audit/machete
+  rust/all/deps: {lane: ci-lint}           # CI policy scan, cargo deny/audit/machete
   rust/x86_64-unknown-linux-gnu/clippy: {lane: rust}
   rust/x86_64-unknown-linux-gnu/dylint: {lane: rust}
 jobs:

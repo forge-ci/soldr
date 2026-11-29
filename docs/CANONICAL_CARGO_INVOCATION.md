@@ -256,7 +256,7 @@ clippy-args = ["-D", "warnings"]
 
 # Declared alternates: legitimate extra resolutions (e2e suites, feature-gated
 # lanes). Each one is its own cache family. Declaring it suppresses the
-# warning, and `soldr lint ci` reports how many families the repo pays for.
+# warning, and `soldr lint` reports how many families the repo pays for.
 [workspace.metadata.soldr.cargo.alternates.e2e]
 features = ["e2e"]
 packages = ["datalake-core"]
@@ -449,7 +449,7 @@ also measures the cost of drift with no `cargo tree` call.
   in zccache (`ci/lint.py:596`, `clippy.yml:71`) is declared as an alternate
   with `clippy-args` set, so it is a known, bounded family.
 
-## 6. Enforcement: `soldr lint ci` rule `canonical-cargo-invocation`
+## 6. Enforcement: `soldr lint` (CI policy scan) rule `canonical-cargo-invocation`
 
 This is a new `CiRule` in `crates/soldr-cli/src/lint_ci/canonical_invocation.rs`,
 appended to `rules()` (`lint_ci/registry.rs:23-25`). It scans the surfaces that
@@ -482,7 +482,8 @@ full Cargo membership, in the same way
 the bare-Cargo trap complements the `rg` scan in soldr#2878.
 
 The clud command scanner (`block_bad_cmd`) can call
-`soldr lint ci --check-command '<argv>'` to apply the same decision to agent
+a `soldr lint` command-check mode (formerly sketched as `soldr lint ci
+--check-command '<argv>'`; `soldr lint ci` is deprecated, soldr#4340) to apply the same decision to agent
 shell commands. That is a follow-up in talos-hq/clud, not in this repo.
 
 ## 7. Rollout per repo
@@ -578,7 +579,7 @@ ship the table with `packages = "workspace"`, default features and
 | S6 | `soldr lint ci` rule `canonical-cargo-invocation` | `lint_ci/canonical_invocation.rs` (new), `lint_ci/registry.rs`, `lint_ci/scan.rs` (entrypoint surfaces) | fixture repo: off-profile line in `ci/lint.py` → one finding with file:line; alternate-matched line → none; suppression comment → none |
 | S7 | Miss attribution (`selection-drift` / `own-features` / `flags` / `source`) in session stats and `soldr status` | `cache/session.rs`, status renderer | unit test over synthetic journal pairs per class; integration: build fixture `--workspace` then `-p a` → summary reports `selection-drift > 0`, `source == 0` |
 | S8 | Register `cargo-hakari` in `known_tools` (opt-in C) | `crates/soldr-fetch/src/fetch/known_tools.rs` | `known_tools` registry test resolves `hakari` subcommand |
-| S9 | Fleet rollout PRs (section 7 order) | each repo's `Cargo.toml` + entrypoints | `soldr lint ci` clean; attribution report shows `selection-drift == 0` across lint → test → filtered subset (the issue's acceptance) |
+| S9 | Fleet rollout PRs (section 7 order) | each repo's `Cargo.toml` + entrypoints | `soldr lint` clean; attribution report shows `selection-drift == 0` across lint → test → filtered subset (the issue's acceptance) |
 
 ### S5/S6 handoff scope clarification
 

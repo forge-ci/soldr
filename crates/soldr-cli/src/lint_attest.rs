@@ -397,6 +397,12 @@ async fn run_at(cwd: &Path, cache: bool, trust: bool) -> Result<i32, SoldrError>
             return Ok(2);
         }
     };
+    // soldr#4340: evidence implies the CI policy scan passed on this tree.
+    let code = crate::lint_cmd::ci_policy_gate(&root, crate::lint_ci::model::OutputFormat::Human)?;
+    if code != 0 {
+        eprintln!("soldr: --attest refused: the CI policy scan failed");
+        return Ok(code);
+    }
     let normal_steps = match crate::lint_cmd::attestation_plan(&root) {
         Ok(steps) => steps,
         Err(err) => {

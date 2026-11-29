@@ -29,6 +29,7 @@ mod cli_dispatch;
 mod cli_dylint_wrapper;
 mod cli_exec;
 mod cli_front_door_cold_start;
+mod cli_lint_ci_deprecation;
 mod cli_reentrancy_guard;
 mod cli_reentrancy_guard_canary;
 mod cli_toolchain_download_guard;

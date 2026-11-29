@@ -782,8 +782,7 @@ suites run formatting, Clippy, and Dylint with one canonical workspace scope:
 soldr lint
 soldr lint rust --package soldr-cli
 soldr lint deps
-soldr lint ci
-soldr lint ci --format json
+soldr lint --ci-format json
 soldr lint all
 soldr lint --target x86_64-pc-windows-msvc
 soldr lint --target win-x64 --target mac-arm64
@@ -797,9 +796,11 @@ formatting-only problem never costs a second run. `--check`, or `CI` set in the
 environment, verifies without rewriting (soldr#4006).
 
 `deps` runs `deny check`, `audit`, and `machete` concurrently as cache-disabled
-children because they do not compile Rust. `ci` runs the CI/build-surface policy
-suite (see [`soldr lint ci`](#soldr-lint-ci) below). `all` runs the `ci` suite
-first, then adds `--all-features`, `udeps`, and `semver-checks` after the standard
+children because they do not compile Rust. Plain `soldr lint` (the `rust`
+suite) and `soldr lint rust --attest` first run the CI/build-surface policy scan
+(see [CI policy scan](#soldr-lint-ci) below) and stop before any compile when it
+reports an error; `--ci-format json` prints its full report on stdout. `all` runs
+the scan first, then adds `--all-features`, `udeps`, and `semver-checks` after the standard
 Rust and dependency suites. Compiler-bearing steps stay on the regular Soldr cache
 lifecycle; `cargo-dylint` is fetched from its Linux GNU release asset or
 source-built from the pinned registry version on Windows and macOS.
@@ -883,7 +884,8 @@ soldr ci-test --explain-plan --format json
 soldr ci-test --no-run --target aarch64-apple-darwin
 ```
 
-By default, the stable host chain runs formatting and `soldr lint ci`, Clippy, exactly one
+By default, the stable host chain runs formatting and the CI policy scan (the scan plain `soldr lint`
+runs), Clippy, exactly one
 Nextest test-profile build/run, and doctests. After Clippy, Nextest overlaps the
 serial Dylint libraries -> workspace analysis -> UI-test branch. Doctests start
 only after both branches complete. `soldr cargo check` is not run because
@@ -994,6 +996,12 @@ Nextest exits. Windows does not run the wrapper: Nextest puts each Windows test
 in its own Job Object, and no per-test memory ceiling is applied there.
 
 ### `soldr lint ci`
+
+> **Deprecated (soldr#4340); may be removed.** Use plain `soldr lint`, which
+> runs this scan first and is what attestation proves. `soldr lint ci` still
+> works, with the same report and exit code, and prints one stderr warning
+> naming the replacement (`soldr lint ci --format json` -> `soldr lint
+> --ci-format json`).
 
 Statically validate the repository's executable CI/build surfaces against
 Soldr's build policies (soldr#2038). This suite is a **pure filesystem scan**:
