@@ -82,12 +82,13 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         assert "ci-mode" in job, name
         expected = (
             "!= 'minimal'"
-            if name
-            in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build", "e2e-macos-arm64"}
+            if name in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build"}
             else "== 'full'"
         )
         assert f"needs.ci-mode.outputs.mode {expected}" in job, name
     assert "needs.ci-mode.outputs.mode != 'minimal'" in _job("e2e-linux-x64")
+    # soldr#4395: hosted macOS never runs in the test tier.
+    assert "needs.ci-mode.outputs.mode == 'full'" in _job("reld-live-fetch-macos-arm64")
     scheduled = set(
         re.findall(
             r"^  ([\w-]+):\s*$",
@@ -313,7 +314,7 @@ def test_macos_runner_modes_are_opt_in_and_architecture_matched() -> None:
             or "needs.ci-mode.outputs.mode == 'full'" in run
         )
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-macos-x64")
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in _job("e2e-macos-arm64")
+    assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-macos-arm64")
 
 
 def test_full_sentinel_has_all_required_dependencies() -> None:
