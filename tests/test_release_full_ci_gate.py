@@ -162,3 +162,70 @@ def test_actual_recovery_publish_condition_requires_success(result: str) -> None
     # Expression is read only from this repository workflow, with no builtins.
     # pylint: disable=eval-used
     assert eval(expression, {"__builtins__": {}}, context) is (result == "success")
+
+
+def janitor(status: str = "completed", conclusion: str | None = "cancelled") -> dict:
+    return {
+        "name": "CI Pre / Cache janitor",
+        "status": status,
+        "conclusion": conclusion,
+    }
+
+
+@pytest.mark.parametrize(
+    ("run_status", "run_conclusion", "janitor_job"),
+    [
+        # run 46265845489: the pending janitor lost its concurrency slot.
+        ("completed", "cancelled", janitor()),
+        # The same run while the janitor still waits for the group.
+        ("queued", None, janitor("queued", None)),
+        ("in_progress", None, janitor("in_progress", None)),
+    ],
+)
+def test_non_gating_janitor_does_not_block_a_green_full_run(
+    run_status: str, run_conclusion: str | None, janitor_job: dict
+) -> None:
+    fixture = proof()
+    run, jobs = fixture.run, fixture.jobs
+    run["status"], run["conclusion"] = run_status, run_conclusion
+    jobs += [
+        janitor_job,
+        {
+            "name": "Cancel superseded queue runs",
+            "status": "completed",
+            "conclusion": "skipped",
+        },
+        {"name": "Lint", "status": "completed", "conclusion": "success"},
+    ]
+    gate.validate(run, jobs, sha=SHA, repository=REPO)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"name": "Lint", "status": "completed", "conclusion": "cancelled"},
+        {"name": "Lint", "status": "completed", "conclusion": "failure"},
+        {"name": "Lint", "status": "in_progress", "conclusion": None},
+        {
+            "name": "CI Pre / Repository Actions cache budget",
+            "status": "completed",
+            "conclusion": "cancelled",
+        },
+    ],
+)
+def test_a_cancelled_run_still_fails_on_any_gating_job(other: dict) -> None:
+    fixture = proof()
+    run, jobs = fixture.run, fixture.jobs
+    run["conclusion"] = "cancelled"
+    jobs += [janitor(), other]
+    with pytest.raises(gate.GateError):
+        gate.validate(run, jobs, sha=SHA, repository=REPO)
+
+
+def test_a_failed_run_is_not_rescued_by_the_allowlist() -> None:
+    fixture = proof()
+    run, jobs = fixture.run, fixture.jobs
+    run["conclusion"] = "failure"
+    jobs.append(janitor())
+    with pytest.raises(gate.GateError):
+        gate.validate(run, jobs, sha=SHA, repository=REPO)

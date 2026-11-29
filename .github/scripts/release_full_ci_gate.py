@@ -41,9 +41,28 @@ def validate(run: dict, jobs: list[dict], *, sha: str, repository: str) -> None:
     # CI run-name records candidate_sha, and ci-mode verifies its checkout.
     if run.get("display_title") != f"CI full {sha}":
         raise GateError("CI dispatch candidate SHA does not match release candidate")
-    if run.get("status") != "completed" or run.get("conclusion") != "success":
+    run_green = run.get("status") == "completed" and run.get("conclusion") == "success"
+    if not run_green and run.get("conclusion") not in (None, "", "cancelled"):
         raise GateError("full CI run has not completed successfully")
-    for name in ("CI mode", "Full coverage"):
+    check_jobs(jobs, run_green=run_green)
+
+
+# Jobs whose outcome never gates a release. ci-pre.yml's Cache janitor holds a
+# repo-wide job-level concurrency group; GitHub cancels its *pending* instance
+# ("higher priority waiting request for cache-janitor exists"), which concludes
+# an otherwise green run `cancelled` (run 46265845489), or leaves it queued.
+NON_GATING_JOBS = frozenset({"CI Pre / Cache janitor"})
+REQUIRED_JOBS = ("CI mode", "Full coverage")
+PASSING = ("success", "skipped")
+
+
+def check_jobs(jobs: list[dict], *, run_green: bool) -> None:
+    """Raise unless the jobs prove a full run.
+
+    A run that is not itself green (cancelled, or still waiting) is accepted
+    only when every job outside NON_GATING_JOBS completed success or skipped.
+    """
+    for name in REQUIRED_JOBS:
         matches = [job for job in jobs if job.get("name") == name]
         if (
             len(matches) != 1
@@ -53,6 +72,25 @@ def validate(run: dict, jobs: list[dict], *, sha: str, repository: str) -> None:
             raise GateError(
                 f"required CI job {name} is missing, skipped, or unsuccessful"
             )
+    if run_green:
+        return
+    for job in jobs:
+        if job.get("name") in NON_GATING_JOBS:
+            continue
+        if job.get("status") != "completed" or job.get("conclusion") not in PASSING:
+            raise GateError(
+                f"full CI run is not green: gating job {job.get('name')} is "
+                f"{job.get('status')}/{job.get('conclusion')}"
+            )
+
+
+def jobs_prove_full_ci(jobs: list[dict]) -> bool:
+    """True when `jobs` of a non-green run still prove full CI (ci/release.py)."""
+    try:
+        check_jobs(jobs, run_green=False)
+    except GateError:
+        return False
+    return True
 
 
 def get_json(url: str, token: str) -> dict:

@@ -19,6 +19,18 @@ CARGO = '[workspace.package]\nversion = "1.2.3"\n'
 
 
 @dataclass(frozen=True)
+class Job:
+    """One `gh run view --json jobs` entry."""
+
+    name: str
+    status: str = "completed"
+    conclusion: str = "success"
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "status": self.status, "conclusion": self.conclusion}
+
+
+@dataclass(frozen=True)
 class GhRun:
     """One `gh run list --json` row (field names are gh's)."""
 
@@ -26,6 +38,7 @@ class GhRun:
     title: str
     status: str
     conclusion: str
+    jobs: tuple[Job, ...] = ()
 
     def to_json(self) -> dict:
         return {
@@ -58,6 +71,9 @@ class FakeGit:
             out = f"{self.tag_sha}\trefs/tags/v1.2.3\n" if self.tag_sha else ""
         elif args[:3] == ["gh", "run", "list"]:
             out = json.dumps([row.to_json() for row in self.ci_runs])
+        elif args[:3] == ["gh", "run", "view"]:
+            row = next(r for r in self.ci_runs if r.run_id == int(args[3]))
+            out = json.dumps({"jobs": [job.to_json() for job in row.jobs]})
         elif args[:3] == ["gh", "issue", "list"]:
             title = f"release attempt v1.2.3 @ {SHA[:12]}"
             rows = [{"number": self.open_attempt, "title": title}]
@@ -70,8 +86,14 @@ class FakeGit:
         return [c for c in self.calls if c[:3] == ["gh", "workflow", "run"]]
 
 
-def ci_run(run_id: int, status: str, conclusion: str = "", sha: str = SHA) -> GhRun:
-    return GhRun(run_id, f"CI full {sha}", status, conclusion)
+def ci_run(
+    run_id: int,
+    status: str,
+    conclusion: str = "",
+    sha: str = SHA,
+    jobs: tuple[Job, ...] = (),
+) -> GhRun:
+    return GhRun(run_id, f"CI full {sha}", status, conclusion, jobs)
 
 
 def test_a_fresh_candidate_dispatches_full_ci() -> None:
@@ -95,6 +117,36 @@ def test_a_green_ci_dispatches_the_release_with_its_run_id() -> None:
     (call,) = git.dispatched()
     assert call[3] == "auto-release.yml"
     assert f"candidate_sha={SHA}" in call and "full_ci_run_id=8" in call
+
+
+GREEN_REQUIRED = (Job("CI mode"), Job("Full coverage"), Job("Lint"))
+JANITOR = "CI Pre / Cache janitor"
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "janitor"),
+    [
+        ("completed", "cancelled", Job(JANITOR, conclusion="cancelled")),
+        ("queued", "", Job(JANITOR, "queued", "")),
+    ],
+)
+def test_a_run_held_only_by_the_cache_janitor_dispatches_the_release(
+    status: str, conclusion: str, janitor: Job
+) -> None:
+    # run 46265845489: Full coverage green, janitor cancelled -> run cancelled.
+    jobs = (*GREEN_REQUIRED, janitor)
+    git = FakeGit(ci_runs=[ci_run(46265845489, status, conclusion, jobs=jobs)])
+    assert REL.main(["start", "--sha", SHA], run=git) == 0
+    (call,) = git.dispatched()
+    assert call[3] == "auto-release.yml" and "full_ci_run_id=46265845489" in call
+
+
+def test_a_cancelled_run_with_a_cancelled_gating_job_is_not_a_proof() -> None:
+    jobs = (*GREEN_REQUIRED, Job("Lint", conclusion="cancelled"))
+    git = FakeGit(ci_runs=[ci_run(5, "completed", "cancelled", jobs=jobs)])
+    assert REL.main(["start", "--sha", SHA], run=git) == 0
+    (call,) = git.dispatched()
+    assert call[3] == "ci.yml"
 
 
 def test_runs_for_another_sha_are_ignored() -> None:
