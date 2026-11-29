@@ -92,9 +92,14 @@ jobs:
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
+    # soldr#3047: cache size is advisory, warn-only by owner policy. When a
+    # family is over budget this job prunes it (the janitor's plan_sweep,
+    # bounded by --max-deletes to fit the 2-minute timeout; later runs
+    # converge), warns, and exits 0. It deletes only on same-repository
+    # events: a fork PR's token is read-only, so there it only warns.
     permissions:
       contents: read
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -117,7 +122,7 @@ jobs:
           REQUIRE_LIVE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           args=(--event-name "$EVENT_NAME" --ref "$REF")
-          if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live); fi
+          if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget --max-deletes 40); fi
           python3 .github/scripts/check_cache_budget.py "${args[@]}"
 
   # zackees/ci.yml#198 (GATE-010), soldr#3534: publish each stamp-valid

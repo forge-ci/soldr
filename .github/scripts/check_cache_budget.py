@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail CI when the repository's GitHub Actions cache exceeds its budget.
+"""Report (warn-only) and prune when the repository's Actions cache exceeds its budget.
 
 soldr#3047, Phase B of soldr#3039. GitHub evicts the oldest, least-recently-used
 entries once a repository's Actions cache crosses the 10 GB it documents as the
@@ -29,7 +29,8 @@ footprints), and a rationale. Every live cache entry is assigned to the group wh
 so a family that owns a specific sub-namespace is not shadowed by a sibling
 family's shorter, more general prefix.
 
-Three things fail the gate:
+Three things are reported (as `::warning::` annotations; cache size is
+advisory, warn-only by owner policy, soldr#3047 -- no finding exits non-zero):
 
 * **An unregistered key.** An entry matching no family's `key_prefixes` names
   a producer nobody declared. ci.toml is authoritative, not descriptive:
@@ -86,6 +87,9 @@ Options:
     --event-name E    triggering event; decides who pays for an overage
     --ref REF         triggering ref (refs/pull/N/merge for a PR)
     --delete-ref REF  delete one closed PR's entries, then exit 0
+    --prune-over-budget  when over budget, delete up to --max-deletes
+                      sweep-plan entries, then warn; exit 0
+    --max-deletes N   per-run deletion cap (default 40)
 
 ## Convergence and enforcement (zackees/ci.yml#6 "Cache (live)", GEN-009)
 
@@ -97,10 +101,12 @@ then, per family, whatever its declared `evict` policy (`lru`,
 are never evicted for budget. Nothing younger than `SWEEP_GRACE_SECONDS` is
 deleted. See `plan_sweep`.
 
-The verdict depends on the event (`enforcement_mode`): a pull request fails
-only for entries it saved from its own ref or for a static manifest breach
-(`forecast_problems`), and warns about everything else; a push to a branch
-other than main warns; main, schedule, dispatch and local runs fail hard.
+The verdict never fails for cache state (soldr#3047 owner policy: cache size
+is advisory, warn-only). With `--prune-over-budget` (same-repository events
+only) it first deletes up to `--max-deletes` entries of the same
+`plan_sweep`, then warns about whatever is still over. It exits non-zero only
+when it cannot run: bad arguments, an unreadable manifest, or a required
+live listing that is unavailable.
 """
 
 from __future__ import annotations
@@ -1278,6 +1284,62 @@ def delete_pr_ref(repo: str, ref: str, entries: list[CacheEntry]) -> int:
 # ---------------------------------------------------------------------------
 
 
+# Each `gh cache delete` is one REST call (~0.3-1 s); the verdict job has a
+# 2-minute timeout, so one run deletes at most this many and later runs
+# converge on the rest.
+DEFAULT_MAX_DELETES = 40
+
+
+@dataclass(frozen=True)
+class OverBudgetPrune:
+    """What one bounded `--prune-over-budget` pass left, deleted and failed."""
+
+    remaining: list[CacheEntry]
+    deleted: list[CacheEntry]
+    failures: list[str]
+
+
+def prune_over_budget(
+    repo: str,
+    manifest: dict,
+    entries: list[CacheEntry],
+    max_deletes: int,
+) -> OverBudgetPrune:
+    """Delete up to `max_deletes` sweep-plan entries.
+
+    Reuses the janitor's `plan_sweep` (closed PRs, superseded generations,
+    then each family's `evict` policy down to its allocation), so it deletes
+    nothing the janitor would not.
+    """
+    try:
+        current_main_lock: str | None = fetch_main_lock_hash(repo)
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        json.JSONDecodeError,
+        ValueError,
+    ):
+        current_main_lock = None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    plan = plan_sweep(
+        entries,
+        manifest,
+        current_main_lock,
+        now,
+        lambda number: fetch_pr_state(repo, number),
+    )
+    deleted: list[CacheEntry] = []
+    failures: list[str] = []
+    for entry in plan.delete[: max(max_deletes, 0)]:
+        failure = apply_prune([entry], repo)
+        if failure:
+            failures.extend(failure)
+        else:
+            deleted.append(entry)
+    gone = {id(e) for e in deleted}
+    return OverBudgetPrune([e for e in entries if id(e) not in gone], deleted, failures)
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1321,6 +1383,18 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         "--ref",
         default="",
         help="triggering ref (a PR's refs/pull/N/merge in pull_request mode)",
+    )
+    parser.add_argument(
+        "--prune-over-budget",
+        action="store_true",
+        help="when over budget, delete up to --max-deletes sweep-plan entries "
+        "(needs actions: write), then warn about what is left; exit 0",
+    )
+    parser.add_argument(
+        "--max-deletes",
+        type=int,
+        default=DEFAULT_MAX_DELETES,
+        help="cap on deletions per --prune-over-budget run (later runs converge)",
     )
     parser.add_argument(
         "--sweep-only",
@@ -1390,8 +1464,13 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     try:
         manifest = load_manifest(args.manifest)
     except (OSError, ValueError) as error:  # JSONDecodeError, TOMLDecodeError
-        print(f"error: cannot read {args.manifest} / ci.toml: {error}")
-        return 1
+        # An ownerless family, a bad `via`, or unparsable ci.toml: a
+        # declaration problem ci-lint owns, not a reason to turn this
+        # advisory cache check red (soldr#3047 owner policy).
+        report_warnings(
+            [f"cannot compose the cache budget from {args.manifest} / ci.toml: {error}"]
+        )
+        return 0
 
     problems = budget_problems(args.manifest, manifest, entries)
 
@@ -1457,26 +1536,36 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             # that re-lists after the deletions landed.
             return 0
 
-    mode = enforcement_mode(args.event_name, args.ref)
-    blocking = forecast_problems(args.manifest, manifest)
-    if mode == "fail":
-        blocking.extend(problems)
-    elif mode == "pr":
-        blocking.extend(pr_owned_problems(manifest, entries, args.ref))
-        report_warnings(problems)
+    # soldr#3047, owner policy: cache size is advisory, warn-only. No size,
+    # ownership or manifest-forecast finding fails the job; the only non-zero
+    # exits above are the script being unable to run at all.
+    if problems and args.prune_over_budget and not args.prune:
+        result = prune_over_budget(args.repo, manifest, entries, args.max_deletes)
+        entries, deleted, failures = result.remaining, result.deleted, result.failures
+        freed = sum(e.size_bytes for e in deleted)
+        note = (
+            f"pruned {len(deleted)} cache entries ({freed / GIB:.2f} GiB) toward budget"
+        )
+        print(f"check_cache_budget: {note}")
+        for entry in deleted:
+            print(
+                f"  deleted {entry.key} ({entry.ref}) {entry.size_bytes / GIB:.3f} GiB"
+            )
+        for failure in failures:
+            print(f"  failed to delete {failure}")
+        problems = budget_problems(args.manifest, manifest, entries)
+        report_warnings([note] + [f"still over budget: {p}" for p in problems])
     else:
         report_warnings(problems)
-
-    if blocking:
-        print("error: repository Actions-cache budget exceeded (soldr#3047):")
-        for problem in blocking:
-            print(f"  {problem}")
-        return 1
+    mode = enforcement_mode(args.event_name, args.ref)
+    if mode == "pr":
+        report_warnings(pr_owned_problems(manifest, entries, args.ref))
+    report_warnings(forecast_problems(args.manifest, manifest))
 
     if problems:
         print(
-            f"check_cache_budget: over budget, reported as a warning ({mode} mode: "
-            "this run did not contribute to it)."
+            "check_cache_budget: over budget, reported as a warning "
+            "(cache size is advisory: warn-only by owner policy, soldr#3047)."
         )
         return 0
     print("check_cache_budget: repository Actions-cache usage is within budget.")

@@ -5,9 +5,9 @@ family whose `key_prefixes` is the longest match, then fails when an entry
 matches no family, when a family exceeds its own allocation, or when the
 total exceeds the hard ceiling.
 
-`test_captured_fixture_is_red` is the acceptance item for soldr#3047: the real
+`test_captured_fixture_warns` is the acceptance item for soldr#3047: the real
 `gh cache list` snapshot that motivated this guard (44.23 GiB across 143
-entries) must fail it. Everything else is built from small synthetic
+entries) must be reported (as a warning: cache size is advisory). Everything else is built from small synthetic
 manifests/listings so each failure mode is exercised in isolation, in the same
 style as `tests/test_cache_ownership.py`.
 """
@@ -67,9 +67,9 @@ def entry(key: str, size_bytes: int, ref: str = "refs/heads/main") -> dict:
 # --------------------------------------------------------------------------
 
 
-def test_captured_fixture_is_red(capsys: pytest.CaptureFixture[str]) -> None:
+def test_captured_fixture_warns(capsys: pytest.CaptureFixture[str]) -> None:
     code = guard.main(["--manifest", str(MANIFEST), "--from-json", str(FIXTURE)])
-    assert code == 1
+    assert code == 0  # warn-only by owner policy (soldr#3047)
     out = capsys.readouterr().out
     assert "v0-rust-cross-build" in out
 
@@ -100,7 +100,7 @@ def test_half_budget_synthetic_listing_from_real_manifest_passes(
 # --------------------------------------------------------------------------
 
 
-def test_unregistered_key_fails(
+def test_unregistered_key_warns(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     manifest_path = write_manifest(
@@ -116,12 +116,12 @@ def test_unregistered_key_fails(
     code = guard.main(
         ["--manifest", str(manifest_path), "--from-json", str(listing_path)]
     )
-    assert code == 1
+    assert code == 0
     out = capsys.readouterr().out
     assert "totally-unregistered-key-zzz" in out
 
 
-def test_family_over_its_own_budget_fails(
+def test_family_over_its_own_budget_warns(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     manifest_path = write_manifest(
@@ -137,12 +137,12 @@ def test_family_over_its_own_budget_fails(
     code = guard.main(
         ["--manifest", str(manifest_path), "--from-json", str(listing_path)]
     )
-    assert code == 1
+    assert code == 0
     out = capsys.readouterr().out
     assert "fam-a" in out
 
 
-def test_families_under_but_total_over_fail_total_bytes_fails(
+def test_families_under_but_total_over_fail_total_bytes_warns(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     manifest_path = write_manifest(
@@ -164,7 +164,7 @@ def test_families_under_but_total_over_fail_total_bytes_fails(
     code = guard.main(
         ["--manifest", str(manifest_path), "--from-json", str(listing_path)]
     )
-    assert code == 1
+    assert code == 0
     out = capsys.readouterr().out
     assert "fail_total_bytes" in out
 
@@ -973,18 +973,18 @@ def test_pr_run_writes_the_warning_to_the_job_summary(tmp_path, monkeypatch) -> 
     assert "over its" in summary.read_text(encoding="utf-8")
 
 
-def test_pr_that_saved_over_budget_from_its_own_ref_fails(tmp_path, capsys) -> None:
+def test_pr_that_saved_over_budget_from_its_own_ref_warns(tmp_path, capsys) -> None:
     files = over_budget_listing(tmp_path, ref="refs/pull/7/merge")
     manifest, listing = files.manifest, files.listing
     code = run_mode(
         manifest, listing, "--event-name", "pull_request", "--ref", "refs/pull/7/merge"
     )
     out = capsys.readouterr().out
-    assert code == 1, out
+    assert code == 0, out
     assert "saved by this PR (refs/pull/7/merge)" in out
 
 
-def test_pr_saving_an_unregistered_key_from_its_own_ref_fails(tmp_path) -> None:
+def test_pr_saving_an_unregistered_key_from_its_own_ref_warns(tmp_path) -> None:
     manifest = write_manifest(tmp_path, budget_with(fam=family("exp-", 100)))
     listing = write_listing(tmp_path, [entry("rogue-x", 1, ref="refs/pull/7/merge")])
     assert (
@@ -996,7 +996,7 @@ def test_pr_saving_an_unregistered_key_from_its_own_ref_fails(tmp_path) -> None:
             "--ref",
             "refs/pull/7/merge",
         )
-        == 1
+        == 0
     )
 
 
@@ -1009,12 +1009,12 @@ def test_pr_saving_an_unregistered_key_from_its_own_ref_fails(tmp_path) -> None:
         ("", ""),
     ],
 )
-def test_main_schedule_dispatch_and_local_runs_fail_when_over_budget(
+def test_main_schedule_dispatch_and_local_runs_warn_when_over_budget(
     tmp_path, event, ref
 ) -> None:
     files = over_budget_listing(tmp_path)
     manifest, listing = files.manifest, files.listing
-    assert run_mode(manifest, listing, "--event-name", event, "--ref", ref) == 1
+    assert run_mode(manifest, listing, "--event-name", event, "--ref", ref) == 0
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
@@ -1030,7 +1030,7 @@ def test_a_push_or_dispatch_on_another_branch_warns(tmp_path, capsys, event) -> 
     assert "::warning" in capsys.readouterr().out
 
 
-def test_a_static_forecast_breach_fails_even_in_pr_mode(tmp_path) -> None:
+def test_a_static_forecast_breach_only_warns_in_pr_mode(tmp_path) -> None:
     budget = budget_with(fam=family("exp-", 100))
     budget["families"]["fam"]["evict"] = "sometimes"
     manifest = write_manifest(tmp_path, budget)
@@ -1044,7 +1044,7 @@ def test_a_static_forecast_breach_fails_even_in_pr_mode(tmp_path) -> None:
             "--ref",
             "refs/pull/7/merge",
         )
-        == 1
+        == 0
     )
 
 
