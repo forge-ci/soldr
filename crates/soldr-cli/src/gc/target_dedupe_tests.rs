@@ -74,21 +74,19 @@ fn identical_deps_across_worktrees_share_one_inode() {
 
     assert!(report.supported);
     assert_eq!(report.targets_scanned, 2);
+    if report.files_reflinked == 0 {
+        // No reflink on this volume (ext4): deps are left alone, never
+        // hardlinked (soldr#4333).
+        assert_eq!(report.files_hardlinked, 0, "{report:?}");
+        assert_eq!(report.skipped_unsupported, 2, "{report:?}");
+        assert_ne!(ino(&a.join(rel)), ino(&b.join(rel)));
+        return;
+    }
     assert_eq!(report.files_added_to_store, 1, "{report:?}");
-    assert_eq!(
-        report.files_hardlinked + report.files_reflinked,
-        1,
-        "{report:?}"
-    );
+    assert_eq!(report.files_reflinked, 1, "{report:?}");
     assert_eq!(report.bytes_saved, payload.len() as u64);
     assert_eq!(std::fs::read(b.join(rel)).unwrap(), payload);
-    if report.files_hardlinked == 1 {
-        assert_eq!(ino(&a.join(rel)), ino(&b.join(rel)));
-        assert!(std::fs::metadata(b.join(rel))
-            .unwrap()
-            .permissions()
-            .readonly());
-    }
+    assert_eq!(report.files_hardlinked, 0, "{report:?}");
     assert_ne!(
         ino(&a.join("debug/deps/dep-1234.d")),
         ino(&b.join("debug/deps/dep-1234.d"))
@@ -98,14 +96,6 @@ fn identical_deps_across_worktrees_share_one_inode() {
     let again = dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
     assert_eq!(again.bytes_saved, 0, "{again:?}");
     assert_eq!(again.files_added_to_store, 0, "{again:?}");
-
-    // Sharing report: a hardlinked artifact is shared, not reclaimable.
-    if report.files_hardlinked == 1 {
-        let sharing = measure_target_sharing(&a);
-        assert_eq!(sharing.shared_bytes, payload.len() as u64);
-        assert_eq!(sharing.unique_bytes, payload.len() as u64);
-        assert_eq!(sharing.total_bytes, 2 * payload.len() as u64);
-    }
 }
 
 #[test]
@@ -182,20 +172,88 @@ fn dry_run_reports_without_touching_files() {
     assert_ne!(ino(&a.join(rel)), ino(&b.join(rel)));
 }
 
+/// soldr#4333: rustc rewrites an existing `.rmeta`/`.rlib` when it rebuilds
+/// the unit. A dedupe pass used to hardlink both worktrees' copies to one
+/// read-only store inode, so the next rebuild failed with EACCES.
+#[test]
+fn deduped_deps_stay_writable_for_a_forced_rebuild() {
+    if !host_supported() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let payload = vec![4u8; 16 * 1024];
+    let a = tmp.path().join("wt-a/target");
+    let b = tmp.path().join("wt-b/target");
+    let rel = "debug/deps/libiroh_relay-1.rmeta";
+    write_old(&a.join(rel), &payload);
+    write_old(&b.join(rel), &payload);
+
+    dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
+
+    for target in [&a, &b] {
+        let meta = std::fs::metadata(target.join(rel)).unwrap();
+        assert!(!meta.permissions().readonly(), "{target:?} made read-only");
+        assert_eq!(link_count(&meta), 1, "{target:?} shares an inode");
+    }
+    // The rebuild opens the existing output for writing, in place.
+    std::fs::write(b.join(rel), b"rebuilt in wt-b").unwrap();
+    assert_eq!(std::fs::read(a.join(rel)).unwrap(), payload);
+}
+
+/// A target an older soldr already hardlinked to the read-only `hard/` store
+/// is detached into a private writable copy with its mtime kept; the store
+/// blob's own mode is never changed, and the orphaned blob is pruned.
+#[test]
+fn legacy_readonly_hardlinked_deps_are_detached() {
+    if !host_supported() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    let a = tmp.path().join("wt-a/target");
+    let rel = "debug/deps/libdep-7.rlib";
+    let payload = vec![8u8; 8192];
+    write_old(&a.join(rel), &payload);
+    let mtime = std::fs::metadata(a.join(rel)).unwrap().modified().unwrap();
+    let hex = {
+        let mut h = kernal_api::hash::Blake3Hasher::new();
+        h.update(&payload);
+        h.finalize().to_hex()
+    };
+    let blob = store.join("hard").join(&hex[..2]).join(&hex);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    let mut ro = std::fs::metadata(a.join(rel)).unwrap().permissions();
+    ro.set_readonly(true);
+    std::fs::set_permissions(a.join(rel), ro).unwrap();
+    std::fs::hard_link(a.join(rel), &blob).unwrap();
+    assert!(std::fs::write(a.join(rel), b"x").is_err() || is_root());
+
+    let report = dedupe_targets(std::slice::from_ref(&a), &opts(&store));
+
+    assert_eq!(report.files_unshared, 1, "{report:?}");
+    let meta = std::fs::metadata(a.join(rel)).unwrap();
+    assert!(!meta.permissions().readonly());
+    assert_eq!(link_count(&meta), 1);
+    assert_eq!(meta.modified().unwrap(), mtime);
+    assert_eq!(std::fs::read(a.join(rel)).unwrap(), payload);
+    assert_eq!(report.blobs_pruned, 1, "{report:?}");
+    std::fs::write(a.join(rel), b"rebuilt").unwrap();
+}
+
+fn is_root() -> bool {
+    std::env::var("USER").is_ok_and(|u| u == "root")
+}
+
 #[test]
 fn orphaned_hardlink_blobs_are_pruned() {
     if !host_supported() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let a = tmp.path().join("wt-a/target");
-    let rel = "debug/deps/libdep-2.rlib";
-    write_old(&a.join(rel), &[9u8; 8192]);
     let store = tmp.path().join("store");
-    let first = dedupe_targets(std::slice::from_ref(&a), &opts(&store));
-    assert_eq!(first.files_added_to_store, 1);
+    // A legacy blob nothing links to any more.
+    write_old(&store.join("hard/ab/abcdef"), &[9u8; 8192]);
 
-    std::fs::remove_dir_all(&a).unwrap();
     let second = dedupe_targets(&[], &opts(&store));
     assert_eq!(second.blobs_pruned, 1, "{second:?}");
 }
