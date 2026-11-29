@@ -139,11 +139,8 @@ async fn hello(config: &Config, key: &HostKey, nonce: &str) -> Result<Hello> {
         .and_then(|s| s.split('.').next())
         .and_then(|s| s.parse().ok())
         .ok_or("Linux uptime unavailable")?;
-    let mut ips: Vec<_> = if_addrs::get_if_addrs()?
-        .into_iter()
-        .map(|i| i.ip())
-        .filter(|ip| !ip.is_loopback())
-        .collect();
+    let mut ips = soldr_platform::host::interface_addresses()?;
+    ips.retain(|ip| !ip.is_loopback());
     ips.sort();
     ips.dedup();
     ips.truncate(32);

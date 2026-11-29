@@ -7,7 +7,6 @@
       "ed25519-dalek",
       "futures-util",
       "getrandom",
-      "if-addrs",
       "kernal-api",
       "prost",
       "serde",
