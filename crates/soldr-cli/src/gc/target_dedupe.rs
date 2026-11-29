@@ -27,14 +27,18 @@
 //! * Only immutable artifacts are touched: `deps/*.rlib` / `deps/*.rmeta`
 //!   (rustc writes these to a temp file and renames, never in place) and
 //!   files under `build/*/out/`.
-//! * Build-script `out/` files are only ever *reflinked* (copy-on-write).
-//!   Build scripts commonly rewrite `OUT_DIR` files in place with
-//!   `fs::write`, which on a hardlink would corrupt every other worktree
-//!   (zccache#1791). A reflink gives each path its own inode, so an in-place
-//!   write only un-shares that one file.
-//! * `deps/` artifacts may be hardlinked to the store when no reflink is
-//!   available. The shared inode is made read-only first, so any in-place
-//!   writer fails loudly instead of silently corrupting siblings.
+//! * Every artifact is only ever *reflinked* (copy-on-write). Build
+//!   scripts commonly rewrite `OUT_DIR` files in place with `fs::write`,
+//!   which on a hardlink would corrupt every other worktree (zccache#1791).
+//!   A reflink gives each path its own inode, so an in-place write only
+//!   un-shares that one file.
+//! * `deps/` artifacts are never hardlinked (soldr#4333). rustc opens an
+//!   existing `.rmeta`/`.rlib` for writing when it rebuilds the unit, so a
+//!   read-only shared inode made the next rebuild of that unit fail with
+//!   "Permission denied". On a volume without reflink (ext4) `deps/` is
+//!   simply not deduplicated. A `deps/` file an older soldr hardlinked to
+//!   the `hard/` store is detached back into a private writable copy; the
+//!   store blob itself is never chmod-ed, and is pruned once unreferenced.
 //! * A target with a live cargo build is skipped; for the rest, every
 //!   `.cargo-lock` is held for the whole pass so no build can start
 //!   mid-rewrite. Files younger than `min_age_secs`, smaller than
@@ -59,7 +63,7 @@ pub(crate) const COW_BLOB_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 /// How a target-relative path may be shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactClass {
-    /// `deps/*.rlib|rmeta`: hardlink or reflink.
+    /// `deps/*.rlib|rmeta`: reflink only (soldr#4333).
     Deps,
     /// `build/<pkg>/out/**`: reflink only.
     BuildOut,
@@ -122,6 +126,8 @@ pub(crate) struct DedupeReport {
     pub files_reflinked: u64,
     pub files_added_to_store: u64,
     pub files_already_shared: u64,
+    /// `deps/` files detached from a legacy read-only `hard/` store link.
+    pub files_unshared: u64,
     pub bytes_saved: u64,
     pub skipped_unsupported: u64,
     pub errors: u64,
@@ -355,11 +361,10 @@ mod imp {
 
         match class {
             ArtifactClass::Deps => {
-                let blob = blob_path(&ctx.opts.store, "hard", &hex);
-                if let Ok(bmeta) = std::fs::symlink_metadata(&blob) {
+                let legacy = blob_path(&ctx.opts.store, "hard", &hex);
+                if let Ok(bmeta) = std::fs::symlink_metadata(&legacy) {
                     if same_file(&bmeta, &meta) {
-                        report.files_already_shared += 1;
-                        return Ok(());
+                        return unshare(ctx, path, report);
                     }
                 }
                 if id.links > 1 {
@@ -372,34 +377,59 @@ mod imp {
                     report.skipped_unsupported += 1;
                     return Ok(());
                 }
-                link_or_store(ctx, path, &meta, &blob, &hex, true, report)
+                let blob = blob_path(&ctx.opts.store, "cow", &hex);
+                link_or_store(ctx, path, &meta, &blob, &hex, report)
             }
             ArtifactClass::BuildOut => {
                 let blob = blob_path(&ctx.opts.store, "cow", &hex);
-                link_or_store(ctx, path, &meta, &blob, &hex, false, report)
+                link_or_store(ctx, path, &meta, &blob, &hex, report)
             }
         }
     }
 
-    /// Point `path` at the stored copy of its content, or seed the store
-    /// from it. `allow_hardlink` is false for build-script outputs.
+    /// Replace a `deps/` file that shares its inode with a legacy `hard/`
+    /// blob by a private, writable copy (soldr#4333). Only the new inode's
+    /// mode is set; the shared blob is left untouched.
+    fn unshare(ctx: &Ctx<'_>, path: &Path, report: &mut DedupeReport) -> Result<(), ()> {
+        if ctx.opts.dry_run {
+            report.files_unshared += 1;
+            return Ok(());
+        }
+        let detached = swap_in(path, |tmp| {
+            let source = std::fs::metadata(path)?;
+            std::fs::copy(path, tmp)?;
+            // fchmod needs no write access; the copy is still read-only here.
+            let file = std::fs::File::open(tmp)?;
+            crate::platform::fs::permissions::make_writable_like(&file, &source.permissions())?;
+            drop(file);
+            // Keep the artifact's mtime so cargo does not see dependents as
+            // stale. File times go through zccache's mtime owner (soldr#3462).
+            zccache::core::mtime::stamp_mtime(
+                tmp,
+                zccache::core::mtime::FileTime::from_system_time(source.modified()?),
+            )
+        });
+        if !detached {
+            return Err(());
+        }
+        report.files_unshared += 1;
+        Ok(())
+    }
+
+    /// Point `path` at a reflink of the stored copy of its content, or seed
+    /// the store from it. Never hardlinks (soldr#4333).
     fn link_or_store(
         ctx: &mut Ctx<'_>,
         path: &Path,
         meta: &std::fs::Metadata,
         blob: &Path,
         hex: &str,
-        allow_hardlink: bool,
         report: &mut DedupeReport,
     ) -> Result<(), ()> {
         if ctx.opts.dry_run {
             if blob.exists() || ctx.virtual_blobs.contains(blob) {
                 report.bytes_saved = report.bytes_saved.saturating_add(meta.len());
-                if allow_hardlink {
-                    report.files_hardlinked += 1;
-                } else {
-                    report.files_reflinked += 1;
-                }
+                report.files_reflinked += 1;
             } else {
                 ctx.virtual_blobs.insert(blob.to_path_buf());
                 report.files_added_to_store += 1;
@@ -422,8 +452,6 @@ mod imp {
                 }
                 if swap_in(path, |tmp| reflink(blob, tmp)) {
                     report.files_reflinked += 1;
-                } else if allow_hardlink && swap_in(path, |tmp| std::fs::hard_link(blob, tmp)) {
-                    report.files_hardlinked += 1;
                 } else {
                     report.skipped_unsupported += 1;
                     return Ok(());
@@ -436,17 +464,7 @@ mod imp {
                 std::fs::create_dir_all(parent).map_err(|_| ())?;
                 let tmp = tmp_sibling(blob);
                 let _ = std::fs::remove_file(&tmp);
-                let seeded = if allow_hardlink {
-                    // Read-only before sharing the inode: an in-place writer
-                    // must fail instead of corrupting other worktrees.
-                    let mut perms = meta.permissions();
-                    perms.set_readonly(true);
-                    std::fs::set_permissions(path, perms).is_ok()
-                        && std::fs::hard_link(path, &tmp).is_ok()
-                } else {
-                    reflink(path, &tmp).is_ok()
-                };
-                if !seeded {
+                if reflink(path, &tmp).is_err() {
                     let _ = std::fs::remove_file(&tmp);
                     report.skipped_unsupported += 1;
                     return Ok(());
