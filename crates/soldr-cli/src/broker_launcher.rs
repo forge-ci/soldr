@@ -309,6 +309,8 @@ impl SoldrBackendLauncher {
         .map_err(|err| BackendLaunchError::Launcher(err.to_string()))?;
         command.envs(daemon_env);
         command.env(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &paths.root);
+        // soldr#4308: one daemon per scope, and its compiler cache knows it.
+        crate::core::scope::apply_scope_daemon_env(&mut command, &paths);
         configure_backend_command(&mut command, request, &endpoint);
         let daemon_log_path = paths.root.join("daemon-spawn.log");
         let log = crate::broker_spawn::open_append(&daemon_log_path).ok_or_else(|| {

@@ -935,6 +935,13 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
+    if let Some(dir) = lower_toolchain_dir(channel) {
+        eprintln!(
+            "soldr: toolchain {channel} is provided by the read-only lower {}",
+            dir.display()
+        );
+        return Ok(0);
+    }
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup toolchain install {channel}"))?;
     let mut command = std::process::Command::new(rustup_binary());
     command.args([
@@ -952,35 +959,9 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     Ok(status.code().unwrap_or(1))
 }
 
-pub(crate) fn rustup_component_add(channel: &str, component: &str) -> Result<i32, SoldrError> {
-    crate::core::forbid_toolchain_install_tripwire(&format!(
-        "rustup component add {component} --toolchain {channel}"
-    ))?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["component", "add", "--toolchain", channel, component]);
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let status = run_toolchain_command(
-        &mut command,
-        &format!("rustup component add {component} --toolchain {channel}"),
-    )?;
-    Ok(status.code().unwrap_or(1))
-}
-
-pub(crate) fn rustup_target_add(channel: &str, target: &str) -> Result<i32, SoldrError> {
-    crate::core::forbid_toolchain_install_tripwire(&format!(
-        "rustup target add {target} --toolchain {channel}"
-    ))?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["target", "add", "--toolchain", channel, target]);
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let status = run_toolchain_command(
-        &mut command,
-        &format!("rustup target add {target} --toolchain {channel}"),
-    )?;
-    Ok(status.code().unwrap_or(1))
-}
+pub(crate) use crate::toolchain_lower::{
+    lower_toolchain_dir, rustup_component_add, rustup_target_add,
+};
 
 pub(crate) fn run_toolchain_command(
     command: &mut std::process::Command,

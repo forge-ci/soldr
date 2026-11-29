@@ -36,6 +36,8 @@ pub mod jobs;
 pub mod materialization_mode;
 mod paths;
 pub mod quiet;
+/// soldr#4308 -- `SOLDR_SCOPE` and the read-only `SOLDR_TOOLCHAIN_LOWER`.
+pub mod scope;
 /// soldr#3098 -- staged-write / child-spawn exclusion (re-export of the
 /// platform leaf's lock).
 pub mod spawn_exclusion;
@@ -72,6 +74,10 @@ pub use paths::{
     resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig, InstallConfig,
     PinsConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths, MANAGED_SHIM_VERSION,
     SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR,
+};
+pub use scope::{
+    current_scope, toolchain_lower, ReadOnlyLowerError, ScopeId, SOLDR_SCOPE_ENV_VAR,
+    SOLDR_TOOLCHAIN_LOWER_ENV_VAR,
 };
 pub use target_triple::{Arch, Env, Os, TargetTriple};
 pub use temp::{
@@ -131,6 +137,10 @@ pub enum SoldrError {
     Archive(String),
     #[error("{0}")]
     Other(String),
+    /// An install would write into the read-only `SOLDR_TOOLCHAIN_LOWER`
+    /// (soldr#4308).
+    #[error(transparent)]
+    ToolchainLowerReadOnly(#[from] scope::ReadOnlyLowerError),
 }
 
 // ---------------------------------------------------------------------------

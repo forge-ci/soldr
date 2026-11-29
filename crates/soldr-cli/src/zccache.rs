@@ -313,6 +313,9 @@ impl ZccacheChildEnv {
                 mode,
             );
         }
+        // soldr#4308: the scope id (no-op unscoped). The session cache dir is
+        // already per scope, because it derives from the scoped root.
+        crate::core::scope::apply_scope_id_env(cargo);
     }
 }
 

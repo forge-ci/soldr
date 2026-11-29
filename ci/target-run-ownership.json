@@ -255,10 +255,11 @@
         "doctor_standalone_zccache",
         "python_compat_sysroot",
         "save_bench",
+        "scope_isolation",
         "source_mtime_freshness"
       ],
       "disposition": "native-linux-once",
-      "reason": "These modules validate portable archive, compatibility-sysroot, and CLI contracts. Source-mtime freshness launches a real Cargo fixture for the package fingerprint contract and requires the canonical host toolchain."
+      "reason": "These modules validate portable archive, compatibility-sysroot, and CLI contracts. Scope isolation runs fake-toolchain front-door commands under two SOLDR_SCOPE ids over a read-only lower and skips Windows at runtime. Source-mtime freshness launches a real Cargo fixture for the package fingerprint contract and requires the canonical host toolchain."
     },
     {
       "id": "toolchain-target-replay",
