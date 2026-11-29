@@ -26,6 +26,7 @@ use std::sync::{
 };
 
 mod stream;
+pub mod streaming;
 mod tar_format;
 mod write;
 
