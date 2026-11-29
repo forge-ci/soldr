@@ -660,6 +660,24 @@ pub struct WireAdmissionProgress {
     pub completions_last_minute: u64,
     #[prost(message, repeated, tag = "7")]
     pub waits: Vec<WireCompileWait>,
+    /// soldr#4331: compiles holding more than one slot, waiting / admitted.
+    #[serde(default)]
+    #[prost(uint32, tag = "8")]
+    pub weighted_waiting: u32,
+    #[serde(default)]
+    #[prost(uint32, tag = "9")]
+    pub weighted_running: u32,
+    /// Compiler slots held by admitted compiles (sum of their weights).
+    #[serde(default)]
+    #[prost(uint32, tag = "10")]
+    pub slots_held: u32,
+    /// Lifetime grants of more than one slot, and of every slot.
+    #[serde(default)]
+    #[prost(uint64, tag = "11")]
+    pub weighted_grants: u64,
+    #[serde(default)]
+    #[prost(uint64, tag = "12")]
+    pub full_width_grants: u64,
 }
 #[derive(Clone, PartialEq, Eq, Message, serde::Serialize, serde::Deserialize)]
 pub struct WireCompileWait {

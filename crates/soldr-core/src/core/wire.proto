@@ -446,6 +446,12 @@ message WireAdmissionProgress {
   uint64 completions = 5;
   uint64 completions_last_minute = 6;
   repeated WireCompileWait waits = 7;
+  // soldr#4331 weighted admission.
+  uint32 weighted_waiting = 8;
+  uint32 weighted_running = 9;
+  uint32 slots_held = 10;
+  uint64 weighted_grants = 11;
+  uint64 full_width_grants = 12;
 }
 message WireCompileWait {
   string token = 1;

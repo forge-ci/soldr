@@ -242,12 +242,15 @@ Work down it. Stop at the first rung that actually fits the problem.
 2. **Size the unit's actual resource need and let admission schedule it.**
    Exclusive access is the blunt form of this (`SoldrHostAdmissionClassifier`).
    Since soldr#3152, admission also spends each unit's **measured** memory
-   history (`crates/soldr-daemon/src/history_admission.rs`): a unit with at
-   least two recorded measurements becomes exclusive when 1.5x its remembered
-   tree peak exceeds half the memory available right now. The history can only
-   add exclusivity. A fresh root (every CI run) has no history, so the name
-   lists remain the cold-start fallback there. Prefer a measured predicate over
-   a name either way (see below).
+   history (`crates/soldr-daemon/src/history_admission.rs`). Since soldr#4331
+   this is **weighted**: a unit with at least two recorded measurements holds
+   `ceil(1.5 x tree peak / (available / slots))` of the daemon's compiler slots
+   (1..=slots) instead of all or nothing, taken in Soldr's host `acquire`
+   before zccache takes a compile slot. Soldr no longer requests zccache's
+   exclusive resource lock for its own units. A trusted history overrides the
+   name lists and the `--test` extern-size rule; a fresh root (every CI run)
+   has none, so those remain the cold-start rule and take every slot.
+   `soldr daemon status` reports weighted waits, holds and grants.
 3. **Give the machine headroom.** `.github/scripts/setup_ci_swap.sh` — 14 GB of
    swap for <1 s. Note that soldr#2453's own workflow comment records which rung
    did the work: "Bounding CARGO_BUILD_JOBS/SOLDR_JOBS narrowed but did not close
