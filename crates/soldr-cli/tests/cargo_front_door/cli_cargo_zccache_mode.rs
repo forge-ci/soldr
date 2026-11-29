@@ -81,14 +81,15 @@ fn assert_child_mode(case: Case, expected: &str) {
 }
 
 /// For the probe-driven cases (AUTO from any tier, or nothing configured):
-/// assert soldr picked one of the three concrete delivery modes rather than
+/// assert soldr picked one of the two concrete delivery modes rather than
 /// leaving `AUTO` (or nothing) for zccache to chain through itself.
 fn assert_child_mode_is_probed_concrete(case: Case) {
     let label = case.label;
     let mode = run_ok(case);
     assert!(
-        ["REFLINK", "LINK", "COPY"].contains(&mode.as_str()),
-        "{label}: expected an explicit probed mode (REFLINK/LINK/COPY), got {mode:?}"
+        ["REFLINK", "COPY"].contains(&mode.as_str()),
+        "{label}: expected an explicit probed mode (REFLINK/COPY; never LINK, \
+         soldr#4219), got {mode:?}"
     );
 }
 

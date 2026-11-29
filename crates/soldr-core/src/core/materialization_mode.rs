@@ -27,8 +27,9 @@
 //! before the build starts, whether the specific `(zccache cache dir,
 //! cargo target dir)` pair supports a reflink or a hardlink
 //! (`soldr_platform::fs::delivery_probe::probe_delivery_capability`),
-//! and puts the single, explicit answer — `REFLINK`, `LINK`, or `COPY` — on
-//! the cargo child. This applies whenever the resolved mode is `AUTO` —
+//! and puts the single, explicit answer — `REFLINK` or `COPY` — on the cargo
+//! child. A hardlink-capable pair gets `COPY`: a hardlinked Rust output is
+//! the store's read-only inode and rustc cannot rebuild it (soldr#4219). This applies whenever the resolved mode is `AUTO` —
 //! from *any* tier, including the user's own literal `ZCCACHE_MODE=AUTO` —
 //! or nothing is configured at all. An explicit `LINK`, `COPY`, `REFLINK`,
 //! or `REFLINK_OR_LINK_OR_COPY` is honored unchanged. See

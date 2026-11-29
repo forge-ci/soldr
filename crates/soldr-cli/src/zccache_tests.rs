@@ -297,12 +297,53 @@ fn delivery_capability_conversion_matches_zccache_mode() {
     );
     assert_eq!(
         delivery_capability_to_mode(DeliveryCapability::Link),
-        ZccacheMode::Link
+        ZccacheMode::Copy,
+        "soldr#4219: a hardlink-capable pair must not inject LINK"
     );
     assert_eq!(
         delivery_capability_to_mode(DeliveryCapability::Copy),
         ZccacheMode::Copy
     );
+}
+
+/// soldr#4219: on a hardlink-capable, non-reflink volume (ext4) soldr used
+/// to inject `ZCCACHE_MODE=LINK`, so a cache hit left a read-only hardlink
+/// into the shared store in `target/`, and rustc's rebuild failed with
+/// "output file ... is not writeable". Reproduce what each injected mode
+/// delivers, then let a rustc-like writer rebuild the output: it must
+/// succeed, and the store blob must keep its bytes and read-only seal.
+#[test]
+fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
+    use crate::platform::fs::delivery_probe::DeliveryCapability;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store-blob");
+    std::fs::write(&store, b"cached rmeta").unwrap();
+    let mut sealed = std::fs::metadata(&store).unwrap().permissions();
+    sealed.set_readonly(true);
+    std::fs::set_permissions(&store, sealed).unwrap();
+    let output = dir.path().join("libdep.rmeta");
+
+    let env = ZccacheChildEnv::from_inputs(None, None, None, dir.path(), None, || {
+        delivery_capability_to_mode(DeliveryCapability::Link)
+    });
+    // zccache's delivery per mode: LINK shares the store inode; COPY and
+    // REFLINK hand out an independent file that zccache marks writable.
+    match env.materialization_mode {
+        Some("LINK") => std::fs::hard_link(&store, &output).unwrap(),
+        Some("COPY" | "REFLINK") => {
+            std::fs::write(&output, std::fs::read(&store).unwrap()).unwrap();
+        }
+        other => panic!("unexpected injected mode {other:?}"),
+    }
+
+    // rustc refuses a read-only output before writing it.
+    assert!(
+        !std::fs::metadata(&output).unwrap().permissions().readonly(),
+        "restored output is read-only: rustc fails 'is not writeable' (soldr#4219)"
+    );
+    std::fs::write(&output, b"rebuilt rmeta").unwrap();
+    assert_eq!(std::fs::read(&store).unwrap(), b"cached rmeta");
+    assert!(std::fs::metadata(&store).unwrap().permissions().readonly());
 }
 
 #[test]
