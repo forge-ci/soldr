@@ -63,7 +63,10 @@ fn unix_daemon_session_mapping_is_executable_sibling() {
     ) {
         return;
     }
-    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    // Empty prefix: the socket below sits in this directory, and macOS's long
+    // $TMPDIR plus the default prefix overflows the 104-byte sun_path limit.
+    let temp = kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "")
+        .expect("tempdir");
     let executable = temp.path().join("soldr-daemon");
     std::fs::write(&executable, b"daemon").expect("daemon image");
     let executable = std::fs::canonicalize(executable).expect("canonical daemon");
@@ -86,7 +89,10 @@ fn unix_daemon_session_mapping_distinguishes_executable_leaves() {
     ) {
         return;
     }
-    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    // Empty prefix: the socket below sits in this directory, and macOS's long
+    // $TMPDIR plus the default prefix overflows the 104-byte sun_path limit.
+    let temp = kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "")
+        .expect("tempdir");
     let first_executable = temp.path().join("soldr-daemon-a");
     let second_executable = temp.path().join("soldr-daemon-b");
     std::fs::write(&first_executable, b"a").expect("first image");
