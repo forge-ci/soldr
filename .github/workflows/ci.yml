@@ -758,7 +758,8 @@ jobs:
       extended_replay: true
 
   # ---------- macOS ARM64 ----------
-  # Full CI uses a hosted ARM Mac to replay the Linux cross-built archive.
+  # The test tier cross-builds darwin on Linux only. Full CI (nightly, candidate
+  # dispatch, ci-full) replays the archive on a hosted ARM Mac (soldr#4395).
   e2e-macos-arm64-build:
     name: cross-build aarch64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr]
@@ -774,7 +775,7 @@ jobs:
   e2e-macos-arm64:
     name: run aarch64-apple-darwin archive (macOS ARM)
     needs: [ci-mode, e2e-macos-arm64-build]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-macos-arm64-build.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
     with:
       target: aarch64-apple-darwin
@@ -1188,7 +1189,7 @@ jobs:
   reld-live-fetch-macos-arm64:
     name: reld live fetch (macos arm64)
     needs: [ci-mode, e2e-macos-arm64-build]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-macos-arm64-build.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
