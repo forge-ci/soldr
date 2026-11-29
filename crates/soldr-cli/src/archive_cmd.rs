@@ -45,12 +45,13 @@
 //!
 //! ## Compression
 //!
-//! Uses the same `zstd::stream::write::Encoder` as
+//! Uses the same `kernal_api::archive::streaming::ZstdEncoder` as
 //! `cache_lib::save::save` but at level **19** (the release-workflow
 //! default — substantially smaller archives at the cost of CPU during
 //! `soldr archive` itself). zstd's built-in multithreading is enabled
 //! so the level-19 cost lands on every available core.
 
+use kernal_api::archive::streaming;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -293,7 +294,7 @@ pub fn build_archive(sources: &ArchiveSources, output: &Path) -> Result<ArchiveR
     let out_file = File::create(output)
         .map_err(|e| SoldrError::Other(format!("create {}: {e}", output.display())))?;
     let out_buf = BufWriter::with_capacity(4 * 1024 * 1024, out_file);
-    let mut encoder = zstd::stream::write::Encoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
+    let mut encoder = streaming::ZstdEncoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
         .map_err(|e| SoldrError::Other(format!("zstd init: {e}")))?;
     // Use all cores; this is a release-packaging command, not a
     // wrapper-fast-path operation.
@@ -305,8 +306,8 @@ pub fn build_archive(sources: &ArchiveSources, output: &Path) -> Result<ArchiveR
         .map_err(|e| SoldrError::Other(format!("zstd multithread: {e}")))?;
 
     {
-        let mut builder = tar::Builder::new(&mut encoder);
-        builder.mode(tar::HeaderMode::Deterministic);
+        let mut builder = streaming::TarBuilder::new(&mut encoder);
+        builder.mode(streaming::TarHeaderMode::Deterministic);
 
         // 1) every binary entry.
         for entry in &entries {
@@ -315,7 +316,7 @@ pub fn build_archive(sources: &ArchiveSources, output: &Path) -> Result<ArchiveR
 
         // 2) manifest.json.
         let manifest_bytes = manifest.as_bytes();
-        let mut header = tar::Header::new_gnu();
+        let mut header = streaming::TarHeader::new_gnu();
         header.set_size(manifest_bytes.len() as u64);
         header.set_mode(0o644);
         header.set_mtime(0);
@@ -373,7 +374,7 @@ pub fn build_stage_dir_archive(
     let out_file = File::create(output)
         .map_err(|e| SoldrError::Other(format!("create {}: {e}", output.display())))?;
     let out_buf = BufWriter::with_capacity(4 * 1024 * 1024, out_file);
-    let mut encoder = zstd::stream::write::Encoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
+    let mut encoder = streaming::ZstdEncoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
         .map_err(|e| SoldrError::Other(format!("zstd init: {e}")))?;
     let workers = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -384,8 +385,8 @@ pub fn build_stage_dir_archive(
 
     let mut entries = Vec::with_capacity(staged.len());
     {
-        let mut builder = tar::Builder::new(&mut encoder);
-        builder.mode(tar::HeaderMode::Deterministic);
+        let mut builder = streaming::TarBuilder::new(&mut encoder);
+        builder.mode(streaming::TarHeaderMode::Deterministic);
         for (archive_name, source) in &staged {
             append_stage_file(&mut builder, source, archive_name)?;
             entries.push(ArchiveEntry {
@@ -419,9 +420,9 @@ pub fn extract_archive(input: &Path, extract_dir: &Path) -> Result<usize, SoldrE
         .map_err(|e| SoldrError::Other(format!("create {}: {e}", extract_dir.display())))?;
     let file = File::open(input)
         .map_err(|e| SoldrError::Other(format!("open {}: {e}", input.display())))?;
-    let decoder = zstd::stream::read::Decoder::new(file)
+    let decoder = streaming::ZstdDecoder::new(file)
         .map_err(|e| SoldrError::Other(format!("zstd decode {}: {e}", input.display())))?;
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = streaming::TarArchive::new(decoder);
     let mut count = 0usize;
     for entry in archive
         .entries()
@@ -473,7 +474,7 @@ fn collect_stage_files_inner(
 }
 
 fn append_stage_file<W: Write>(
-    builder: &mut tar::Builder<W>,
+    builder: &mut streaming::TarBuilder<W>,
     source: &Path,
     archive_name: &str,
 ) -> Result<(), SoldrError> {
@@ -481,7 +482,7 @@ fn append_stage_file<W: Write>(
         .map_err(|e| SoldrError::Other(format!("stat {}: {e}", source.display())))?;
     let mut file = File::open(source)
         .map_err(|e| SoldrError::Other(format!("open {}: {e}", source.display())))?;
-    let mut header = tar::Header::new_gnu();
+    let mut header = streaming::TarHeader::new_gnu();
     header.set_size(meta.len());
     header.set_mode(stage_file_mode(archive_name));
     header.set_mtime(0);
@@ -502,7 +503,7 @@ fn stage_file_mode(archive_name: &str) -> u32 {
 }
 
 fn append_file<W: Write>(
-    builder: &mut tar::Builder<W>,
+    builder: &mut streaming::TarBuilder<W>,
     source: &Path,
     archive_name: &str,
 ) -> Result<(), SoldrError> {
@@ -510,7 +511,7 @@ fn append_file<W: Write>(
         .map_err(|e| SoldrError::Other(format!("stat {}: {e}", source.display())))?;
     let mut file = File::open(source)
         .map_err(|e| SoldrError::Other(format!("open {}: {e}", source.display())))?;
-    let mut header = tar::Header::new_gnu();
+    let mut header = streaming::TarHeader::new_gnu();
     header.set_size(meta.len());
     // Mark every binary executable: even on Windows the mode is
     // ignored at extract time, but POSIX consumers (the Linux/macOS
@@ -625,8 +626,8 @@ mod tests {
 
     fn list_archive_entries(path: &Path) -> Vec<String> {
         let file = File::open(path).expect("open archive");
-        let dec = zstd::stream::read::Decoder::new(file).expect("zstd decoder");
-        let mut archive = tar::Archive::new(dec);
+        let dec = streaming::ZstdDecoder::new(file).expect("zstd decoder");
+        let mut archive = streaming::TarArchive::new(dec);
         let mut names = Vec::new();
         for entry in archive.entries().expect("entries") {
             let entry = entry.expect("entry");
@@ -639,8 +640,8 @@ mod tests {
 
     fn read_archive_file(path: &Path, name: &str) -> Option<Vec<u8>> {
         let file = File::open(path).expect("open archive");
-        let dec = zstd::stream::read::Decoder::new(file).expect("zstd decoder");
-        let mut archive = tar::Archive::new(dec);
+        let dec = streaming::ZstdDecoder::new(file).expect("zstd decoder");
+        let mut archive = streaming::TarArchive::new(dec);
         for entry in archive.entries().expect("entries") {
             let mut entry = entry.expect("entry");
             let entry_path = entry.path().expect("path").into_owned();

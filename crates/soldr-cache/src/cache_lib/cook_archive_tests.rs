@@ -1,4 +1,5 @@
 use super::*;
+use kernal_api::archive::streaming;
 use std::io::Write;
 use tempfile::TempDir;
 
@@ -43,8 +44,9 @@ fn fast_level_archive_round_trips() {
     let slow =
         pack_cook_archive_at_level(&source, &dir.path().join("cook19"), 19).expect("pack 19");
     assert_ne!(fast.sha256, slow.sha256, "the level must reach the encoder");
-    let decoder = zstd::Decoder::new(File::open(&fast.path).expect("open")).expect("decoder");
-    let mut archive = tar::Archive::new(decoder);
+    let decoder =
+        streaming::ZstdDecoder::new(File::open(&fast.path).expect("open")).expect("decoder");
+    let mut archive = streaming::TarArchive::new(decoder);
     let names: Vec<String> = archive
         .entries()
         .expect("entries")

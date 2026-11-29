@@ -10,9 +10,9 @@
 //! host every extraction produced a sysroot whose `usr/lib` could not be
 //! entered, blocking Windows-host → Linux cross-compilation at `prepare`.
 //!
-//! [`unpack_tar`] is a drop-in replacement for `tar::Archive::unpack`:
+//! [`unpack_tar`] is a drop-in replacement for `kernal_api::archive::streaming::TarArchive::unpack`:
 //!
-//! - On non-Windows it *is* `tar::Archive::unpack` — byte-identical
+//! - On non-Windows it *is* `kernal_api::archive::streaming::TarArchive::unpack` — byte-identical
 //!   behavior, asserted by the unit tests below.
 //! - On Windows it unpacks regular entries in archive order, defers every
 //!   symlink entry, and replays them once their targets exist so each link
@@ -22,6 +22,7 @@
 //!   Mode off), the link is materialized as a copy of its resolved target
 //!   instead — always traversable, at the cost of disk space.
 
+use kernal_api::archive::streaming;
 use std::io::Read;
 use std::path::Path;
 
@@ -33,11 +34,14 @@ fn archive_err(e: impl std::fmt::Display) -> SoldrError {
 
 /// Unpack `archive` into `dest`.
 ///
-/// See the module docs: identical to `tar::Archive::unpack` on
+/// See the module docs: identical to `kernal_api::archive::streaming::TarArchive::unpack` on
 /// non-Windows; on Windows, symlink entries are deferred and replayed
 /// with the correct NTFS link flavor (falling back to copies). The
 /// platform crate owns the Windows replay machinery.
-pub fn unpack_tar<R: Read>(archive: &mut tar::Archive<R>, dest: &Path) -> Result<(), SoldrError> {
+pub fn unpack_tar<R: Read>(
+    archive: &mut streaming::TarArchive<R>,
+    dest: &Path,
+) -> Result<(), SoldrError> {
     crate::platform::fs::links::unpack_archive_entries(archive, dest, Some(|_rel: &Path| Ok(false)))
         .map_err(archive_err)
 }
@@ -49,7 +53,7 @@ pub fn unpack_tar<R: Read>(archive: &mut tar::Archive<R>, dest: &Path) -> Result
 /// entries but still need the shared Windows symlink materialization path.
 /// `filter` receives each archive-relative path and returns whether to skip it.
 pub fn unpack_tar_filtered<R: Read, F>(
-    archive: &mut tar::Archive<R>,
+    archive: &mut streaming::TarArchive<R>,
     dest: &Path,
     mut filter: F,
 ) -> Result<(), SoldrError>
@@ -77,10 +81,10 @@ mod tests {
     /// it, and directory symlinks (`usr/lib -> lib64`, appearing in the
     /// archive BEFORE the directory it points at, to exercise deferral).
     fn synthetic_sysroot_tar() -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
+        let mut builder = streaming::TarBuilder::new(Vec::new());
 
-        let mut dir = tar::Header::new_gnu();
-        dir.set_entry_type(tar::EntryType::Directory);
+        let mut dir = streaming::TarHeader::new_gnu();
+        dir.set_entry_type(streaming::TarEntryType::Directory);
         dir.set_size(0);
         dir.set_mode(0o755);
         dir.set_cksum();
@@ -89,8 +93,8 @@ mod tests {
             .unwrap();
 
         // Dir symlink stored before its target exists (tar ordering).
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
+        let mut link = streaming::TarHeader::new_gnu();
+        link.set_entry_type(streaming::TarEntryType::Symlink);
         link.set_size(0);
         link.set_mode(0o777);
         builder
@@ -101,8 +105,8 @@ mod tests {
             .append_data(&mut dir.clone(), "usr/lib64/", &b""[..])
             .unwrap();
 
-        let mut file = tar::Header::new_gnu();
-        file.set_entry_type(tar::EntryType::Regular);
+        let mut file = streaming::TarHeader::new_gnu();
+        file.set_entry_type(streaming::TarEntryType::Regular);
         file.set_mode(0o644);
         file.set_size(5);
         builder
@@ -123,9 +127,9 @@ mod tests {
     /// Minimal Apple SDK shape with the two POSIX links that fail when their
     /// archive `/` separators reach a Windows reparse point unchanged.
     fn synthetic_apple_sdk_tar() -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        let mut dir = tar::Header::new_gnu();
-        dir.set_entry_type(tar::EntryType::Directory);
+        let mut builder = streaming::TarBuilder::new(Vec::new());
+        let mut dir = streaming::TarHeader::new_gnu();
+        dir.set_entry_type(streaming::TarEntryType::Directory);
         dir.set_size(0);
         dir.set_mode(0o755);
         dir.set_cksum();
@@ -145,8 +149,8 @@ mod tests {
                 .unwrap();
         }
 
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
+        let mut link = streaming::TarHeader::new_gnu();
+        link.set_entry_type(streaming::TarEntryType::Symlink);
         link.set_size(0);
         link.set_mode(0o777);
         builder
@@ -180,8 +184,8 @@ mod tests {
                 .append_data(&mut dir.clone(), path, std::io::empty())
                 .unwrap();
         }
-        let mut file = tar::Header::new_gnu();
-        file.set_entry_type(tar::EntryType::Regular);
+        let mut file = streaming::TarHeader::new_gnu();
+        file.set_entry_type(streaming::TarEntryType::Regular);
         file.set_mode(0o644);
         file.set_size(7);
         file.set_cksum();
@@ -207,7 +211,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let dest = tmp.path();
         let tarball = synthetic_sysroot_tar();
-        let mut archive = tar::Archive::new(Cursor::new(tarball));
+        let mut archive = streaming::TarArchive::new(Cursor::new(tarball));
         unpack_tar(&mut archive, dest).expect("unpack");
 
         // The whole point of soldr#2300: the dir link must be enterable
@@ -224,7 +228,7 @@ mod tests {
             "hello"
         );
 
-        // Unix behavior stays byte-identical to `tar::Archive::unpack`:
+        // Unix behavior stays byte-identical to `kernal_api::archive::streaming::TarArchive::unpack`:
         // real symlinks with the stored targets, not copies. On Windows
         // the entry is either a correctly-flavored NTFS symlink or a
         // copied directory — both must satisfy is_dir() (asserted above)
@@ -256,7 +260,7 @@ mod tests {
     fn unpack_tar_materializes_posix_apple_links() {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let dest = tmp.path();
-        let mut archive = tar::Archive::new(Cursor::new(synthetic_apple_sdk_tar()));
+        let mut archive = streaming::TarArchive::new(Cursor::new(synthetic_apple_sdk_tar()));
         unpack_tar(&mut archive, dest).expect("unpack");
 
         let pthread = dest.join("package/sdk/usr/include/pthread.h");
@@ -289,9 +293,9 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(tmp.path().join("secret.txt"), "outside").unwrap();
 
-        let mut builder = tar::Builder::new(Vec::new());
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
+        let mut builder = streaming::TarBuilder::new(Vec::new());
+        let mut link = streaming::TarHeader::new_gnu();
+        link.set_entry_type(streaming::TarEntryType::Symlink);
         link.set_size(0);
         link.set_mode(0o777);
         builder
@@ -299,7 +303,7 @@ mod tests {
             .unwrap();
         let tarball = builder.into_inner().unwrap();
 
-        let mut archive = tar::Archive::new(Cursor::new(tarball));
+        let mut archive = streaming::TarArchive::new(Cursor::new(tarball));
         unpack_tar(&mut archive, &dest).expect("unpack");
 
         let escape = dest.join("escape");

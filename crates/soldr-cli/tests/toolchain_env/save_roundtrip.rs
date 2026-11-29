@@ -5,6 +5,7 @@
 //! (mtimes pushed forward, sometimes content changed), then calls
 //! `load` and asserts the right files got their mtimes restored.
 
+use kernal_api::archive::streaming;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,8 +38,8 @@ fn touch(path: &Path, ms: i64) {
 fn archive_paths(archive: &Path) -> Vec<String> {
     let file = fs::File::open(archive).unwrap();
     let reader = std::io::BufReader::new(file);
-    let zstd = zstd::stream::read::Decoder::new(reader).unwrap();
-    let mut tar = tar::Archive::new(zstd);
+    let zstd = streaming::ZstdDecoder::new(reader).unwrap();
+    let mut tar = streaming::TarArchive::new(zstd);
     let mut paths = Vec::new();
     for entry in tar.entries().unwrap() {
         let entry = entry.unwrap();
@@ -1128,8 +1129,8 @@ fn manifest_cache_hashes_match_archived_payload() {
     // Walk the archive itself and hash each cache/ entry body.
     let file = fs::File::open(&archive).unwrap();
     let reader = std::io::BufReader::new(file);
-    let zstd = zstd::stream::read::Decoder::new(reader).unwrap();
-    let mut tar = tar::Archive::new(zstd);
+    let zstd = streaming::ZstdDecoder::new(reader).unwrap();
+    let mut tar = streaming::TarArchive::new(zstd);
     let mut seen = 0usize;
     for entry in tar.entries().unwrap() {
         let mut entry = entry.unwrap();
@@ -1137,7 +1138,7 @@ fn manifest_cache_hashes_match_archived_payload() {
         let Some(rel) = path.strip_prefix("cache/").map(str::to_owned) else {
             continue;
         };
-        if entry.header().entry_type() != tar::EntryType::Regular {
+        if entry.header().entry_type() != streaming::TarEntryType::Regular {
             continue;
         }
         let mut body = Vec::new();

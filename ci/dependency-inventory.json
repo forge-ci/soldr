@@ -26,13 +26,11 @@
       "rusqlite",
       "serde",
       "serde_json",
-      "tar",
       "tempfile",
       "thiserror",
       "toml",
       "tracing",
-      "zccache",
-      "zstd"
+      "zccache"
     ],
     "soldr-cli": [
       "bytes",
@@ -55,7 +53,6 @@
       "semver",
       "serde",
       "serde_json",
-      "tar",
       "tempfile",
       "thiserror",
       "tokio",
@@ -64,9 +61,7 @@
       "tracing",
       "widestring",
       "windows-sys",
-      "zccache",
-      "zip",
-      "zstd"
+      "zccache"
     ],
     "soldr-core": [
       "kernal-api",
@@ -99,22 +94,16 @@
       "zccache"
     ],
     "soldr-fetch": [
-      "bzip2",
-      "flate2",
       "kernal-api",
       "minisign-verify",
       "semver",
       "serde",
       "serde_json",
-      "tar",
       "tempfile",
       "thiserror",
       "tokio",
       "toml",
-      "url",
-      "xz2",
-      "zip",
-      "zstd"
+      "url"
     ],
     "soldr-nextest-wrapper": [
       "kernal-api"
@@ -126,7 +115,6 @@
       "running-process",
       "serde",
       "serde_json",
-      "tar",
       "thiserror",
       "tokio",
       "widestring",

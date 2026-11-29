@@ -110,8 +110,8 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
 
     let in_file = File::open(opts.archive).map_err(|e| io(opts.archive, e))?;
     let buf = BufReader::with_capacity(16 * 1024 * 1024, in_file);
-    let zstd_reader = zstd::stream::read::Decoder::new(buf).map_err(SaveLoadError::Zstd)?;
-    let mut tar_reader = tar::Archive::new(zstd_reader);
+    let zstd_reader = kernal_api::archive::streaming::ZstdDecoder::new(buf).map_err(SaveLoadError::Zstd)?;
+    let mut tar_reader = kernal_api::archive::streaming::TarArchive::new(zstd_reader);
     // Belt-and-suspenders (soldr#1144): historically we set
     // preserve_mtime(false) here on the theory that our per-worker
     // filetime::set_file_mtime path would handle the restore. That
@@ -256,7 +256,7 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
         // write files inside it (we still call create_dir_all on the parent
         // in the worker as a belt-and-suspenders, since tar doesn't
         // guarantee directory entries precede their contents).
-        if entry_type == tar::EntryType::Directory {
+        if entry_type == kernal_api::archive::streaming::TarEntryType::Directory {
             std::fs::create_dir_all(&dest).map_err(|e| io(&dest, e))?;
             continue;
         }
@@ -405,7 +405,7 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
 /// In-flight work item dispatched from the tar driver to a rayon worker.
 struct ExtractJob {
     dest: PathBuf,
-    entry_type: tar::EntryType,
+    entry_type: kernal_api::archive::streaming::TarEntryType,
     body: Vec<u8>,
     mtime_secs: Option<u64>,
     /// Nanosecond-precision mtime from the archive manifest (#1541).
@@ -499,7 +499,7 @@ impl ExtractDispatch {
                     if err_slot.lock().is_some() {
                         continue;
                     }
-                    let is_regular = job.entry_type == tar::EntryType::Regular;
+                    let is_regular = job.entry_type == kernal_api::archive::streaming::TarEntryType::Regular;
                     let job_start = profile.is_some().then(std::time::Instant::now);
                     if let Err(e) = extract_one(&job) {
                         let mut slot = err_slot.lock();
@@ -634,7 +634,7 @@ fn extract_one(job: &ExtractJob) -> Result<()> {
         std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
     }
     match job.entry_type {
-        tar::EntryType::Regular => {
+        kernal_api::archive::streaming::TarEntryType::Regular => {
             // #1909: write to a sibling temp path and rename into place,
             // rather than writing `dest` directly, so `dest` never exists in
             // a partially-written state.
@@ -722,7 +722,7 @@ fn extract_one(job: &ExtractJob) -> Result<()> {
                 await_restored_executable(&job.dest);
             }
         }
-        tar::EntryType::Directory => {
+        kernal_api::archive::streaming::TarEntryType::Directory => {
             // Already handled by the driver, but if somehow we got here,
             // ensure idempotency.
             std::fs::create_dir_all(&job.dest).map_err(|e| io(&job.dest, e))?;

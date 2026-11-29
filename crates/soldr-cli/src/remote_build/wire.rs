@@ -220,7 +220,7 @@ pub(super) fn encode_at_level(message: &impl Message, level: i32) -> io::Result<
     if message.encoded_len() > MAX_FRAME {
         return Err(io::Error::other("remote build message exceeds 256 MiB"));
     }
-    zstd::stream::encode_all(message.encode_to_vec().as_slice(), level)
+    kernal_api::archive::zstd_encode(message.encode_to_vec().as_slice(), level)
 }
 
 pub(super) fn decode<M: Message + Default>(compressed: &[u8]) -> io::Result<M> {
@@ -229,7 +229,7 @@ pub(super) fn decode<M: Message + Default>(compressed: &[u8]) -> io::Result<M> {
 }
 
 pub(super) fn decompress(compressed: &[u8]) -> io::Result<Vec<u8>> {
-    let decoder = zstd::stream::Decoder::new(compressed)?;
+    let decoder = kernal_api::archive::streaming::ZstdDecoder::new(compressed)?;
     let mut data = Vec::new();
     decoder.take(MAX_FRAME as u64 + 1).read_to_end(&mut data)?;
     if data.len() > MAX_FRAME {

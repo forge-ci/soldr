@@ -181,7 +181,8 @@ pub fn embedded_manifest() -> Option<&'static ManifestV6> {
     static CACHE: OnceLock<Option<ManifestV6>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let mut decoder = zstd::stream::read::Decoder::new(EMBEDDED_MANIFEST_ZST).ok()?;
+            let mut decoder =
+                kernal_api::archive::streaming::ZstdDecoder::new(EMBEDDED_MANIFEST_ZST).ok()?;
             let mut buf = String::new();
             decoder.read_to_string(&mut buf).ok()?;
             ManifestV6::from_json(&buf)

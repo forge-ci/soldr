@@ -21,9 +21,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use kernal_api::archive::streaming::{
+    CompressionMethod, SimpleFileOptions, ZipArchive, ZipError, ZipWriter,
+};
 use kernal_api::hash::Sha256Hasher;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// Whether a maturin argv (as seen by soldr's dispatcher, argv\[0\] onward
 /// starting at the maturin subcommand) produces a standalone `.whl` file
@@ -151,7 +152,7 @@ fn temp_path_for(wheel: &Path) -> std::path::PathBuf {
     wheel.with_file_name(name)
 }
 
-fn zip_to_io(err: zip::result::ZipError) -> std::io::Error {
+fn zip_to_io(err: ZipError) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, err)
 }
 

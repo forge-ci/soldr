@@ -23,6 +23,7 @@
 //! ([`super::binstall_signing`]) but is not a pin. The `.crate` itself is
 //! only read for metadata; nothing from it is executed.
 
+use kernal_api::archive::streaming;
 use std::io::Read as _;
 
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
@@ -109,8 +110,8 @@ async fn fetch_cargo_toml(
     else {
         return Ok(None);
     };
-    let gz = flate2::read::GzDecoder::new(std::fs::File::open(downloaded.path())?);
-    let mut tar = tar::Archive::new(gz);
+    let gz = streaming::gzip_decoder(std::fs::File::open(downloaded.path())?);
+    let mut tar = streaming::TarArchive::new(gz);
     let wanted = format!("{crate_name}-{version}/Cargo.toml");
     for entry in tar
         .entries()

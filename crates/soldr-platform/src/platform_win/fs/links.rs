@@ -58,7 +58,7 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 // Deferred archive-symlink materialization.
 //
-// `tar::Archive::unpack` creates symlinks verbatim, which on Windows
+// `kernal_api::archive::streaming::TarArchive::unpack` creates symlinks verbatim, which on Windows
 // produces unreadable reparse points (the targets use `/` separators) and
 // often fails outright. Instead, walk the entries, defer every symlink,
 // and replay them once the rest of the tree is on disk — creating the
@@ -79,7 +79,7 @@ struct DeferredLink {
 /// deferred replay. `filter` (when present) receives each archive-relative
 /// path and skips the entry when it returns `true`.
 pub fn unpack_archive_entries<R, F>(
-    archive: &mut tar::Archive<R>,
+    archive: &mut kernal_api::archive::streaming::TarArchive<R>,
     dest: &Path,
     mut filter: Option<F>,
 ) -> std::io::Result<()>
@@ -160,7 +160,7 @@ fn replay_symlinks(dest: &Path, mut pending: Vec<DeferredLink>) -> std::io::Resu
             continue;
         }
         // No target resolves inside dest: dangling or external links.
-        // Match `tar::Archive::unpack` (which creates such links
+        // Match `kernal_api::archive::streaming::TarArchive::unpack` (which creates such links
         // verbatim) on a best-effort basis; a failure to create a
         // dangling link is not fatal to the extraction.
         let mut dangling = 0usize;

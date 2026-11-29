@@ -30,6 +30,7 @@
 //! at runtime, but the immediate goal of this PR is "win-arm64
 //! works"; hardcoded sha256s are the minimum-blast-radius first cut.
 
+use kernal_api::archive::streaming;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -458,9 +459,9 @@ fn create_xwin_file_alias(src: &Path, alias: &Path) -> Result<(), SoldrError> {
 }
 
 fn extract_tar_zst_tree<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
-    let zst = zstd::stream::read::Decoder::new(reader)
+    let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
-    let mut archive = tar::Archive::new(zst);
+    let mut archive = streaming::TarArchive::new(zst);
     archive
         .unpack(dest)
         .map_err(|e| SoldrError::Archive(format!("tar.zst unpack: {e}")))?;

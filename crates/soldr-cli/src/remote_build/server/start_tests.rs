@@ -53,7 +53,7 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
         );
         let data = response.into_bytes().await.unwrap();
         let decoded = if compressed {
-            zstd::stream::decode_all(data.as_slice()).unwrap()
+            kernal_api::archive::streaming::zstd_decode_all(data.as_slice()).unwrap()
         } else {
             data
         };

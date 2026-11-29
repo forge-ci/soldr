@@ -49,16 +49,13 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "p2p", "text-similarity"] }
-tar = { workspace = true }
+kernal-api = { workspace = true, features = ["archive", "hash-sha256", "http-server", "p2p", "text-similarity"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
-zip = { workspace = true }
-zstd = { workspace = true }
 
 # In-process zccache service (issue #977 / #980 L1), sourced from the
 # released amalgamated crate. The exact pin must have matching prebuilt
@@ -98,10 +95,6 @@ tempfile = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.
 tokio = { workspace = true, features = ["test-util"] }
 
-# `build.rs` compresses `embed/manifest.json` into the OUT_DIR-resident
-# `manifest.json.zst` that `src/fetch/manifest_v6.rs` includes via
-# `include_bytes!`. See the build script's docstring for context.
-# soldr#1356 A1 — `ureq` build-dep removed; build.rs uses only std + zstd.
 [features]
 # Opt-in tokio-console support for the soldr daemon and embedded zccache
 # service. Requires a `--cfg tokio_unstable` build to produce useful Tokio

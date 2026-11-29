@@ -1,5 +1,7 @@
 //! Linux-hosted Darwin Swift closure. Inputs and composed outputs are immutable,
 //! content-addressed, locked across processes, and published by directory rename.
+
+use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
 
@@ -272,12 +274,16 @@ async fn ensure_from_index(
 }
 
 fn extract_unit(archive: &Path, dest: &Path, resources_only: bool) -> Result<(), SoldrError> {
-    let decoder = zstd::stream::read::Decoder::new(std::fs::File::open(archive)?)?;
-    super::tar_extract::unpack_tar_filtered(&mut tar::Archive::new(decoder), dest, |path| {
-        // GNU tar producer bundles preserve a leading `./` component.
-        let path = path.strip_prefix(".").unwrap_or(path);
-        Ok(resources_only && !path.starts_with("package/lib/clang/21"))
-    })
+    let decoder = streaming::ZstdDecoder::new(std::fs::File::open(archive)?)?;
+    super::tar_extract::unpack_tar_filtered(
+        &mut streaming::TarArchive::new(decoder),
+        dest,
+        |path| {
+            // GNU tar producer bundles preserve a leading `./` component.
+            let path = path.strip_prefix(".").unwrap_or(path);
+            Ok(resources_only && !path.starts_with("package/lib/clang/21"))
+        },
+    )
 }
 
 fn compose_resources(root: &Path) -> Result<(), SoldrError> {

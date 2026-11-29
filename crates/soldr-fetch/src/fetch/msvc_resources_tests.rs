@@ -1,4 +1,5 @@
 use super::*;
+use kernal_api::archive::streaming;
 
 fn fixture() -> ManifestIndex {
     ManifestIndex::from_v2_json(include_str!(
@@ -31,8 +32,8 @@ fn seed(root: &Path, complete: bool) -> (SoldrPaths, PathBuf, ManifestIndex) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, data).unwrap();
     }
-    let encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-    let mut tar = tar::Builder::new(encoder);
+    let encoder = streaming::ZstdEncoder::new(Vec::new(), 1).unwrap();
+    let mut tar = streaming::TarBuilder::new(encoder);
     let mut files = vec![
         ("manifest.json".to_string(), b"provenance".as_slice()),
         (
@@ -44,7 +45,7 @@ fn seed(root: &Path, complete: bool) -> (SoldrPaths, PathBuf, ManifestIndex) {
         files.push((format!("package/lib/clang/21/{BUILTINS}"), b"COFF builtins"));
     }
     for (name, data) in files {
-        let mut header = tar::Header::new_gnu();
+        let mut header = streaming::TarHeader::new_gnu();
         let name = format!("./{name}");
         header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
         header.set_size(data.len() as u64);

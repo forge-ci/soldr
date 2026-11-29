@@ -94,27 +94,6 @@ semver = "1"
 # Keep this exact pin aligned with the kernal-api release resolved by zccache.
 kernal-api = { version = "=0.1.42", default-features = false, features = ["fs"] }
 tempfile = "3"
-# soldr#1356 A4 — default-features=false + deflate only. Drops bzip2-sys
-# (C build) + aes + sha1 + lzma + deflate64 + zopfli + zip's own zstd copy.
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# soldr#1356 A3 — rust_backend replaces zlib-ng. Drops libz-ng-sys
-# (C build) + the `cmake` build-dependency needed to compile it.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-tar = "0.4"
-# .tar.xz support — cargo-zigbuild and other rust-cross prebuilts ship
-# their per-triple binary tarballs in xz, not gzip. Without this, soldr
-# falls through to the "raw binary" branch in fetch::archive and writes
-# the compressed tarball bytes to disk as the binary (#809).
-# `static` links liblzma into the binary instead of letting lzma-sys's
-# build.rs dynamically link whatever liblzma pkg-config finds on the
-# build host. A host-linked liblzma gets vendored into `soldr.libs/` by
-# auditwheel with an `$ORIGIN/../soldr.libs` RPATH, but soldr materializes
-# copies of its own binary as relocated shim images elsewhere on disk
-# where that relative RPATH does not resolve — every wrapped compile then
-# fails with "error while loading shared libraries: liblzma...". Static
-# linking makes the binary host-independent, matching the released
-# PyPI artifacts.
-xz2 = { version = "0.1", features = ["static"] }
 toml = "1.1"
 toml_edit = "0.25"
 rayon = "1"
@@ -122,10 +101,6 @@ prost = "0.14"
 # soldr#1356 A2 — walkdir workspace dep removed; jwalk is the sole
 # directory walker used in soldr-cli.
 jwalk = "0.8"
-zstd = { version = "0.14.3", default-features = false, features = ["zstdmt"] }
-# soldr#3735: binstall `pkg-fmt = "tbz2"`. bzip2 0.6 defaults to the
-# pure-Rust libbz2-rs-sys backend (no C build, unlike bzip2-sys).
-bzip2 = "0.6"
 # soldr#3735: binstall minisign signature verification. Zero-dependency
 # verify-only crate by the minisign author.
 minisign-verify = "0.2"

@@ -1,3 +1,4 @@
+use kernal_api::archive::streaming;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -10,13 +11,13 @@ use soldr_cli::fetch::{manifest_lookup, syslib_common, trust};
 use soldr_cli::pyo3_detect::{resolve_policy, BuildShape, DetectedPyo3, PlanMode, PolicyInput};
 
 fn test_bundle(unique: &str) -> Vec<u8> {
-    let encoder = zstd::stream::Encoder::new(Vec::new(), 1).expect("zstd encoder");
-    let mut archive = tar::Builder::new(encoder);
+    let encoder = streaming::ZstdEncoder::new(Vec::new(), 1).expect("zstd encoder");
+    let mut archive = streaming::TarBuilder::new(encoder);
     // Make the content address specific to this fixture root. A stale ambient
     // object from a previous regression run can therefore never mask a write
     // that ignores the explicitly injected `SoldrPaths` below.
     let payload = format!("python import library-{unique}").into_bytes();
-    let mut header = tar::Header::new_gnu();
+    let mut header = streaming::TarHeader::new_gnu();
     header.set_size(payload.len() as u64);
     header.set_mode(0o644);
     header.set_cksum();

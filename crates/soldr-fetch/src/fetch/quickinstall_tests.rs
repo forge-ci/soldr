@@ -2,6 +2,7 @@
 //! fixture serves a crate that exists only as a QuickInstall asset.
 
 use super::*;
+use kernal_api::archive::streaming;
 use std::io::Write as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -13,8 +14,8 @@ fn fixture_tarball(binary_name: &str) -> Vec<u8> {
     let payload = b"#!/bin/sh\necho fixture-tool 1.2.3\n";
     let mut tar_bytes = Vec::new();
     {
-        let mut builder = tar::Builder::new(&mut tar_bytes);
-        let mut header = tar::Header::new_gnu();
+        let mut builder = streaming::TarBuilder::new(&mut tar_bytes);
+        let mut header = streaming::TarHeader::new_gnu();
         header.set_size(payload.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
@@ -23,7 +24,7 @@ fn fixture_tarball(binary_name: &str) -> Vec<u8> {
             .expect("append");
         builder.finish().expect("finish");
     }
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::fast());
     gz.write_all(&tar_bytes).expect("gzip");
     gz.finish().expect("gzip finish")
 }

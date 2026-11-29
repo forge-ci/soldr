@@ -1,5 +1,6 @@
 //! Indexed, bounded-memory artifact transfers over independent HTTP/2 streams.
 
+use kernal_api::archive::streaming;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -163,7 +164,7 @@ pub(super) fn serve_file(
             runtime: &runtime,
         };
         let result = if compress {
-            zstd::stream::copy_encode(file, &writer, COMPRESSION_LEVEL)
+            streaming::zstd_copy_encode(file, &writer, COMPRESSION_LEVEL)
         } else {
             io::copy(&mut file, &mut &writer).map(|_| ())
         };
@@ -348,7 +349,7 @@ fn save(
         runtime: tokio::runtime::Handle::current(),
     };
     let mut reader: Box<dyn Read> = if compressed {
-        Box::new(zstd::stream::read::Decoder::new(chunks)?)
+        Box::new(streaming::ZstdDecoder::new(chunks)?)
     } else {
         Box::new(chunks)
     };

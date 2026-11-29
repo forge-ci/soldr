@@ -98,8 +98,8 @@ fn extract_zip_tree<R: std::io::Read + std::io::Seek>(
     reader: R,
     dest_dir: &Path,
 ) -> Result<(), SoldrError> {
-    let mut archive =
-        zip::ZipArchive::new(reader).map_err(|e| SoldrError::Archive(e.to_string()))?;
+    let mut archive = kernal_api::archive::streaming::ZipArchive::new(reader)
+        .map_err(|e| SoldrError::Archive(e.to_string()))?;
 
     for i in 0..archive.len() {
         let mut entry = archive
@@ -160,14 +160,15 @@ fn single_top_level_dir(dest_dir: &Path) -> Result<PathBuf, SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::archive::streaming;
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default();
+            let mut zip = streaming::ZipWriter::new(cursor);
+            let opts = streaming::SimpleFileOptions::default();
             for (name, data) in entries {
                 zip.start_file(*name, opts).unwrap();
                 zip.write_all(data).unwrap();
@@ -206,7 +207,7 @@ mod tests {
             let zip = make_zip(&[(name, b"pwned")]);
             // Guard against a vacuous pass: the archive must really carry
             // the rooted name rather than a writer-normalised one.
-            let mut probe = zip::ZipArchive::new(std::io::Cursor::new(zip.clone())).unwrap();
+            let mut probe = streaming::ZipArchive::new(std::io::Cursor::new(zip.clone())).unwrap();
             assert_eq!(probe.by_index(0).unwrap().name_raw(), name.as_bytes());
             let err = extract_zip_tree(std::io::Cursor::new(zip), tmp.path())
                 .expect_err("rooted entry names must be rejected");
