@@ -20,7 +20,7 @@ POOL = '["self-hosted","forge-pool"]'
 HOSTED = '"ubuntu-24.04"'
 
 
-def decide(**kw: str):  # noqa: ANN201 -- fleet_route.Route
+def decide(**kw: str) -> "fr.Route":
     args = {"mode": "", "labels": POOL, "selected": "", "same_repo": "true"} | kw
     return fr.decide(**args)
 
