@@ -1001,7 +1001,17 @@ in its own Job Object, and no per-test memory ceiling is applied there.
 > runs this scan first and is what attestation proves. `soldr lint ci` still
 > works, with the same report and exit code, and prints one stderr warning
 > naming the replacement (`soldr lint ci --format json` -> `soldr lint
-> --ci-format json`).
+> --ci-format json`). For the scan alone (no rustfmt, Clippy or Dylint), use
+> `soldr lint --ci-only [--ci-format json|human]` (soldr#4347).
+
+### `soldr lint gate`
+
+`soldr lint gate [args...]` runs the pinned zackees/ci.yml local gate,
+`uvx --with pyyaml --from git+https://github.com/zackees/ci.yml@<sha> ci-lint local-gate run [args...]`,
+passing arguments, stdio and the exit code through. The pin is the
+`linter = "zackees/ci.yml@<sha>"` key of the nearest `ci.toml`; without one,
+a compiled-in default is used and stderr says so. `--dry-run` prints the
+resolved command instead of running it (soldr#4347).
 
 Statically validate the repository's executable CI/build surfaces against
 Soldr's build policies (soldr#2038). This suite is a **pure filesystem scan**:

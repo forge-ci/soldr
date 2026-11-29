@@ -89,3 +89,59 @@ fn deprecated_lint_ci_warns_once_and_keeps_its_report_and_exit_code() {
         assert_eq!(report["ok"], serde_json::Value::Bool(!violating));
     }
 }
+
+/// soldr#4347: `soldr lint --ci-only` is the scan alone -- the `lint ci`
+/// report and exit code, no deprecation notice, and no cargo step.
+#[test]
+fn ci_only_runs_the_scan_alone_with_the_lint_ci_report() {
+    for (violating, code) in [(false, 0), (true, 1)] {
+        let dir = fixture(violating);
+        let new = soldr(dir.path(), &["lint", "--ci-only", "--ci-format", "json"]);
+        let old = soldr(dir.path(), &["lint", "ci", "--format", "json"]);
+        let stderr = text(&new.stderr);
+        assert_eq!(new.status.code(), Some(code), "stderr: {stderr}");
+        assert_eq!(text(&new.stdout), text(&old.stdout));
+        assert!(!stderr.contains("deprecated"), "{stderr}");
+        assert!(!dir.path().join("target").exists(), "a cargo step ran");
+    }
+}
+
+#[test]
+fn ci_only_rejects_cargo_scope() {
+    let dir = fixture(false);
+    let output = soldr(dir.path(), &["lint", "--ci-only", "-p", "a"]);
+    assert_ne!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("--ci-only"));
+}
+
+/// soldr#4347: `soldr lint gate --dry-run` resolves the ci.yml pin from
+/// `ci.toml`, and the compiled-in default when ci.toml has none.
+#[test]
+fn lint_gate_dry_run_resolves_the_ci_toml_pin_then_the_default() {
+    let dir = fixture(false);
+    std::fs::write(
+        dir.path().join("ci.toml"),
+        "schema = 3\nlinter  = \"zackees/ci.yml@0123456789abcdef0123456789abcdef01234567\"\n",
+    )
+    .unwrap();
+    let output = soldr(dir.path(), &["lint", "gate", "--dry-run", "--lane", "x"]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        stdout.contains(
+            "uvx --with pyyaml --from git+https://github.com/zackees/ci.yml@0123456789abcdef0123456789abcdef01234567 ci-lint local-gate run --lane x"
+        ),
+        "{stdout}"
+    );
+
+    std::fs::write(dir.path().join("ci.toml"), "schema = 3\n").unwrap();
+    let output = soldr(dir.path(), &["lint", "gate", "--dry-run"]);
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("compiled-in default"), "{stderr}");
+    assert!(
+        stdout.contains("git+https://github.com/zackees/ci.yml@"),
+        "{stdout}"
+    );
+}

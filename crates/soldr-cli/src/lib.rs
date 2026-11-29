@@ -357,6 +357,7 @@ pub mod lint_ci;
 /// soldr#820 — `soldr logs` discoverable runtime-log surface.
 /// soldr#1721 - cache-aware unified validation command.
 pub mod lint_cmd;
+pub mod lint_gate;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
 pub(crate) mod lint_steps;
 pub(crate) mod llvm_fetch_wait;
