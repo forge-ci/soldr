@@ -105,15 +105,16 @@ def test_attested_skip_is_declared_and_wired() -> None:
     gate = tomllib.loads((ROOT / "local-gate.toml").read_text(encoding="utf-8"))["gate"]
     trust = gate["trust"]
     assert trust["mode"] == "enforce"
-    assert trust["skip"] == ["ci.yml:lint", "ci.yml:build-linux-x64"]
+    # ci.yml GATE-019: only the lint job skips; Linux x64 runs the tests.
+    assert trust["skip"] == ["ci.yml:lint"]
     assert trust.get("audit-rate", 10) >= 2
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "local-gate verify --repo . --trust --github-output" in workflow
     assert "trusted: ${{ steps.gate.outputs.trusted }}" in workflow
     # zackees/ci.yml#198 (GATE-010): each skip job consumes its own per-job
-    # decision, and Linux x64 still runs when only Lint was skipped.
+    # decision, and Linux x64 still runs when Lint was skipped; it never skips.
     assert "needs.ci-mode.outputs.skip_lint != 'true'" in workflow
-    assert "needs.ci-mode.outputs.skip_build-linux-x64 != 'true'" in workflow
+    assert "skip_build-linux-x64" not in workflow
     assert (
         "(needs.lint.result == 'success' || needs.ci-mode.outputs.skip_lint == 'true')"
         in workflow
@@ -154,15 +155,31 @@ def test_only_the_non_compiling_lanes_are_light() -> None:
         assert lane.get("weight", "heavy") in {"light", "heavy"}, name
 
 
-# zackees/ci.yml#399: the `tests` lane builds in its private root's own
-# target dir, so it is its own heavy group and runs beside the host chain.
-# Every host-compiling heavy lane shares target/ and must stay in one group.
-def test_only_the_isolated_tests_lane_has_its_own_heavy_group() -> None:
+# ci.yml GATE-019 (owner directive 2026-11-28): the gate behind ./push is
+# lint only; tests, cross, Wine and the Windows VM run in CI.
+PUSH_LANES = {"py-static", "guards", "ci-lint", "rust"}
+
+
+def test_the_push_gate_is_lint_only() -> None:
     lanes = tomllib.loads((ROOT / "local-gate.toml").read_text(encoding="utf-8"))[
         "gate"
     ]["lanes"]
-    groups = {name: lane["group"] for name, lane in lanes.items() if "group" in lane}
-    assert groups == {"tests": "isolated"}
+    assert set(lanes) == PUSH_LANES
+    assert not any("group" in lane for lane in lanes.values())
+    text = (ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
+    assert "/test:" not in text and "fidelity" not in text and "stage: test" not in text
+    push = (ROOT / "push").read_text(encoding="utf-8")
+    assert '"prooft", "--push"' in push and "--test" not in push
+
+
+def test_pull_requests_run_the_tests_on_the_pool() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "_build-and-test.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "github.event_name == 'pull_request'" in workflow
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in workflow
+    )
 
 
 def test_the_isolated_test_run_proves_its_tree() -> None:

@@ -53,9 +53,12 @@ proves-tree = true
 # src/soldr/_bundle_bins.py, crates/*/benchmarks/*.md and tests/fixtures/**,
 # so `**/*.py`, `**/*.md` and `tests/**` are NOT safe Rust exclusions.
 
-# soldr#3703: py-static, guards and ci-lint never compile into the shared
-# target dir, so they are `weight = "light"`: ci-lint runs them concurrently
-# beside the heavy chain (rust, cross, wine, winvm, tests, one at a time).
+# Owner directive 2026-11-28 (ci.yml GATE-019): the gate, and so `./push`,
+# runs lint only -- py-static, guards, ci-lint and rust (fmt/Clippy/Dylint).
+# The test suite, cross-target checks, Wine and the Windows VM run in CI on
+# the self-hosted pool (`ci/local_gate.py --lane tests|cross|wine|winvm`
+# still runs one by hand). soldr#3703: py-static, guards and ci-lint never
+# compile, so they are `weight = "light"` and run beside the rust lane.
 
 # Python linters: only Python sources and their configs.
 [gate.lanes.py-static]
@@ -93,86 +96,8 @@ exclude = [
 ]
 keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py"]
 
-# zackees/ci.yml#198 phase 2: Clippy + Dylint for Windows MSVC and Apple
-# arm64, cross-checked from Linux. Same inputs as the rust lane. soldr#3787:
-# per-target Dylint skips on proof (ci/cross_dylint.py skip_reason), so the
-# script and its shared crate graph are lane inputs.
-[gate.lanes.cross]
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "cross"]
-tools = ["soldr"]
-env = ["SOLDR_LINKER"]
-exclude = [
-  "docs/**", "*.md", "*.png", "contracts/**", "bench/**", "perf/**", "examples/**",
-  "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
-  "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
-]
-keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/cross_dylint.py", "ci/crate_graph.py"]
-
-# zackees/ci.yml#202 phase 3: Windows-MSVC unit tests under Wine, in a
-# container. Rust inputs plus the lane script and its image. soldr#3704: the
-# lane itself logs a SKIPPED pass when the diff touches only crates outside
-# its dependency closure (ci/wine_lane.py skip_reason).
-[gate.lanes.wine]
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "wine"]
-tools = ["soldr", "docker"]
-env = ["SOLDR_LINKER"]
-exclude = [
-  "docs/**", "*.md", "*.png", "contracts/**", "bench/**", "perf/**", "examples/**",
-  "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
-  "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
-]
-keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/wine_lane.py", "ci/crate_graph.py", "docker/wine-test/**"]
-
-# zackees/ci.yml#202: the Windows-MSVC target-run partition, replayed natively
-# in a warm local dockur/windows VM (ci/winvm_lane.py + ci/winvm_guest.ps1).
-# Host-optional: without the VM (or /dev/kvm) the lane exits 75, ci-lint
-# records `winvm:n/a`, never caches or attests it, and the gate passes.
-# Rust inputs plus the lane scripts, the guest-probe tooling they reuse, and
-# the CI selection they replay (ownership manifest, nextest profile, helpers).
-[gate.lanes.winvm]
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "winvm"]
-tools = ["soldr", "docker"]
-env = ["SOLDR_LINKER", "SOLDR_WINVM_CONTAINER", "SOLDR_WINVM_SSH_KEY"]
-optional = true
-exclude = [
-  "docs/**", "*.md", "*.png", "contracts/**", "bench/**", "perf/**", "examples/**",
-  "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
-  "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
-]
-keep = [
-  "tests/fixtures/**", "src/soldr/_bundle_bins.py",
-  "ci/winvm_lane.py", "ci/winvm_guest.ps1", "ci/crate_graph.py",
-  "ci/windows_guest_probe.py", "ci/windows_guest_probe/**",
-  "ci/target-run-ownership.json", ".github/scripts/target_run_ownership.py",
-  ".github/scripts/fetch_catalogued_nextest.py", ".github/scripts/download_catalogued_asset.py",
-  ".github/scripts/toolchain_asset_query.py",
-]
-
-# The test suite, in a private host root: the Rust world plus the harness it
-# runs under. zackees/ci.yml#399: it builds in its private root's own target
-# dir (~/.cache/soldr-local-gate/<hash>/target), never the host target/, so it
-# is its own heavy group and runs beside the host chain (rust, cross, wine,
-# winvm) instead of after it. soldr#3731: the lane narrows itself to the
-# changed crates' reverse-dependency closure plus soldr-cli when the diff is
-# crate source only (ci/workspace_test.py select_packages), and logs it.
-[gate.lanes.tests]
-run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "tests"]
-group = "isolated"
-tools = ["uv", "soldr"]
-env = ["SOLDR_LOCAL_TEST_FAIL_FAST"]
-exclude = [
-  "docs/**", "*.md", "*.png", "contracts/**", "bench/**", "perf/**", "examples/**",
-  "tests/**", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
-  "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
-]
-keep = [
-  "tests/fixtures/**", "src/soldr/_bundle_bins.py", ".github/scripts/nextest*",
-  "ci/workspace_test.py", "ci/crate_graph.py",
-]
-
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the
-# remote Lint and Linux x64 jobs -- they would rerun exactly what the gate
-# just ran, at ~14 min of PR latency. CI's ci-mode job decides with
+# remote Lint job -- it would rerun exactly what the gate just ran. CI's ci-mode job decides with
 # `ci-lint local-gate verify --trust`, from THIS file as committed on the
 # PR's base. It fails closed: a fork or non-writer author, a `ci-full`
 # label, a head not attested for its exact tree, a trailer missing a lane,
@@ -182,11 +107,9 @@ keep = [
 # (the post-merge catch); the release candidate's full run is the last.
 [gate.trust]
 mode = "enforce"
-skip = ["ci.yml:lint", "ci.yml:build-linux-x64"]
-# Linux x64 is not a pure mirror: its `soldr ci-test` DAG is the rust
-# (fmt/Clippy/Dylint), ci-lint (dependency policy) and tests (nextest +
-# doctests, private host root) lanes; the CI-only probes below run on every main push.
-covered-by = { "ci.yml:build-linux-x64" = ["rust", "ci-lint", "tests"] }
+# Lint only (GATE-019): Linux x64 runs nextest + doctests, so it always runs,
+# on the self-hosted pool (_build-and-test.yml `pool`).
+skip = ["ci.yml:lint"]
 # Scripts only the skipped jobs run: a change to one can only be validated
 # remotely.
 surfaces = [
