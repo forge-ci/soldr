@@ -83,6 +83,50 @@ fn truncate(text: &str) -> String {
     }
     short
 }
+/// Shape of the host-load ledger the gh-runner dispatcher writes, e.g.
+/// `{"gh_jobs_running": 6, "gh_cpus_reserved": 24, "cap": 24, "updated_at": 1795913932.8}`.
+/// The writer owns the format and adds fields over time (`cap`, `updated_at`,
+/// `versions`, ...), so unknown fields are deliberately accepted and `cpus` is
+/// optional (soldr#4337). Unlike the wire types in `proto`, this must not use
+/// `deny_unknown_fields`.
+#[derive(Debug, serde::Deserialize)]
+struct HostLedger {
+    cpus: Option<u32>,
+    #[serde(default)]
+    gh_jobs_running: u32,
+    #[serde(default)]
+    gh_cpus_reserved: u32,
+}
+/// Resolve the reported load from the ledger file contents (`None` = missing
+/// or unparsable). Fails open: an unreadable ledger reserves 0 CPUs and returns
+/// a warning, because reserving the whole host on a parse failure (the old
+/// behaviour) silently takes an otherwise idle host out of rotation over a
+/// format mismatch we do not control. The warning keeps the failure visible
+/// without failing the health check.
+fn load_from_ledger(ledger: Option<HostLedger>, nproc: u32) -> (Load, Option<String>) {
+    match ledger {
+        Some(l) => {
+            let cpus = l.cpus.filter(|c| *c > 0).unwrap_or(nproc);
+            (
+                Load {
+                    cpus,
+                    gh_jobs_running: l.gh_jobs_running,
+                    gh_cpus_reserved: l.gh_cpus_reserved,
+                },
+                None,
+            )
+        }
+        None => (
+            Load {
+                cpus: nproc,
+                ..Load::default()
+            },
+            Some(
+                "warning: configured load file missing or invalid; assuming 0 CPUs reserved".into(),
+            ),
+        ),
+    }
+}
 pub async fn capacity(config: &Config) -> (Load, Option<Dist>, Vec<Check>) {
     let cpus =
         std::thread::available_parallelism().map_or(1, |v| v.get().min(u32::MAX as usize) as u32);
@@ -92,16 +136,15 @@ pub async fn capacity(config: &Config) -> (Load, Option<Dist>, Vec<Check>) {
     };
     let mut checks = Vec::new();
     if let Some(path) = &config.host_load_file {
-        match read_json::<Load>(path).filter(|l| l.cpus > 0) {
-            Some(value) => load = value,
-            None => {
-                load.gh_cpus_reserved = cpus;
-                checks.push(Check {
-                    name: "host_load".into(),
-                    ok: false,
-                    detail: "configured load file missing or invalid; all CPUs reserved".into(),
-                });
-            }
+        let (value, warning) = load_from_ledger(read_json::<HostLedger>(path), cpus);
+        load = value;
+        if let Some(detail) = warning {
+            eprintln!("soldr agent: {detail} ({})", path.display());
+            checks.push(Check {
+                name: "host_load".into(),
+                ok: true,
+                detail,
+            });
         }
     }
     let mut dist = None;
@@ -218,6 +261,31 @@ fn bound_checks(checks: &mut [Check]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn real_dispatcher_ledger_is_accepted() {
+        let raw = r#"{"gh_jobs_running": 6, "gh_cpus_reserved": 24, "cap": 24, "updated_at": 1795913932.8}"#;
+        let ledger = serde_json::from_str::<HostLedger>(raw).ok();
+        let (load, warning) = load_from_ledger(ledger, 48);
+        assert_eq!(warning, None);
+        assert_eq!(load.cpus, 48);
+        assert_eq!(load.gh_jobs_running, 6);
+        assert_eq!(load.gh_cpus_reserved, 24);
+    }
+    #[test]
+    fn explicit_cpus_and_future_fields_are_accepted() {
+        let raw =
+            r#"{"cpus": 32, "gh_jobs_running": 1, "gh_cpus_reserved": 4, "versions": {"x": 1}}"#;
+        let (load, warning) = load_from_ledger(serde_json::from_str(raw).ok(), 48);
+        assert_eq!((load.cpus, load.gh_cpus_reserved, warning), (32, 4, None));
+    }
+    #[test]
+    fn invalid_ledger_fails_open_with_warning() {
+        let ledger = serde_json::from_str::<HostLedger>("not json").ok();
+        let (load, warning) = load_from_ledger(ledger, 48);
+        assert_eq!(load.gh_cpus_reserved, 0);
+        assert_eq!(load.cpus, 48);
+        assert!(warning.unwrap().starts_with("warning:"));
+    }
     #[test]
     fn largest_health_response_fits_even_with_json_escape_amplification() {
         let mut checks = vec![
