@@ -191,7 +191,7 @@ fn terminate_observed_on_signal(
     {
         return Ok(());
     }
-    let _ = process.wait(Some(std::time::Duration::from_millis(100)));
+    let _ = process.wait(Some(super::FORWARDED_SIGNAL_GRACE));
     // NativeProcess::kill can return AlreadyExited after reaping the root.
     // Our owned group can still contain descendants that ignored the signal.
     if grouped {

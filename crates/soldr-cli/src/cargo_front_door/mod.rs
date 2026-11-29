@@ -96,6 +96,11 @@ pub(crate) const INHERIT_PARENT_PROCESS_GROUP_ENV: &str = "SOLDR_INTERNAL_INHERI
 const CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR: &str = "SOLDR_NO_CARGO_TIMEOUT_RETRY";
 const CARGO_WAIT_HEARTBEAT_SECS: u64 = 60;
 const KILLED_CARGO_REAP_TIMEOUT_SECS: u64 = 5;
+/// How long a Cargo child gets to act on a forwarded SIGTERM/SIGINT before
+/// its tree is killed. 100ms raced the child's own handler on loaded hosts
+/// (a shell defers traps until its foreground command returns), so the
+/// handler was killed mid-write; cooperative children exit well within this.
+const FORWARDED_SIGNAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const CAPTURE_PIPE_EOF_GRACE: Duration = Duration::from_secs(2);
 const COMPILE_JOURNAL_TAIL_WAIT: Duration = Duration::from_secs(2);
 const COMPILE_JOURNAL_TAIL_POLL: Duration = Duration::from_millis(25);
