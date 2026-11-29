@@ -305,6 +305,9 @@ mod runtime;
 /// The indexes intentionally expose no operations yet: phase 2 establishes
 /// ownership names before later phases move a capability behind them.
 pub mod platform;
+/// Filesystem operations and owned filesystem resources.
+#[cfg(feature = "fs")]
+pub use platform::fs;
 
 #[cfg(feature = "fs-scan")]
 pub mod fs_scan;
@@ -396,7 +399,7 @@ pub use platform_imp::{
     fs_create_dir_all_private, fs_create_private_file, fs_decode_path_bytes, fs_encode_path_bytes,
     fs_ensure_dir_private, fs_ensure_no_extended_acl, fs_file_identity, fs_open_shared_append,
     fs_is_lock_conflict, fs_lock_exclusive, fs_lock_shared, fs_open_lock_file, fs_path_identity,
-    fs_replace_file, fs_set_file_mtime, fs_sync_directory, fs_try_lock_exclusive,
+    fs_rename_noclobber, fs_replace_file, fs_set_file_mtime, fs_sync_directory, fs_try_lock_exclusive,
     fs_try_lock_exclusive_whole, fs_try_lock_shared, fs_try_lock_shared_whole, fs_unlock,
     fs_unlock_whole, fs_user_config_dir, fs_user_data_dir, fs_user_run_data_root,
     fs_user_runtime_dir, fs_user_state_dir, FsFileIdentity,

@@ -272,6 +272,33 @@ pub fn replace_file(tmp: &Path, target: &Path) -> io::Result<()> {
     std::fs::rename(tmp, target)
 }
 
+/// Move `from` to `to` only if nothing exists at `to`, failing with
+/// `AlreadyExists` otherwise.
+///
+/// Uses `renamex_np(RENAME_EXCL)`. A filesystem without exclusive rename
+/// (`EINVAL`, `ENOSYS`, `ENOTSUP`) falls back to `link` then `unlink`, which
+/// is still no-clobber but briefly leaves the file with two links.
+pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let c_from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let c_to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    let result = unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+    ) {
+        return Err(error);
+    }
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
 /// Make a directory entry created by [`replace_file`] durable.
 ///
 /// A rename is only as durable as the directory recording it, which Unix does

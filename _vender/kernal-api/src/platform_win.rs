@@ -137,6 +137,7 @@ pub use fs::{
     path_identity as fs_path_identity,
     read_context_regular_file_bounded as fs_read_context_regular_file_bounded,
     read_private_regular_file_bounded as fs_read_private_regular_file_bounded,
+    rename_noclobber as fs_rename_noclobber,
     replace_file as fs_replace_file, set_file_mtime as fs_set_file_mtime,
     sync_directory as fs_sync_directory, try_lock_exclusive as fs_try_lock_exclusive,
     try_lock_exclusive_whole as fs_try_lock_exclusive_whole,
