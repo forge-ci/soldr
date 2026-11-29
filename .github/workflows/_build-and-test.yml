@@ -303,11 +303,9 @@ jobs:
       # lockfile, not from this log). Nested cargo fixtures under nextest
       # inherit the variable, so their dirty lines land in the same capture
       # — report-only contamination, named deliberately.
-      # forge-ci/gh-runner#405: on a forge Dell (FORGE_NODE_CACHE=1) the
-      # job's persistent per-tenant mount backs this same runner.temp path
-      # (and the target/dylint trees) through a leased slot. A cold slot
-      # is seeded from actions/cache. Jobs without a slot use the hosted
-      # restore and save rules.
+      # On forge Dells the runner-provided slot backs this runner.temp path
+      # and the target/dylint trees. Older runners use a leased slot.
+      # Actions/cache seeds cold slots and handles jobs without a slot.
       - name: Select canonical host CI cache domain
         shell: bash
         run: |
@@ -315,7 +313,6 @@ jobs:
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
           echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" >> "$GITHUB_ENV"
-          echo "ZCCACHE_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"

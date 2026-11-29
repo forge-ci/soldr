@@ -134,7 +134,45 @@ def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     github_env.touch()
     assert mod.acquire(env, "x", tmp_path / "late", tmp_path / "wsl") is None
     assert not (tmp_path / "late" / "soldr-host-ci").exists()
+    store = tmp_path / "late" / "soldr-host-ci" / "x" / "cache" / "zccache"
+    assert f"ZCCACHE_CACHE_DIR={store}\n" == github_env.read_text(encoding="utf-8")
     _assert_cache_gates(github_env, restores=True, saves=True)
+
+
+def test_runner_provided_slot_skips_leasing_and_persists_cache(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    github_env.touch()
+    shared_soldr = tmp_path / "soldr"
+    zccache = tmp_path / "zccache"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_soldr),
+        "ZCCACHE_CACHE_DIR": str(zccache),
+        "CARGO_HOME": str(tmp_path / "cargo"),
+        "RUSTUP_HOME": str(tmp_path / "rustup"),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    slot = mod.acquire(env, "x", rt, ws)
+    assert slot == zccache / "soldr-host-ci" / "x"
+    assert not (slot / mod.LEASE).exists()
+    assert not (shared_soldr / "soldr-host-ci").exists()
+    assert (rt / "soldr-host-ci" / "x").resolve() == slot / "host-ci"
+    _assert_cache_gates(github_env, restores=True, saves=False)
+    exported = github_env.read_text(encoding="utf-8")
+    for name in ("ZCCACHE_CACHE_DIR", "CARGO_HOME", "RUSTUP_HOME"):
+        assert f"{name}=" not in exported
+
+    mod.attach_dylint(rt, ws)
+    assert (ws / "target" / "dylint" / "target").resolve() == (
+        slot / "dylint-trees" / "target"
+    )
+    mod.release(rt, success=True)
+
+    github_env.write_text("", encoding="utf-8")
+    assert mod.acquire(env, "x", tmp_path / "next-rt", tmp_path / "next-ws") == slot
+    _assert_cache_gates(github_env, restores=False, saves=False)
 
 
 def test_cold_slot_restores_then_marks_warm_on_success(tmp_path: Path) -> None:

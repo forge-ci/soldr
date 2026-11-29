@@ -310,10 +310,8 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
         'echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" '
         '>> "$GITHUB_ENV"'
     ) in domain
-    assert (
-        'echo "ZCCACHE_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}'
-        '/cache/zccache" >> "$GITHUB_ENV"'
-    ) in domain
+    assert "node_cache_domain.py acquire" in domain
+    assert "ZCCACHE_CACHE_DIR=" not in domain
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1838)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1799)
