@@ -224,8 +224,9 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
              value BLOB NOT NULL
          );
          CREATE TABLE IF NOT EXISTS daemon_events (
-             key   INTEGER PRIMARY KEY,
-             value BLOB NOT NULL
+             key        INTEGER PRIMARY KEY,
+             value      BLOB NOT NULL,
+             session_id INTEGER
          );
          CREATE TABLE IF NOT EXISTS daemon_meta (
              key   TEXT PRIMARY KEY,
@@ -239,6 +240,31 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
              key   TEXT PRIMARY KEY,
              value BLOB NOT NULL
          ) WITHOUT ROWID;",
+    )?;
+    ensure_event_session_index(conn)
+}
+
+/// soldr#4354: `daemon_events.session_id` lets a build's events be read by
+/// index instead of decoding the whole table. Stores created before the
+/// column get it added here. `NULL` marks a row not yet indexed (written by
+/// an older binary); readers still decode those, and the daemon backfills
+/// them once at startup.
+fn ensure_event_session_index(conn: &Connection) -> rusqlite::Result<()> {
+    let has_column: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('daemon_events') WHERE name = 'session_id'",
+        [],
+        |row| row.get::<_, i64>(0).map(|count| count > 0),
+    )?;
+    if !has_column {
+        match conn.execute_batch("ALTER TABLE daemon_events ADD COLUMN session_id INTEGER") {
+            Ok(()) => {}
+            // Another process added it between the check and the ALTER.
+            Err(error) if error.to_string().contains("duplicate column") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS daemon_events_by_session ON daemon_events(session_id)",
     )
 }
 

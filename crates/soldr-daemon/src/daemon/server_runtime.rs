@@ -333,6 +333,16 @@ async fn run_async_recording(
 
     // Database initialization runs concurrently on the blocking pool. It is
     // not a prerequisite for broker readiness or SESSION compile execution.
+    // soldr#4354: index legacy `daemon_events` rows once, off the startup
+    // path, so per-build reads stop decoding the whole table.
+    let backfill_db_path = db_path.clone();
+    drop(tokio::task::spawn_blocking(
+        move || match db::backfill_event_sessions(&backfill_db_path) {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "indexed legacy daemon_events rows by session"),
+            Err(error) => tracing::warn!(%error, "daemon_events session backfill failed"),
+        },
+    ));
     let startup_db_path = db_path.clone();
     let db_result = tokio::task::spawn_blocking(move || {
         let touched = TargetRegistry::open(&startup_db_path).map(|_| ());
@@ -377,7 +387,6 @@ async fn run_async_recording(
     // next reader can see whether the time is soldr's or zccache's.
     bringup.compile_service_breakdown(&compile_service.start_timings());
     bringup.phase(crate::daemon::bringup::phase::COMPILE_SERVICE);
-
 
     let state = Arc::new(State {
         db_path,
@@ -786,10 +795,7 @@ fn arm_shutdown_watchdog(paths: SoldrPaths) {
             // graceful path may never run if teardown is genuinely wedged,
             // so without this line a watchdog-forced exit and a clean one
             // are indistinguishable in the log.
-            crate::daemon::lifecycle::append_lifecycle_event(
-                &paths,
-                "shutdown-watchdog-expired",
-            );
+            crate::daemon::lifecycle::append_lifecycle_event(&paths, "shutdown-watchdog-expired");
             std::process::exit(SHUTDOWN_WATCHDOG_EXIT_CODE);
         })
         .ok();

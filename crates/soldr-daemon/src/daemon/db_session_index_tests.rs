@@ -1,0 +1,106 @@
+//! soldr#4354: per-session event reads go through `daemon_events.session_id`.
+
+use super::*;
+
+fn event(session: Option<u64>, kind: EventKind, ts_ms: i64, duration_us: Option<u64>) -> Event {
+    Event {
+        ts_ms,
+        session_id: session,
+        kind,
+        crate_name: Some(format!("crate_{ts_ms}")),
+        duration_us,
+        target_dir: None,
+        exit_code: None,
+    }
+}
+
+fn store() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.sqlite3");
+    ensure_initialized(&path).expect("init");
+    (dir, path)
+}
+
+#[test]
+fn session_reads_never_decode_other_sessions_rows() {
+    let (_dir, path) = store();
+    append_event(&path, &event(Some(7), EventKind::CompileEnd, 1, Some(10))).expect("append");
+    append_event(&path, &event(Some(7), EventKind::CompileEnd, 2, Some(30))).expect("append");
+    let db = open_handle(&path).expect("open");
+    // A row of another session that is not even decodable: a full-table scan
+    // would fail on it, the indexed read never touches it.
+    db.execute(
+        "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+        params![1_000_000_i64, vec![0xffu8, 0xff, 0xff], 8_i64],
+    )
+    .expect("insert foreign row");
+
+    let events = list_events_for_session_in(&db, 7).expect("list");
+    assert_eq!(events.iter().map(|e| e.ts_ms).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        aggregate_session_in(&db, 7).expect("aggregate"),
+        (2, Some(30), Some("crate_2".to_string()))
+    );
+    let indexed: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM daemon_events WHERE session_id = 7",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(indexed, 2);
+}
+
+#[test]
+fn legacy_unindexed_rows_are_read_then_backfilled() {
+    let (_dir, path) = store();
+    let db = open_handle(&path).expect("open");
+    // Rows as an older binary writes them: no session_id column value.
+    for (key, ev) in [
+        (1_i64, event(Some(5), EventKind::CompileEnd, 1, Some(4))),
+        (2, event(Some(6), EventKind::CompileEnd, 2, Some(9))),
+        (3, event(None, EventKind::SessionStart, 3, None)),
+    ] {
+        db.execute(
+            "INSERT INTO daemon_events(key, value) VALUES(?1, ?2)",
+            params![key, prost_tagged_bytes(&wire::event_to_wire(&ev))],
+        )
+        .expect("legacy insert");
+    }
+    assert_eq!(list_events_for_session_in(&db, 5).expect("list").len(), 1);
+
+    assert_eq!(backfill_event_sessions(&path).expect("backfill"), 3);
+    assert_eq!(backfill_event_sessions(&path).expect("idempotent"), 0);
+    let unindexed: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM daemon_events WHERE session_id IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(unindexed, 0);
+    assert_eq!(
+        list_events_for_session_in(&db, 5).expect("list")[0].ts_ms,
+        1
+    );
+    assert_eq!(
+        list_events_for_session_in(&db, 6).expect("list")[0].ts_ms,
+        2
+    );
+}
+
+#[test]
+fn a_store_without_the_column_is_migrated_on_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.sqlite3");
+    {
+        let conn = Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "CREATE TABLE daemon_events (key INTEGER PRIMARY KEY, value BLOB NOT NULL);",
+        )
+        .expect("old schema");
+    }
+    append_event(&path, &event(Some(3), EventKind::CompileEnd, 1, Some(1))).expect("append");
+    let db = open_handle(&path).expect("reopen");
+    assert_eq!(list_events_for_session_in(&db, 3).expect("list").len(), 1);
+}
