@@ -1,4 +1,66 @@
 use super::*;
+use crate::remote_build::auth::RunnerAuth;
+
+#[tokio::test]
+async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "a".repeat(32);
+    let output = root.path().join("sessions").join(&id).join("output");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("attestation.json"), b"{}").unwrap();
+    let contents = b"streamed artifact\n".repeat(10_000);
+    fs::write(output.join("log + build.txt"), &contents).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client =
+        soldr_fetch::fetch::RemoteBuildHttpClient::with_http2(listener.local_addr().unwrap(), true)
+            .unwrap();
+    let worker = tokio::spawn(serve(
+        listener,
+        root.path().to_owned(),
+        RunnerAuth::tunnel("test"),
+        None,
+        2,
+    ));
+    let payload = client
+        .post(
+            "/v1/capabilities",
+            "test",
+            "application/x-protobuf+zstd",
+            wire::encode(&Blob::default()).unwrap(),
+            wire::MAX_FRAME,
+        )
+        .await
+        .unwrap();
+    assert!(
+        wire::decode::<wire::Capabilities>(&payload)
+            .unwrap()
+            .worktree_without_commit
+    );
+
+    let path = format!("/v1/sessions/{id}/artifact");
+    for encoding in ["identity", "zstd"] {
+        let response = client
+            .get_with_encoding(&path, "test", &[("path", "log + build.txt")], encoding)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.header("vary"), Some(&b"accept-encoding"[..]));
+        let compressed = encoding == "zstd";
+        assert_eq!(
+            response.header("content-encoding"),
+            compressed.then_some(&b"zstd"[..])
+        );
+        let data = response.into_bytes().await.unwrap();
+        let decoded = if compressed {
+            zstd::stream::decode_all(data.as_slice()).unwrap()
+        } else {
+            data
+        };
+        assert_eq!(decoded, contents);
+    }
+    worker.abort();
+}
 
 #[tokio::test]
 async fn finished_output_survives_a_disconnected_stream() {

@@ -4,12 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as RoutePath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
-use axum::routing::{get, post};
-use axum::Router;
 use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use globset::{GlobBuilder, GlobSetBuilder};
@@ -19,219 +13,18 @@ use crate::attestation_stats::{outbox, WorkerTimer};
 use crate::platform::{fs::permissions, wait};
 
 use super::access::SessionAccess;
-use super::auth::RunnerAuth;
 use super::slots;
 use super::snapshot::{digest, relative_path};
 use super::wire::{self, Action, Artifact, Artifacts, Blob, Fetch, ResultFrame, Session, Start};
 use super::{artifacts, control, manifest, retention};
 
-type RunnerState = (PathBuf, RunnerAuth, Option<u32>, u8, retention::Connection);
-
-pub(super) async fn serve(
-    listener: tokio::net::TcpListener,
-    root: PathBuf,
-    auth: RunnerAuth,
-    slot_limit: Option<u32>,
-    artifact_streams: u8,
-) -> io::Result<i32> {
-    fs::create_dir_all(root.join("blobs"))?;
-    fs::create_dir_all(root.join("sessions"))?;
-    retention::prepare(&root)?;
-    outbox::start(&root);
-    retention::maintain(root.canonicalize()?);
-    let router = Router::new()
-        .route("/v1/{*operation}", post(handle))
-        .route("/v1/sessions/{id}/artifacts.json", get(get_inventory))
-        .route("/v1/sessions/{id}/artifact", get(get_artifact))
-        .layer(DefaultBodyLimit::max(wire::MAX_FRAME + 1024 * 1024))
-        .with_state((
-            root.canonicalize()?,
-            auth,
-            slot_limit,
-            artifact_streams,
-            retention::Connection::default(),
-        ));
-    eprintln!(
-        "soldr remote listening at http://{}",
-        listener.local_addr()?
-    );
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<retention::Connection>(),
-    )
-    .await?;
-    Ok(0)
-}
-
-async fn handle(
-    State((root, auth, slot_limit, artifact_streams, worker)): State<RunnerState>,
-    ConnectInfo(connection): ConnectInfo<retention::Connection>,
-    RoutePath(operation): RoutePath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> impl IntoResponse {
-    if headers
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        != Some("application/x-protobuf+zstd")
-    {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let Some(access) = SessionAccess::authorize(&auth, &headers, operation == "start") else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let connection = access.outputs(connection, worker);
-    if let Some(id) = operation.strip_prefix("run-stream/") {
-        let Ok(id) = key(id, 32) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        let id = id.to_owned();
-        let output = match access.allocate_for_stream(connection, &root, &id).await {
-            Ok(output) => output,
-            Err(error) => return request_error(error),
-        };
-        return control::stream_run(move |sink| {
-            let result = run_session(&root, &id, slot_limit, Some(sink), &output);
-            if let Err(error) = &result {
-                if !output.path().join("output/attestation.json").is_file() {
-                    if let Err(publish_error) = publish_session_failure(&root, &id, error) {
-                        eprintln!("soldr remote session {id}: {error}; recording failure: {publish_error}");
-                    }
-                }
-            }
-            result.map(|_| ())
-        });
-    }
-    match tokio::task::spawn_blocking(move || {
-        access.check_operation(&root, &operation)?;
-        if let Some(id) = operation.strip_prefix("run/") {
-            let id = key(id, 32)?;
-            let output = connection.allocate(&root, id)?;
-            let result = run_session(&root, id, slot_limit, None, &output)?;
-            return Ok::<_, io::Error>(
-                (
-                    [("content-type", "application/x-protobuf+zstd")],
-                    wire::encode(&result)?,
-                )
-                    .into_response(),
-            );
-        }
-        if let Some(id) = operation.strip_prefix("artifact/") {
-            return artifacts::serve(&finished_output(&root, id, &connection)?.path, &body);
-        }
-        let data = dispatch(
-            &root,
-            &operation,
-            &body,
-            artifact_streams,
-            &connection,
-            &access,
-        )?;
-        Ok::<_, io::Error>(
-            ([("content-type", "application/x-protobuf+zstd")], data).into_response(),
-        )
-    })
-    .await
-    {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => request_error(error),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct InventoryQuery {
-    globs: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct ArtifactQuery {
-    path: String,
-}
-
-async fn get_inventory(
-    State((root, auth, _, limit, worker)): State<RunnerState>,
-    ConnectInfo(connection): ConnectInfo<retention::Connection>,
-    RoutePath(id): RoutePath<String>,
-    Query(query): Query<InventoryQuery>,
-    headers: HeaderMap,
-) -> axum::response::Response {
-    let Some(access) = SessionAccess::authorize(&auth, &headers, false) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let connection = access.outputs(connection, worker);
-    artifact_response(move || {
-        access.check(&root, &id)?;
-        let globs = match query.globs {
-            Some(globs) => serde_json::from_str(&globs)?,
-            None => vec!["**".into()],
-        };
-        let output = finished_output(&root, &id, &connection)?;
-        let data = artifacts::inventory_json(&output.path, Fetch { globs }, limit)?;
-        Ok(([("content-type", "application/json")], data).into_response())
-    })
-    .await
-}
-
-async fn get_artifact(
-    State((root, auth, _, _, worker)): State<RunnerState>,
-    ConnectInfo(connection): ConnectInfo<retention::Connection>,
-    RoutePath(id): RoutePath<String>,
-    Query(query): Query<ArtifactQuery>,
-    headers: HeaderMap,
-) -> axum::response::Response {
-    let Some(access) = SessionAccess::authorize(&auth, &headers, false) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let connection = access.outputs(connection, worker);
-    let compress = headers
-        .get_all("accept-encoding")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|encoding| {
-            let (name, weight) = encoding.split_once(';').unwrap_or((encoding, "q=1"));
-            name.trim().eq_ignore_ascii_case("zstd")
-                && weight
-                    .trim()
-                    .strip_prefix("q=")
-                    .and_then(|q| q.parse::<f32>().ok())
-                    .is_some_and(|q| q > 0.0 && q <= 1.0)
-        });
-    artifact_response(move || {
-        access.check(&root, &id)?;
-        if let Some(path) = query.path.strip_prefix("test-runtime/") {
-            return runtime::serve(&root, &id, path, compress);
-        }
-        let output = finished_output(&root, &id, &connection)?;
-        artifacts::serve_file(&output.path, &query.path, compress, false)
-    })
-    .await
-}
-
-async fn artifact_response(
-    task: impl FnOnce() -> io::Result<axum::response::Response> + Send + 'static,
-) -> axum::response::Response {
-    match tokio::task::spawn_blocking(task).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => request_error(error),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
-}
-
-fn request_error(error: io::Error) -> axum::response::Response {
-    if error.kind() == io::ErrorKind::NotFound {
-        StatusCode::NOT_FOUND.into_response()
-    } else {
-        (StatusCode::BAD_REQUEST, error.to_string()).into_response()
-    }
-}
-
 mod execution;
+mod http;
 mod output;
 mod runtime;
 pub(super) use runtime::run_test_program;
 mod test_outputs;
+pub(super) use http::serve;
 use output::{finished_output, publish_session_failure};
 
 pub(super) fn key(value: &str, len: usize) -> io::Result<&str> {

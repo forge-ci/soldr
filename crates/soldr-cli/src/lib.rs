@@ -459,6 +459,7 @@ pub use soldr_fetch::fetch;
 
 mod attestation_stats;
 mod forge_sign_in;
+mod http_server;
 mod pair_cmd;
 mod remote_build;
 

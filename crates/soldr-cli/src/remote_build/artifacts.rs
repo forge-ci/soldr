@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
-use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
 use futures_util::{stream, TryStreamExt};
 use globset::{GlobBuilder, GlobSetBuilder};
 use kernal_api::hash::{sha256_reader, Sha256Hasher};
+use kernal_api::http_server::Response;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -171,40 +171,31 @@ pub(super) fn serve_file(
             let _ = writer.send(Err(error));
         }
     });
-    let body = Body::from_stream(stream::unfold(rx, |mut rx| async {
+    let chunks = stream::unfold(rx, |mut rx| async {
         rx.recv().await.map(|chunk| (chunk, rx))
-    }));
+    });
+    let response = Response::stream(200, chunks)?;
     if legacy {
-        return Ok((
-            [
-                ("content-type", "application/zstd"),
-                ("x-soldr-artifact-content-type", mime_type),
-            ],
-            body,
-        )
-            .into_response());
+        return response
+            .with_header("content-type", "application/zstd")?
+            .with_header("x-soldr-artifact-content-type", mime_type);
     }
-    let mut response = (
-        [("content-type", mime_type), ("vary", "accept-encoding")],
-        body,
-    )
-        .into_response();
+    let response = response
+        .with_header("content-type", mime_type)?
+        .with_header("vary", "accept-encoding")?;
     if compress {
-        response.headers_mut().insert(
-            "content-encoding",
-            axum::http::HeaderValue::from_static("zstd"),
-        );
+        return response.with_header("content-encoding", "zstd");
     }
     Ok(response)
 }
 
 struct ChunkWriter<'a> {
-    tx: &'a mpsc::Sender<io::Result<Bytes>>,
+    tx: &'a mpsc::Sender<io::Result<Vec<u8>>>,
     runtime: &'a tokio::runtime::Handle,
 }
 
 impl ChunkWriter<'_> {
-    fn send(&self, chunk: io::Result<Bytes>) -> io::Result<()> {
+    fn send(&self, chunk: io::Result<Vec<u8>>) -> io::Result<()> {
         block_on_handle_for(self.runtime, self.tx.send(chunk), IO_IDLE)?
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
@@ -212,7 +203,7 @@ impl ChunkWriter<'_> {
 
 impl Write for &ChunkWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.send(Ok(Bytes::copy_from_slice(bytes)))?;
+        self.send(Ok(bytes.to_vec()))?;
         Ok(bytes.len())
     }
 

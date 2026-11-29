@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
-use axum::response::{IntoResponse, Response};
-use futures_util::stream;
+use futures_util::{stream, Stream};
+use kernal_api::http_server::Response;
 use serde::Serialize;
 use soldr_fetch::RemoteBuildHttpResponse;
 use tokio::sync::{mpsc, oneshot};
@@ -101,7 +100,7 @@ async fn body_read<T>(future: impl std::future::Future<Output = T>) -> io::Resul
 }
 
 pub(super) struct Sink {
-    tx: mpsc::Sender<io::Result<Bytes>>,
+    tx: mpsc::Sender<io::Result<Vec<u8>>>,
     runtime: tokio::runtime::Handle,
     interrupted: AtomicBool,
 }
@@ -117,7 +116,7 @@ impl Sink {
         line.push(b'\n');
         block_on_handle_for(
             &self.runtime,
-            self.tx.send(Ok(Bytes::from(line))),
+            self.tx.send(Ok(line)),
             Duration::from_secs(5),
         )?
         .map_err(io::Error::other)
@@ -151,29 +150,24 @@ pub(super) fn stream_run(
             let _ = sink.send(&serde_json::json!({"error": error.to_string()}));
         }
     });
-    (
-        [
-            ("content-type", "application/x-ndjson"),
-            ("cache-control", "no-store"),
-        ],
-        heartbeat_body(rx),
-    )
-        .into_response()
+    Response::stream(200, heartbeat_chunks(rx))
+        .and_then(|response| response.with_header("content-type", "application/x-ndjson"))
+        .and_then(|response| response.with_header("cache-control", "no-store"))
+        .unwrap_or_default()
 }
 
-fn heartbeat_body(rx: mpsc::Receiver<io::Result<Bytes>>) -> Body {
+fn heartbeat_chunks(
+    rx: mpsc::Receiver<io::Result<Vec<u8>>>,
+) -> impl Stream<Item = io::Result<Vec<u8>>> {
     let heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
-    Body::from_stream(stream::unfold(
-        (rx, heartbeat),
-        |(mut rx, mut heartbeat)| async {
-            let chunk = tokio::select! {
-                biased;
-                chunk = rx.recv() => chunk?,
-                _ = heartbeat.tick() => Ok(Bytes::from_static(b"\n")),
-            };
-            Some((chunk, (rx, heartbeat)))
-        },
-    ))
+    stream::unfold((rx, heartbeat), |(mut rx, mut heartbeat)| async {
+        let chunk = tokio::select! {
+            biased;
+            chunk = rx.recv() => chunk?,
+            _ = heartbeat.tick() => Ok(b"\n".to_vec()),
+        };
+        Some((chunk, (rx, heartbeat)))
+    })
 }
 
 pub(super) async fn receive(client: &Client, session: &str) -> io::Result<i32> {
@@ -406,31 +400,34 @@ mod tests {
 
     #[tokio::test]
     async fn disconnected_build_recovers_the_existing_transcript() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        use kernal_api::http_server::{Limits, Request, Server};
+
+        let server = Server::bind("127.0.0.1:0".parse().unwrap(), Limits::default())
             .await
             .unwrap();
-        let endpoint = listener.local_addr().unwrap();
+        let endpoint = server.local_addr().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let launches = calls.clone();
-        let router = axum::Router::new()
-            .route(
-                "/v1/run-stream/test-session",
-                axum::routing::post(move || {
-                    let launches = launches.clone();
-                    async move {
+        let server = tokio::spawn(server.serve(move |request: Request| {
+            let launches = launches.clone();
+            async move {
+                match (request.method(), request.path()) {
+                    ("POST", "/v1/run-stream/test-session") => {
                         launches.fetch_add(1, Ordering::Relaxed);
-                        (
-                            [("content-type", "application/x-ndjson")],
+                        crate::http_server::response(
+                            200,
                             "{\"type\":\"o\",\"v\":\"\"}\n{\"type\":",
+                            &[("content-type", "application/x-ndjson")],
                         )
                     }
-                }),
-            )
-            .route(
-                "/v1/sessions/test-session/artifact",
-                axum::routing::get(|| async { "{\"type\":\"o\",\"v\":\"\"}\n{\"return\":7}\n" }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+                    ("GET", "/v1/sessions/test-session/artifact") => crate::http_server::text(
+                        200,
+                        "{\"type\":\"o\",\"v\":\"\"}\n{\"return\":7}\n",
+                    ),
+                    _ => crate::http_server::status(404),
+                }
+            }
+        }));
         let client = Client::new(endpoint, "test".into()).unwrap();
         assert_eq!(receive(&client, "test-session").await.unwrap(), 7);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -448,14 +445,32 @@ mod tests {
             r#"{"type":"e","v":"soldr: failed to acquire build activity lease: could not acquire the build lease at /w/root-maintenance.lock\n"}"#,
             super::super::artifacts::manifest_path("test-session"),
         );
-        let router = axum::Router::new().route(
-            "/v1/run-stream/test-session",
-            axum::routing::post(move || {
-                let body = body.clone();
-                async move { ([("content-type", "application/x-ndjson")], body) }
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let server = kernal_api::http_server::Server::from_listener(
+            listener,
+            kernal_api::http_server::Limits::default(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            server
+                .serve(move |request: kernal_api::http_server::Request| {
+                    let body = body.clone();
+                    async move {
+                        if request.method() == "POST"
+                            && request.path() == "/v1/run-stream/test-session"
+                        {
+                            crate::http_server::response(
+                                200,
+                                body,
+                                &[("content-type", "application/x-ndjson")],
+                            )
+                        } else {
+                            crate::http_server::status(404)
+                        }
+                    }
+                })
+                .await
+                .unwrap()
+        });
         let client = Client::new(endpoint, "test".into()).unwrap();
         let error = receive(&client, "test-session").await.unwrap_err();
         assert!(error.to_string().contains("infrastructure"), "{error}");
@@ -471,11 +486,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn quiet_stream_emits_heartbeats_and_closes_with_the_sender() {
         let (sender, receiver) = mpsc::channel(1);
-        let mut body = heartbeat_body(receiver).into_data_stream();
-        assert_eq!(
-            body.next().await.unwrap().unwrap(),
-            Bytes::from_static(b"\n")
-        );
+        let body = heartbeat_chunks(receiver);
+        futures_util::pin_mut!(body);
+        assert_eq!(body.next().await.unwrap().unwrap(), b"\n");
         let mut exit = None;
         let mut artifacts = false;
         receive_line(
