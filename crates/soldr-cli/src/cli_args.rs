@@ -427,11 +427,11 @@ pub(crate) enum Commands {
     /// `soldr lint` runs formatting validation, Clippy, and configured
     /// Dylint libraries with one canonical workspace scope. `lint deps`
     /// runs dependency/policy checks concurrently without starting the
-    /// compiler cache. `lint ci` statically validates CI/build surfaces
-    /// (workflows, composite actions, helper scripts) — it needs no Cargo
-    /// manifest and starts no compiler cache; use `--format json` for a
-    /// machine-readable report. `lint all` extends every suite (including
-    /// `ci`) with udeps and semver-checks.
+    /// compiler cache. Plain `soldr lint` first runs the CI/build-surface
+    /// policy scan (workflows, composite actions, helper scripts) and stops
+    /// before compiling on an error; `--ci-format json` prints its report.
+    /// `lint ci` is deprecated (soldr#4340): use `soldr lint`. `lint all`
+    /// extends every suite with udeps and semver-checks.
     ///
     /// soldr#3378: the `rust`/`all` suites also run Clippy once per target
     /// declared in `[workspace.metadata.soldr].targets` (package-metadata
@@ -460,7 +460,8 @@ pub(crate) enum Commands {
     /// alone never fails a lint. `--check`, or `CI` set, only verifies.
     Lint {
         /// Suite selector (`rust`, `deps`, `ci`, `all`, or `plan`). Rust/deps/all
-        /// accept cargo scope flags; `ci` accepts only `--format json|human`.
+        /// accept cargo scope flags; `ci` (deprecated) accepts only `--format json|human`;
+        /// `rust` accepts `--ci-format json|human` for the CI policy scan.
         /// `rust`/`all` additionally accept `--target <triple>` (repeatable)
         /// `--host-only`, `--cross-dylint`, and `--check`; `rust` accepts `--attest`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

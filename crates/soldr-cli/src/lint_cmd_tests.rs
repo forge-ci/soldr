@@ -431,3 +431,26 @@ fn canonical_lint_keeps_argument_boundaries_and_cross_target_selection() {
         .windows(2)
         .any(|pair| pair == ["--target", "cross-target"]));
 }
+
+#[test]
+fn ci_format_is_a_soldr_flag_not_cargo_scope() {
+    let plan = LintPlan::parse(&strings(&["--ci-format", "json", "-p", "x"])).unwrap();
+    assert_eq!(plan.mode, LintMode::Rust);
+    assert_eq!(plan.ci_format, OutputFormat::Json);
+    assert_eq!(plan.scope, strings(&["-p", "x"]));
+    let plan = LintPlan::parse(&strings(&["rust", "--ci-format=human"])).unwrap();
+    assert_eq!(plan.ci_format, OutputFormat::Human);
+    assert!(plan.scope.is_empty());
+    assert!(LintPlan::parse(&strings(&["--ci-format", "xml"])).is_err());
+}
+
+#[test]
+fn lint_ci_deprecation_names_the_exact_replacement() {
+    let notice = ci_deprecation_notice(&strings(&["ci"]));
+    assert!(notice.contains("use `soldr lint` "), "{notice}");
+    assert_eq!(notice.lines().count(), 1);
+    let notice = ci_deprecation_notice(&strings(&["ci", "--format", "json"]));
+    assert!(notice.contains("use `soldr lint --ci-format json`"), "{notice}");
+    let notice = ci_deprecation_notice(&strings(&["ci", "--format=human"]));
+    assert!(notice.contains("use `soldr lint --ci-format=human`"), "{notice}");
+}

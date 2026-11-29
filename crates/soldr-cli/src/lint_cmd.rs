@@ -82,6 +82,7 @@ impl LintPlan {
         scope.retain(|arg| arg != "--cross-dylint");
         let check_only = scope.iter().any(|arg| arg == "--check");
         scope.retain(|arg| arg != "--check");
+        let ci_format = extract_ci_format(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Rust | LintMode::All)
             && (host_only || cross_dylint || !explicit_targets.is_empty())
@@ -99,7 +100,7 @@ impl LintPlan {
         Ok(Self {
             mode,
             scope,
-            ci_format: OutputFormat::Human,
+            ci_format,
             explicit_targets,
             host_only,
             cross_dylint,
@@ -108,6 +109,9 @@ impl LintPlan {
         })
     }
 
+    /// The deprecated `lint ci` grammar, kept so `soldr lint ci [--format F]`
+    /// reports exactly as before (soldr#4340).
+    ///
     /// Parse the `ci` suite grammar: only `--format json|human` is accepted.
     fn parse_ci(args: &[String]) -> Result<Self, SoldrError> {
         let mut ci_format = OutputFormat::Human;
@@ -532,6 +536,69 @@ fn add_all_features(scope: &mut Vec<String>) -> Result<(), SoldrError> {
     Ok(())
 }
 
+/// soldr#4340: `--ci-format json|human` selects the CI policy scan's report
+/// format for plain `soldr lint`; it is a Soldr flag, never a cargo flag.
+fn extract_ci_format(scope: &mut Vec<String>) -> Result<OutputFormat, SoldrError> {
+    let mut format = OutputFormat::Human;
+    let mut index = 0;
+    while index < scope.len() {
+        let value = if scope[index] == "--ci-format" {
+            let value = scope.get(index + 1).cloned().ok_or_else(|| {
+                SoldrError::Other("lint: --ci-format requires a value (json or human)".into())
+            })?;
+            scope.drain(index..index + 2);
+            value
+        } else if let Some(value) = scope[index].strip_prefix("--ci-format=") {
+            let value = value.to_string();
+            scope.remove(index);
+            value
+        } else {
+            index += 1;
+            continue;
+        };
+        format = OutputFormat::parse(&value).ok_or_else(|| {
+            SoldrError::Other(format!(
+                "lint: unknown --ci-format {value:?}; expected json or human"
+            ))
+        })?;
+    }
+    Ok(format)
+}
+
+/// The one-line stderr notice for the deprecated `soldr lint ci` (soldr#4340).
+pub(crate) fn ci_deprecation_notice(args: &[String]) -> String {
+    let mut replacement = String::from("soldr lint");
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--format" => replacement.push_str(" --ci-format"),
+            other => match other.strip_prefix("--format=") {
+                Some(value) => replacement.push_str(&format!(" --ci-format={value}")),
+                None => {
+                    replacement.push(' ');
+                    replacement.push_str(other);
+                }
+            },
+        }
+    }
+    format!(
+        "soldr: warning: `soldr lint ci` is deprecated and may be removed; use `{replacement}` \
+         (plain `soldr lint` runs the CI policy scan and is what attestation proves; soldr#4340)"
+    )
+}
+
+/// soldr#4340: the CI policy scan that plain `soldr lint` and
+/// `soldr lint rust --attest` run first, failing fast before any compile.
+pub(crate) fn ci_policy_gate(
+    root: &std::path::Path,
+    format: OutputFormat,
+) -> Result<i32, SoldrError> {
+    let code = lint_ci::gate(root, format)?;
+    if code != 0 {
+        crate::exit_guard::mark_spoke();
+    }
+    Ok(code)
+}
+
 pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep>, SoldrError> {
     let plan = LintPlan::parse(&["rust".into(), "--check".into()])?;
     let targets = crate::cargo_metadata_soldr::declared_targets_from(root)?;
@@ -549,11 +616,21 @@ pub(crate) async fn run_lint(
     if args.iter().any(|arg| arg == "--attest") {
         return crate::lint_attest::run(args, cache_enabled, trust_inherited_soldr_env).await;
     }
+    if args.first().is_some_and(|arg| arg == "ci") {
+        eprintln!("{}", ci_deprecation_notice(args));
+    }
     let mut plan = LintPlan::parse(args)?;
     // soldr#4006: CI verifies formatting; it never rewrites the checkout.
     plan.fmt_fix = !plan.check_only && !crate::core::flag("CI");
     match plan.mode {
         LintMode::Rust => {
+            let cwd = std::env::current_dir().map_err(|e| {
+                SoldrError::Other(format!("lint: cannot resolve current directory: {e}"))
+            })?;
+            let code = ci_policy_gate(&cwd, plan.ci_format)?;
+            if code != 0 {
+                return Ok(code);
+            }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
             let mut steps = plan.rust_plan(false, &cross_targets)?;

@@ -26,6 +26,7 @@ mod cli_cargo_trampoline_workspace;
 mod cli_cargo_wrappers;
 mod cli_cargo_zccache_mode;
 mod cli_dispatch;
+mod cli_lint_ci_deprecation;
 mod cli_dylint_wrapper;
 mod cli_exec;
 mod cli_front_door_cold_start;
