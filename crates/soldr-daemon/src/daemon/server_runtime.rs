@@ -333,16 +333,6 @@ async fn run_async_recording(
 
     // Database initialization runs concurrently on the blocking pool. It is
     // not a prerequisite for broker readiness or SESSION compile execution.
-    // soldr#4354: index legacy `daemon_events` rows once, off the startup
-    // path, so per-build reads stop decoding the whole table.
-    let backfill_db_path = db_path.clone();
-    drop(tokio::task::spawn_blocking(
-        move || match db::backfill_event_sessions(&backfill_db_path) {
-            Ok(0) => {}
-            Ok(rows) => tracing::info!(rows, "indexed legacy daemon_events rows by session"),
-            Err(error) => tracing::warn!(%error, "daemon_events session backfill failed"),
-        },
-    ));
     let startup_db_path = db_path.clone();
     let db_result = tokio::task::spawn_blocking(move || {
         let touched = TargetRegistry::open(&startup_db_path).map(|_| ());
@@ -366,6 +356,17 @@ async fn run_async_recording(
         handoff_handle.abort();
         return Err(ServerError::Registry(error));
     }
+    // soldr#4354: index legacy `daemon_events` rows once, after startup init
+    // owns the schema (racing it on a fresh store returned SQLITE_BUSY), so
+    // per-build reads stop decoding the whole table.
+    let backfill_db_path = db_path.clone();
+    drop(tokio::task::spawn_blocking(
+        move || match db::backfill_event_sessions(&backfill_db_path) {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "indexed legacy daemon_events rows by session"),
+            Err(error) => tracing::warn!(%error, "daemon_events session backfill failed"),
+        },
+    ));
     bringup.phase(crate::daemon::bringup::phase::STATE_STORE);
 
     let compile_service = match compile_handle.await {
