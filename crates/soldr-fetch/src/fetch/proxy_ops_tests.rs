@@ -2,6 +2,7 @@
 //! verifiers and mutable-index revalidation, through a real `soldr proxy`
 //! over a loopback upstream that counts requests per path.
 
+use kernal_api::rt::tokio;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

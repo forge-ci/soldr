@@ -5,6 +5,7 @@
 //! Needs the network and ~100 MB, so it runs only with
 //! `SOLDR_PROXY_NETWORK_TESTS=1`.
 
+use kernal_api::rt::tokio;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 
