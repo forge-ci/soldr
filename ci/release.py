@@ -33,6 +33,7 @@ comments are the timestamped state transitions.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -47,6 +48,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 # pylint: disable-next=wrong-import-position
 from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap
+
+_GATE_SPEC = importlib.util.spec_from_file_location(
+    "release_full_ci_gate", ROOT / ".github" / "scripts" / "release_full_ci_gate.py"
+)
+assert _GATE_SPEC and _GATE_SPEC.loader
+GATE = importlib.util.module_from_spec(_GATE_SPEC)
+_GATE_SPEC.loader.exec_module(GATE)
 
 REPO = "zackees/soldr"
 CI_WORKFLOW = "ci.yml"
@@ -153,6 +161,19 @@ def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
     ]
 
 
+def ci_run_proves(ci: CiRun, run: Runner) -> bool:
+    """Same acceptance as auto-release's release_full_ci_gate.py: a green run,
+    or one held back only by non-gating jobs (the ci-pre Cache janitor)."""
+    if ci.status == "completed" and ci.conclusion == "success":
+        return True
+    if ci.conclusion not in ("", "cancelled"):
+        return False
+    out = _ok(
+        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
+    )
+    return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
+
+
 def plan_start(sha: str, run: Runner) -> Plan:
     validate_sha(sha, run)
     version = version_at(sha, run)
@@ -164,9 +185,7 @@ def plan_start(sha: str, run: Runner) -> Plan:
             "moved -- bump the version for a new candidate"
         )
     runs = ci_full_runs(sha, run)
-    passed = next(
-        (r for r in runs if r.status == "completed" and r.conclusion == "success"), None
-    )
+    passed = next((r for r in runs if ci_run_proves(r, run)), None)
     if passed is not None:
         return Plan(version, "dispatch-release", str(passed.run_id))
     running = next((r for r in runs if r.status != "completed"), None)
