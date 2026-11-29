@@ -126,6 +126,7 @@ def test_fleet_selector_survives_a_dell_outage(workflow: str) -> None:
     assert select["continue-on-error"] is True
     route = next(s for s in steps if s.get("id") == "route")
     assert "fleet_route.py" in route["run"]
+    assert route["continue-on-error"] is True
 
 
 @pytest.mark.parametrize(

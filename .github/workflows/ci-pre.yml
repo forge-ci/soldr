@@ -165,6 +165,9 @@ jobs:
           count-room: "true"
       - name: Route
         id: route
+        # Never a red check: a failed route leaves the output empty, which
+        # every pool job reads as hosted ubuntu-24.04.
+        continue-on-error: true
         env:
           FLEET_MODE: ${{ vars.FORGE_POOL_MODE }}
           FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
