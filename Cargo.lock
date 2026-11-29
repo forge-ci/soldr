@@ -3975,10 +3975,7 @@ dependencies = [
 name = "soldr-agent"
 version = "0.9.63"
 dependencies = [
- "base64 0.22.1",
- "ed25519-dalek",
  "futures-util",
- "getrandom 0.4.3",
  "kernal-api",
  "prost",
  "serde",
@@ -4023,7 +4020,6 @@ dependencies = [
  "clap",
  "filetime",
  "futures-util",
- "getrandom 0.4.3",
  "globset",
  "interprocess",
  "jwalk",
@@ -4031,7 +4027,6 @@ dependencies = [
  "libc",
  "prost",
  "rayon",
- "ring",
  "running-process",
  "rusqlite",
  "semver",
@@ -4103,7 +4098,6 @@ name = "soldr-fetch"
 version = "0.9.63"
 dependencies = [
  "kernal-api",
- "minisign-verify",
  "semver",
  "serde",
  "serde_json",

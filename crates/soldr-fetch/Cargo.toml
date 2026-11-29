@@ -13,11 +13,10 @@ publish = false
 soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }
 
-minisign-verify = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-kernal-api = { workspace = true, features = ["archive", "hash-sha256", "http-client-rustls", "json"] }
+kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-client-rustls", "json"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tempfile = { workspace = true }

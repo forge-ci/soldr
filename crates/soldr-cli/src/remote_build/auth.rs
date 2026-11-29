@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ring::hmac;
+use kernal_api::crypto::hmac::Sha256Key;
 
 use super::snapshot::digest;
 
@@ -12,7 +12,7 @@ pub(super) const SESSION_WINDOW_SECONDS: u64 = 4 * 60 * 60;
 #[derive(Clone)]
 pub(super) enum RunnerAuth {
     Tunnel(String),
-    Forge(hmac::Key),
+    Forge(Sha256Key),
 }
 
 impl RunnerAuth {
@@ -28,7 +28,7 @@ impl RunnerAuth {
                 "Forge CI worker key must be at least 32 bytes.",
             ));
         }
-        Ok(Self::Forge(hmac::Key::new(hmac::HMAC_SHA256, key)))
+        Ok(Self::Forge(Sha256Key::new(key)))
     }
 
     pub(super) fn authorized(&self, header: &[u8], starts_session: bool) -> bool {
@@ -47,7 +47,7 @@ impl RunnerAuth {
     }
 }
 
-fn valid_grant(key: &hmac::Key, token: &str, now: u64, starts_session: bool) -> bool {
+fn valid_grant(key: &Sha256Key, token: &str, now: u64, starts_session: bool) -> bool {
     let Some((claims, signature)) = token.rsplit_once('.') else {
         return false;
     };
@@ -76,8 +76,7 @@ fn valid_grant(key: &hmac::Key, token: &str, now: u64, starts_session: bool) -> 
     {
         return false;
     }
-    decode_signature(signature)
-        .is_some_and(|tag| hmac::verify(key, claims.as_bytes(), &tag).is_ok())
+    decode_signature(signature).is_some_and(|tag| key.verify(claims.as_bytes(), &tag))
 }
 
 fn decode_signature(signature: &str) -> Option<[u8; 32]> {
@@ -97,11 +96,11 @@ mod tests {
 
     #[test]
     fn remote_worker_grant_has_a_short_launch_window_and_bounded_download_window() {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]);
+        let key = Sha256Key::new(&[7; 32]);
         let expiry = 1_000;
         let nonce = "a".repeat(43);
         let claims = format!("w1.42.{expiry}.{nonce}");
-        let tag = crate::core::hex_lower(hmac::sign(&key, claims.as_bytes()).as_ref());
+        let tag = crate::core::hex_lower(&key.sign(claims.as_bytes()));
         let grant = format!("{claims}.{tag}");
         assert!(valid_grant(&key, &grant, expiry - 1, true));
         let uppercase = format!("{claims}.{}", tag.to_uppercase());

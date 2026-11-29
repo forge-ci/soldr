@@ -789,7 +789,7 @@ fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {
 fn route_retry_delay(retry_after_ms: u64) -> Duration {
     let ceiling = retry_after_ms.clamp(5, 1_000);
     let mut random = [0_u8; 8];
-    let value = if getrandom::fill(&mut random).is_ok() {
+    let value = if kernal_api::random::SecureRandom::fill(&mut random).is_ok() {
         u64::from_le_bytes(random)
     } else {
         0

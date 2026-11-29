@@ -917,7 +917,7 @@ fn same_file_contents(
 
 fn stage_nonce() -> u64 {
     let mut bytes = [0_u8; 8];
-    let _ = getrandom::fill(&mut bytes);
+    let _ = kernal_api::random::SecureRandom::fill(&mut bytes);
     u64::from_le_bytes(bytes)
 }
 

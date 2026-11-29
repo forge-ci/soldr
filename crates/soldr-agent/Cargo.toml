@@ -7,15 +7,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
-base64 = "=0.22.1"
-ed25519-dalek = "=3.0.0"
 futures-util = { version = "=0.3.34", features = ["sink"] }
-getrandom = "=0.4.3"
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 soldr-fetch = { path = "../soldr-fetch" }
-kernal-api = { workspace = true, features = ["p2p"] }
+kernal-api = { workspace = true, features = ["crypto", "encoding", "p2p"] }
 soldr-platform = { path = "../soldr-platform" }
 tempfile.workspace = true
 tokio.workspace = true

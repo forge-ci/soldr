@@ -17,6 +17,8 @@
 use std::io::Read as _;
 use std::path::Path;
 
+use kernal_api::crypto::minisign;
+
 use crate::core::{SoldrError, TargetTriple};
 
 use super::binstall_template::{render, PkgFmt, Signing, TemplateVars};
@@ -31,7 +33,7 @@ fn sig_err(crate_name: &str, what: impl std::fmt::Display) -> SoldrError {
 /// A parsed, ready-to-check `signing` declaration.
 pub(crate) struct Verifier {
     crate_name: String,
-    key: minisign_verify::PublicKey,
+    key: minisign::PublicKey,
     /// The signature URL (rendered from `signing.file` or `{ url }.sig`).
     pub sig_url: String,
 }
@@ -55,7 +57,7 @@ impl Verifier {
                 ),
             ));
         }
-        let key = minisign_verify::PublicKey::from_base64(signing.pubkey.trim())
+        let key = minisign::PublicKey::from_base64(signing.pubkey.trim())
             .map_err(|e| sig_err(crate_name, format!("invalid public key: {e}")))?;
         let sig_url = match &signing.file {
             Some(template) => render(
@@ -83,13 +85,13 @@ impl Verifier {
     pub(crate) fn decode_signature(
         &self,
         sig_file: &Path,
-    ) -> Result<minisign_verify::Signature, SoldrError> {
+    ) -> Result<minisign::Signature, SoldrError> {
         let mut text = String::new();
         std::fs::File::open(sig_file)?
             .take(MAX_SIG_BYTES)
             .read_to_string(&mut text)
             .map_err(|e| sig_err(&self.crate_name, format!("unreadable signature: {e}")))?;
-        minisign_verify::Signature::decode(&text)
+        minisign::Signature::decode(&text)
             .map_err(|e| sig_err(&self.crate_name, format!("invalid signature file: {e}")))
     }
 
@@ -97,7 +99,7 @@ impl Verifier {
     pub(crate) fn verify_file(
         &self,
         asset: &Path,
-        signature: &minisign_verify::Signature,
+        signature: &minisign::Signature,
     ) -> Result<(), SoldrError> {
         let mut stream = self
             .key

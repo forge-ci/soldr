@@ -3,10 +3,7 @@
   "comment": "Direct third-party dependencies per workspace crate (soldr#2752 Rule A). Regenerate with `python .github/scripts/check_dependency_inventory.py --write`, and expect the diff to be reviewed: adding an entry is adding a dependency.",
   "crates": {
     "soldr-agent": [
-      "base64",
-      "ed25519-dalek",
       "futures-util",
-      "getrandom",
       "kernal-api",
       "prost",
       "serde",
@@ -39,7 +36,6 @@
       "clap",
       "filetime",
       "futures-util",
-      "getrandom",
       "globset",
       "interprocess",
       "jwalk",
@@ -47,7 +43,6 @@
       "libc",
       "prost",
       "rayon",
-      "ring",
       "running-process",
       "rusqlite",
       "semver",
@@ -95,7 +90,6 @@
     ],
     "soldr-fetch": [
       "kernal-api",
-      "minisign-verify",
       "semver",
       "serde",
       "serde_json",
