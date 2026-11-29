@@ -130,7 +130,12 @@ def test_fleet_selector_survives_a_dell_outage(workflow: str) -> None:
 
 @pytest.mark.parametrize(
     ("workflow", "job_id"),
-    [(w, j) for w, jobs in sorted(EXPECTED.items()) for j, r in sorted(jobs.items()) if r == POOL],
+    [
+        (w, j)
+        for w, jobs in sorted(EXPECTED.items())
+        for j, r in sorted(jobs.items())
+        if r == POOL
+    ],
 )
 def test_pool_jobs_read_the_selector(workflow: str, job_id: str) -> None:
     assert "fleet" in _needs(_jobs(workflow)[job_id])

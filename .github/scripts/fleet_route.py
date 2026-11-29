@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import dataclass
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -38,6 +39,14 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 HOSTED = "ubuntu-24.04"
+
+
+@dataclass(frozen=True)
+class Route:
+    """The JSON runs-on value for the pool jobs and why it was chosen."""
+
+    runs_on: str
+    reason: str
 
 
 def _labels(text: str) -> list[str] | None:
@@ -50,36 +59,41 @@ def _labels(text: str) -> list[str] | None:
     return None
 
 
-def decide(*, mode: str, labels: str, selected: str, same_repo: str) -> tuple[str, str]:
-    """Return (runs-on JSON, reason)."""
+def decide(*, mode: str, labels: str, selected: str, same_repo: str) -> Route:
+    """Choose the pool jobs' runs-on."""
     hosted = json.dumps(HOSTED)
     if same_repo != "true":
-        return hosted, "fork pull request: hosted"
+        return Route(hosted, "fork pull request: hosted")
     pool = _labels(labels) if labels else None
     if pool is None:
-        return hosted, "FORGE_POOL_LABELS unset or invalid: hosted"
+        return Route(hosted, "FORGE_POOL_LABELS unset or invalid: hosted")
     mode = mode.strip().lower()
     if mode == "hosted":
-        return hosted, "kill switch FORGE_POOL_MODE=hosted"
+        return Route(hosted, "kill switch FORGE_POOL_MODE=hosted")
     if mode == "pool":
-        return json.dumps(pool), "kill switch FORGE_POOL_MODE=pool: pool without selection"
+        return Route(
+            json.dumps(pool), "kill switch FORGE_POOL_MODE=pool: pool without selection"
+        )
     if not selected:
-        return hosted, "no selector answer (pool-select skipped, failed or timed out): hosted"
+        return Route(
+            hosted,
+            "no selector answer (pool-select skipped, failed or timed out): hosted",
+        )
     if _labels(selected) == pool:
-        return json.dumps(pool), "pool-select: forge-pool has room"
-    return hosted, f"pool-select answered {selected[:60]!r}: standard hosted"
+        return Route(json.dumps(pool), "pool-select: forge-pool has room")
+    return Route(hosted, f"pool-select answered {selected[:60]!r}: standard hosted")
 
 
 def main() -> int:
-    runs_on, reason = decide(
+    route = decide(
         mode=os.environ.get("FLEET_MODE", ""),
         labels=os.environ.get("FLEET_LABELS", ""),
         selected=os.environ.get("FLEET_SELECTED", ""),
         same_repo=os.environ.get("FLEET_SAME_REPO", ""),
     )
-    print(f"::notice title=fleet::runs-on {runs_on} ({reason})")
+    print(f"::notice title=fleet::runs-on {route.runs_on} ({route.reason})")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        out.write(f"runs-on={runs_on}\n")
+        out.write(f"runs-on={route.runs_on}\n")
     return 0
 
 

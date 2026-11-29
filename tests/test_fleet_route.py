@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "fleet_ro
 spec = importlib.util.spec_from_file_location("fleet_route", SCRIPT)
 assert spec and spec.loader
 fr = importlib.util.module_from_spec(spec)
+sys.modules["fleet_route"] = fr
 spec.loader.exec_module(fr)
 
 POOL = '["self-hosted","forge-pool"]'
@@ -20,7 +22,8 @@ HOSTED = '"ubuntu-24.04"'
 
 def decide(**kw: str) -> tuple[str, str]:
     args = {"mode": "", "labels": POOL, "selected": "", "same_repo": "true"} | kw
-    return fr.decide(**args)
+    route = fr.decide(**args)
+    return route.runs_on, route.reason
 
 
 def test_auto_uses_the_selector_answer() -> None:
@@ -37,7 +40,9 @@ def test_selector_hosted_answer_is_standard_hosted() -> None:
     assert decide(selected='"ubuntu-latest"')[0] == HOSTED
 
 
-@pytest.mark.parametrize("bad", ['"macos-15"', '"ubuntu-24.04-64core"', "{", '["x"]', "3"])
+@pytest.mark.parametrize(
+    "bad", ['"macos-15"', '"ubuntu-24.04-64core"', "{", '["x"]', "3"]
+)
 def test_cost_guard_only_standard_hosted_or_the_pool(bad: str) -> None:
     assert decide(selected=bad)[0] == HOSTED
 
