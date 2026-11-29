@@ -55,6 +55,12 @@ impl LintPlan {
         if args.first().map(String::as_str) == Some("ci") {
             return Self::parse_ci(&args[1..]);
         }
+        // soldr#4347: `--ci-only` is the scan-only form of plain `soldr lint`
+        // (the `ci-lint` lane's entry point): same report and exit code as
+        // the deprecated `lint ci`, and no cargo step.
+        if args.iter().any(|arg| arg == "--ci-only") {
+            return Self::parse_ci_only(args);
+        }
 
         let (mode, mut scope) = match args.first().map(String::as_str) {
             None => (LintMode::Rust, Vec::new()),
@@ -107,6 +113,20 @@ impl LintPlan {
             fmt_fix: false,
             check_only,
         })
+    }
+
+    /// `soldr lint --ci-only [--ci-format F]` (soldr#4347).
+    fn parse_ci_only(args: &[String]) -> Result<Self, SoldrError> {
+        let mut rest: Vec<String> = args.iter().filter(|a| *a != "--ci-only").cloned().collect();
+        let ci_format = extract_ci_format(&mut rest)?;
+        if let Some(arg) = rest.first() {
+            return Err(SoldrError::Other(format!(
+                "lint --ci-only: unexpected argument {arg:?}; only --ci-format json|human is supported"
+            )));
+        }
+        let mut plan = Self::parse_ci(&[])?;
+        plan.ci_format = ci_format;
+        Ok(plan)
     }
 
     /// The deprecated `lint ci` grammar, kept so `soldr lint ci [--format F]`
@@ -615,6 +635,9 @@ pub(crate) async fn run_lint(
     }
     if args.iter().any(|arg| arg == "--attest") {
         return crate::lint_attest::run(args, cache_enabled, trust_inherited_soldr_env).await;
+    }
+    if args.first().is_some_and(|arg| arg == "gate") {
+        return crate::lint_gate::run(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "ci") {
         eprintln!("{}", ci_deprecation_notice(args));
