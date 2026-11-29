@@ -153,6 +153,11 @@ fs-scan = []
 fs-watch = ["dep:notify"]
 ipc = ["dep:dirs", "dep:interprocess"]
 ipc-async = ["ipc", "interprocess/tokio", "tokio/net"]
+# Low-level transport interoperability for consumers with their own IPC boundary.
+ipc-raw = ["ipc-async"]
+# Shared runtime vocabulary for applications that already use Tokio end to end.
+rt = ["tokio/full", "dep:futures-util", "futures-util/std", "dep:bytes"]
+rt-test-util = ["rt", "tokio/test-util"]
 session-relay = ["ipc-async"]
 # Direct-daemon identity is opt-in.  It keeps the frozen running-process v1
 # probe/sidecar/mux implementation private while applications keep ownership
