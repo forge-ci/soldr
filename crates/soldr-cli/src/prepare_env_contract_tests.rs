@@ -729,3 +729,97 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
         "encoded rustflags lack a standalone libuuid search path: {tokens:?}"
     );
 }
+
+/// soldr#4348: a native host cargo invocation (no `--target`) -- every
+/// `soldr lint --host-only` clippy step -- must export the managed OpenSSL
+/// for the host triple when the caller's features pull openssl-sys in.
+/// Before the fix `prepare_cargo_invocation` returned before any prep, so
+/// openssl-sys fell back to `openssl-src` (kernal-api, 2026-11-28).
+#[test]
+fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openssl_sys() {
+    let _lock = TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = crate::system_toolchain_pin::toolchain_host_triple()
+        .unwrap_or_else(crate::pyo3_detect::host_triple);
+    let Some(slug) = crate::fetch::openssl_sysroot::catalogue_slug_for(host) else {
+        eprintln!("skipping: no managed OpenSSL recipe for host {host}");
+        return;
+    };
+    let prefix = crate::blessed_build::openssl_env_prefix(host);
+    let _guards: Vec<_> = ["DIR", "LIB_DIR", "INCLUDE_DIR", "NO_VENDOR", "STATIC"]
+        .into_iter()
+        .flat_map(|suffix| {
+            [
+                format!("{prefix}_OPENSSL_{suffix}"),
+                format!("OPENSSL_{suffix}"),
+            ]
+        })
+        .chain([format!("PKG_CONFIG_PATH_{host}")])
+        .map(DynamicEnvVarGuard::remove)
+        .collect();
+    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
+    let _legacy_sys = EnvVarGuard::remove(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("soldr");
+    let _cache_dir = EnvVarGuard::set(
+        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        root.to_str().expect("utf-8 tempdir"),
+    );
+    let paths = crate::core::SoldrPaths::new().expect("paths");
+    let install_root = paths
+        .bin
+        .join("syslib")
+        .join("openssl")
+        .join(crate::fetch::openssl_sysroot::MANAGED_OPENSSL_VERSION)
+        .join(slug);
+    let package = install_root.join("package");
+    std::fs::create_dir_all(package.join("lib").join("pkgconfig")).expect("seed bundle");
+    std::fs::write(install_root.join(".complete"), "test bundle").expect("seed stamp");
+
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    std::fs::write(
+        workspace.join("Cargo.lock"),
+        "[[package]]\nname = \"openssl-sys\"\nversion = \"0.9.117\"\n",
+    )
+    .expect("lockfile");
+    let _cwd = crate::CwdGuard::enter(&workspace);
+    // openssl-sys exists only under `--all-features` (an optional dependency).
+    crate::blessed_build::prime_links_metadata_with_features_for_test(
+        &std::env::current_dir().expect("cwd"),
+        host,
+        &["--all-features".to_string()],
+        br#"{"packages":[{"name":"openssl","links":null},{"name":"openssl-sys","links":"openssl"}]}"#,
+    );
+
+    let args: Vec<String> = ["clippy", "--all-targets", "--all-features"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let out = runtime
+        .block_on(crate::target_lifecycle::prepare_cargo_invocation(
+            args.clone(),
+        ))
+        .expect("prepare");
+    assert_eq!(out, args, "a native invocation's argv is unchanged");
+    assert_eq!(
+        std::env::var(format!("{prefix}_OPENSSL_DIR"))
+            .ok()
+            .as_deref(),
+        Some(package.to_str().expect("utf-8")),
+        "native host invocation must export the managed OpenSSL"
+    );
+    assert_eq!(
+        std::env::var(format!("{prefix}_OPENSSL_NO_VENDOR"))
+            .ok()
+            .as_deref(),
+        Some("1")
+    );
+    assert!(
+        std::env::var_os("OPENSSL_DIR").is_none(),
+        "never an unscoped OPENSSL_DIR"
+    );
+}

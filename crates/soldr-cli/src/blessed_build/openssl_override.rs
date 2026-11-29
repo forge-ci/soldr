@@ -59,6 +59,47 @@ pub(super) async fn inject(
     inject_for_provider(paths, target_triple, &provider, prep).await;
 }
 
+/// The syslib overrides that also apply to a native host build (no
+/// `--target`, soldr#4348). Only OpenSSL for now: the host has no other
+/// toolchain to fall back to on a lean host (NixOS, a Forge CI worker), and
+/// `openssl-src` needs a perl/make/cc toolchain the host may not have.
+pub(crate) async fn inject_native_host_overrides(
+    paths: &SoldrPaths,
+    prep: &mut BlessedPrep,
+    feature_args: &[String],
+) {
+    if super::legacy_vendored_sys_opt_out() {
+        return;
+    }
+    // Native invocations are the hot path (`soldr cargo run`'s warm
+    // trampoline must not spawn cargo at all), so only pay for the
+    // `cargo metadata` links probe when the lockfile can contain openssl-sys.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if !lockfile_mentions_openssl_sys(&cwd) {
+        return;
+    }
+    // Resolved only past the lockfile check: probing `rustc -vV` costs a
+    // spawn on every native invocation otherwise.
+    let host_triple = crate::system_toolchain_pin::toolchain_host_triple()
+        .unwrap_or_else(crate::pyo3_detect::host_triple);
+    if host_triple.is_empty() {
+        return;
+    }
+    inject(paths, host_triple, prep, feature_args).await;
+}
+
+/// Whether the nearest `Cargo.lock` at or above `start` lists `openssl-sys`.
+/// Cargo locks every optional dependency regardless of features, so a
+/// feature-gated openssl-sys is still found. No lockfile means no probe.
+fn lockfile_mentions_openssl_sys(start: &std::path::Path) -> bool {
+    start
+        .ancestors()
+        .map(|dir| dir.join("Cargo.lock"))
+        .find(|lock| lock.is_file())
+        .and_then(|lock| std::fs::read_to_string(lock).ok())
+        .is_some_and(|text| text.contains("name = \"openssl-sys\""))
+}
+
 async fn inject_for_provider(
     paths: &SoldrPaths,
     target_triple: &str,

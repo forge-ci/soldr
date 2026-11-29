@@ -104,11 +104,26 @@ pub(crate) fn provider_from_metadata_json(bytes: &[u8], links: &str) -> LinksPro
 /// `blessed_build::prepare` path without a cargo subprocess.
 #[cfg(test)]
 pub(crate) fn prime_metadata_for_test(workspace_root: &Path, target: &str, metadata_json: &[u8]) {
+    prime_metadata_with_features_for_test(workspace_root, target, &[], metadata_json);
+}
+
+/// [`prime_metadata_for_test`] for a probe made with `feature_args`.
+#[cfg(test)]
+pub(crate) fn prime_metadata_with_features_for_test(
+    workspace_root: &Path,
+    target: &str,
+    feature_args: &[String],
+    metadata_json: &[u8],
+) {
     let result = links_map_from_metadata_json(metadata_json);
     let cache = LINKS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock();
     guard.insert(
-        (workspace_root.to_path_buf(), target.to_string(), Vec::new()),
+        (
+            workspace_root.to_path_buf(),
+            target.to_string(),
+            feature_args.to_vec(),
+        ),
         result,
     );
 }
