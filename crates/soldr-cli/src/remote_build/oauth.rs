@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use iroh::EndpointId;
+use kernal_api::p2p::PeerId;
 use serde::{Deserialize, Serialize};
 use soldr_fetch::fetch::ForgeSignalClient;
 use tokio::time::{sleep, timeout_at, Instant};
@@ -44,11 +44,7 @@ impl Signal {
         ForgeSignalClient::new().map(Self)
     }
 
-    pub(super) async fn check(
-        &self,
-        client: EndpointId,
-        runner: EndpointId,
-    ) -> io::Result<Duration> {
+    pub(super) async fn check(&self, client: PeerId, runner: PeerId) -> io::Result<Duration> {
         let pair = Pair {
             client: client.to_string(),
             runner: runner.to_string(),
@@ -57,7 +53,7 @@ impl Signal {
         Ok(Duration::from_secs(grant.expires_in))
     }
 
-    pub(super) async fn sign_in(&self, client: EndpointId, runner: EndpointId) -> io::Result<()> {
+    pub(super) async fn sign_in(&self, client: PeerId, runner: PeerId) -> io::Result<()> {
         if !self.check(client, runner).await?.is_zero() {
             return Ok(());
         }

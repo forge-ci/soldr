@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use iroh::endpoint::{presets, Connection, QuicTransportConfig, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
+use kernal_api::p2p::{
+    self, Connection, Endpoint, PeerId, RecvStream, RelayMode, SecretKey, SendStream,
+};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -17,10 +17,6 @@ const ALPN: &[u8] = b"soldr-remote-http/1";
 use super::oauth::{Signal, SIGNAL};
 const CONNECT_DEADLINE: Duration = Duration::from_secs(15);
 const ACCEPTED: &[u8] = b"\x01";
-
-fn io_error(error: impl std::fmt::Display) -> io::Error {
-    io::Error::other(error.to_string())
-}
 
 pub(super) fn identity(path: &Path) -> io::Result<SecretKey> {
     match std::fs::read(path) {
@@ -62,27 +58,19 @@ pub(super) async fn loopback_listener(address: SocketAddr) -> io::Result<TcpList
     TcpListener::bind(address).await
 }
 
-async fn endpoint(key: &Path, relay: RelayUrl, relay_only: bool) -> io::Result<Endpoint> {
-    let keepalive = Duration::from_secs(2);
-    let transport = QuicTransportConfig::builder()
-        .max_idle_timeout(Some(Duration::from_secs(30).try_into().map_err(io_error)?))
-        .keep_alive_interval(keepalive)
-        .default_path_keep_alive_interval(keepalive)
-        .build();
-    let mut builder = Endpoint::builder(presets::Minimal)
-        .secret_key(identity(key)?)
-        .alpns(vec![ALPN.to_vec()])
-        .clear_address_lookup()
-        .relay_mode(RelayMode::custom([relay]))
-        .transport_config(transport);
-    if relay_only {
-        builder = builder.clear_ip_transports();
-    }
-    builder.bind().await.map_err(io_error)
+async fn endpoint(key: &Path, relay_only: bool) -> io::Result<Endpoint> {
+    let relay_mode = if relay_only {
+        RelayMode::RelayOnly
+    } else {
+        RelayMode::Default
+    };
+    let endpoint = Endpoint::bind(identity(key)?, Some(SIGNAL), relay_mode).await?;
+    endpoint.set_alpns(&[ALPN]);
+    Ok(endpoint)
 }
 
 pub(super) async fn serve(key: &Path, target: SocketAddr) -> io::Result<()> {
-    let endpoint = endpoint(key, SIGNAL.parse().map_err(io_error)?, false).await?;
+    let endpoint = endpoint(key, false).await?;
     let runner = endpoint.id();
     let signal = Signal::new()?;
     eprintln!("Soldr runner peer ID: {runner}");
@@ -95,42 +83,44 @@ pub(super) async fn serve(key: &Path, target: SocketAddr) -> io::Result<()> {
 
 async fn accept_peers<F, A>(endpoint: Endpoint, target: SocketAddr, authorize: F) -> io::Result<()>
 where
-    F: Fn(EndpointId) -> A + Send + Sync + 'static,
+    F: Fn(PeerId) -> A + Send + Sync + 'static,
     A: Future<Output = io::Result<Duration>> + Send,
 {
     let authorize = Arc::new(authorize);
-    while let Some(incoming) = endpoint.accept().await {
+    while let Some(incoming) = endpoint.accept_incoming().await {
         let authorize = Arc::clone(&authorize);
         tokio::spawn(async move {
-            let Ok(Ok(connection)) = tokio::time::timeout(CONNECT_DEADLINE, incoming).await else {
+            let Ok(Ok(connection)) =
+                tokio::time::timeout(CONNECT_DEADLINE, incoming.handshake()).await
+            else {
                 return;
             };
             let grant = match authorize(connection.remote_id()).await {
                 Ok(grant) if !grant.is_zero() => grant,
                 Ok(_) => {
-                    connection.close(1u32.into(), b"peer is not authorized");
+                    connection.close(1, b"peer is not authorized");
                     return;
                 }
                 Err(error) => {
                     eprintln!("Soldr runner could not verify peer authorization: {error}");
-                    connection.close(1u32.into(), b"peer authorization unavailable");
+                    connection.close(1, b"peer authorization unavailable");
                     return;
                 }
             };
             match tokio::time::timeout(grant, serve_peer(&connection, target)).await {
                 Ok(Err(error)) => tracing::debug!(%error, "remote build peer disconnected"),
-                Err(_) => connection.close(2u32.into(), b"GitHub authorization expired"),
+                Err(_) => connection.close(2, b"GitHub authorization expired"),
                 Ok(Ok(())) => {}
             }
         });
     }
-    Err(io_error("remote build peer endpoint stopped"))
+    Err(io::Error::other("remote build peer endpoint stopped"))
 }
 
 async fn serve_peer(connection: &Connection, target: SocketAddr) -> io::Result<()> {
-    let mut ready = connection.open_uni().await.map_err(io_error)?;
-    ready.write_all(ACCEPTED).await.map_err(io_error)?;
-    ready.finish().map_err(io_error)?;
+    let mut ready = connection.open_uni().await?;
+    ready.write_all(ACCEPTED).await?;
+    ready.finish()?;
     while let Ok((send, recv)) = connection.accept_bi().await {
         tokio::spawn(async move {
             let result = async { forward(TcpStream::connect(target).await?, send, recv).await };
@@ -142,15 +132,12 @@ async fn serve_peer(connection: &Connection, target: SocketAddr) -> io::Result<(
     Ok(())
 }
 
-async fn dial(endpoint: &Endpoint, runner: &EndpointAddr) -> io::Result<Connection> {
+async fn dial(connect: impl Future<Output = io::Result<Connection>>) -> io::Result<Connection> {
     tokio::time::timeout(CONNECT_DEADLINE, async {
-        let connection = endpoint
-            .connect(runner.clone(), ALPN)
-            .await
-            .map_err(io_error)?;
-        let mut ready = connection.accept_uni().await.map_err(io_error)?;
-        if ready.read_to_end(1).await.map_err(io_error)? != ACCEPTED {
-            return Err(io_error(
+        let connection = connect.await?;
+        let mut ready = connection.accept_uni().await?;
+        if ready.read_to_end(1).await? != ACCEPTED {
+            return Err(io::Error::other(
                 "remote runner sent an invalid peer acknowledgement",
             ));
         }
@@ -167,19 +154,17 @@ async fn dial(endpoint: &Endpoint, runner: &EndpointAddr) -> io::Result<Connecti
 
 pub(super) async fn connect(
     key: &Path,
-    runner: EndpointId,
+    runner: PeerId,
     listen: SocketAddr,
     relay_only: bool,
 ) -> io::Result<i32> {
-    let relay: RelayUrl = SIGNAL.parse().map_err(io_error)?;
     let listener = loopback_listener(listen).await?;
-    let endpoint = endpoint(key, relay.clone(), relay_only).await?;
+    let endpoint = endpoint(key, relay_only).await?;
     let signal = Signal::new()?;
     tokio::select! {
         result = async {
             signal.sign_in(endpoint.id(), runner).await?;
-            let address = EndpointAddr::new(runner).with_relay_url(relay);
-            maintain_gateway(&listener, &endpoint, &address, &signal).await
+            maintain_gateway(&listener, &endpoint, runner, &signal).await
         } => result?,
         signal = tokio::signal::ctrl_c() => signal?,
     }
@@ -190,10 +175,10 @@ pub(super) async fn connect(
 async fn maintain_gateway(
     listener: &TcpListener,
     endpoint: &Endpoint,
-    runner: &EndpointAddr,
+    runner: PeerId,
     signal: &Signal,
 ) -> io::Result<()> {
-    let mut connection = dial(endpoint, runner).await?;
+    let mut connection = dial(endpoint.connect(runner, ALPN)).await?;
     eprintln!("Soldr peer forwarding at http://{}", listener.local_addr()?);
     loop {
         gateway(listener, &connection).await?;
@@ -224,27 +209,25 @@ async fn maintain_gateway(
 
 async fn reconnect_peer(
     endpoint: &Endpoint,
-    runner: &EndpointAddr,
+    runner: PeerId,
     signal: &Signal,
 ) -> io::Result<Connection> {
-    signal.sign_in(endpoint.id(), runner.id).await?;
-    dial(endpoint, runner).await
+    signal.sign_in(endpoint.id(), runner).await?;
+    dial(endpoint.connect(runner, ALPN)).await
 }
 
 async fn gateway(listener: &TcpListener, connection: &Connection) -> io::Result<()> {
-    let mut paths = connection.paths_stream();
-    let mut previous = None;
+    let mut paths = connection.observe_path();
     loop {
         tokio::select! {
             _ = connection.closed() => return Ok(()),
-            paths = paths.next() => {
-                let Some(paths) = paths else { return Ok(()); };
-                if let Some(path) = paths.iter().find(|path| path.is_selected()) {
-                    let kind = if path.is_ip() { "direct" } else { "relay" };
-                    if previous.replace(kind) != Some(kind) {
-                        eprintln!("Soldr runner peer path: {kind}");
-                    }
-                }
+            path = paths.next_path() => {
+                let kind = match path {
+                    Some(p2p::Path::Direct) => "direct",
+                    Some(p2p::Path::Relay) => "relay",
+                    None => return Ok(()),
+                };
+                eprintln!("Soldr runner peer path: {kind}");
             }
             socket = listener.accept() => {
                 let (socket, _) = socket?;
@@ -253,8 +236,7 @@ async fn gateway(listener: &TcpListener, connection: &Connection) -> io::Result<
                     let result = async {
                         let (send, recv) = tokio::time::timeout(CONNECT_DEADLINE, connection.open_bi())
                             .await
-                            .map_err(io_error)?
-                            .map_err(io_error)?;
+                            .map_err(io::Error::other)??;
                         forward(socket, send, recv).await
                     };
                     if let Err(error) = result.await {
@@ -272,7 +254,7 @@ async fn forward(socket: TcpStream, mut send: SendStream, mut recv: RecvStream) 
     tokio::try_join!(
         async {
             tokio::io::copy(&mut reader, &mut send).await?;
-            send.finish().map_err(io_error)
+            send.finish()
         },
         async {
             tokio::io::copy(&mut recv, &mut writer).await?;
@@ -288,23 +270,41 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     async fn direct_endpoint() -> Endpoint {
-        Endpoint::builder(presets::Minimal)
-            .secret_key(SecretKey::generate())
-            .alpns(vec![ALPN.to_vec()])
-            .relay_mode(RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")
-            .unwrap()
-            .bind()
+        let endpoint = Endpoint::bind(SecretKey::generate(), None, RelayMode::Default)
             .await
-            .unwrap()
+            .unwrap();
+        endpoint.set_alpns(&[ALPN]);
+        endpoint
+    }
+
+    #[test]
+    fn peer_identity_loads_existing_seed_and_peer_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.key");
+        let seed = [0; 32];
+        std::fs::write(&path, seed).unwrap();
+        let published_id = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
+        let key = identity(&path).unwrap();
+
+        assert_eq!(key.to_bytes(), seed);
+        assert_eq!(key.public(), published_id.parse::<PeerId>().unwrap());
+        assert_eq!(key.public().to_string(), published_id);
+        assert_eq!(std::fs::read(path).unwrap(), seed);
     }
 
     #[tokio::test]
     async fn authorized_peer_reuses_connection_for_independent_streams() {
         let client = direct_endpoint().await;
         let runner = direct_endpoint().await;
-        let runner_address = runner.addr();
+        let runner_id = runner.id();
+        let runner_port = runner
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .unwrap()
+            .port();
+        let runner_address = SocketAddr::from(([127, 0, 0, 1], runner_port));
         let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = backend.local_addr().unwrap();
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -319,13 +319,17 @@ mod tests {
         }));
 
         let outsider = direct_endpoint().await;
-        let rejected = dial(&outsider, &runner_address).await.unwrap_err();
+        let rejected = dial(outsider.connect_direct(runner_id, runner_address, ALPN))
+            .await
+            .unwrap_err();
         assert!(
             rejected.to_string().contains("peer is not authorized"),
             "{rejected}"
         );
 
-        let connection = dial(&client, &runner_address).await.unwrap();
+        let connection = dial(client.connect_direct(runner_id, runner_address, ALPN))
+            .await
+            .unwrap();
         let gateway_connection = connection.clone();
         tokio::spawn(async move { gateway(&proxy, &gateway_connection).await });
         tokio::spawn(async move {
@@ -344,7 +348,7 @@ mod tests {
         })
         .await
         .expect("independent TCP streams should finish in both directions");
-        assert!(connection.close_reason().is_none());
+        assert_eq!(connection.path(), Some(p2p::Path::Direct));
     }
 
     async fn exchange(address: SocketAddr, data: &[u8]) {

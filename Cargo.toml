@@ -145,7 +145,7 @@ url = "2"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 [patch.crates-io]
-# kernal-api main 446fba9 (adds #626 async HTTP/2 client, #645 h2c server),
+# kernal-api main dd0c552 (includes #626 async HTTP/2, #645 h2c, and #644 P2P),
 # relabelled 0.1.42 to match zccache 1.15.24's exact pin. Drop when a
 # kernal-api release with these is pinned by both.
 kernal-api = { path = "_vender/kernal-api" }

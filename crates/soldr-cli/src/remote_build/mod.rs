@@ -55,7 +55,7 @@ enum RemoteCommand {
         #[arg(long)]
         key: PathBuf,
         #[arg(long)]
-        runner: iroh::EndpointId,
+        runner: kernal_api::p2p::PeerId,
         /// Route through Forge even when a direct UDP path is available.
         #[arg(long)]
         relay_only: bool,

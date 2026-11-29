@@ -40,7 +40,6 @@ filetime = { workspace = true }
 getrandom = "0.4"
 globset = "0.4"
 ring = "0.17"
-iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"] }
 interprocess = { version = "2", features = ["tokio"] }
 jwalk = { workspace = true }
 prost = { workspace = true }
@@ -50,7 +49,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "text-similarity"] }
+kernal-api = { workspace = true, features = ["hash-sha256", "http-server", "p2p", "text-similarity"] }
 tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }

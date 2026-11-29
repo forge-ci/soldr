@@ -1,6 +1,7 @@
-//! One Ed25519 seed for enrollment and the dist iroh node identity.
+//! One Ed25519 seed for enrollment and the peer identity.
 use crate::{proto, Result};
 use ed25519_dalek::{Signer, SigningKey};
+use kernal_api::p2p::SecretKey;
 use std::{
     io::{Read, Write},
     path::Path,
@@ -15,10 +16,9 @@ impl HostKey {
     pub fn sign_challenge(&self, nonce: &str, name: &str) -> String {
         proto::encode(&self.0.sign(&proto::signing_bytes(nonce, name)).to_bytes())
     }
-    /// Pass these exact seed bytes to iroh::SecretKey::from_bytes in dist serve.
-    /// The caller must never log or persist a second copy of them.
-    pub fn iroh_secret_bytes(&self) -> [u8; 32] {
-        self.0.to_bytes()
+    /// Use the enrollment seed for the peer identity.
+    pub fn peer_secret_key(&self) -> SecretKey {
+        SecretKey::from_bytes(&self.0.to_bytes())
     }
 }
 
