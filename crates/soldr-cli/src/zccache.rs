@@ -204,6 +204,15 @@ pub(crate) fn find_git_worktree_root(cwd: &std::path::Path) -> Option<std::path:
 /// it. Lives here, not in either lower-level crate, because it is the only
 /// place that depends on both (soldr-platform never depends on soldr-core's
 /// domain types, and soldr-core never depends on soldr-platform's).
+///
+/// A hardlink-capable pair maps to `COPY`, never `LINK` (soldr#4219): a
+/// hardlink makes the `target/` output the store's sealed read-only inode,
+/// so rustc's rebuild fails "is not writeable", and a `chmod u+w` to get
+/// past it unseals the shared blob. zccache's own `AUTO` already refuses
+/// hardlinks for Rust outputs (zccache#1791) and soldr must not reinject
+/// them. `COPY` stays cheap on Linux, where `std::fs::copy` is an in-kernel
+/// `copy_file_range`; a reflink-capable pair still gets `REFLINK`. An
+/// explicit user `LINK` is still honored unchanged.
 fn delivery_capability_to_mode(
     capability: crate::platform::fs::delivery_probe::DeliveryCapability,
 ) -> crate::core::materialization_mode::ZccacheMode {
@@ -211,8 +220,7 @@ fn delivery_capability_to_mode(
     use crate::platform::fs::delivery_probe::DeliveryCapability;
     match capability {
         DeliveryCapability::Reflink => ZccacheMode::Reflink,
-        DeliveryCapability::Link => ZccacheMode::Link,
-        DeliveryCapability::Copy => ZccacheMode::Copy,
+        DeliveryCapability::Link | DeliveryCapability::Copy => ZccacheMode::Copy,
     }
 }
 
@@ -227,8 +235,8 @@ pub(crate) struct ZccacheChildEnv {
     /// or nothing is configured at all, soldr probes the `(zccache cache
     /// dir, cargo target dir)` pair once
     /// ([`crate::platform::fs::delivery_probe::probe_delivery_capability`])
-    /// and injects the single explicit answer -- `REFLINK`, `LINK`, or
-    /// `COPY` -- instead of the chain zccache's own `AUTO` no longer runs.
+    /// and injects the single explicit answer -- `REFLINK` or `COPY`, never
+    /// `LINK` (soldr#4219) -- instead of the chain zccache's own `AUTO` no longer runs.
     /// An explicit user `LINK`/`COPY`/`REFLINK`/`REFLINK_OR_LINK_OR_COPY`
     /// still reaches the embedded service unaided and is never rewritten.
     pub(crate) materialization_mode: Option<&'static str>,
