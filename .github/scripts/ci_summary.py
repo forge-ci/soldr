@@ -123,8 +123,9 @@ def summary_failures(
         failures.append("candidate dispatch requires full CI")
     if event_name == "schedule" and mode != "full":
         failures.append("nightly schedule requires full CI")
-    if event_name == "push" and mode != "full":
-        failures.append("push to main requires full CI")
+    if event_name == "push" and mode != "test":
+        # Linux-only post-merge tier; the hosted matrix is nightly/dispatch.
+        failures.append("push to main requires the test tier")
     if event_name == "merge_group" and mode not in ("minimal", "full"):
         failures.append("merge queue requires the linux host lane or full CI")
     # A trusted merge_group entry is ci-mode's merge-queue credit

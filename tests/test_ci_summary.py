@@ -172,13 +172,22 @@ def test_merge_queue_accepts_linux_lane_or_full():
     )
 
 
-@pytest.mark.parametrize("event", ["push", "schedule"])
-def test_post_merge_events_require_full(event):
-    assert check(passing(), event_name=event) == []
+def test_nightly_requires_full():
+    assert check(passing(), event_name="schedule") == []
     assert any(
         "requires full CI" in failure
-        for failure in check(passing(), event_name=event, mode="minimal")
+        for failure in check(passing(), event_name="schedule", mode="minimal")
     )
+
+
+def test_main_push_requires_the_linux_test_tier():
+    # ci_mode selects `test` for a main push; the hosted macOS/Windows-arm
+    # matrix stays on nightly, candidate dispatch and ci-full.
+    assert check(passing(), event_name="push", mode="test") == []
+    for mode in ("minimal", "full"):
+        assert "push to main requires the test tier" in check(
+            passing(), event_name="push", mode=mode
+        ), mode
 
 
 def _job(name, conclusion="success", status="completed"):
