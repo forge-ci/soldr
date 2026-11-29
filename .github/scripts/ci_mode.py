@@ -101,8 +101,8 @@ def select_mode(
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("merge_group head SHA is missing or invalid")
         # Fast queue: the merge group validates the linux x64 host lane only
-        # (lint + build-linux-x64). The full matrix is deferred to the push to
-        # main, the nightly schedule and candidate dispatch, never deleted.
+        # (lint + build-linux-x64). The full matrix is deferred to the nightly
+        # schedule, candidate dispatch and `ci-full`, never deleted.
         return ModeSelection("minimal", sha.lower())
     if event_name == "pull_request":
         pr = event.get("pull_request")
@@ -135,8 +135,12 @@ def select_mode(
         sha = event.get("after")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("push commit SHA is missing or invalid")
-        # Post-merge full matrix: every commit landing on main runs it.
-        return ModeSelection("full", sha.lower())
+        # Post-merge Linux-only test tier. A full matrix per merge queued the
+        # org's scarce hosted macOS/windows-11-arm runners (other repos'
+        # release smoke jobs waited behind it). The full matrix runs on the
+        # nightly schedule, an exact-SHA candidate dispatch (the only run
+        # release_full_ci_gate.py accepts) and any `ci-full` PR.
+        return ModeSelection("test", sha.lower())
     raise ValueError(f"unsupported CI event: {event_name}")
 
 

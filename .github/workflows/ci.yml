@@ -22,7 +22,7 @@ on:
   # suppresses the compiler/platform fan-out. Labels still re-run CI so the
   # fast-build and macOS Recovery gates receive their event payload.
   #
-  # NOTE: pushes to main always run the full sweep. Label gates evaluate
+  # NOTE: pushes to main run the Linux-only `test` tier. Label gates evaluate
   # open when `github.event.pull_request` is null,
   # and windows_e2e_policy.py explicitly requires the Windows pairs on
   # every non-PR event.
@@ -35,8 +35,9 @@ on:
   merge_group:
     types: [checks_requested]
   # Fast-queue deferral: pull_request/merge_group validate the linux x64 host
-  # lane only; the full matrix runs on push to main, this nightly schedule,
-  # candidate dispatch, and any PR labelled ci-full.
+  # lane only (a main push adds the `test` tier, still Linux-only); the full
+  # matrix runs on this nightly schedule, candidate dispatch, and any PR
+  # labelled ci-full.
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -55,8 +56,10 @@ permissions:
 # queues to 20-30 min, which in turn delayed the cross-builds that gate the
 # macOS target-runs (one waited 83m40s to do 117s of work).
 #
-# Pushes to main are never cancelled: auto-release.yml triggers on push-to-main
-# (Cargo.toml / package.json), so every commit that lands must stay fully tested.
+# Pushes to main are never cancelled or coalesced (each keys on run_id), so
+# every landed commit gets its Linux `test`-tier result. Releases do not read
+# that run: auto-release.yml is dispatch-only and requires an explicit
+# `CI full <sha>` dispatch (release_full_ci_gate.py).
 concurrency:
   # run_id fallback on non-PR events: GitHub keeps at most ONE pending run
   # per group, so a ref-only group silently cancels queued main-push SHAs.

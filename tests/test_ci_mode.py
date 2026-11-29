@@ -197,12 +197,14 @@ def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-linux-arm64-build")
 
 
-def test_dispatch_requires_full_sha_and_push_is_full() -> None:
+def test_dispatch_requires_full_sha_and_push_is_linux_only() -> None:
     assert MODE.select_mode("workflow_dispatch", {}, SHA) == MODE.ModeSelection(
         "full", SHA
     )
+    # A main push must not fan out to hosted macOS/Windows-arm runners: the
+    # full matrix is the exact-SHA dispatch (release gate), nightly or ci-full.
     assert MODE.select_mode("push", {"after": SHA}, "") == MODE.ModeSelection(
-        "full", SHA
+        "test", SHA
     )
     assert MODE.select_mode("schedule", {}, SHA) == MODE.ModeSelection("full", SHA)
     with pytest.raises(ValueError, match="schedule requires"):
