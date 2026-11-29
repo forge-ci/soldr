@@ -31,7 +31,7 @@ pub(crate) fn uplift_suffixed_library(rustc_args: &[String]) {
         if files_equal(&source, &dest) {
             continue;
         }
-        if let Err(err) = std::fs::copy(&source, &dest) {
+        if let Err(err) = publish_copy(&source, &dest) {
             eprintln!(
                 "soldr-dylint: could not copy {} to {}: {err}",
                 source.display(),
@@ -101,6 +101,20 @@ pub(crate) fn profile_dir_of_build_out(out_dir: &Path) -> Option<PathBuf> {
         return None;
     }
     build_dir.parent().map(Path::to_path_buf)
+}
+
+/// soldr#4400: copy to a temporary file beside `dest`, then rename it over
+/// `dest`. Checkouts with the same lints share one library store, so another
+/// run's cargo-dylint may be loading `dest` right now; `fs::copy` would
+/// truncate it in place under that reader.
+fn publish_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = std::fs::copy(source, &temporary).and_then(|_| std::fs::rename(&temporary, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Equal content means no copy, so the uplifted file's mtime does not change

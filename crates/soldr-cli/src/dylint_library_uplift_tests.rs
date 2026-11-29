@@ -68,3 +68,44 @@ fn suffixed_copy_is_uplifted_to_the_profile_dir() {
     );
     assert!(!profile.join(lib("other@nightly")).exists());
 }
+
+/// soldr#4400: checkouts with the same lints share one library store, so
+/// another run's cargo-dylint may be loading the suffixed library while this
+/// run uplifts a new build. The new bytes must replace the directory entry
+/// with a rename, never be written into the existing file: a hard link to the
+/// old file stands in for a reader holding it and must keep the old bytes.
+#[test]
+fn uplift_replaces_the_suffixed_library_without_truncating_it() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let profile = temp.path().join("release");
+    let out = profile
+        .join("build")
+        .join("ban_x")
+        .join("0123456789abcdef")
+        .join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+    let suffixed = lib("ban_x@nightly-2026-08-15-x86_64-unknown-linux-gnu");
+    let held = temp.path().join("held");
+    std::fs::write(&held, b"old library").expect("write old");
+    std::fs::hard_link(&held, profile.join(&suffixed)).expect("hard link");
+    std::fs::write(out.join(&suffixed), b"new").expect("write new");
+
+    uplift_suffixed_library(&args(&out, "cdylib"));
+
+    assert_eq!(
+        std::fs::read(&held).expect("read held"),
+        b"old library",
+        "the old library was rewritten in place"
+    );
+    assert_eq!(
+        std::fs::read(profile.join(&suffixed)).expect("read new"),
+        b"new"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&profile)
+        .expect("read profile")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(leftovers, vec![std::ffi::OsString::from(&suffixed)]);
+}
