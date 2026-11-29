@@ -17,8 +17,8 @@
 /// full spawn-retry budget, and every compile fell back to direct
 /// uncached rustc (the soldr#1657 degradation path firing on all of CI).
 /// All soldr-owned configuration must survive the spawn boundary, so the
-/// whole `SOLDR_*` namespace is overlaid onto the baseline. The embedded
-/// zccache trace below is the sole non-Soldr diagnostic exception.
+/// whole `SOLDR_*` namespace is overlaid onto the baseline. The exceptions
+/// below carry settings read by the embedded cache.
 pub(crate) const FORWARDED_ENV_PREFIX: &str = "SOLDR_";
 /// The `ZCCACHE_*` names that must survive the scrub, and why each one does.
 ///
@@ -62,7 +62,18 @@ pub(crate) fn daemon_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)
 }
 
 pub(crate) fn forwarded_soldr_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    filter_forwarded_env(std::env::vars_os())
+    let mut env = filter_forwarded_env(std::env::vars_os());
+    if let Some(path) = crate::cache_lib::forge_node_zccache_dir() {
+        env.push((
+            crate::cache_lib::FORGE_NODE_CACHE_ENV_VAR.into(),
+            "1".into(),
+        ));
+        env.push((
+            crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR.into(),
+            path.into_os_string(),
+        ));
+    }
+    env
 }
 
 /// Pure filter behind [`forwarded_soldr_env`], split out so tests can
@@ -72,7 +83,7 @@ pub(crate) fn filter_forwarded_env(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     vars.into_iter()
-        .filter(|(name, _)| forwarded_env_name(name))
+        .filter(|(name, _)| forwarded_env_name(name) && !node_cache_env_name(name))
         .collect()
 }
 
@@ -80,7 +91,20 @@ pub(crate) fn forwarded_env_name(name: &std::ffi::OsStr) -> bool {
     // Env names compare case-insensitively on Windows; accept any casing on
     // every platform so persisted broker registrations validate identically.
     let name = name.to_string_lossy().to_ascii_uppercase();
-    name.starts_with(FORWARDED_ENV_PREFIX) || FORWARDED_ZCCACHE_ENV.contains(&name.as_str())
+    name.starts_with(FORWARDED_ENV_PREFIX)
+        || FORWARDED_ZCCACHE_ENV.contains(&name.as_str())
+        || node_cache_env_name(std::ffi::OsStr::new(&name))
+}
+
+// These names are valid in persisted route labels. Only the validated pair
+// is added when building a registration from the caller's environment.
+fn node_cache_env_name(name: &std::ffi::OsStr) -> bool {
+    [
+        crate::cache_lib::FORGE_NODE_CACHE_ENV_VAR,
+        crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR,
+    ]
+    .iter()
+    .any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key)))
 }
 
 #[cfg(test)]

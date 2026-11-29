@@ -47,7 +47,10 @@ fn cache_root(args: &[String]) -> Result<i32, SoldrError> {
     if !args.iter().all(|arg| arg == "--json") {
         return Ok(refuse("cache-root"));
     }
-    let root = crate::zccache::managed_zccache_cache_dir(&SoldrPaths::new()?)?;
+    let root = match crate::cache_lib::forge_node_zccache_dir() {
+        Some(root) => root,
+        None => crate::zccache::managed_zccache_cache_dir(&SoldrPaths::new()?)?,
+    };
     if args.iter().any(|arg| arg == "--json") {
         println!(
             "{}",

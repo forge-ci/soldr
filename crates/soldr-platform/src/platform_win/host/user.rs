@@ -10,6 +10,11 @@ pub fn uid() -> u32 {
     0
 }
 
+/// Windows cannot verify ownership using a Unix UID.
+pub fn is_owned_by_current_uid(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// True when the current process holds an administrator token.
 ///
 /// Probes a registry read of `HKLM\SECURITY` — only admin processes can

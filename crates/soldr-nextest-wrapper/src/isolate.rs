@@ -45,8 +45,10 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// caller's `~/.soldr`, the route belongs to the caller's broker), so a test
 /// inheriting them would dial the caller's daemon -- or, with its private
 /// root, a route that does not exist there ("could not connect to the soldr
-/// daemon (route ...)"). A test that wants a front door starts its own.
-const OUTER_SESSION_ENVS: [&str; 5] = [
+/// daemon (route ...)"). The runner cache opt-in would similarly let the
+/// test's own daemon use the caller's mount instead of the private root.
+const OUTER_SESSION_ENVS: [&str; 6] = [
+    "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER",

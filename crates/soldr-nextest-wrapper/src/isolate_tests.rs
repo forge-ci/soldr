@@ -67,6 +67,7 @@ fn the_outer_front_doors_route_and_shim_are_not_inherited() {
     let mut command = Command::new("true");
     command.env("SOLDR_BROKER_SERVICE", "soldr-daemon-outer");
     command.env("RUSTC_WRAPPER", "/caller/.soldr/shims/rustc");
+    command.env("FORGE_NODE_CACHE", "1");
     apply(&mut command, base.path()).expect("apply");
     for name in OUTER_SESSION_ENVS {
         assert!(
