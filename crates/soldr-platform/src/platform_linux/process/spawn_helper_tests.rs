@@ -13,6 +13,7 @@ use kernal_api::spawn_helper::{enable_with_command, helper_pid, run_if_requested
 use kernal_api::{run_bounded_command, BoundedProcessError, SpawnSpec};
 
 const OWNER_ENV: &str = "KERNAL_API_SPAWN_HELPER_TEST_OWNER";
+const HELPER_DEATH_ENV: &str = "KERNAL_API_SPAWN_HELPER_TEST_HELPER_DEATH";
 
 fn reentry(test: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("test exe"));
@@ -39,7 +40,9 @@ fn owner_entry_point() {
     let helper = helper_pid().expect("helper running");
     std::fs::write(dir.join("helper.pid"), helper.to_string()).expect("write helper pid");
     let script = format!("echo $$ > {}/child.pid; exec sleep 600", dir.display());
-    let spec = SpawnSpec::new("sh").args(["-c", &script]).kill_when_owner_dies(true);
+    let spec = SpawnSpec::new("sh")
+        .args(["-c", &script])
+        .kill_when_owner_dies(true);
     let _ = run_bounded_command(spec, Duration::from_secs(600), 1024);
 }
 
@@ -78,7 +81,11 @@ fn read_pid(path: &std::path::Path, within: Duration) -> u32 {
         {
             return pid;
         }
-        assert!(Instant::now() < deadline, "{} never appeared", path.display());
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -109,7 +116,10 @@ fn missing_program_is_a_spawn_error() {
         1024,
     )
     .expect_err("must fail");
-    assert!(matches!(error, BoundedProcessError::Spawn(ref e) if e.kind() == io::ErrorKind::NotFound), "{error:?}");
+    assert!(
+        matches!(error, BoundedProcessError::Spawn(ref e) if e.kind() == io::ErrorKind::NotFound),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -128,7 +138,10 @@ fn bounded_timeout_kills_the_child_and_its_group() {
     assert!(matches!(error, BoundedProcessError::TimedOut), "{error:?}");
     assert!(started.elapsed() < Duration::from_secs(10));
     let grandchild = read_pid(&pidfile, Duration::from_secs(5));
-    assert!(wait_gone(grandchild, Duration::from_secs(5)), "group member {grandchild} survived");
+    assert!(
+        wait_gone(grandchild, Duration::from_secs(5)),
+        "group member {grandchild} survived"
+    );
 }
 
 #[test]
@@ -140,7 +153,13 @@ fn output_limit_kills_the_child() {
         4096,
     )
     .expect_err("must overflow");
-    assert!(matches!(error, BoundedProcessError::OutputLimitExceeded { limit: 4096 }), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            BoundedProcessError::OutputLimitExceeded { limit: 4096 }
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -156,8 +175,14 @@ fn killing_the_owner_kills_the_helper_and_its_children() {
     assert!(!gone(helper) && !gone(child));
     owner.kill().expect("kill owner");
     let _ = owner.wait();
-    assert!(wait_gone(helper, Duration::from_secs(10)), "helper {helper} survived its owner");
-    assert!(wait_gone(child, Duration::from_secs(10)), "child {child} survived its owner");
+    assert!(
+        wait_gone(helper, Duration::from_secs(10)),
+        "helper {helper} survived its owner"
+    );
+    assert!(
+        wait_gone(child, Duration::from_secs(10)),
+        "child {child} survived its owner"
+    );
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -186,11 +211,17 @@ fn sessions_run_under_the_helper_and_stream_output() {
         session.close_stdin().await.expect("close");
         let mut stdout = Vec::new();
         while let Some(event) = session.next_output().await {
-            if let kernal_api::ProcessOutputEvent::Chunk(kernal_api::ProcessOutputChunk::Stdout(bytes)) = event {
+            if let kernal_api::ProcessOutputEvent::Chunk(kernal_api::ProcessOutputChunk::Stdout(
+                bytes,
+            )) = event
+            {
                 stdout.extend(bytes);
             }
         }
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), format!("hello {helper}\n"));
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            format!("hello {helper}\n")
+        );
         let exit = session.wait().await.expect("wait");
         assert_eq!(exit.exit_code(), Some(3));
     });
@@ -211,4 +242,49 @@ fn session_kill_reaps_the_child() {
         assert!(session.poll().await.expect("poll").is_some());
         assert!(wait_gone(pid, Duration::from_secs(5)));
     });
+}
+
+#[test]
+fn helper_death_entry_point() {
+    if std::env::var_os(HELPER_DEATH_ENV).is_none() {
+        return;
+    }
+    enable();
+    let helper = helper_pid().expect("helper");
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: plain kill of the helper this process started.
+        unsafe { libc::kill(helper as libc::pid_t, libc::SIGKILL) };
+    });
+    let started = Instant::now();
+    let result = run_bounded_command(
+        SpawnSpec::new("sleep")
+            .arg("600")
+            .kill_when_owner_dies(true),
+        Duration::from_secs(120),
+        1024,
+    );
+    killer.join().expect("killer");
+    assert!(
+        result.is_err(),
+        "a run must fail when its helper dies: {result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        started.elapsed()
+    );
+    // Later runs fall back to the in-process spawn.
+    let output = run_bounded_command(SpawnSpec::new("true"), Duration::from_secs(30), 1024)
+        .expect("fallback run");
+    assert_eq!(output.exit.raw_code(), 0);
+}
+
+#[test]
+fn a_dead_helper_fails_in_flight_runs_promptly_and_later_runs_fall_back() {
+    let status = reentry("platform_linux::process::spawn_helper::tests::helper_death_entry_point")
+        .env(HELPER_DEATH_ENV, "1")
+        .status()
+        .expect("run helper-death scenario");
+    assert!(status.success(), "helper-death scenario failed: {status:?}");
 }
