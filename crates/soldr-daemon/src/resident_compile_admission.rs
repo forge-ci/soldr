@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(admission.available_permits(), 4);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn a_weighted_unit_holds_k_slots_and_leaves_the_rest_running() {
         // soldr#4331: a heavy unit takes 3 of 10 slots, not the whole daemon.
         let admission = ResidentCompileAdmission::new(10);
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(admission.available_permits(), 3);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn resident_leases_are_tracked_and_released() {
         let admission = ResidentCompileAdmission::new(10);
         let lease = admission.acquire_resident(4).await.expect("lease");
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(admission.available_permits(), 10);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn cold_start_heavy_unit_never_exceeds_usable_slots() {
         // The cold-start weight depends on this host's memory; whatever it
         // is, it never exceeds the slots resident leases leave free.
