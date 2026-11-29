@@ -24,13 +24,12 @@ fn lower_toolchain_add(
         return Some(Ok(0));
     }
     let lower = crate::core::toolchain_lower().unwrap_or_default();
-    Some(Err(SoldrError::Other(
+    Some(Err(SoldrError::ToolchainLowerReadOnly(
         crate::core::ReadOnlyLowerError {
             what: what.to_string(),
             channel: channel.to_string(),
             lower: lower.display().to_string(),
-        }
-        .to_string(),
+        },
     )))
 }
 

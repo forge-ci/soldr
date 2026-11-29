@@ -134,6 +134,11 @@ impl SoldrPaths {
         std::fs::create_dir_all(&self.bin)?;
         std::fs::create_dir_all(&self.pinned_bin)?;
         std::fs::create_dir_all(&self.cache)?;
+        // soldr#4308: mount the read-only lower only when one is configured,
+        // so the default layout is untouched.
+        if let Some(lower) = super::scope::toolchain_lower() {
+            super::scope::mount_lower_toolchains(&self.root, &self.root.join("rustup"), &lower)?;
+        }
         Ok(())
     }
 

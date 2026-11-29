@@ -137,6 +137,10 @@ pub enum SoldrError {
     Archive(String),
     #[error("{0}")]
     Other(String),
+    /// An install would write into the read-only `SOLDR_TOOLCHAIN_LOWER`
+    /// (soldr#4308).
+    #[error(transparent)]
+    ToolchainLowerReadOnly(#[from] scope::ReadOnlyLowerError),
 }
 
 // ---------------------------------------------------------------------------

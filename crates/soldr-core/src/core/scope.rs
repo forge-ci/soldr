@@ -209,6 +209,57 @@ pub fn relative_link_target(link: &Path, target: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Whether `path` canonicalizes under one of `roots` (already canonical).
+fn resolves_under(path: &Path, roots: &[PathBuf]) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|real| roots.iter().any(|r| real.starts_with(r)))
+}
+
+/// soldr#4308: mount the lower's stamped toolchains into
+/// `<rustup_home>/toolchains/` as relative links, so rustup sees them as
+/// installed, and drop every link there whose target does not resolve under
+/// `root` or the lower (a dangling or foreign link is dropped, never
+/// followed). Never writes into the lower.
+pub fn mount_lower_toolchains(
+    root: &Path,
+    rustup_home: &Path,
+    lower: &Path,
+) -> std::io::Result<()> {
+    let toolchains = rustup_home.join("toolchains");
+    std::fs::create_dir_all(&toolchains)?;
+    let canon_toolchains = std::fs::canonicalize(&toolchains)?;
+    let canon_lower = std::fs::canonicalize(lower)?;
+    let allowed = [std::fs::canonicalize(root)?, canon_lower.clone()];
+
+    for entry in std::fs::read_dir(&toolchains)?.filter_map(Result::ok) {
+        let path = entry.path();
+        let is_link = std::fs::symlink_metadata(&path)
+            .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta));
+        if is_link && !resolves_under(&path, &allowed) {
+            crate::platform::fs::links::remove(&path)?;
+        }
+    }
+
+    let Ok(entries) = std::fs::read_dir(canon_lower.join("toolchains")) else {
+        return Ok(());
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let source = entry.path();
+        if !source.join(LOWER_TOOLCHAIN_STAMP).is_file() {
+            continue;
+        }
+        let link = canon_toolchains.join(entry.file_name());
+        if std::fs::symlink_metadata(&link).is_ok() {
+            continue;
+        }
+        // Relative only: with no common prefix (another Windows drive) the
+        // toolchain is not mounted rather than linked absolutely.
+        if let Some(target) = relative_link_target(&link, &source) {
+            crate::platform::fs::links::create(&target.to_string_lossy(), &link, true)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +298,40 @@ mod tests {
             relative_link_target(Path::new("/r/a/link"), Path::new("/r/a/x")).unwrap(),
             Path::new("x")
         );
+    }
+
+    #[test]
+    fn mount_links_relatively_and_drops_escaping_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lower = tmp.path().join("lower");
+        let root = tmp.path().join("root");
+        let rustup = root.join("rustup");
+        let stamped = lower.join("toolchains").join("1.98.1");
+        std::fs::create_dir_all(&stamped).unwrap();
+        std::fs::write(stamped.join(LOWER_TOOLCHAIN_STAMP), "").unwrap();
+        std::fs::create_dir_all(lower.join("toolchains").join("unstamped")).unwrap();
+        std::fs::create_dir_all(rustup.join("toolchains")).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let evil = rustup.join("toolchains").join("evil");
+        crate::platform::fs::links::create(&outside.to_string_lossy(), &evil, true).unwrap();
+        let dangling = rustup.join("toolchains").join("dangling");
+        crate::platform::fs::links::create("../../gone", &dangling, true).unwrap();
+
+        mount_lower_toolchains(&root, &rustup, &lower).unwrap();
+
+        let link = rustup.join("toolchains").join("1.98.1");
+        assert!(std::fs::read_link(&link).unwrap().is_relative());
+        assert!(link.join(LOWER_TOOLCHAIN_STAMP).is_file());
+        assert!(
+            std::fs::symlink_metadata(&evil).is_err(),
+            "escaping link kept"
+        );
+        assert!(
+            std::fs::symlink_metadata(&dangling).is_err(),
+            "dangling link kept"
+        );
+        assert!(std::fs::symlink_metadata(rustup.join("toolchains").join("unstamped")).is_err());
     }
 
     #[test]

@@ -227,16 +227,88 @@ fn two_scopes_share_nothing_writable_and_never_touch_the_lower() {
         "files reachable from both scopes: {shared:?}"
     );
 
-    for (root, links) in [(&root_a, &links_a), (&root_b, &links_b)] {
+    assert_links_stay_home(&fixture.lower, &[(&root_a, &links_a), (&root_b, &links_b)]);
+}
+
+/// Every link in a scope root is relative and resolves under that root or the
+/// shared read-only lower, and the lower's stamped toolchain is mounted.
+fn assert_links_stay_home(lower: &Path, scopes: &[(&PathBuf, &Vec<(PathBuf, PathBuf)>)]) {
+    let canonical_lower = fs::canonicalize(lower).expect("canonical lower");
+    for (root, links) in scopes {
         let canonical_root = fs::canonicalize(root).expect("canonical root");
-        for (link, resolved) in links {
+        let mounted = canonical_root
+            .join("rustup")
+            .join("toolchains")
+            .join(CHANNEL);
+        assert!(
+            links
+                .iter()
+                .any(|(link, _)| fs::canonicalize(link.parent().unwrap())
+                    .unwrap()
+                    .join(link.file_name().unwrap())
+                    == mounted),
+            "lower toolchain not mounted in {root:?}: {links:?}"
+        );
+        for (link, resolved) in *links {
+            assert!(
+                fs::read_link(link).expect("read link").is_relative(),
+                "symlink {link:?} has an absolute target"
+            );
             let target = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.clone());
             assert!(
-                target.starts_with(&canonical_root),
-                "symlink {link:?} points outside its scope root: {target:?}"
+                target.starts_with(&canonical_root) || target.starts_with(&canonical_lower),
+                "symlink {link:?} points outside its scope root and the lower: {target:?}"
             );
         }
     }
+}
+
+/// soldr#4308 RED: `soldr shims` as two scopes over one shared root and a
+/// read-only lower. Fails on `main`, where `SOLDR_SCOPE` does nothing and both
+/// runs write the same unscoped tree.
+#[test]
+fn two_scopes_over_a_read_only_lower_share_no_state() {
+    if is_windows() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let lower_before = hash_tree(&fixture.lower);
+    set_tree_read_only(&fixture.lower, true);
+
+    for scope in ["a", "b"] {
+        let output = fixture.soldr(scope, &["shims", "--json"]);
+        assert_success(&output, &format!("soldr shims as {scope}"));
+    }
+
+    set_tree_read_only(&fixture.lower, false);
+    assert_eq!(
+        lower_before,
+        hash_tree(&fixture.lower),
+        "the read-only lower was modified"
+    );
+
+    let root_a = fixture.base.join("scopes").join("a");
+    let root_b = fixture.base.join("scopes").join("b");
+    let (files_a, links_a) = walk(&root_a);
+    let (files_b, links_b) = walk(&root_b);
+    assert!(
+        !files_a.is_empty(),
+        "scope a wrote nothing under {root_a:?}"
+    );
+    assert!(
+        !files_b.is_empty(),
+        "scope b wrote nothing under {root_b:?}"
+    );
+    let shared: Vec<_> = files_a.intersection(&files_b).collect();
+    assert!(
+        shared.is_empty(),
+        "files reachable from both scopes: {shared:?}"
+    );
+    for entry in fs::read_dir(&fixture.base).expect("read base") {
+        let name = entry.expect("base entry").file_name();
+        assert_eq!(name, "scopes", "unscoped state leaked into the shared root");
+    }
+    assert_links_stay_home(&fixture.lower, &[(&root_a, &links_a), (&root_b, &links_b)]);
 }
 
 #[test]
