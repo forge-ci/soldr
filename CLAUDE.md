@@ -392,37 +392,33 @@ branch is merged.
 (`ci-mode`) fails a PR whose head commit lacks a tree-bound `Local-Gate:`
 trailer, and every other job needs `ci-mode`.
 
-**Attested PRs skip the remote quick gate (zackees/ci.yml#190, GATE-008).**
-When the head is attested and in policy, `ci-mode` outputs `trusted=true`
-and the remote `Lint` and `Linux x64` jobs skip, because they would rerun
-exactly what the gate just ran. The policy is `[gate.trust]` in
-`local-gate.toml`, read from the PR's base. These still run remotely:
+**`./push` attests lint only; tests run in CI (ci.yml GATE-019, owner
+directive 2026-11-28).** `./push` execs `prooft --push`, which runs the
+`ci-lint` lane of `ci-attestations.yml` (`ci/push_gate.py` = `ci-lint local-gate
+run` over the lint-only lanes `py-static`, `guards`, `ci-lint`, `rust`),
+stamps HEAD's `Local-Gate:`/`Ci-Attestation:` trailers, pushes with a lease
+and opens the PR. An attested, in-policy head skips only the remote `Lint`
+job. `Linux x64` (nextest + doctests) always runs, on the self-hosted pool
+for same-repository PRs (`_build-and-test.yml` `pool`), as do the cross,
+Wine and Windows jobs. The policy is `[gate.trust]` in `local-gate.toml`,
+read from the PR's base. `Lint` still runs remotely on:
 - a change to `local-gate.toml`, `ci/local_gate.py`, `ci.yml`,
   `_build-and-test.yml`, the actions they use, or a declared surface script;
 - a `ci-full` label, a fork, or an author without write access;
 - the 1-in-10 audit sample.
 
-The `tests` lane attests the tests the change can reach (soldr#3731): for a
-crate-source-only diff it runs the changed crates' reverse-dependency closure
-plus `soldr-cli`, logged as `tests lane: SELECTED [...]`; any root, lockfile,
-toolchain, test-infra, unknown path, dirty tree or git error runs the full
-workspace. See [CI modes](docs/CI_MODES.md) "Local gate: proven lane skips".
-
 Every push to `main` runs the jobs for real, and a release candidate runs
-full CI on its exact SHA. A remote failure on an attested head is a gate
-gap: fix the gate, don't just rerun.
+full CI on its exact SHA.
 
 ```bash
-git commit ...                       # the gate attests a committed, clean tree
-uvx --from git+https://github.com/zackees/ci.yml@<CI_LINT_REF> ci-lint local-gate run
-git push                             # (--force-with-lease if the branch was already pushed)
+git commit ...     # prooft attests a committed, clean tree
+./push             # lint, stamp, push --force-with-lease, open or reuse the PR
 ```
 
-`<CI_LINT_REF>` is the SHA in `ci.toml`'s `linter` -- the one canonical pin (soldr#3616); `ci/local_gate.py` derives `CI_LINT_REF` from it and workflow `ref:` lines are guarded equal. `local-gate run` runs
-`ci/local_gate.py` (lanes `lint` = the remote Lint job exactly, `rust` =
-`soldr lint rust`, `tests` = the test suite on the host, each test in a wrapper-private soldr root), and on success amends
-HEAD's message with the trailer. Install the pre-push hook once per clone with
-`... ci-lint local-gate install-hook`.
+`ci.toml`'s `linter` is the one canonical ci-lint pin (soldr#3616); `ci/local_gate.py` derives `CI_LINT_REF` from it and workflow `ref:` lines are guarded equal.
+`ci/local_gate.py --lane tests|cross|wine|winvm` still runs a test lane by hand
+for local feedback (`tests` = the suite on the host, each test in a
+wrapper-private soldr root); none of them is part of the push or attested.
 
 - **The `wine` lane may attest by proof (soldr#3704).** When every changed path
   (vs `merge-base origin/main`) lies in a workspace crate outside the path-dependency

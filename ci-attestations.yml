@@ -13,6 +13,18 @@
 # base and is itself a trust surface. Pushes to main always run every job,
 # and a release always ignores attestations.
 version: 1
+# prooft runner lane (ci.yml GATE-014/017/019, owner directive 2026-11-28):
+# `./push` execs `prooft --push`, which runs this lint-stage lane on the host
+# and then pushes and opens the PR. The lane (ci/push_gate.py) runs
+# `ci-lint local-gate run` over local-gate.toml's lint-only lanes (py-static,
+# guards, rust, ci-lint), which stamps the `Local-Gate:` and `Ci-Attestation:`
+# trailers; prooft then stamps this lane's own gate (rust/all/deps) in place of
+# ci-lint's record. Tests are never attested here: nextest/doctests, cross,
+# Wine and Windows VM runs go to the self-hosted CI pool on every PR (GATE-019).
+lanes:
+  ci-lint:
+    stage: lint
+    run: [uv, run, --no-project, --python, "3.13", python, ci/push_gate.py]
 gates:
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
@@ -20,29 +32,5 @@ gates:
   rust/all/deps: {lane: ci-lint}           # soldr lint ci, cargo deny/audit/machete
   rust/x86_64-unknown-linux-gnu/clippy: {lane: rust}
   rust/x86_64-unknown-linux-gnu/dylint: {lane: rust}
-  rust/x86_64-unknown-linux-gnu/test: {lane: tests}   # nextest + doctests (glibc), in bosn
-  # Phase 2 (cross lane, from the Linux host). No PR job lints these
-  # targets, so they map to no job: attested coverage beyond PR CI.
-  rust/x86_64-pc-windows-msvc/clippy: {lane: cross}
-  rust/x86_64-pc-windows-msvc/dylint: {lane: cross}
-  rust/aarch64-apple-darwin/clippy: {lane: cross}
-  rust/aarch64-apple-darwin/dylint: {lane: cross}
-  # Phase 3 (zackees/ci.yml#202): library unit tests of soldr-platform,
-  # soldr-fetch and soldr-nextest-wrapper built for Windows MSVC and run
-  # under Wine in docker/wine-test. Not a native Windows run: no PR job runs
-  # Windows tests at all, and a release still runs them natively.
-  rust/x86_64-pc-windows-msvc/unit: {lane: wine, fidelity: emulation}
-  # zackees/ci.yml#202: the owned Windows MSVC target-run partition (the
-  # selection _ci-target-run.yml replays on windows-2025), run natively in a
-  # local dockur/windows VM. The lane is host-optional: where no VM exists it
-  # is recorded n/a and this gate carries no trailer, so CI runs it. No PR
-  # job maps to it; main and the release still run their native lanes.
-  rust/x86_64-pc-windows-msvc/test: {lane: winvm, fidelity: vm}
 jobs:
   ci.yml:lint: [python/all/static, python/all/guards]
-  ci.yml:build-linux-x64:
-    - rust/all/fmt
-    - rust/all/deps
-    - rust/x86_64-unknown-linux-gnu/clippy
-    - rust/x86_64-unknown-linux-gnu/dylint
-    - rust/x86_64-unknown-linux-gnu/test

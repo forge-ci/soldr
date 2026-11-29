@@ -135,7 +135,6 @@ jobs:
       # trusted AND every gate ci-attestations.yml maps to the job carries a
       # stamp-valid `Ci-Attestation:` trailer. Omitted gates run remotely.
       skip_lint: ${{ steps.gate.outputs.skip_lint }}
-      skip_build-linux-x64: ${{ steps.gate.outputs.skip_build-linux-x64 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -163,7 +162,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: 635fb1262b59702b9293a145e7201410612104e5
+          ref: 8774959be58a4cc1cd1c1dd006616a50103ff8ba
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
@@ -342,7 +341,7 @@ jobs:
     # No `if:` guard: every downstream job hangs off this one, so it must
     # run on workflow_dispatch as well as on main pushes and PRs.
     needs: [ci-mode, path-selection, lint]
-    if: ${{ always() && (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || needs.ci-mode.outputs.skip_lint == 'true') && needs.ci-mode.outputs.skip_build-linux-x64 != 'true' }}
+    if: ${{ always() && (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || needs.ci-mode.outputs.skip_lint == 'true') }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
     permissions:
@@ -1441,7 +1440,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: 635fb1262b59702b9293a145e7201410612104e5
+          ref: 8774959be58a4cc1cd1c1dd006616a50103ff8ba
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
