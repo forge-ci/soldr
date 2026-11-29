@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-agent"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "futures-util",
  "kernal-api",
@@ -3991,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cache"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "filetime",
  "jwalk",
@@ -4012,7 +4012,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "bytes",
  "cap-fs-ext",
@@ -4051,7 +4051,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-core"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4068,7 +4068,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-daemon"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "console-subscriber",
  "filetime",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-fetch"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "base64 0.22.1",
  "kernal-api",
@@ -4114,7 +4114,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-nextest-wrapper"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "kernal-api",
  "soldr-core",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-platform"
-version = "0.9.63"
+version = "0.9.64"
 dependencies = [
  "interprocess",
  "kernal-api",
@@ -5503,9 +5503,9 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.24"
+version = "1.15.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e276d10041ff355e754f9a85ceb54077fa88109e8ada12833d6855f8158996e"
+checksum = "4d27fd8485828b0321bba0abda309d1784646e7fa5aa58d174256fdb4ca0e8e2"
 dependencies = [
  "arc-swap",
  "bincode",
