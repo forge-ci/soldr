@@ -6,6 +6,8 @@
 //! <store>/index/<aa>/<sha256(url)>     URL -> digest (immutable routes only)
 //! <store>/mutable/<aa>/<sha256(url)>   last body of a mutable route
 //! <store>/mutable/<aa>/<key>.meta      `etag\nlast-modified\nfetched_ms`
+//! <store>/expect/<aa>/<sha256(key)>    digest an index recorded for `<host><path>`
+//! <store>/negative/<aa>/<sha256(url)>  `<status>\n<fetched_ms>` for a 404/410
 //! <store>/tmp/                         in-flight writes
 //! ```
 //!
@@ -72,12 +74,48 @@ pub fn index_lookup(store: &Path, url: &str) -> Option<String> {
     (digest.len() == 64 && blob_path(store, &digest).is_file()).then_some(digest)
 }
 
+/// Record the digest an index lists for `key` (`<host><path>`): `sha256 <hex>`
+/// or `sha512 <base64>`.
+pub fn expect_record(store: &Path, key: &str, digest: &str) -> io::Result<()> {
+    write_atomic(
+        store,
+        &sharded(store, "expect", &url_key(key)),
+        digest.as_bytes(),
+    )
+}
+
+pub fn expect_lookup(store: &Path, key: &str) -> Option<String> {
+    fs::read_to_string(sharded(store, "expect", &url_key(key)))
+        .ok()
+        .map(|text| text.trim().to_owned())
+}
+
+/// Remember that `url` answered `status` (404 or 410).
+pub fn negative_record(store: &Path, url: &str, status: u16) -> io::Result<()> {
+    let text = format!("{status}\n{}\n", now_ms());
+    write_atomic(
+        store,
+        &sharded(store, "negative", &url_key(url)),
+        text.as_bytes(),
+    )
+}
+
+/// The cached negative status for `url` while younger than `ttl_secs`.
+pub fn negative_lookup(store: &Path, url: &str, ttl_secs: u64) -> Option<u16> {
+    let text = fs::read_to_string(sharded(store, "negative", &url_key(url))).ok()?;
+    let mut lines = text.lines();
+    let status = lines.next()?.parse().ok()?;
+    let fetched: u128 = lines.next()?.parse().ok()?;
+    (now_ms().saturating_sub(fetched) < u128::from(ttl_secs) * 1000).then_some(status)
+}
+
 /// Cached state of one mutable URL.
 pub struct MutableEntry {
     pub body: PathBuf,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub fetched_ms: u128,
+    pub content_type: Option<String>,
 }
 
 pub fn now_ms() -> u128 {
@@ -100,30 +138,40 @@ pub fn mutable_load(store: &Path, url: &str) -> Option<MutableEntry> {
     let etag = field(lines.next());
     let last_modified = field(lines.next());
     let fetched_ms = lines.next()?.parse().ok()?;
+    let content_type = field(lines.next());
     body.is_file().then_some(MutableEntry {
         body,
         etag,
         last_modified,
         fetched_ms,
+        content_type,
     })
+}
+
+/// Validators and content type saved beside a mutable body.
+#[derive(Default)]
+pub struct MutableMeta<'a> {
+    pub etag: Option<&'a str>,
+    pub last_modified: Option<&'a str>,
+    pub content_type: Option<&'a str>,
 }
 
 pub fn mutable_store(
     store: &Path,
     url: &str,
     body: Option<&[u8]>,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
+    meta_fields: &MutableMeta<'_>,
 ) -> io::Result<()> {
     let (body_path, meta) = mutable_paths(store, url);
     if let Some(bytes) = body {
         write_atomic(store, &body_path, bytes)?;
     }
     let text = format!(
-        "{}\n{}\n{}\n",
-        etag.unwrap_or_default(),
-        last_modified.unwrap_or_default(),
-        now_ms()
+        "{}\n{}\n{}\n{}\n",
+        meta_fields.etag.unwrap_or_default(),
+        meta_fields.last_modified.unwrap_or_default(),
+        now_ms(),
+        meta_fields.content_type.unwrap_or_default(),
     );
     write_atomic(store, &meta, text.as_bytes())
 }
@@ -227,10 +275,11 @@ pub struct GcReport {
 }
 
 /// Evict least recently used blobs until they total at most `max_bytes`.
-/// Stale temp files are removed too.
+/// Stale temp files and negative entries older than an hour are removed too.
 pub fn gc(store: &Path, max_bytes: u64) -> io::Result<GcReport> {
     let mut temps = Vec::new();
     files(&store.join("tmp"), &mut temps);
+    files(&store.join("negative"), &mut temps);
     let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
     for temp in temps {
         if fs::metadata(&temp)
@@ -256,6 +305,33 @@ pub fn gc(store: &Path, max_bytes: u64) -> io::Result<GcReport> {
         report.evicted.push(blob.name);
     }
     Ok(report)
+}
+
+/// Test hook: make every negative and mutable entry `by_ms` older.
+#[cfg(test)]
+pub fn age_entries(store: &Path, by_ms: u128) {
+    let mut paths = Vec::new();
+    files(&store.join("negative"), &mut paths);
+    files(&store.join("mutable"), &mut paths);
+    for path in paths {
+        let negative = path.starts_with(store.join("negative"));
+        if !negative && path.extension().is_none_or(|ext| ext != "meta") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let stamp_line = if negative { 1 } else { 2 };
+        let lines: Vec<String> = text
+            .lines()
+            .enumerate()
+            .map(|(at, line)| match line.parse::<u128>() {
+                Ok(ms) if at == stamp_line => ms.saturating_sub(by_ms).to_string(),
+                _ => line.to_owned(),
+            })
+            .collect();
+        let _ = fs::write(&path, format!("{}\n", lines.join("\n")));
+    }
 }
 
 #[cfg(test)]

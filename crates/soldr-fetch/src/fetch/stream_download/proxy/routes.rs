@@ -13,10 +13,19 @@
 //! [[route]]
 //! prefix = "static.rust-lang.org/dist/"
 //! mode = "immutable"                              # URL -> digest index applies
-//! verifier = "sha256-sidecar"                     # or "digest-in-path" / "none"
+//! verifier = "sha256-sidecar"                     # or "digest-in-path" / "index-digest" / "none"
+//!
+//! [[route]]
+//! prefix = "pypi.org/simple/"
+//! mode = "mutable"
+//! index = "pypi-simple"      # parse `#sha256=` links; see `ecosystems`
+//! negative_ttl_secs = 60     # cache 404/410 this long (0 = never)
+//! max_stale_secs = 86400     # serve the last body this long past the TTL
+//!                            # while the upstream is unreachable
 //! ```
 //!
-//! The first matching prefix wins. A URL matching no route is streamed and
+//! `contains = "<s>"` additionally requires `<s>` in the path (npm tarballs
+//! live under `/<pkg>/-/`). The first matching route wins. A URL matching no route is streamed and
 //! never stored unless the client names its sha256.
 
 use std::path::Path;
@@ -43,6 +52,20 @@ pub enum Verifier {
     /// The path carries the digest as a 64-hex segment (`sha256:`/`sha256-`
     /// prefixes allowed).
     DigestInPath,
+    /// The digest an index served through this proxy recorded for the URL
+    /// (crates `cksum`, PyPI `#sha256=`, npm `integrity`, GitHub `digest`).
+    IndexDigest,
+}
+
+/// The index format of a mutable route, parsed for digests and rewritten
+/// on named endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndexKind {
+    PypiSimple,
+    NpmPackument,
+    CratesIndex,
+    GithubRelease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -53,10 +76,41 @@ pub struct Route {
     pub verifier: Verifier,
     #[serde(default = "default_ttl")]
     pub ttl_secs: u64,
+    #[serde(default)]
+    pub contains: Option<String>,
+    #[serde(default)]
+    pub index: Option<IndexKind>,
+    #[serde(default = "default_negative_ttl")]
+    pub negative_ttl_secs: u64,
+    #[serde(default = "default_max_stale")]
+    pub max_stale_secs: u64,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        Self {
+            prefix: String::new(),
+            mode: Mode::Immutable,
+            verifier: Verifier::None,
+            ttl_secs: default_ttl(),
+            contains: None,
+            index: None,
+            negative_ttl_secs: default_negative_ttl(),
+            max_stale_secs: default_max_stale(),
+        }
+    }
 }
 
 fn default_ttl() -> u64 {
     300
+}
+
+fn default_negative_ttl() -> u64 {
+    60
+}
+
+fn default_max_stale() -> u64 {
+    86_400
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -73,9 +127,38 @@ impl Routes {
             mode,
             verifier,
             ttl_secs,
+            ..Route::default()
+        };
+        let index = |prefix: &str, kind| Route {
+            prefix: prefix.to_owned(),
+            mode: Mode::Mutable,
+            ttl_secs: 300,
+            index: Some(kind),
+            ..Route::default()
+        };
+        let digest = |prefix: &str, contains: Option<&str>| Route {
+            prefix: prefix.to_owned(),
+            verifier: Verifier::IndexDigest,
+            contains: contains.map(str::to_owned),
+            ..Route::default()
         };
         Self {
             routes: vec![
+                index("pypi.org/simple/", IndexKind::PypiSimple),
+                digest("files.pythonhosted.org/", None),
+                digest("registry.npmjs.org/", Some("/-/")),
+                index("registry.npmjs.org/", IndexKind::NpmPackument),
+                index("index.crates.io/", IndexKind::CratesIndex),
+                digest("static.crates.io/crates/", None),
+                Route {
+                    contains: Some("/releases".to_owned()),
+                    ..index("api.github.com/repos/", IndexKind::GithubRelease)
+                },
+                digest("github.com/", Some("/releases/download/")),
+                // Go: the sumdb `h1:` hash covers the extracted module tree,
+                // not the `.zip` bytes, so nothing here can verify a module
+                // before it is shared. Stream-only; `go` checks GOSUMDB.
+                route("proxy.golang.org/", Mode::Immutable, Verifier::None, 0),
                 route(
                     "static.rust-lang.org/dist/channel-",
                     Mode::Mutable,
@@ -131,9 +214,13 @@ impl Routes {
     /// The first route whose prefix matches `<host><path>` (path starts `/`).
     pub fn matching(&self, host: &str, path: &str) -> Option<&Route> {
         let key = format!("{host}{path}");
-        self.routes
-            .iter()
-            .find(|route| key.starts_with(&route.prefix))
+        self.routes.iter().find(|route| {
+            key.starts_with(&route.prefix)
+                && route
+                    .contains
+                    .as_deref()
+                    .is_none_or(|needle| path.contains(needle))
+        })
     }
 }
 

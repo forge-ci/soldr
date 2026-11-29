@@ -16,11 +16,13 @@ use crate::fetch::proxy::{Proxy, ProxyStats};
 
 const HOST_PATH: &str = "/github.com/forge-ci/proxy-fixture/";
 
-type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
-type Handler = Arc<dyn Fn(&str, &str) -> Reply + Send + Sync>;
+pub(super) type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
+pub(super) type Handler = Arc<dyn Fn(&str, &str) -> Reply + Send + Sync>;
 
 /// A fake origin: `handler(path, request_head)`; counts requests per path.
-async fn spawn_upstream(handler: Handler) -> (String, Arc<Mutex<HashMap<String, usize>>>) {
+pub(super) async fn spawn_upstream(
+    handler: Handler,
+) -> (String, Arc<Mutex<HashMap<String, usize>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let counts = Arc::new(Mutex::new(HashMap::new()));
@@ -70,6 +72,7 @@ fn route(mode: Mode, verifier: Verifier, ttl_secs: u64) -> Routes {
             mode,
             verifier,
             ttl_secs,
+            ..Route::default()
         }],
     }
 }
@@ -112,7 +115,7 @@ fn count(counts: &Mutex<HashMap<String, usize>>, name: &str) -> usize {
     counts.lock().unwrap().get(&key).copied().unwrap_or(0)
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

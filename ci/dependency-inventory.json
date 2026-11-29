@@ -89,10 +89,12 @@
       "zccache"
     ],
     "soldr-fetch": [
+      "base64",
       "kernal-api",
       "semver",
       "serde",
       "serde_json",
+      "sha2",
       "tempfile",
       "thiserror",
       "tokio",
