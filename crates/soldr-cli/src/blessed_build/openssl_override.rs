@@ -86,6 +86,38 @@ pub(crate) async fn inject_native_host_overrides(
         return;
     }
     inject(paths, host_triple, prep, feature_args).await;
+    keep_caller_pkg_config_path(prep, host_triple, |name| std::env::var(name).ok());
+}
+
+/// soldr#4407: pkg-config-rs reads the first of `PKG_CONFIG_PATH_<triple>`,
+/// `PKG_CONFIG_PATH_<triple_with_underscores>`, `HOST_PKG_CONFIG_PATH` and
+/// `PKG_CONFIG_PATH`, so a target-scoped value *shadows* the caller's search
+/// path. For a native build the caller's path is the host's own (a Nix
+/// dev-libraries store path holding `glib-2.0.pc`), so append it after the
+/// managed dir: only `openssl.pc` resolves to soldr's copy. Cross targets
+/// never get this -- a host search path there would leak host libraries.
+/// `PKG_CONFIG_LIBDIR` is never touched.
+fn keep_caller_pkg_config_path(
+    prep: &mut BlessedPrep,
+    host_triple: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) {
+    let scoped = format!("PKG_CONFIG_PATH_{host_triple}");
+    let Some(entry) = prep.env.iter_mut().find(|(name, _)| name == &scoped) else {
+        return;
+    };
+    let caller = [
+        scoped.clone(),
+        format!("PKG_CONFIG_PATH_{}", host_triple.replace('-', "_")),
+        "HOST_PKG_CONFIG_PATH".to_string(),
+        "PKG_CONFIG_PATH".to_string(),
+    ]
+    .iter()
+    .find_map(|name| lookup(name).filter(|value| !value.is_empty()));
+    if let Some(caller) = caller {
+        let sep = crate::platform::host::facts::path_list_separator();
+        entry.1 = format!("{}{sep}{caller}", entry.1);
+    }
 }
 
 /// Whether the nearest `Cargo.lock` at or above `start` lists `openssl-sys`.
@@ -180,6 +212,80 @@ fn add_openssl_env(prep: &mut BlessedPrep, target_triple: &str, sysroot: &Path) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn native_pkg_config_path_prepends_managed_dir_to_callers_path() {
+        let mut prep = BlessedPrep::default();
+        let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        prep.env
+            .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
+        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| {
+            (name == "PKG_CONFIG_PATH").then(|| {
+                format!(
+                    "/a{}/b",
+                    crate::platform::host::facts::path_list_separator()
+                )
+            })
+        });
+        let value = &prep
+            .env
+            .iter()
+            .find(|(n, _)| n == var)
+            .expect("scoped var")
+            .1;
+        assert_eq!(
+            value,
+            &format!(
+                "/managed/lib/pkgconfig{0}/a{0}/b",
+                crate::platform::host::facts::path_list_separator()
+            )
+        );
+        assert!(prep.env.iter().all(|(n, _)| n != "PKG_CONFIG_LIBDIR"));
+    }
+
+    #[test]
+    fn native_pkg_config_path_with_no_caller_path_is_only_the_managed_dir() {
+        let mut prep = BlessedPrep::default();
+        let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        prep.env
+            .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
+        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |_| None);
+        let value = &prep
+            .env
+            .iter()
+            .find(|(n, _)| n == var)
+            .expect("scoped var")
+            .1;
+        assert_eq!(value, "/managed/lib/pkgconfig");
+        assert!(prep.env.iter().all(|(n, _)| n != "PKG_CONFIG_LIBDIR"));
+    }
+
+    #[test]
+    fn native_pkg_config_path_honours_a_callers_scoped_value_first() {
+        let mut prep = BlessedPrep::default();
+        let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
+        prep.env
+            .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
+        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| match name {
+            "PKG_CONFIG_PATH_x86_64_unknown_linux_gnu" => Some("/scoped".to_string()),
+            "PKG_CONFIG_PATH" => Some("/a".to_string()),
+            _ => None,
+        });
+        let value = &prep
+            .env
+            .iter()
+            .find(|(n, _)| n == var)
+            .expect("scoped var")
+            .1;
+        assert_eq!(
+            value,
+            &format!(
+                "/managed/lib/pkgconfig{}/scoped",
+                crate::platform::host::facts::path_list_separator()
+            )
+        );
+    }
+
     use super::*;
     use crate::fetch::openssl_sysroot::{
         catalogue_slug_for, MANAGED_OPENSSL_VERSION, OPENSSL_TARGETS,
