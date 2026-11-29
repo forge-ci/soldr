@@ -13,6 +13,7 @@ use crate::daemon::client;
 use crate::daemon::lifecycle::{pid_exe_stem_matches, pid_is_alive};
 use crate::daemon::protocol::PROTOCOL_VERSION;
 use kernal_api::hash::Sha256Hasher;
+use kernal_api::log::tracing;
 use running_process::broker::backend_handle::{BackendHandle, BackendHandleError, DaemonProcess};
 use running_process::broker::backend_lifecycle::identity::IdentityError;
 use running_process::broker::backend_lifecycle::probe::{EndpointProbeError, ProbeError};

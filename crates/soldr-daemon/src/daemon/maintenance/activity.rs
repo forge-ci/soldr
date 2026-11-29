@@ -3,6 +3,7 @@
 use crate::cache_lib::build_active::MaintenanceLease;
 use crate::core::SoldrPaths;
 use crate::platform::sync::Mutex;
+use kernal_api::log::tracing;
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

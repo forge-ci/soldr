@@ -15,6 +15,7 @@
 //! the distinct [`SESSION_INFRA_EXIT_CODE`] — never a silent close, and never a
 //! bare compiler verdict.
 
+use kernal_api::log::tracing;
 use kernal_api::rt::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use running_process::broker::protocol_v2::{session_frame, SessionStart};

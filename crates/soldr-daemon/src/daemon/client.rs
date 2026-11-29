@@ -13,6 +13,7 @@ use crate::daemon::ipc::{
 use crate::daemon::protocol::{
     BuildRecord, CacheFlushInfo, CompileStatsInfo, Request, Response, ShutdownAck, StatusInfo,
 };
+use kernal_api::log::tracing;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

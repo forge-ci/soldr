@@ -41,7 +41,7 @@ fn tokio_console_publish_interval() -> Option<Duration> {
 /// behaviour — the tooling needed to pin down the daemon-worker
 /// `sched_yield` spin from soldr#1334 at the async-task level.
 ///
-/// `console_subscriber::spawn()` panics unless the crate was compiled
+/// `kernal_api::log::console_subscriber::spawn()` panics unless the crate was compiled
 /// with `--cfg tokio_unstable` (the tokio task instrumentation is
 /// otherwise absent). We `catch_unwind` that so a normal release build
 /// simply logs a hint instead of crashing the daemon. Mirrors the
@@ -53,6 +53,8 @@ fn maybe_init_tokio_console() {
         return;
     }
     let spawn = || {
+        use kernal_api::log::console_subscriber;
+
         let mut builder = console_subscriber::Builder::default().with_default_env();
         if let Some(path) = std::env::var_os(TOKIO_CONSOLE_RECORD_PATH_ENV_VAR) {
             builder = builder.recording_path(path);
@@ -850,7 +852,7 @@ mod endpoint_occupancy_tests {
 // `tests/daemon_unix_endpoint.rs` (`#![cfg(unix)]`) — they exercise
 // the platform listener leaf now that server.rs is host-neutral.
 
-/// The embedded zccache service runs in-process, so its `tracing::warn!`
+/// The embedded zccache service runs in-process, so its `kernal_api::log::tracing::warn!`
 /// events otherwise have no durable destination in the normal daemon mode.
 /// Keep a daily rolling file under soldr's daemon state for post-build
 /// investigation; startup must remain best-effort when the cache is on a

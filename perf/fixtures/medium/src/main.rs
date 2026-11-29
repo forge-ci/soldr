@@ -5,13 +5,17 @@
 // dead-code elimination cannot prune the compile units we want to
 // measure caching against. Do NOT make this file artistic.
 
+// The instrument attribute expands to paths rooted at ::tracing.
+extern crate self as tracing;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Parser;
+use kernal_api::log::tracing::*;
+use kernal_api::log::tracing_subscriber;
 use serde::{Deserialize, Serialize};
-use tracing::{info, instrument};
 use uuid::Uuid;
 
 #[derive(Parser, Debug)]

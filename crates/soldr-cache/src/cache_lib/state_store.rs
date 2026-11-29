@@ -60,6 +60,7 @@
 //! cook artifacts are unaffected and re-index on the next `soldr cook`),
 //! matching the precedent of the #580/#603 row-format migrations.
 
+use kernal_api::log::tracing;
 use rusqlite::{Connection, TransactionBehavior};
 use std::ops::Deref;
 use std::path::Path;

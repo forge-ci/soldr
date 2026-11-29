@@ -18,9 +18,8 @@ rayon = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
-kernal-api = { workspace = true, features = ["archive", "hash-sha256"] }
+kernal-api = { workspace = true, features = ["archive", "hash-sha256", "log-tracing"] }
 rusqlite = { workspace = true }
-tracing = { workspace = true }
 # soldr#2899: cache_lib only reads zccache's hashing, config, and embedded
 # service types, all of which are unconditional. No zccache feature is enabled.
 # soldr#3289: source-mtime replay delegates to `zccache::fingerprint::mtime_replay`,

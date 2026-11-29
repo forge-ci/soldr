@@ -33,6 +33,7 @@
 //! readers never have to guess the basename. Manifest carries
 //! `cache_dir_name = "cache"` for forward compat.
 
+use kernal_api::log::tracing;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};

@@ -4,6 +4,7 @@ use crate::cache_lib::gc::{self, GcOptions};
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
 use crate::daemon::{db, history_gc};
+use kernal_api::log::tracing;
 
 /// The shared cooperative shutdown primitive, re-exported at its original
 /// path (soldr#3158 moved it to `daemon::shutdown_signal` when the broker

@@ -31,6 +31,7 @@
 //! proven `session_takeover_from_buffered`, minus its child-spawn (soldr owns
 //! execution via the embedded zccache service — fable5 answer-A ruling).
 
+use kernal_api::log::tracing;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;

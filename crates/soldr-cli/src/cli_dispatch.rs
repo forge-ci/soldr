@@ -7,6 +7,7 @@
 
 use crate::cargo_front_door;
 use crate::core::SoldrError;
+use kernal_api::log::tracing;
 
 pub(crate) fn should_self_relocate_for_invocation(raw_args: &[String]) -> bool {
     let user_args = raw_args.get(1..).unwrap_or(&[]);

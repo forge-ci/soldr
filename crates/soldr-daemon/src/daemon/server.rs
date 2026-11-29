@@ -26,6 +26,7 @@ use crate::daemon::protocol::{
     COMPILE_BACKEND_EMBEDDED, PROTOCOL_VERSION,
 };
 use crate::zccache_embedded::SoldrZccacheService;
+use kernal_api::log::{tracing, tracing_appender, tracing_subscriber};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

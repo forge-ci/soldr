@@ -12,6 +12,7 @@
 use crate::core::SoldrPaths;
 use crate::daemon::db;
 use crate::daemon::protocol::CompileLifecycle;
+use kernal_api::log::tracing;
 
 /// Append one durable "the daemon ran this compile and could not hand
 /// it back" row (soldr#1857). Best-effort — see
@@ -44,7 +45,7 @@ pub(crate) fn record_undelivered(
 /// This is the precise shape soldr#1857 reports: zccache journals
 /// `exit_code: 0`, the wrapper reports failure to cargo, and no
 /// diagnostic exists anywhere because the only record of the loss was a
-/// `tracing::warn!` on a detached daemon whose stderr goes nowhere.
+/// `kernal_api::log::tracing::warn!` on a detached daemon whose stderr goes nowhere.
 /// Record it durably, then return the original error unchanged so the
 /// connection teardown path is untouched.
 pub(crate) fn report_reply_write_failure(

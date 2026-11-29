@@ -74,6 +74,7 @@ use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
+use kernal_api::log::tracing;
 use kernal_api::rt::tokio::sync::{mpsc, oneshot};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -24,6 +24,7 @@ use crate::core::{
     read_rust_toolchain_manifest, CookConfig, SoldrConfig, SoldrPaths, TargetTriple,
 };
 use crate::daemon::client::{self, CookLookupOutcome};
+use kernal_api::log::tracing;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;

@@ -83,6 +83,7 @@
 
 use crate::core::SoldrPaths;
 use crate::daemon::maintenance::ShutdownSignal;
+use kernal_api::log::tracing;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -346,7 +346,7 @@ fn measure(path: &Path) -> Option<Amalgamation> {
 /// tight enough the user watches a build sit still and then die with no idea
 /// which file was in the compiler's hands. This says so on the way in.
 ///
-/// `eprintln!` rather than `tracing::info!`, for the reason `compile_limit`
+/// `eprintln!` rather than `kernal_api::log::tracing::info!`, for the reason `compile_limit`
 /// records: the daemon installs its subscriber at `Level::WARN`, so an info
 /// record is dropped and reaches nobody -- which would reproduce exactly the
 /// undiscoverability this exists to fix. The detached daemon redirects stderr

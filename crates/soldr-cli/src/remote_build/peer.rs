@@ -1,5 +1,6 @@
 //! Relay-assisted transport for the existing loopback HTTP/2 protocol.
 
+use kernal_api::log::tracing;
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;

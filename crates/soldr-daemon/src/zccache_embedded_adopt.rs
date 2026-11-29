@@ -22,6 +22,7 @@
 //! the bootstrap's contexts, so both lanes missed every unit (soldr#3882).
 
 use super::*;
+use kernal_api::log::tracing;
 
 /// The daemon image's source path, set by the broker's service definition.
 pub const SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR: &str = "SOLDR_DAEMON_IMAGE_SOURCE";

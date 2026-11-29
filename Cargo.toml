@@ -78,12 +78,6 @@ libraries = [{ path = "dylints/*" }]
 # `default-features = false` can only be set here; a member cannot re-disable it.
 zccache = { version = "=1.15.25", default-features = false }
 clap = { version = "4", features = ["derive", "env"] }
-tracing = "0.1"
-tracing-subscriber = "0.3"
-tracing-appender = "0.2"
-# Opt-in tokio-console support for soldr-daemon. Only pulled into
-# soldr-cli when the crate's `tokio-console` feature is enabled.
-console-subscriber = "0.5"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
