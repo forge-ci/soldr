@@ -23,12 +23,13 @@
 //!    evict the unprotected entry with the smallest
 //!    `last_used_unix_ms` until under cap.
 //!
-//! Every file / redb error is logged via `tracing::warn!` but does
+//! Every file / redb error is logged via `kernal_api::log::tracing::warn!` but does
 //! not bubble up — the pass is best-effort.
 
 use crate::cache_lib::cook_archive::{artifact_path_for_sha, cook_cache_dir};
 use crate::cache_lib::{cook_index, state_db_path};
 use crate::core::{CookConfig, SoldrPaths};
+use kernal_api::log::tracing;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -64,7 +65,7 @@ pub struct CookEvictReport {
 /// Run the `[cook]` auto-GC eviction pass against `paths`.
 ///
 /// Returns a [`CookEvictReport`] for diagnostics. All disk + redb
-/// errors are absorbed (`tracing::warn!`) — the pass never panics or
+/// errors are absorbed (`kernal_api::log::tracing::warn!`) — the pass never panics or
 /// bubbles a failure.
 pub fn cook_evict_pass(paths: &SoldrPaths, cfg: &CookConfig) -> CookEvictReport {
     cook_evict_pass_with_absolute_age(paths, cfg, None)

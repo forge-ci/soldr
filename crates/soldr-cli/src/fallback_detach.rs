@@ -39,6 +39,7 @@
 //! `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`, never touching the shared
 //! inode's attributes — so this reuses that.
 
+use kernal_api::log::tracing;
 use std::path::{Path, PathBuf};
 
 use crate::core::SoldrError;

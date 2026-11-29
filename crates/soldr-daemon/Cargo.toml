@@ -19,13 +19,9 @@ prost = { workspace = true }
 running-process = { version = "=4.10.21", default-features = false, features = ["client", "client-async"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256", "ipc-raw", "rt"] }
+kernal-api = { workspace = true, features = ["hash-sha256", "ipc-raw", "rt", "log-tracing", "log-appender", "log-subscriber"] }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
-console-subscriber = { workspace = true, optional = true }
 # soldr#2899: the daemon hosts zccache's embedded service, which is
 # unconditional API. It never enters zccache's standalone CLI or daemon
 # entry point. `mimalloc-allocator` is enabled so the RSS-ceiling watchdog
@@ -39,7 +35,7 @@ zccache = { workspace = true, features = ["mimalloc-allocator"] }
 # Tokio task instrumentation. Forwarded from soldr-cli's feature of the
 # same name.
 tokio-console = [
-    "dep:console-subscriber",
+    "kernal-api/log-console",
     "zccache/tokio-console",
 ]
 

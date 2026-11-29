@@ -3,6 +3,7 @@
 //! budget).
 
 use super::*;
+use kernal_api::log::tracing;
 
 /// Re-home the pre-#1651 backend directory into the stable namespace.
 ///

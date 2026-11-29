@@ -39,11 +39,10 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
-kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity", "ipc-raw", "rt"] }
+kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity", "ipc-raw", "rt", "log-tracing"] }
 thiserror = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
-tracing = { workspace = true }
 
 # In-process zccache service (issue #977 / #980 L1), sourced from the
 # released amalgamated crate. The exact pin must have matching prebuilt

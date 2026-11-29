@@ -7,6 +7,7 @@
 use crate::core::{suppress_windows_console_window, SoldrError};
 use crate::resolve_toolchain_binary;
 use crate::startup_profile::WrapperProfile;
+use kernal_api::log::tracing;
 
 /// Known toolchain binaries that cargo may invoke through RUSTC_WRAPPER
 /// or RUSTC_WORKSPACE_WRAPPER. When soldr is set as a wrapper, cargo

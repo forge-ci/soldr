@@ -3,6 +3,7 @@
 //! Split out of `lifecycle/mod.rs` for the per-file LOC ratchet.
 
 use crate::core::SoldrPaths;
+use kernal_api::log::tracing;
 use std::fs::{self, OpenOptions};
 use std::time::{Duration, Instant};
 

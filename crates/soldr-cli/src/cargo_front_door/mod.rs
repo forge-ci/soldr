@@ -27,6 +27,7 @@ use crate::zccache::{
     SOLDR_CACHE_LIFECYCLE_ENV_VAR, SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR,
 };
 use crate::{gc, resolve_toolchain_binary_for_channel};
+use kernal_api::log::tracing;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};

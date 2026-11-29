@@ -1,3 +1,4 @@
+use kernal_api::log::tracing;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;

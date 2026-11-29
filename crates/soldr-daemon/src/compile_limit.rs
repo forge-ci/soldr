@@ -40,7 +40,7 @@ pub(crate) fn build_session_started(applied: ResolvedJobs) -> Response {
 /// daemon may or may not have inherited, with nothing reporting what
 /// actually applied.
 ///
-/// stderr rather than `tracing::info!` because the daemon installs its
+/// stderr rather than `kernal_api::log::tracing::info!` because the daemon installs its
 /// subscriber at `Level::WARN` (see `server.rs`), so an info record is
 /// dropped and reaches nobody — which would reproduce the very
 /// undiscoverability this exists to fix. The detached daemon redirects

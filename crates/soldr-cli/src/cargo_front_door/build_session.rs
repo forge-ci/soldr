@@ -23,6 +23,7 @@
 //! and #1814 (the resulting double-spawn contending for `state.sqlite3`), and
 //! belongs in its own reviewed change.
 
+use kernal_api::log::tracing;
 use std::path::Path;
 
 use crate::core::SoldrError;

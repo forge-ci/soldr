@@ -14,8 +14,8 @@
 //! invocations of `cargo clean gc` cleanly for us.
 
 use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
-use crate::core::SoldrPaths;
-use crate::GcCargoArgs;
+use crate::{core::SoldrPaths, GcCargoArgs};
+use kernal_api::log::tracing;
 
 use super::cargo_native::invoke_cargo_native_gc;
 use super::discovery::target_still_cold;

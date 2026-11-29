@@ -16,9 +16,9 @@ for README benchmark publishing on every main merge.
 
 ### `medium`
 
-Single binary crate depending on serde + derive, tokio
-(rt-multi-thread + macros), clap + derive, reqwest (rustls + json),
-tracing, anyhow, thiserror, chrono, and uuid. Resolves to ~200
+Single binary crate depending on serde + derive, clap + derive, reqwest
+(blocking + rustls + json), kernal-api's logging facade, anyhow, thiserror,
+chrono, and uuid. Resolves to ~200
 transitive crates; targets the 30–60 s cold-build envelope on
 `ubuntu-24.04` so warm-vs-cold deltas are large enough to see but the
 matrix still finishes in a reasonable wall time.

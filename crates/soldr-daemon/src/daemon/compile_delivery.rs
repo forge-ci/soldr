@@ -14,7 +14,7 @@
 //!   [`crate::daemon::compile_trace`], which is inert unless
 //!   `SOLDR_DAEMON_TRACE` is set — off in every real build;
 //! - a failure writing the reply frames returned `Err` up to a
-//!   `tracing::warn!` that goes nowhere on a detached daemon.
+//!   `kernal_api::log::tracing::warn!` that goes nowhere on a detached daemon.
 //!
 //! So the one artifact that would distinguish "rustc rejected your
 //! code" from "soldr lost a compile it had already finished" did not

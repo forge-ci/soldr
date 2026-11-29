@@ -54,6 +54,7 @@
 //! other soldr command spawn no fetch subprocess. That property is
 //! pinned by `tests/broker/cli_build_fetch_overlap.rs`.
 
+use kernal_api::log::tracing;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;

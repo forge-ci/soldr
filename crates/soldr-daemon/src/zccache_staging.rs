@@ -5,6 +5,7 @@
 //! processes do not cross `MAX_PATH`. An explicit `ZCCACHE_STAGING_DIR`
 //! remains authoritative on every platform.
 
+use kernal_api::log::tracing;
 use std::path::{Path, PathBuf};
 
 use zccache::core::NormalizedPath;
