@@ -86,6 +86,65 @@ fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
     })
 }
 
+/// Soldr's own completion marker, written atomically only after rustup
+/// returned success and libcore was verified under the per-target lock. The
+/// lock-free fast path trusts only this marker, so it can never observe a
+/// partially extracted rust-std as warm (soldr#4317).
+fn complete_marker(toolchain_dir: &Path, target: &str) -> std::path::PathBuf {
+    toolchain_dir
+        .join("lib/rustlib")
+        .join(target)
+        .join(".soldr-dylint-std-complete")
+}
+
+fn target_std_complete(toolchain_dir: &Path, target: &str) -> bool {
+    complete_marker(toolchain_dir, target).is_file() && target_std_installed(toolchain_dir, target)
+}
+
+fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Result<()> {
+    let marker = complete_marker(toolchain_dir, target);
+    let tmp = marker.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp, [])?;
+    std::fs::rename(&tmp, &marker)
+}
+
+fn ready_toolchain_dir(
+    home: &Path,
+    channel: &str,
+    target: &str,
+) -> Result<std::path::PathBuf, SoldrError> {
+    match dylint_toolchain_readiness_at(home, channel) {
+        DylintToolchainReadiness::Ready { directory, .. } => Ok(directory),
+        other => Err(SoldrError::Other(format!(
+            "Dylint nightly {channel} is not ready for target {target}: {other:?}"
+        ))),
+    }
+}
+
+fn open_lock(path: &Path) -> Result<std::fs::File, SoldrError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?)
+}
+
+fn sanitize_lock_component(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 fn ensure_target_at<F>(
     home: &Path,
     channel: &str,
@@ -95,17 +154,23 @@ fn ensure_target_at<F>(
 where
     F: FnOnce() -> Result<i32, SoldrError>,
 {
-    // The lock covers the probe as well as rustup's mutation. A second Soldr
-    // process cannot treat a partially extracted libcore as a warm target.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(dylint_targets_lock_path(home)?)?;
+    // Lock-free fast path: a published marker means a complete install.
+    if let Ok(directory) = ready_toolchain_dir(home, channel, target) {
+        if target_std_complete(&directory, target) {
+            return Ok(());
+        }
+    }
+    // Miss: serialize only with work on the same (channel, target) pair.
+    let key = format!(
+        "{}-{}.lock",
+        sanitize_lock_component(channel),
+        sanitize_lock_component(target)
+    );
+    let lock = open_lock(&dylint_target_key_lock_dir(home)?.join(key))?;
     crate::platform::wait::lock_exclusive_announced(
         &lock,
         crate::platform::wait::LONG_LOCK,
-        "the dylint target install",
+        &format!("the dylint target install for {target} on {channel}"),
     )?;
     let result = ensure_target_locked(home, channel, target, install);
     kernal_api::fs_unlock(&lock)?;
@@ -123,6 +188,19 @@ fn dylint_targets_lock_path(home: &Path) -> Result<std::path::PathBuf, SoldrErro
     Ok(locks.join("dylint-targets.lock"))
 }
 
+/// Directory of the per-(channel, target) install locks (soldr#4317). Like
+/// [`dylint_targets_lock_path`], it moves under the scope root with
+/// `SOLDR_SCOPE` set (soldr#4308) so a read-only Rustup home still works.
+fn dylint_target_key_lock_dir(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
+    if crate::core::current_scope().is_none() {
+        return Ok(home.join(".soldr-dylint-targets"));
+    }
+    Ok(crate::core::SoldrPaths::new()?
+        .root
+        .join("locks")
+        .join("dylint-targets"))
+}
+
 fn ensure_target_locked<F>(
     home: &Path,
     channel: &str,
@@ -132,30 +210,39 @@ fn ensure_target_locked<F>(
 where
     F: FnOnce() -> Result<i32, SoldrError>,
 {
-    let toolchain_dir = match dylint_toolchain_readiness_at(home, channel) {
-        DylintToolchainReadiness::Ready { directory, .. } => directory,
-        other => {
-            return Err(SoldrError::Other(format!(
-                "Dylint nightly {channel} is not ready for target {target}: {other:?}"
-            )))
-        }
-    };
-    if target_std_installed(&toolchain_dir, target) {
+    let toolchain_dir = ready_toolchain_dir(home, channel, target)?;
+    if target_std_complete(&toolchain_dir, target) {
         return Ok(());
     }
-    eprintln!("soldr: installing Dylint rust-std for {target} on {channel}");
-    let code = install()?;
-    if code != 0 {
-        return Err(SoldrError::Other(format!(
-            "rustup failed to install rust-std for Dylint target {target} on {channel} (exit {code})"
-        )));
-    }
+    // Under the per-target lock no other Soldr process mutates this target,
+    // so an existing libcore is a finished install (possibly pre-marker).
     if !target_std_installed(&toolchain_dir, target) {
-        return Err(SoldrError::Other(format!(
-            "rustup reported success but rust-std for Dylint target {target} is missing from {} ({channel})",
-            toolchain_dir.display()
-        )));
+        eprintln!("soldr: installing Dylint rust-std for {target} on {channel}");
+        // rustup does not lock its home against concurrent mutation, so the
+        // rustup call itself stays serialized per home. Only the call: the
+        // probes above never wait on it.
+        let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
+        crate::platform::wait::lock_exclusive_announced(
+            &rustup_lock,
+            crate::platform::wait::LONG_LOCK,
+            "another Dylint rustup target install",
+        )?;
+        let code = install();
+        kernal_api::fs_unlock(&rustup_lock)?;
+        let code = code?;
+        if code != 0 {
+            return Err(SoldrError::Other(format!(
+                "rustup failed to install rust-std for Dylint target {target} on {channel} (exit {code})"
+            )));
+        }
+        if !target_std_installed(&toolchain_dir, target) {
+            return Err(SoldrError::Other(format!(
+                "rustup reported success but rust-std for Dylint target {target} is missing from {} ({channel})",
+                toolchain_dir.display()
+            )));
+        }
     }
+    publish_complete_marker(&toolchain_dir, target)?;
     Ok(())
 }
 
@@ -165,6 +252,85 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    fn stub_toolchain(home: &Path, channel: &str) -> std::path::PathBuf {
+        let toolchain = home.join("toolchains").join(format!("{channel}-stub-host"));
+        std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+        std::fs::create_dir_all(toolchain.join("lib/rustlib")).unwrap();
+        std::fs::write(
+            toolchain.join("lib/rustlib/multirust-channel-manifest.toml"),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            toolchain
+                .join("bin")
+                .join(crate::platform::executable::name::native("rustc")),
+            "",
+        )
+        .unwrap();
+        toolchain
+    }
+
+    fn fake_install(toolchain: &Path, target: &str) {
+        let lib = toolchain.join("lib/rustlib").join(target).join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("libcore-test.rlib"), "").unwrap();
+    }
+
+    /// soldr#4317: a warm target never waits on another channel's install.
+    #[test]
+    fn warm_probe_does_not_block_while_another_channel_installs() {
+        let home = tempfile::tempdir().unwrap();
+        let warm = "nightly-2026-05-28";
+        let cold = "nightly-2026-06-01";
+        let target = "x86_64-pc-windows-msvc";
+        let warm_tc = stub_toolchain(home.path(), warm);
+        let cold_tc = stub_toolchain(home.path(), cold);
+        ensure_target_at(home.path(), warm, target, || {
+            fake_install(&warm_tc, target);
+            Ok(0)
+        })
+        .unwrap();
+        assert!(complete_marker(&warm_tc, target).is_file());
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let home_path = home.path().to_path_buf();
+        let installer = std::thread::spawn(move || {
+            ensure_target_at(&home_path, cold, target, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                fake_install(&cold_tc, target);
+                Ok(0)
+            })
+        });
+        started_rx.recv().unwrap();
+        // The other channel is mid-install and holds its per-target lock and
+        // the rustup lock; the warm probe must return without waiting.
+        let begun = std::time::Instant::now();
+        ensure_target_at(home.path(), warm, target, || {
+            panic!("warm target must not reinstall")
+        })
+        .unwrap();
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        installer.join().unwrap().unwrap();
+    }
+
+    /// A libcore without Soldr's marker (maybe a partial extraction) is never
+    /// trusted lock-free; it is resolved under the per-target lock.
+    #[test]
+    fn libcore_without_marker_is_not_taken_on_the_fast_path() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-05-28";
+        let target = "x86_64-apple-darwin";
+        let toolchain = stub_toolchain(home.path(), channel);
+        fake_install(&toolchain, target);
+        assert!(!target_std_complete(&toolchain, target));
+        ensure_target_at(home.path(), channel, target, || panic!("already present")).unwrap();
+        assert!(target_std_complete(&toolchain, target));
     }
 
     #[test]

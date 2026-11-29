@@ -247,10 +247,10 @@ fn gc_keeps_newest_and_protects_live_links() {
             crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
         }
     }
-    let preview = gc::prune(&root, 2, true).unwrap();
+    let preview = gc::prune(&root, 2, true).unwrap().unwrap();
     assert_eq!(preview.len(), 3);
     assert!(preview.iter().all(|p| p.exists()));
-    assert_eq!(gc::prune(&root, 2, false).unwrap(), preview);
+    assert_eq!(gc::prune(&root, 2, false).unwrap().unwrap(), preview);
     for index in [0, 4, 5] {
         assert!(root.join(format!("key-{index}")).exists());
     }
@@ -282,10 +282,16 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
         gc::register_link(&target, &key).unwrap();
     }
     std::fs::create_dir(root.join("legacy")).unwrap();
-    assert_eq!(gc::prune(&root, 0, false).unwrap(), [root.join("old")]);
+    assert_eq!(
+        gc::prune(&root, 0, false).unwrap().unwrap(),
+        [root.join("old")]
+    );
     assert!(root.join("new").is_dir());
     crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
-    assert_eq!(gc::prune(&root, 0, false).unwrap(), [root.join("new")]);
+    assert_eq!(
+        gc::prune(&root, 0, false).unwrap().unwrap(),
+        [root.join("new")]
+    );
     assert!(root.join("legacy").is_dir());
 }
 
@@ -316,4 +322,75 @@ fn a_subtree_checkout_at_a_different_depth_shares_the_same_store_dir() {
         store_dir(&store, &nested, "nightly-2026-08-15"),
         "the same lint set at a different checkout depth must reuse one build tree"
     );
+}
+
+/// soldr#4318: holding one key's lock never blocks linking a different key.
+#[test]
+fn per_key_lock_lets_different_keys_proceed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("store");
+    let held = gc::lock_key(&root.join("key-a")).unwrap();
+    let begun = std::time::Instant::now();
+    let other = root.join("key-b");
+    let _lock = gc::lock_key(&other).unwrap();
+    let target = tmp.path().join("target-b");
+    link_libraries_dir(&target, &other).unwrap();
+    gc::register_link(&target, &other).unwrap();
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+    drop(held);
+}
+
+/// soldr#4318: contention on the same key waits for the holder instead of
+/// erroring (which used to trigger the full local rebuild fallback).
+#[test]
+fn same_key_contention_waits_instead_of_failing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("store");
+    let key = root.join("key-a");
+    let held = gc::lock_key(&key).unwrap();
+    let waiter_key = key.clone();
+    let waiter = std::thread::spawn(move || {
+        let begun = std::time::Instant::now();
+        gc::lock_key(&waiter_key).map(|_| begun.elapsed())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!waiter.is_finished(), "same-key linker must wait");
+    drop(held);
+    let waited = waiter
+        .join()
+        .unwrap()
+        .expect("waiter acquires after release");
+    assert!(waited >= std::time::Duration::from_millis(250));
+}
+
+/// soldr#4318: prune skips when the store-wide lock is busy, and never
+/// deletes a key whose lock a linker holds.
+#[test]
+fn prune_skips_when_busy_and_spares_keys_being_linked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("store");
+    let target = tmp.path().join("target");
+    let key = root.join("key-a");
+    link_libraries_dir(&target, &key).unwrap();
+    gc::register_link(&target, &key).unwrap();
+    crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
+
+    let store_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(".lock"))
+        .unwrap();
+    kernal_api::fs_try_lock_exclusive(&store_lock).unwrap();
+    let begun = std::time::Instant::now();
+    assert_eq!(gc::prune(&root, 0, false).unwrap(), None);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+    drop(store_lock);
+
+    let key_lock = gc::lock_key(&key).unwrap();
+    assert_eq!(gc::prune(&root, 0, false).unwrap(), Some(Vec::new()));
+    assert!(key.is_dir(), "a key being linked must survive prune");
+    drop(key_lock);
+    assert_eq!(gc::prune(&root, 0, false).unwrap(), Some(vec![key.clone()]));
+    assert!(!key.exists());
 }

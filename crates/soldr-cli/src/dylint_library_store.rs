@@ -324,7 +324,6 @@ pub(crate) fn share_library_build(
     }
     let store_root = paths.root.join("dylint").join("libraries");
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let _lock = gc::lock_store(&store_root)?;
         let targets = invocation_targets(workspace_root, args)?;
         let Some(inputs) = StoreInputs::resolve_cached(workspace_root, target_dir) else {
             return Ok(());
@@ -340,10 +339,13 @@ pub(crate) fn share_library_build(
                 target_dir.join(triple)
             };
             let store = inputs.store_dir(&store_root, channel, triple);
+            // Per-key lock (soldr#4318): other keys proceed in parallel, and
+            // contention waits rather than falling back to a local rebuild.
+            let _key_lock = gc::lock_key(&store)?;
             link_libraries_dir(&target, &store)?;
             gc::register_link(&target, &store)?;
         }
-        drop(_lock);
+        // Opportunistic: skipped when another prune holds the store lock.
         gc::prune(&store_root, 4, false)?;
         Ok(())
     })();
