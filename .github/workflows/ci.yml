@@ -157,7 +157,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         with:
           repository: forge-ci/prooft
-          ref: 406c7f99b22fab11b8aee2b063eea33741e15fb5
+          ref: ffd3decbbac1bba85d7349040ade48acdae4130f
           path: .prooft
           persist-credentials: false
           sparse-checkout: src
@@ -175,6 +175,7 @@ jobs:
       # local run would have said. The ref is ci/local_gate.py's CI_LINT_REF
       # (tests/test_local_gate_wiring.py keeps the two in step).
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        if: ${{ steps.mode.outputs.prooft_attested != 'true' }}
         with:
           repository: zackees/ci.yml
           ref: 8774959be58a4cc1cd1c1dd006616a50103ff8ba

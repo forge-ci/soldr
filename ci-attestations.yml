@@ -13,23 +13,17 @@
 # base and is itself a trust surface. Pushes to main always run every job,
 # and a release always ignores attestations.
 version: 1
-# prooft runner lane (ci.yml GATE-014/017/019, owner directive 2026-11-28):
-# `./push` execs `prooft --push`, which runs this lint-stage lane on the host
-# and then pushes and opens the PR. The lane (ci/push_gate.py) runs
-# `ci-lint local-gate run` over local-gate.toml's lint-only lanes (py-static,
-# guards, rust, ci-lint), which stamps the `Local-Gate:` and `Ci-Attestation:`
-# trailers; prooft then stamps this lane's own gate (rust/all/deps) in place of
-# ci-lint's record. Tests are never attested here: nextest/doctests, cross,
-# Wine and Windows VM runs go to the self-hosted CI pool on every PR (GATE-019).
+# The push lane proves the complete host Soldr lint command. The other
+# gates map legacy evidence while older topic branches finish rolling over.
 lanes:
   ci-lint:
     stage: lint
-    run: [uv, run, --no-project, --python, "3.13", python, ci/push_gate.py]
+    run: [soldr, lint, --check, --host-only]
 gates:
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
   rust/all/fmt: {lane: rust}               # rustfmt --check
-  rust/all/deps: {lane: ci-lint}           # CI policy scan, cargo deny/audit/machete
+  rust/all/lint: {lane: ci-lint}           # complete host Soldr lint
   rust/x86_64-unknown-linux-gnu/clippy: {lane: rust}
   rust/x86_64-unknown-linux-gnu/dylint: {lane: rust}
 jobs:
