@@ -153,6 +153,16 @@ fn request_is_cancel_safe(req: &Request) -> bool {
     )
 }
 
+/// Does this request restart the idle clock? (soldr#4335)
+///
+/// Passive health probes (`Status`, `CompileStats`) do not: the broker and
+/// `soldr status` poll them, and when a probe counted as activity, a probed
+/// daemon never went idle at all. Gate and fixture routes, which nothing
+/// will ever build on again, lived on for hours because of this.
+fn request_counts_as_activity(req: &Request) -> bool {
+    !matches!(req, Request::Status | Request::CompileStats)
+}
+
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn dispatch_request<S>(
@@ -169,7 +179,9 @@ where
         return Ok(());
     };
     state.request_count.fetch_add(1, Ordering::Relaxed);
-    state.touch_activity();
+    if request_counts_as_activity(&req) {
+        state.touch_activity();
+    }
     match req {
         Request::ListTargetRegistry => {
             let db_path = state.db_path.clone();
@@ -737,6 +749,19 @@ where
             .await?;
             Ok(false)
         }
+    }
+}
+
+#[cfg(test)]
+mod idle_activity_tests {
+    use super::*;
+
+    #[test]
+    fn passive_probes_do_not_keep_a_daemon_alive() {
+        assert!(!request_counts_as_activity(&Request::Status));
+        assert!(!request_counts_as_activity(&Request::CompileStats));
+        assert!(request_counts_as_activity(&Request::FlushCaches));
+        assert!(request_counts_as_activity(&Request::ListTargetRegistry));
     }
 }
 

@@ -54,8 +54,12 @@ pub fn run() -> i32 {
     // process and reopen the multi-process spawn race (soldr#2427).
     let owner_env = std::env::var(OWNER_PID_ENV_VAR).ok();
     let opts = ServerOptions {
+        // soldr#4335: a gate or fixture route gets a short window, since
+        // nothing reuses it once its build ends.
         idle_timeout: if cli.idle_timeout_secs == 0 {
-            ServerOptions::default().idle_timeout
+            std::env::current_exe().map_or(ServerOptions::default().idle_timeout, |exe| {
+                crate::daemon::server::default_idle_timeout_for_exe(&exe, &std::env::temp_dir())
+            })
         } else {
             Duration::from_secs(cli.idle_timeout_secs)
         },

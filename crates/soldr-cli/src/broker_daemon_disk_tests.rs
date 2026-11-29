@@ -268,3 +268,48 @@ fn missing_roots_are_nothing_to_do() {
     );
     assert!(report.is_empty(), "{report:?}");
 }
+
+/// soldr#4335: every test fixture has its own route hash, so a fixture broker
+/// in the temp dir keeps no warm set. Its dead routes go after the protection
+/// window, instead of the four newest lingering for six hours.
+#[test]
+fn fixture_broker_routes_are_reclaimed_without_a_warm_set() {
+    let fx = fixture();
+    let temp = std::path::Path::new("/tmp");
+    let policy = DaemonDiskPolicy::for_routes_root(
+        std::path::Path::new(
+            "/tmp/soldr-gate-1000-ab-tmp/sntd/h/.config/running-process/soldr-broker/routes",
+        ),
+        temp,
+    );
+    let stale: Vec<_> = (0..4)
+        .map(|i| fx.route(&format!("soldr-daemon-fixture{i}"), 11 * MINUTE))
+        .collect();
+    let fresh = fx.route("soldr-daemon-fresh", 2 * MINUTE);
+
+    let report = sweep_daemon_disk(&fx.routes, &fx.services, &live_set(&[]), fx.now, policy);
+
+    assert_eq!(report.routes_removed, 4, "{report:?}");
+    assert!(stale.iter().all(|route| !route.exists()));
+    assert!(
+        fresh.exists(),
+        "a route inside the protection window is kept"
+    );
+}
+
+/// The user's own broker and the local gate's home keep the warm set: the
+/// gate's tests lane alternates two soldr generations on one root.
+#[test]
+fn user_and_gate_brokers_keep_the_default_policy() {
+    let temp = std::path::Path::new("/tmp");
+    for root in [
+        "/home/u/.config/running-process/soldr-broker/routes",
+        "/home/u/.cache/soldr-local-gate/4b98/home/.config/running-process/soldr-broker/routes",
+    ] {
+        assert_eq!(
+            DaemonDiskPolicy::for_routes_root(std::path::Path::new(root), temp),
+            DaemonDiskPolicy::default(),
+            "{root}"
+        );
+    }
+}

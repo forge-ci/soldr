@@ -70,6 +70,33 @@ impl Default for DaemonDiskPolicy {
     }
 }
 
+impl DaemonDiskPolicy {
+    /// The policy for a broker whose routes live under `routes_root`
+    /// (soldr#4335).
+    ///
+    /// A broker rooted in the temp directory serves a test fixture: every
+    /// fixture root has its own route hash, so its routes are never returned
+    /// to and keeping them warm buys nothing. Such a route is reclaimed once
+    /// it has been dead for the protection window, with no warm set. The
+    /// protection window still outlasts the five-minute ledger refresh, so a
+    /// running daemon is never touched.
+    ///
+    /// The local gate's own home (`~/.cache/soldr-local-gate/`) is NOT
+    /// throwaway here: its tests lane alternates two soldr generations on one
+    /// root and relies on the warm set to avoid cold compiles.
+    pub(crate) fn for_routes_root(routes_root: &Path, temp_dir: &Path) -> Self {
+        if routes_root.starts_with(temp_dir) {
+            Self {
+                protection: Duration::from_secs(10 * 60),
+                idle_ttl: Duration::from_secs(10 * 60),
+                keep_idle_routes: 0,
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct DaemonDiskReport {
     pub(crate) routes_removed: usize,
@@ -109,12 +136,14 @@ pub(crate) fn sweep_broker_daemon_disk(
             .iter()
             .map(|(key, _)| key.service_name.clone()),
     );
+    let routes_root = crate::broker_launcher::routes_root();
+    let policy = DaemonDiskPolicy::for_routes_root(&routes_root, &std::env::temp_dir());
     sweep_daemon_disk(
-        &crate::broker_launcher::routes_root(),
+        &routes_root,
         &service_definition_dir_v2(),
         &live,
         SystemTime::now(),
-        DaemonDiskPolicy::default(),
+        policy,
     )
 }
 
