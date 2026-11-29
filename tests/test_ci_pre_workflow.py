@@ -85,9 +85,13 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         assert job["timeout-minutes"] <= 2, job_id
         if job_id == ATTESTATIONS_JOB:
             # actions/cache/save is not on the forge-quick allowlist, so the
-            # publisher runs on the Dell pool (same kill switch, fork-safe).
-            assert job["runs-on"] == FORGE_QUICK_RUNS_ON.replace(
-                "FORGE_QUICK_LABELS", "FORGE_POOL_LABELS"
+            # publisher runs where ci.yml's `fleet` selector sent the pool
+            # jobs (hosted when the Dells are down; fork-safe).
+            assert job["runs-on"] == (
+                "${{ (github.event_name != 'pull_request'"
+                " || github.event.pull_request.head.repo.full_name == github.repository)"
+                " && needs.fleet.outputs.runs-on != '' && fromJSON(needs.fleet.outputs.runs-on)"
+                " || 'ubuntu-24.04' }}"
             ), job_id
         else:
             assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
