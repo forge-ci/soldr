@@ -5,7 +5,7 @@
 //! The fake mirror is a loopback listener; strict mode is on in the
 //! end-to-end tests so a missed rewrite can never fall back to a real host.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -33,9 +33,17 @@ async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let record = Arc::clone(&seen);
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            let mut request = vec![0; 8192];
-            let read = socket.read(&mut request).await.unwrap_or(0);
-            let text = String::from_utf8_lossy(&request[..read]).to_string();
+            // Read the whole request head: closing with unread bytes makes
+            // Windows (and wine) reset the connection under the client.
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_string();
             let path = text.split_whitespace().nth(1).unwrap_or("").to_owned();
             let authorization = text.to_ascii_lowercase().contains("\r\nauthorization:");
             record.lock().unwrap().push(Seen {
@@ -48,6 +56,7 @@ async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
             );
             let _ = socket.write_all(head.as_bytes()).await;
             let _ = socket.write_all(body).await;
+            let _ = socket.shutdown().await;
         }
     });
     (base, seen)
@@ -70,6 +79,35 @@ fn part(url: &str) -> Part {
 
 const ORIGIN_URL: &str = "https://github.com/forge-ci/mirror-fixture/releases/download/v1/part.bin";
 
+/// The mirror variables are process-global and `cargo test` (the wine lane)
+/// runs these tests as threads of one process: serialize them, and clear the
+/// variables again when each test ends.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct MirrorEnv(MutexGuard<'static, ()>);
+
+impl MirrorEnv {
+    fn set(mirror: &str, strict: bool) -> Self {
+        let guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::env::set_var(MIRROR_ENV, mirror);
+        if strict {
+            std::env::set_var(STRICT_ENV, "1");
+        } else {
+            std::env::remove_var(STRICT_ENV);
+        }
+        Self(guard)
+    }
+}
+
+impl Drop for MirrorEnv {
+    fn drop(&mut self) {
+        std::env::remove_var(MIRROR_ENV);
+        std::env::remove_var(STRICT_ENV);
+    }
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -81,8 +119,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn catalogue_part_download_hits_the_mirror_not_the_origin() {
     runtime().block_on(async {
         let (mirror, seen) = spawn_mirror(GOOD_BODY).await;
-        std::env::set_var(MIRROR_ENV, &mirror);
-        std::env::set_var(STRICT_ENV, "1");
+        let _env = MirrorEnv::set(&mirror, true);
         let cache = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let asset = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
@@ -103,8 +140,7 @@ fn catalogue_part_download_hits_the_mirror_not_the_origin() {
 fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
     runtime().block_on(async {
         let (mirror, seen) = spawn_mirror(b"hello MIRROR\n").await;
-        std::env::set_var(MIRROR_ENV, &mirror);
-        std::env::set_var(STRICT_ENV, "1");
+        let _env = MirrorEnv::set(&mirror, true);
         let cache = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let expected = part(ORIGIN_URL);
@@ -121,7 +157,7 @@ fn tampered_mirror_bytes_fail_sha256_and_install_nothing() {
 
 #[test]
 fn credentialed_and_non_get_requests_never_use_the_mirror() {
-    std::env::set_var(MIRROR_ENV, "http://127.0.0.1:9");
+    let _env = MirrorEnv::set("http://127.0.0.1:9", false);
     let client = super::super::stream_download::asset_http_client("mirror policy test").unwrap();
     let get = super::super::stream_download::get_request(&client, ORIGIN_URL);
     assert_eq!(
@@ -137,7 +173,7 @@ fn credentialed_and_non_get_requests_never_use_the_mirror() {
 
 #[test]
 fn public_http_mirror_is_rejected_before_any_request() {
-    std::env::set_var(MIRROR_ENV, "http://mirror.example.com");
+    let _env = MirrorEnv::set("http://mirror.example.com", false);
     let client = super::super::stream_download::asset_http_client("mirror policy test").unwrap();
     let error = super::super::stream_download::get_request(&client, ORIGIN_URL)
         .mirror_target()
@@ -154,8 +190,7 @@ fn strict_mode_does_not_fall_back_when_the_mirror_is_down() {
             .local_addr()
             .unwrap()
             .port();
-        std::env::set_var(MIRROR_ENV, format!("http://127.0.0.1:{port}"));
-        std::env::set_var(STRICT_ENV, "1");
+        let _env = MirrorEnv::set(&format!("http://127.0.0.1:{port}"), true);
         let cache = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(cache.path().join("parts")).unwrap();
         let error = materialize_catalogue_part(cache.path(), &part(ORIGIN_URL))
