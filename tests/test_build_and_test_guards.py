@@ -62,9 +62,7 @@ BUILD_LOGS_UPLOAD = "Upload build log artifacts"
 ZCCACHE_STORE = "Restore Tier-2 zccache object store (soldr#3039)"
 ZCCACHE_SAVE = "Save Tier-2 zccache object store (soldr#3102)"
 ZCCACHE_SCRUB = "Scrub runtime coordination state from the object store (soldr#3039)"
-ZCCACHE_STORE_PATH = (
-    "${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/daemon-state"
-)
+ZCCACHE_STORE_PATH = "${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state"
 CACHE_ENV_VARS = ("SOLDR_CACHE_DIR", "ZCCACHE_CACHE_DIR")
 CACHE_SHELL_ASSIGNMENT = re.compile(
     r"^(?:(?:export|env)\s+)?(?:SOLDR_CACHE_DIR|ZCCACHE_CACHE_DIR)\s*="
@@ -306,14 +304,7 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
     assert workflow.startswith(
         "\n      - name: Install ci-test Rust components", setup_end
     )
-    assert (
-        'echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" '
-        '>> "$GITHUB_ENV"'
-    ) in domain
-    assert (
-        'echo "ZCCACHE_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}'
-        '/cache/zccache" >> "$GITHUB_ENV"'
-    ) in domain
+    assert "node_cache_domain.py select" in domain
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1838)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1799)
@@ -394,8 +385,7 @@ def test_the_journal_report_is_advisory() -> None:
     assert "continue-on-error: true" in body
     assert "analyze_compile_journal.py" in body
     assert (
-        "--compare-baseline .github/scripts/baselines/"
-        "compile_journal_baseline_33536940076.json"
+        "--compare-baseline .github/scripts/baselines/compile_journal_baseline_33536940076.json"
     ) in body
     assert '--json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json"' in body
 
@@ -476,7 +466,7 @@ def test_log_artifacts_carry_the_shadow_admission_estimates() -> None:
     an estimate to its measured peak from one artifact."""
     workflows = REPO_ROOT / ".github" / "workflows"
     uploads = {
-        "_build-and-test.yml": "${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/soldr-daemon/logs/",
+        "_build-and-test.yml": "${{ env.SOLDR_CACHE_DIR }}/cache/soldr-daemon/logs/",
         "_ci-cross-build-linux.yml": "~/.soldr/cache/soldr-daemon/logs/",
         "_bootstrap-e2e.yml": "~/.soldr/cache/soldr-daemon/logs/",
         "cook-size-gate.yml": "${{ runner.temp }}/setup-soldr-soldr/cache/soldr-daemon/logs/",
@@ -547,7 +537,8 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
 
     assert "if: always()" in body
     assert "continue-on-error: true" in body
-    assert ZCCACHE_STORE_PATH in body
+    assert "env.FORGE_NODE_CACHE_HELD != '1'" in body
+    assert "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" in body
     assert "-name staging -prune" in body
     for pattern in ("'*.lock'", "'*.sock'", "'*.socket'", "'*.pid'"):
         assert pattern in body, pattern
@@ -562,7 +553,10 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     # that follows the scrub, so PR runs never write their own generation.
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
-    assert "if: ${{ github.ref == 'refs/heads/main' }}" in save
+    assert (
+        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}"
+        in save
+    )
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save
     assert ZCCACHE_STORE_PATH in save

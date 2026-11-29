@@ -248,6 +248,14 @@ jobs:
       # hit. Its key prefix is retired in check_cache_budget.py, so a re-added
       # step fails the budget guard as an unregistered producer.
 
+      # Record the runner's persistent slot before setup-soldr changes the cache env.
+      - name: Acquire forge node cache slot
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py acquire \
+            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
+            --workspace "$GITHUB_WORKSPACE"
+
       # soldr#1799: pin the soldr that builds us. This prevents action-default
       # drift from changing build or catalogue behavior between lanes.
       #
@@ -303,11 +311,14 @@ jobs:
       # lockfile, not from this log). Nested cargo fixtures under nextest
       # inherit the variable, so their dirty lines land in the same capture
       # — report-only contamination, named deliberately.
+      # The daemon needs the real slot path. Actions/cache seeds cold slots
+      # and handles jobs without a slot.
       - name: Select canonical host CI cache domain
+        id: host_ci_cache
         shell: bash
         run: |
-          echo "SOLDR_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}" >> "$GITHUB_ENV"
-          echo "ZCCACHE_CACHE_DIR=${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache" >> "$GITHUB_ENV"
+          python3 .github/scripts/node_cache_domain.py select \
+            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}"
           echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
@@ -381,10 +392,11 @@ jobs:
           if [[ -n "$PR_NUMBER" ]]; then args+=(--pr "$PR_NUMBER"); fi
           PYTHONPATH=.ci-lint python3 -m ci_lint attest resolve "${args[@]}"
       - name: Restore Tier-2 zccache object store (soldr#3039)
+        if: env.FORGE_NODE_CACHE_WARM != '1'
         id: zccache_unit_store
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/daemon-state
+          path: ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state
           key: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-${{ steps.lineage.outputs.lineage || github.run_id }}
           restore-keys: |
             ${{ steps.lineage.outputs.restore_key }}
@@ -454,6 +466,7 @@ jobs:
       # instead of invalidating it). Bumped to v2 because the key's semantics
       # changed (two more hashed globs), not just its inputs.
       - name: Restore Dylint libraries and analysis trees
+        if: env.FORGE_NODE_CACHE_WARM != '1'
         id: dylint_trees
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -467,9 +480,9 @@ jobs:
       # (`<SOLDR_CACHE_DIR>/dylint/prepared/v1/`) both live under
       # `paths.root` (`crates/soldr-cli/src/dylint_driver.rs` `driver_root()`,
       # `crates/soldr-cli/src/dylint_toolchain.rs` `prepared_marker_path()`).
-      # `paths.root` is `SOLDR_CACHE_DIR`, exported above to
-      # `${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}` — a per-run
-      # scratch directory, wiped between jobs — so both go cold and the driver
+      # `paths.root` is `SOLDR_CACHE_DIR`, exported by the domain selection
+      # above. Without a persistent slot, the scratch directory is wiped
+      # between jobs, so both go cold and the driver
       # is re-fetched from the soldr-toolchain catalogue every run even though
       # nothing about its identity changed. Cache that subtree directly rather
       # than redirecting `DYLINT_DRIVER_PATH` elsewhere: the prepared-plan
@@ -481,13 +494,19 @@ jobs:
       # step above already resolved) — not on lint sources, since the driver
       # and the prepared marker depend only on toolchain/tool identity.
       - name: Restore Dylint driver and prepared-plan marker
+        if: env.FORGE_NODE_CACHE_WARM != '1'
         id: dylint_driver_cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/dylint/drivers
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/dylint/prepared
+            ${{ env.SOLDR_CACHE_DIR }}/dylint/drivers
+            ${{ env.SOLDR_CACHE_DIR }}/dylint/prepared
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
+
+      - name: Attach restored Dylint trees to the node cache slot
+        if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'
+        shell: bash
+        run: python3 .github/scripts/node_cache_domain.py attach-dylint --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       # soldr#2349: snapshot the per-library stage-skip marker's state
       # *before* `ci-test` runs (`crates/soldr-cli/src/ci_test/
@@ -741,16 +760,16 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Save Dylint driver and prepared-plan marker
-        if: github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE_HELD != '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/dylint/drivers
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/dylint/prepared
+            ${{ env.SOLDR_CACHE_DIR }}/dylint/drivers
+            ${{ env.SOLDR_CACHE_DIR }}/dylint/prepared
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Save Dylint libraries and analysis trees (soldr#3047)
-        if: ${{ github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -759,11 +778,12 @@ jobs:
           key: ${{ steps.dylint_trees.outputs.cache-primary-key }}
 
       - name: Stop canonical host CI cache
-        if: always()
+        if: always() && steps.host_ci_cache.outcome == 'success'
         continue-on-error: true
         shell: bash
         run: |
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          if [[ ! -x "$source_soldr" ]]; then source_soldr=soldr; fi
           "$source_soldr" cache shutdown --shutdown-timeout-seconds 30 \
             || "$source_soldr" zccache stop
           "$source_soldr" broker remove || true
@@ -790,12 +810,12 @@ jobs:
       # absence. The daemon is stopped by the step above, and this reports
       # rather than fails so it can never redden the lane.
       - name: Scrub runtime coordination state from the object store (soldr#3039)
-        if: always()
+        if: always() && steps.host_ci_cache.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          store="${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/daemon-state"
+          store="$SOLDR_CACHE_DIR/cache/zccache/daemon-state"
           if [ ! -d "$store" ]; then
             echo "no object store at $store -- nothing to scrub"
             exit 0
@@ -824,12 +844,12 @@ jobs:
       # exceeds the 2 GiB budget the gate checks. It runs `soldr gc maintain` in place (no copy) against the
       # source-built soldr, whose embedded zccache matches the store's version.
       - name: Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)
-        if: always()
+        if: always() && steps.host_ci_cache.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
         continue-on-error: true
         shell: bash
         run: |
           python3 .github/scripts/measure_zccache_working_set.py \
-            --store "${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/daemon-state" \
+            --store "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" \
             --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
             --prune-dead-version-dirs \
             --trim \
@@ -852,10 +872,10 @@ jobs:
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/daemon-state
+          path: ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state
           key: ${{ steps.zccache_unit_store.outputs.cache-primary-key }}
 
       - name: Index build logs
@@ -887,7 +907,7 @@ jobs:
             --verbose
 
       - name: Upload build log artifacts
-        if: always()
+        if: always() && steps.host_ci_cache.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -917,15 +937,15 @@ jobs:
           # `.github/scripts/fit_memory_estimate.py` joins to the compile
           # journals in this same artifact.
           path: |
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/logs/
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/logs/
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/history/**/*.json
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/zccache/history/**/*.jsonl
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/*-spawn.log
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/*-bringup.jsonl
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/broker/*.log
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/broker/*.jsonl
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/soldr-daemon/logs/
+            ${{ env.SOLDR_CACHE_DIR }}/logs/
+            ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/logs/
+            ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/history/**/*.json
+            ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/history/**/*.jsonl
+            ${{ env.SOLDR_CACHE_DIR }}/*-spawn.log
+            ${{ env.SOLDR_CACHE_DIR }}/*-bringup.jsonl
+            ${{ env.SOLDR_CACHE_DIR }}/broker/*.log
+            ${{ env.SOLDR_CACHE_DIR }}/broker/*.jsonl
+            ${{ env.SOLDR_CACHE_DIR }}/cache/soldr-daemon/logs/
             ~/.soldr/broker/*.log
             ~/.soldr/broker/*.jsonl
 
@@ -945,3 +965,12 @@ jobs:
             --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --max-misses 100000 \
             --max-dirty-third-party 100000
+
+      # gh-runner#405: release the slot after the last reader.
+      - name: Release forge node cache slot (gh-runner#405)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
+        run: python3 .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
