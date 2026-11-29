@@ -43,9 +43,7 @@ def _load_script():
 def test_every_actions_cache_step_is_skipped_on_node_cache_hosts() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     cache_steps = [
-        line
-        for line in workflow.splitlines()
-        if "uses: actions/cache" in line
+        line for line in workflow.splitlines() if "uses: actions/cache" in line
     ]
     assert len(cache_steps) == len(ACTIONS_CACHE_STEPS)
     for name in ACTIONS_CACHE_STEPS:
@@ -59,9 +57,8 @@ def test_every_actions_cache_step_is_skipped_on_node_cache_hosts() -> None:
 
 def test_hosted_paths_and_keys_are_unchanged() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert (
-        f"path: {HOST_CI}/cache/zccache/daemon-state"
-        in _step_body(workflow, ACTIONS_CACHE_STEPS[0])
+    assert f"path: {HOST_CI}/cache/zccache/daemon-state" in _step_body(
+        workflow, ACTIONS_CACHE_STEPS[0]
     )
     trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
     assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
