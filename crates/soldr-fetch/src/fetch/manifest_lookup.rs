@@ -46,3 +46,14 @@ mod download_mirror_tests;
 #[cfg(test)]
 #[path = "proxy_tests.rs"]
 mod proxy_tests;
+
+/// forge-ci/soldr#4316 — proxy routes, index, verifiers and revalidation.
+#[cfg(test)]
+#[path = "proxy_ops_tests.rs"]
+mod proxy_ops_tests;
+
+/// forge-ci/soldr#4316 acceptance 1 — rustup through the proxy (network,
+/// opt-in with `SOLDR_PROXY_NETWORK_TESTS=1`).
+#[cfg(test)]
+#[path = "proxy_rustup_tests.rs"]
+mod proxy_rustup_tests;

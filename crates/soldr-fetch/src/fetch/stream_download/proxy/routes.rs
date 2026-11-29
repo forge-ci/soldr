@@ -1,0 +1,201 @@
+//! forge-ci/soldr#4316: per-route cache policy for `soldr proxy`.
+//!
+//! gh-runner's `policy/fleet.yaml` has no `url_cache:` schema yet, so routes
+//! come from a local TOML file (`--routes <file>`, else `<store>/routes.toml`,
+//! else [`Routes::builtin`]). The file is a list of `[[route]]` tables:
+//!
+//! ```toml
+//! [[route]]
+//! prefix = "static.rust-lang.org/dist/channel-"   # "<host>/<path prefix>"
+//! mode = "mutable"                                # revalidated with ETag/TTL
+//! ttl_secs = 600
+//!
+//! [[route]]
+//! prefix = "static.rust-lang.org/dist/"
+//! mode = "immutable"                              # URL -> digest index applies
+//! verifier = "sha256-sidecar"                     # or "digest-in-path" / "none"
+//! ```
+//!
+//! The first matching prefix wins. A URL matching no route is streamed and
+//! never stored unless the client names its sha256.
+
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Content behind the URL never changes; a verified digest is indexed.
+    Immutable,
+    /// An index or manifest; cached by URL and revalidated after `ttl_secs`.
+    Mutable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verifier {
+    /// No digest source; only a client-sent digest makes the object storable.
+    #[default]
+    None,
+    /// `<url>.sha256` holds the hex digest (first token).
+    Sha256Sidecar,
+    /// The path carries the digest as a 64-hex segment (`sha256:`/`sha256-`
+    /// prefixes allowed).
+    DigestInPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Route {
+    pub prefix: String,
+    pub mode: Mode,
+    #[serde(default)]
+    pub verifier: Verifier,
+    #[serde(default = "default_ttl")]
+    pub ttl_secs: u64,
+}
+
+fn default_ttl() -> u64 {
+    300
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Routes {
+    #[serde(default, rename = "route")]
+    pub routes: Vec<Route>,
+}
+
+impl Routes {
+    /// Defaults covering rustup's dist layout.
+    pub fn builtin() -> Self {
+        let route = |prefix: &str, mode, verifier, ttl_secs| Route {
+            prefix: prefix.to_owned(),
+            mode,
+            verifier,
+            ttl_secs,
+        };
+        Self {
+            routes: vec![
+                route(
+                    "static.rust-lang.org/dist/channel-",
+                    Mode::Mutable,
+                    Verifier::None,
+                    600,
+                ),
+                route(
+                    "static.rust-lang.org/rustup/release-",
+                    Mode::Mutable,
+                    Verifier::None,
+                    600,
+                ),
+                // `rustup/dist/<triple>/rustup-init` is the latest release.
+                route(
+                    "static.rust-lang.org/rustup/dist/",
+                    Mode::Mutable,
+                    Verifier::None,
+                    600,
+                ),
+                route(
+                    "static.rust-lang.org/rustup/archive/",
+                    Mode::Immutable,
+                    Verifier::Sha256Sidecar,
+                    0,
+                ),
+                route(
+                    "static.rust-lang.org/dist/",
+                    Mode::Immutable,
+                    Verifier::Sha256Sidecar,
+                    0,
+                ),
+            ],
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|error| format!("invalid proxy routes: {error}"))
+    }
+
+    /// `explicit`, else `<store>/routes.toml`, else [`Routes::builtin`].
+    pub fn load(explicit: Option<&Path>, store: &Path) -> Result<Self, String> {
+        let default_file = store.join("routes.toml");
+        let path = match explicit {
+            Some(path) => path,
+            None if default_file.is_file() => &default_file,
+            None => return Ok(Self::builtin()),
+        };
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        Self::parse(&text)
+    }
+
+    /// The first route whose prefix matches `<host><path>` (path starts `/`).
+    pub fn matching(&self, host: &str, path: &str) -> Option<&Route> {
+        let key = format!("{host}{path}");
+        self.routes
+            .iter()
+            .find(|route| key.starts_with(&route.prefix))
+    }
+}
+
+/// A 64-hex digest segment in `path`, lowercased.
+pub fn digest_in_path(path: &str) -> Option<String> {
+    let path = path.split('?').next().unwrap_or_default();
+    path.split(['/', ':', '-', '.', '='])
+        .find(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// The digest in a `.sha256` sidecar body (`<hex>  <name>` or bare `<hex>`).
+pub fn parse_sidecar(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let token = text.split_whitespace().next()?;
+    (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| token.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn first_matching_prefix_wins() {
+        let routes = Routes::builtin();
+        let channel = routes
+            .matching("static.rust-lang.org", "/dist/channel-rust-stable.toml")
+            .unwrap();
+        assert_eq!(channel.mode, Mode::Mutable);
+        let component = routes
+            .matching("static.rust-lang.org", "/dist/2026-11-01/rustc.tar.xz")
+            .unwrap();
+        assert_eq!(component.verifier, Verifier::Sha256Sidecar);
+        assert!(routes.matching("github.com", "/x").is_none());
+    }
+
+    #[test]
+    fn parses_route_file() {
+        let routes = Routes::parse(
+            "[[route]]\nprefix = \"github.com/a/\"\nmode = \"immutable\"\nverifier = \"digest-in-path\"\n",
+        )
+        .unwrap();
+        assert_eq!(routes.routes[0].verifier, Verifier::DigestInPath);
+        assert_eq!(routes.routes[0].ttl_secs, 300);
+        assert!(Routes::parse("[[route]]\nprefix = 1\n").is_err());
+    }
+
+    #[test]
+    fn extracts_digests() {
+        assert_eq!(
+            digest_in_path(&format!("/v2/blobs/sha256:{HEX}")),
+            Some(HEX.into())
+        );
+        assert_eq!(digest_in_path(&format!("/a/{HEX}/b.tar")), Some(HEX.into()));
+        assert_eq!(digest_in_path("/a/b"), None);
+        assert_eq!(
+            parse_sidecar(format!("{HEX}  rustc.tar.xz\n").as_bytes()),
+            Some(HEX.into())
+        );
+        assert_eq!(parse_sidecar(b"nope"), None);
+    }
+}
