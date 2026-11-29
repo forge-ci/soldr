@@ -254,7 +254,7 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
     });
 }
 #[test]
-fn load_failure_reserves_all_cpus_and_health_is_fresh() {
+fn load_failure_fails_open_with_warning_and_health_is_fresh() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -265,8 +265,19 @@ fn load_failure_reserves_all_cpus_and_health_is_fresh() {
         let load = dir.path().join("load.json");
         c.host_load_file = Some(load.clone());
         let (l, _, checks) = checks::capacity(&c).await;
-        assert_eq!(l.cpus, l.gh_cpus_reserved);
-        assert!(!checks[0].ok);
+        // soldr#4337: an unreadable ledger reserves nothing and warns; it must
+        // not fail health or reserve the whole host.
+        assert_eq!(l.gh_cpus_reserved, 0);
+        assert!(checks[0].ok && checks[0].detail.starts_with("warning:"));
+        // The dispatcher's real ledger (no `cpus`, extra `cap`/`updated_at`).
+        std::fs::write(
+            &load,
+            r#"{"gh_jobs_running": 6, "gh_cpus_reserved": 24, "cap": 24, "updated_at": 1795913932.8}"#,
+        )
+        .unwrap();
+        let (l, _, checks) = checks::capacity(&c).await;
+        assert_eq!((l.gh_jobs_running, l.gh_cpus_reserved), (6, 24));
+        assert!(l.cpus > 0 && checks.is_empty());
         std::fs::write(
             load,
             r#"{"cpus":8,"gh_jobs_running":1,"gh_cpus_reserved":2}"#,
