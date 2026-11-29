@@ -15,8 +15,16 @@
 //! Concurrent misses for one digest share a single upstream fetch. Hits are
 //! served with `sendfile(2)` on Linux and a buffered copy elsewhere.
 //!
-//! Deferred: peer sharing (#4323), extracted trees (#4322), per-route
-//! verifiers, `stats`/`verify`/`gc` subcommands and policy-driven routes.
+//! Routes ([`routes`]) refine that: on an immutable route a verified fetch
+//! records URL -> digest, so a later request with no digest is served from
+//! the store, and a route verifier (`.sha256` sidecar, digest in path) lets
+//! the proxy verify and store objects no client named. Mutable routes
+//! (channel manifests, indexes) are cached by URL and revalidated with
+//! `If-None-Match`/`If-Modified-Since` once their TTL lapses. Offline
+//! maintenance lives in [`store`]. Counters are persisted to
+//! `<store>/stats.json` after each request.
+//!
+//! Deferred: peer sharing (#4323) and extracted trees (#4322).
 
 use std::collections::HashMap;
 use std::io;
@@ -36,8 +44,17 @@ use crate::fetch::stream_download::{
     asset_http_client, get_request, next_asset_chunk, safe_asset_url,
 };
 use crate::platform::sync::Mutex;
+use routes::{Mode, Route, Routes, Verifier};
+use store::blob_path;
+
+#[path = "proxy/routes.rs"]
+pub mod routes;
+#[path = "proxy/store.rs"]
+pub mod store;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// Largest mutable-route body (an index or manifest) held in memory.
+const MAX_MUTABLE_BYTES: usize = 64 << 20;
 
 /// Counters for one running proxy.
 #[derive(Debug, Default)]
@@ -50,6 +67,29 @@ pub struct ProxyStats {
     pub verify_failed: AtomicU64,
     /// Requests streamed without storing (no digest, or a range).
     pub passthrough: AtomicU64,
+    /// Digest-less requests answered through the URL -> digest index.
+    pub index_hits: AtomicU64,
+    /// Mutable-route requests served from the store within their TTL or
+    /// after a 304 revalidation.
+    pub mutable_hits: AtomicU64,
+    /// Mutable-route conditional requests sent upstream.
+    pub revalidations: AtomicU64,
+}
+
+impl ProxyStats {
+    fn to_json(&self) -> String {
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        serde_json::json!({
+            "hits": load(&self.hits),
+            "upstream_fetches": load(&self.upstream_fetches),
+            "verify_failed": load(&self.verify_failed),
+            "passthrough": load(&self.passthrough),
+            "index_hits": load(&self.index_hits),
+            "mutable_hits": load(&self.mutable_hits),
+            "revalidations": load(&self.revalidations),
+        })
+        .to_string()
+    }
 }
 
 type Fetch = Arc<OnceCell<Result<(), u16>>>;
@@ -57,6 +97,7 @@ type Fetch = Arc<OnceCell<Result<(), u16>>>;
 struct Inner {
     store: PathBuf,
     upstream: Option<String>,
+    routes: Routes,
     client: Client,
     inflight: Mutex<HashMap<String, Fetch>>,
     stats: Arc<ProxyStats>,
@@ -69,12 +110,23 @@ pub struct Proxy {
 }
 
 impl Proxy {
-    /// Bind `listen`, creating `store`. `upstream` replaces `https://` as the
-    /// origin base (`<upstream>/<host>/<path>`).
+    /// Bind `listen`, creating `store`, with routes from
+    /// `<store>/routes.toml` or the built-ins. `upstream` replaces `https://`
+    /// as the origin base (`<upstream>/<host>/<path>`).
     pub async fn bind(
         listen: SocketAddr,
         store: PathBuf,
         upstream: Option<String>,
+    ) -> io::Result<Self> {
+        let routes = Routes::load(None, &store).map_err(io::Error::other)?;
+        Self::bind_with_routes(listen, store, upstream, routes).await
+    }
+
+    pub async fn bind_with_routes(
+        listen: SocketAddr,
+        store: PathBuf,
+        upstream: Option<String>,
+        routes: Routes,
     ) -> io::Result<Self> {
         std::fs::create_dir_all(store.join("blobs"))?;
         std::fs::create_dir_all(store.join("tmp"))?;
@@ -86,6 +138,7 @@ impl Proxy {
             inner: Arc::new(Inner {
                 store,
                 upstream,
+                routes,
                 client,
                 inflight: Mutex::new(HashMap::new()),
                 stats: Arc::default(),
@@ -108,6 +161,11 @@ impl Proxy {
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 let _ = handle(&inner, socket).await;
+                let _ = store::write_atomic(
+                    &inner.store,
+                    &inner.store.join("stats.json"),
+                    inner.stats.to_json().as_bytes(),
+                );
             });
         }
     }
@@ -169,6 +227,7 @@ async fn respond_status(socket: &mut TcpStream, status: u16) -> io::Result<()> {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -216,19 +275,145 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         .map(str::to_ascii_lowercase)
         .filter(|digest| is_sha256_hex(digest));
     let range = head.header("range");
-    match digest {
-        Some(digest) if range.is_none() => {
-            serve_digest(inner, &mut socket, &url, &digest, head_only).await
+    let route = inner.routes.matching(host, path);
+    let immutable = route.is_some_and(|route| route.mode == Mode::Immutable);
+    match (digest, range, route) {
+        (_, Some(range), _) => stream_only(inner, &mut socket, &url, Some(range), head_only).await,
+        (Some(digest), None, _) => {
+            serve_digest(inner, &mut socket, &url, &digest, immutable, head_only).await
         }
-        _ => {
-            inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
-            passthrough(inner, &mut socket, &url, range, head_only).await
+        (None, None, Some(route)) if route.mode == Mode::Mutable => {
+            serve_mutable(inner, &mut socket, &url, route, head_only).await
+        }
+        (None, None, Some(route)) => {
+            if let Some(digest) = store::index_lookup(&inner.store, &url) {
+                inner.stats.index_hits.fetch_add(1, Ordering::Relaxed);
+                return serve_digest(inner, &mut socket, &url, &digest, true, head_only).await;
+            }
+            match route_digest(inner, route, &url, path).await {
+                Some(digest) => {
+                    serve_digest(inner, &mut socket, &url, &digest, true, head_only).await
+                }
+                None => stream_only(inner, &mut socket, &url, None, head_only).await,
+            }
+        }
+        (None, None, None) => stream_only(inner, &mut socket, &url, None, head_only).await,
+    }
+}
+
+async fn stream_only(
+    inner: &Inner,
+    socket: &mut TcpStream,
+    url: &str,
+    range: Option<&str>,
+    head_only: bool,
+) -> io::Result<()> {
+    inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
+    passthrough(inner, socket, url, range, head_only).await
+}
+
+/// The digest a route's verifier vouches for, if any.
+async fn route_digest(inner: &Inner, route: &Route, url: &str, path: &str) -> Option<String> {
+    match route.verifier {
+        Verifier::None => None,
+        Verifier::DigestInPath => routes::digest_in_path(path),
+        Verifier::Sha256Sidecar => {
+            if path
+                .split('?')
+                .next()
+                .unwrap_or_default()
+                .ends_with(".sha256")
+            {
+                return None;
+            }
+            let sidecar = format!("{url}.sha256");
+            inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+            let mut response = upstream_get(inner, &sidecar, &[]).await.ok()?;
+            if response.status() != 200 {
+                return None;
+            }
+            let body = read_body(&mut response, 4096).await.ok()?;
+            routes::parse_sidecar(&body)
         }
     }
 }
 
-fn blob_path(store: &Path, digest: &str) -> PathBuf {
-    store.join("blobs").join(&digest[..2]).join(digest)
+async fn read_body(response: &mut kernal_api::http::Response, limit: usize) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = next_asset_chunk(response).await? {
+        body.extend_from_slice(chunk.as_ref());
+        if body.len() > limit {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
+        }
+    }
+    Ok(body)
+}
+
+fn header_str<'a>(response: &'a kernal_api::http::Response, name: &str) -> Option<&'a str> {
+    response
+        .header(name)
+        .and_then(|value| std::str::from_utf8(value).ok())
+}
+
+/// A mutable route: serve the cached body within its TTL, else revalidate.
+async fn serve_mutable(
+    inner: &Inner,
+    socket: &mut TcpStream,
+    url: &str,
+    route: &Route,
+    head_only: bool,
+) -> io::Result<()> {
+    let cached = store::mutable_load(&inner.store, url);
+    let ttl_ms = u128::from(route.ttl_secs) * 1000;
+    if let Some(entry) = &cached {
+        if store::now_ms().saturating_sub(entry.fetched_ms) < ttl_ms {
+            inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
+            return serve_file(socket, &entry.body, head_only).await;
+        }
+    }
+    let mut conditional = Vec::new();
+    if let Some(entry) = &cached {
+        inner.stats.revalidations.fetch_add(1, Ordering::Relaxed);
+        if let Some(etag) = &entry.etag {
+            conditional.push(("if-none-match", etag.as_str()));
+        }
+        if let Some(modified) = &entry.last_modified {
+            conditional.push(("if-modified-since", modified.as_str()));
+        }
+    }
+    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+    let Ok(mut response) = upstream_get(inner, url, &conditional).await else {
+        return respond_status(socket, 502).await;
+    };
+    let etag = header_str(&response, "etag").map(str::to_owned);
+    let modified = header_str(&response, "last-modified").map(str::to_owned);
+    match (response.status(), &cached) {
+        (304, Some(entry)) => {
+            // Keep the cached validators when the 304 omits them.
+            let etag = etag.as_deref().or(entry.etag.as_deref());
+            let modified = modified.as_deref().or(entry.last_modified.as_deref());
+            store::mutable_store(&inner.store, url, None, etag, modified)?;
+            inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
+            serve_file(socket, &entry.body, head_only).await
+        }
+        (200, _) => {
+            let Ok(body) = read_body(&mut response, MAX_MUTABLE_BYTES).await else {
+                return respond_status(socket, 502).await;
+            };
+            store::mutable_store(
+                &inner.store,
+                url,
+                Some(&body),
+                etag.as_deref(),
+                modified.as_deref(),
+            )?;
+            let entry = store::mutable_load(&inner.store, url)
+                .ok_or_else(|| io::Error::other("mutable entry vanished"))?;
+            serve_file(socket, &entry.body, head_only).await
+        }
+        (404, _) => respond_status(socket, 404).await,
+        _ => respond_status(socket, 502).await,
+    }
 }
 
 async fn serve_digest(
@@ -236,11 +421,16 @@ async fn serve_digest(
     socket: &mut TcpStream,
     url: &str,
     digest: &str,
+    index: bool,
     head_only: bool,
 ) -> io::Result<()> {
     let blob = blob_path(&inner.store, digest);
     if blob.is_file() {
         inner.stats.hits.fetch_add(1, Ordering::Relaxed);
+        store::touch(&blob);
+        if index {
+            let _ = store::index_record(&inner.store, url, digest);
+        }
         return serve_file(socket, &blob, head_only).await;
     }
     let cell = Arc::clone(inner.inflight.lock().entry(digest.to_owned()).or_default());
@@ -257,7 +447,12 @@ async fn serve_digest(
         }
     }
     match outcome {
-        Ok(()) => serve_file(socket, &blob, head_only).await,
+        Ok(()) => {
+            if index {
+                let _ = store::index_record(&inner.store, url, digest);
+            }
+            serve_file(socket, &blob, head_only).await
+        }
         Err(status) => respond_status(socket, status).await,
     }
 }
@@ -268,7 +463,7 @@ async fn fetch_and_store(inner: &Inner, url: &str, digest: &str) -> Result<(), u
         return Ok(());
     }
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let mut response = upstream_get(inner, url, None).await.map_err(|_| 502u16)?;
+    let mut response = upstream_get(inner, url, &[]).await.map_err(|_| 502u16)?;
     match response.status() {
         200 => {}
         404 => return Err(404),
@@ -298,11 +493,11 @@ async fn fetch_and_store(inner: &Inner, url: &str, digest: &str) -> Result<(), u
 async fn upstream_get(
     inner: &Inner,
     url: &str,
-    range: Option<&str>,
+    extra: &[(&'static str, &str)],
 ) -> io::Result<kernal_api::http::Response> {
     let mut request = get_request(&inner.client, url).header("accept-encoding", "identity");
-    if let Some(range) = range {
-        request = request.header("range", range.to_owned());
+    for (name, value) in extra {
+        request = request.header(name, (*value).to_owned());
     }
     // Straight to the origin: never re-enter `SOLDR_DOWNLOAD_MIRROR` (which
     // may name this proxy).
@@ -318,7 +513,9 @@ async fn passthrough(
     head_only: bool,
 ) -> io::Result<()> {
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let Ok(mut response) = upstream_get(inner, url, range).await else {
+    let extra: Vec<(&'static str, &str)> =
+        range.map(|range| ("range", range)).into_iter().collect();
+    let Ok(mut response) = upstream_get(inner, url, &extra).await else {
         return respond_status(socket, 502).await;
     };
     let status = response.status();
