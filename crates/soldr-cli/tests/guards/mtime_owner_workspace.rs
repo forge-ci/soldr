@@ -47,6 +47,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "renews a daemon registration's liveness timestamp",
     ),
     (
+        "soldr-fetch/src/fetch/stream_download/proxy/store.rs",
+        "bumps a proxy-store blob's LRU clock for gc ordering, not a compile output",
+    ),
+    (
         "soldr-nextest-wrapper/src/guard.rs",
         "stamps the resume-spacing marker between test starts",
     ),
