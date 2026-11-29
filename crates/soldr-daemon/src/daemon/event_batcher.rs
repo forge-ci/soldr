@@ -55,8 +55,22 @@
 //! Opportunistic flushes (batch-full / heartbeat) back off exponentially
 //! from [`INITIAL_RETRY_BACKOFF`] to [`MAX_RETRY_BACKOFF`] after a failure;
 //! explicit `Flush` / `Shutdown` always try.
+//!
+//! ## One writer connection (soldr#4344)
+//!
+//! Every write goes to one dedicated `soldr-event-writer` thread that keeps
+//! one long-lived state-DB connection. Before this, each flush ran
+//! `open_state_db` on a fresh `spawn_blocking` thread. On a loaded host those
+//! opens piled up as separate SQLite connections asleep in the busy handler
+//! (a gdb dump of v0.9.62 had 11 `flush_batch` threads in `open_state_db`,
+//! with 15 `store_successful_compile` threads waiting behind them). The
+//! writer drops its connection after a failed write, so the next try opens a
+//! fresh one. It also drops it after [`WRITER_IDLE_CLOSE`] of quiet and on
+//! shutdown, so an idle daemon holds no handle on `state.sqlite3`. `Flush`
+//! commands queued behind an in-flight flush, along with the rows ahead of
+//! them, are folded into the next write, so one write answers all of them.
 
-use crate::cache_lib::state_store::open_state_db;
+use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
@@ -108,6 +122,10 @@ const MAX_RETAINED_ROWS: usize = 16 * MAX_BATCH_ROWS;
 const INITIAL_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 
+/// The writer thread closes its connection after this long without a write
+/// (soldr#4344), so a quiet daemon holds no handle on the state DB.
+const WRITER_IDLE_CLOSE: Duration = Duration::from_secs(30);
+
 /// Counters shared between the drain task and every handle (soldr#3688).
 #[derive(Debug, Default)]
 struct BatcherStats {
@@ -116,6 +134,9 @@ struct BatcherStats {
     /// Rows discarded because the retained buffer hit its cap (or a flush
     /// task panicked) since the batcher started.
     dropped: AtomicU64,
+    /// State-DB connections opened for event writes since start
+    /// (soldr#4344). Must stay at one per batcher.
+    opens: AtomicU64,
 }
 
 /// Daemon-owned per-session rollup (soldr#1536). Mirrors the semantics
@@ -174,10 +195,140 @@ impl SessionAggregate {
 
 type SessionAggregates = Arc<Mutex<HashMap<u64, SessionAggregate>>>;
 
-/// The synchronous persistence operation owned by the drain task. Keeping it
-/// injectable lets the retention contract be tested without manufacturing a
-/// filesystem or SQLite failure whose lock lifetime belongs to the OS.
-type BatchWriter = Arc<dyn Fn(&Path, &[Event]) -> std::io::Result<()> + Send + Sync>;
+/// The synchronous persistence operation, owned by the single writer thread
+/// (soldr#4344). It is injectable so the retention contract can be tested
+/// without manufacturing a filesystem or SQLite failure whose lock lifetime
+/// belongs to the OS.
+trait BatchSink: Send {
+    fn write(&mut self, db_path: &Path, batch: &[Event]) -> std::io::Result<()>;
+    /// Release any held connection. Called when the writer goes idle and on
+    /// shutdown.
+    fn close(&mut self) {}
+}
+
+type BatchWriter = Box<dyn BatchSink>;
+
+/// Test seam: a stateless closure as a sink.
+#[cfg(test)]
+struct FnSink<F>(F);
+
+#[cfg(test)]
+impl<F> BatchSink for FnSink<F>
+where
+    F: FnMut(&Path, &[Event]) -> std::io::Result<()> + Send,
+{
+    fn write(&mut self, db_path: &Path, batch: &[Event]) -> std::io::Result<()> {
+        (self.0)(db_path, batch)
+    }
+}
+
+/// Production sink: one long-lived connection, opened on first use. A failed
+/// write drops it (the next write reopens); see the module docs.
+struct PersistentWriter {
+    conn: Option<StateDbHandle>,
+    stats: Arc<BatcherStats>,
+}
+
+impl BatchSink for PersistentWriter {
+    fn write(&mut self, db_path: &Path, batch: &[Event]) -> std::io::Result<()> {
+        // Take the handle out so a failure or a panic leaves `None` and the
+        // next write starts from a fresh connection.
+        let handle = match self.conn.take() {
+            Some(handle) => handle,
+            None => {
+                let handle = open_state_db(db_path)?;
+                self.stats.opens.fetch_add(1, Ordering::Relaxed);
+                handle
+            }
+        };
+        write_batch_on(&handle, batch)?;
+        self.conn = Some(handle);
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.conn = None;
+    }
+}
+
+/// Work for the writer thread.
+enum WriteJob {
+    /// Write the batch and hand it back with the result, so a failed batch
+    /// can be retained. `Err` in the outer result means the sink panicked.
+    Write {
+        batch: Vec<Event>,
+        reply: oneshot::Sender<WriteReply>,
+    },
+    /// Close the connection, then acknowledge.
+    Close(oneshot::Sender<()>),
+}
+
+type WriteReply = (Result<std::io::Result<()>, String>, Vec<Event>);
+
+/// Handle to the batcher's one writer thread. Dropping it ends the thread,
+/// which closes the connection.
+struct WriterThread {
+    tx: std::sync::mpsc::Sender<WriteJob>,
+}
+
+impl WriterThread {
+    fn spawn(db_path: PathBuf, mut sink: BatchWriter) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<WriteJob>();
+        std::thread::Builder::new()
+            .name("soldr-event-writer".into())
+            .spawn(move || loop {
+                let job = match rx.recv_timeout(WRITER_IDLE_CLOSE) {
+                    Ok(job) => job,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        sink.close();
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        sink.close();
+                        return;
+                    }
+                };
+                match job {
+                    WriteJob::Write { batch, reply } => {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            sink.write(&db_path, &batch)
+                        }))
+                        .map_err(|panic| {
+                            sink.close();
+                            panic
+                                .downcast_ref::<&str>()
+                                .map(|s| (*s).to_string())
+                                .or_else(|| panic.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "panic".into())
+                        });
+                        let _ = reply.send((result, batch));
+                    }
+                    WriteJob::Close(ack) => {
+                        sink.close();
+                        let _ = ack.send(());
+                    }
+                }
+            })
+            .expect("spawn soldr-event-writer thread");
+        Self { tx }
+    }
+
+    async fn write(&self, batch: Vec<Event>) -> Result<WriteReply, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(WriteJob::Write { batch, reply })
+            .map_err(|_| "event writer thread stopped".to_string())?;
+        rx.await
+            .map_err(|_| "event writer thread dropped its reply".to_string())
+    }
+
+    async fn close(&self) {
+        let (ack, rx) = oneshot::channel();
+        if self.tx.send(WriteJob::Close(ack)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
 
 /// Commands accepted by the drain task.
 enum BatcherCmd {
@@ -217,16 +368,25 @@ impl EventBatcher {
     /// dropped (the receiver returns `None`, which the loop treats as a
     /// final flush + exit).
     pub fn start(db_path: PathBuf) -> Self {
-        Self::start_with_batch_writer(db_path, Arc::new(write_batch))
+        let stats = Arc::new(BatcherStats::default());
+        let writer: BatchWriter = Box::new(PersistentWriter {
+            conn: None,
+            stats: Arc::clone(&stats),
+        });
+        Self::start_inner(db_path, writer, stats)
     }
 
     /// Start the drain task with its persistence operation. Production always
     /// uses [`write_batch`]; tests use a deterministic one-shot failure to
     /// prove that the same staged batch is retained for a later retry.
     fn start_with_batch_writer(db_path: PathBuf, writer: BatchWriter) -> Self {
+        Self::start_inner(db_path, writer, Arc::new(BatcherStats::default()))
+    }
+
+    fn start_inner(db_path: PathBuf, writer: BatchWriter, stats: Arc<BatcherStats>) -> Self {
         let (tx, rx) = mpsc::channel::<BatcherCmd>(CHANNEL_CAPACITY);
-        let stats = Arc::new(BatcherStats::default());
-        tokio::spawn(drain_loop(db_path, rx, writer, Arc::clone(&stats)));
+        let writer = WriterThread::spawn(db_path, writer);
+        tokio::spawn(drain_loop(rx, writer, Arc::clone(&stats)));
         Self {
             tx,
             aggregates: Arc::new(Mutex::new(HashMap::new())),
@@ -238,6 +398,12 @@ impl EventBatcher {
     /// unwritable long enough to overflow [`MAX_RETAINED_ROWS`].
     pub fn dropped_events(&self) -> u64 {
         self.stats.dropped.load(Ordering::Relaxed)
+    }
+
+    /// State-DB connections opened for event writes since start
+    /// (soldr#4344): one long-lived writer connection, never one per flush.
+    pub fn state_db_opens(&self) -> u64 {
+        self.stats.opens.load(Ordering::Relaxed)
     }
 
     /// Rows currently staged in memory awaiting a successful write.
@@ -392,9 +558,8 @@ fn enforce_retention_cap(buf: &mut Vec<Event>, stats: &BatcherStats) {
 /// Drain-loop entry point. Owns the in-memory staging buffer and the
 /// 100 ms heartbeat that flushes a partial batch.
 async fn drain_loop(
-    db_path: PathBuf,
     mut rx: mpsc::Receiver<BatcherCmd>,
-    writer: BatchWriter,
+    writer: WriterThread,
     stats: Arc<BatcherStats>,
 ) {
     let mut buf: Vec<Event> = Vec::with_capacity(MAX_BATCH_ROWS);
@@ -406,38 +571,52 @@ async fn drain_loop(
     interval.tick().await;
     loop {
         tokio::select! {
+            // Queued commands before the heartbeat, so rows and flushes
+            // already waiting coalesce into one write (soldr#4344) instead
+            // of a tick splitting them.
+            biased;
             cmd = rx.recv() => match cmd {
                 Some(BatcherCmd::Insert(event)) => {
                     buf.push(event);
                     enforce_retention_cap(&mut buf, &stats);
                     if buf.len() >= MAX_BATCH_ROWS && backoff.ready() {
-                        let result = flush_batch(&db_path, &mut buf, &writer, &stats).await;
+                        let result = flush_batch(&mut buf, &writer, &stats).await;
                         backoff.record(&result);
                     }
                 }
                 Some(BatcherCmd::Flush(ack)) => {
-                    let result = flush_batch(&db_path, &mut buf, &writer, &stats).await;
+                    // soldr#4344: fold every flush already queued behind this
+                    // one into a single write.
+                    let mut acks = vec![ack];
+                    let shutdown = absorb_queued(&mut rx, &mut buf, &mut acks, &stats);
+                    let result = flush_batch(&mut buf, &writer, &stats).await;
                     backoff.record(&result);
                     stats.retained.store(buf.len(), Ordering::Relaxed);
-                    let _ = ack.send(result);
+                    for ack in acks {
+                        let _ = ack.send(result.clone());
+                    }
+                    if let Some(ack) = shutdown {
+                        if finish_shutdown(ack, &mut buf, &writer, &stats, &mut backoff).await {
+                            return;
+                        }
+                    }
                 }
                 Some(BatcherCmd::Shutdown(ack)) => {
-                    let result = flush_batch(&db_path, &mut buf, &writer, &stats).await;
-                    let done = result.is_ok();
-                    backoff.record(&result);
-                    let _ = ack.send(result);
-                    if done { return; }
+                    if finish_shutdown(ack, &mut buf, &writer, &stats, &mut backoff).await {
+                        return;
+                    }
                 }
                 None => {
                     // Last sender dropped. Drain whatever is left and
                     // exit — no one is around to receive an ack.
-                    let _ = flush_batch(&db_path, &mut buf, &writer, &stats).await;
+                    let _ = flush_batch(&mut buf, &writer, &stats).await;
+                    writer.close().await;
                     return;
                 }
             },
             _ = interval.tick() => {
                 if !buf.is_empty() && backoff.ready() {
-                    let result = flush_batch(&db_path, &mut buf, &writer, &stats).await;
+                    let result = flush_batch(&mut buf, &writer, &stats).await;
                     backoff.record(&result);
                 }
             }
@@ -446,15 +625,57 @@ async fn drain_loop(
     }
 }
 
-/// One SQLite write txn that allocates a contiguous range of event IDs
-/// and inserts every staged row. Empty buffer is a no-op. On a write
-/// error the rows are put back for a later retry and the error is logged
-/// at `error` and returned; the caller paces retries and
-/// [`enforce_retention_cap`] bounds what is kept (soldr#3688).
-async fn flush_batch(
-    db_path: &Path,
+/// Pull every command already queued without waiting: rows join `buf`, and
+/// flush acknowledgements join `acks` so one write answers them all
+/// (soldr#4344). Stops at a `Shutdown`, which is returned for the caller to
+/// run after the flush.
+fn absorb_queued(
+    rx: &mut mpsc::Receiver<BatcherCmd>,
     buf: &mut Vec<Event>,
-    writer: &BatchWriter,
+    acks: &mut Vec<oneshot::Sender<Result<(), String>>>,
+    stats: &BatcherStats,
+) -> Option<oneshot::Sender<Result<(), String>>> {
+    while let Ok(cmd) = rx.try_recv() {
+        match cmd {
+            BatcherCmd::Insert(event) => {
+                buf.push(event);
+                enforce_retention_cap(buf, stats);
+            }
+            BatcherCmd::Flush(ack) => acks.push(ack),
+            BatcherCmd::Shutdown(ack) => return Some(ack),
+        }
+    }
+    None
+}
+
+/// Final flush for `Shutdown`. Returns true when the drain loop should exit;
+/// on success the writer's connection is closed before the caller is
+/// acknowledged, so nothing holds the state DB after `shutdown()` returns.
+async fn finish_shutdown(
+    ack: oneshot::Sender<Result<(), String>>,
+    buf: &mut Vec<Event>,
+    writer: &WriterThread,
+    stats: &BatcherStats,
+    backoff: &mut RetryBackoff,
+) -> bool {
+    let result = flush_batch(buf, writer, stats).await;
+    let done = result.is_ok();
+    backoff.record(&result);
+    if done {
+        writer.close().await;
+    }
+    let _ = ack.send(result);
+    done
+}
+
+/// Hand the staged rows to the writer thread as one SQLite write txn that
+/// allocates a contiguous range of event IDs and inserts every row. Empty
+/// buffer is a no-op. On a write error the rows are put back for a later
+/// retry and the error is logged at `error` and returned; the caller paces
+/// retries and [`enforce_retention_cap`] bounds what is kept (soldr#3688).
+async fn flush_batch(
+    buf: &mut Vec<Event>,
+    writer: &WriterThread,
     stats: &BatcherStats,
 ) -> Result<(), String> {
     if buf.is_empty() {
@@ -463,30 +684,15 @@ async fn flush_batch(
     let count = buf.len();
     tracing::debug!("event_batcher: flushing {count} pending event rows");
 
-    // The write is synchronous and genuinely slow: `open_state_db` takes a
-    // process-wide mutex and can wait on SQLite's busy timeout, then the txn
-    // ends in a `commit()` fsync. Running that inline on the runtime blocked
-    // a Tokio worker for its whole duration, delaying compile IPC,
-    // cancellation and shutdown on that thread (#1669).
-    //
-    // The batch is moved into the blocking task and handed back either way,
-    // so the retain-on-failure contract below is preserved exactly. `buf`
-    // cannot grow while we await: `drain_loop` holds `&mut buf` across this
-    // call, so it is not processing new commands — inbound events queue in
-    // the bounded channel, which is the same backpressure the synchronous
-    // version applied.
+    // The write is synchronous and genuinely slow (busy timeout, then a
+    // commit), so it never runs on a Tokio worker (#1669). It runs on the
+    // batcher's one writer thread, which reuses one connection (soldr#4344).
+    // `buf` cannot grow while we await: `drain_loop` holds `&mut buf` across
+    // this call, so inbound events queue in the bounded channel.
     let batch = std::mem::take(buf);
-    let path = db_path.to_path_buf();
-    let writer = Arc::clone(writer);
-    let joined = tokio::task::spawn_blocking(move || {
-        let result = writer(&path, &batch);
-        (result, batch)
-    })
-    .await;
-
-    match joined {
-        Ok((Ok(()), _consumed)) => Ok(()),
-        Ok((Err(err), batch)) => {
+    match writer.write(batch).await {
+        Ok((Ok(Ok(())), _consumed)) => Ok(()),
+        Ok((Ok(Err(err)), batch)) => {
             // Put the rows back so the next flush retries them.
             *buf = batch;
             tracing::error!(
@@ -494,13 +700,18 @@ async fn flush_batch(
             );
             Err(err.to_string())
         }
-        Err(join) => {
-            // A panic in the blocking task loses that batch — these are
-            // best-effort diagnostic rows, and a panic in `write_batch`
-            // would be a bug worth surfacing rather than silently retrying.
+        Ok((Err(panic), _batch)) => {
+            // A panic in the writer loses that batch — these are best-effort
+            // diagnostic rows, and a panic in `write_batch` would be a bug
+            // worth surfacing rather than silently retrying.
             stats.dropped.fetch_add(count as u64, Ordering::Relaxed);
-            tracing::error!("event_batcher: flush task failed; dropped {count} rows: {join}");
-            Err(format!("event flush task failed: {join}"))
+            tracing::error!("event_batcher: flush task failed; dropped {count} rows: {panic}");
+            Err(format!("event flush task failed: {panic}"))
+        }
+        Err(gone) => {
+            stats.dropped.fetch_add(count as u64, Ordering::Relaxed);
+            tracing::error!("event_batcher: dropped {count} rows: {gone}");
+            Err(gone)
         }
     }
 }
@@ -512,6 +723,12 @@ async fn flush_batch(
 /// `pub(crate)` so tests (soldr#1536 finalization-scaling guards) can
 /// seed large event histories in a single transaction.
 pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> {
+    write_batch_on(&open_state_db(db_path)?, buf)
+}
+
+/// [`write_batch`] on an already open connection: the writer thread's
+/// long-lived one (soldr#4344).
+fn write_batch_on(handle: &StateDbHandle, buf: &[Event]) -> std::io::Result<()> {
     use rusqlite::{params, OptionalExtension};
 
     // soldr#3290: carry the SQLite extended code, so a `database is locked`
@@ -523,7 +740,6 @@ pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> 
             crate::cache_lib::state_store::describe_sqlite_error(&e)
         ))
     };
-    let handle = open_state_db(db_path)?;
     let tx = handle.unchecked_transaction().map_err(sql_io)?;
     // Allocate `count` consecutive IDs in one daemon_meta write.
     let current: i64 = tx
@@ -559,286 +775,5 @@ pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> 
 
 #[cfg(test)]
 #[allow(unused_must_use)]
-mod tests {
-    use super::*;
-    use crate::daemon::db::{aggregate_session, list_builds, EventKind};
-    use tempfile::TempDir;
-    use tokio::runtime::Builder;
-
-    fn sample_event(session: u64, krate: &str, dur_us: Option<u64>) -> Event {
-        Event {
-            ts_ms: 1_700_000_000_000,
-            session_id: Some(session),
-            kind: if dur_us.is_some() {
-                EventKind::CompileEnd
-            } else {
-                EventKind::CompileStart
-            },
-            crate_name: Some(krate.into()),
-            duration_us: dur_us,
-            target_dir: Some("/t".into()),
-            exit_code: None,
-        }
-    }
-
-    // #1669 moved the write into `spawn_blocking`, so the batch is now moved
-    // out of the caller's buffer and handed back. The failure half of that
-    // contract is already covered by `failed_flush_retains_rows_for_retry`
-    // above (verified: it fails if the restore is removed); this pins the
-    // success half.
-    #[test]
-    fn successful_flush_clears_the_buffer() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-
-            let mut buf = vec![
-                sample_event(9, "one", None),
-                sample_event(9, "two", Some(1_000)),
-            ];
-            let writer: BatchWriter = Arc::new(write_batch);
-            flush_batch(&path, &mut buf, &writer, &BatcherStats::default())
-                .await
-                .expect("flush");
-
-            // Persistence itself is covered by
-            // `batcher_persists_rows_after_flush`; what matters here is that
-            // the buffer handed to `spawn_blocking` is not handed back on the
-            // success path.
-            assert!(buf.is_empty(), "a successful flush must drain the buffer");
-        });
-    }
-
-    #[test]
-    fn batcher_persists_rows_after_flush() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-            let batcher = EventBatcher::start(path.clone());
-            for i in 0..5 {
-                batcher
-                    .record(sample_event(99, &format!("c{i}"), Some(1000 + i)))
-                    .await;
-            }
-            batcher.flush().await;
-            let (count, slowest, name) = aggregate_session(&path, 99).expect("agg");
-            assert_eq!(count, 5);
-            assert_eq!(slowest, Some(1004));
-            assert_eq!(name.as_deref(), Some("c4"));
-            batcher.shutdown().await;
-            // Build list table is untouched by the batcher.
-            assert!(list_builds(&path, 10, None).expect("list").is_empty());
-        });
-    }
-
-    fn session_start_event(session: u64) -> Event {
-        Event {
-            ts_ms: 1_700_000_000_000,
-            session_id: Some(session),
-            kind: EventKind::SessionStart,
-            crate_name: None,
-            duration_us: None,
-            target_dir: None,
-            exit_code: None,
-        }
-    }
-
-    #[test]
-    fn session_aggregate_matches_db_aggregate_and_is_consumed_once() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-            let batcher = EventBatcher::start(path.clone());
-            batcher.record(session_start_event(21)).await;
-            for i in 0..4 {
-                batcher
-                    .record(sample_event(21, &format!("s{i}"), None))
-                    .await;
-                batcher
-                    .record(sample_event(21, &format!("s{i}"), Some(500 + i)))
-                    .await;
-            }
-            batcher.flush().await;
-
-            let agg = batcher
-                .take_session_aggregate(21)
-                .expect("aggregate tracked from SessionStart");
-            let in_memory = agg.finalize();
-            let from_db = aggregate_session(&path, 21).expect("db agg");
-            assert_eq!(
-                in_memory, from_db,
-                "incremental rollup must mirror the scan"
-            );
-            assert_eq!(in_memory.0, 4);
-            assert_eq!(in_memory.1, Some(503));
-            assert_eq!(in_memory.2.as_deref(), Some("s3"));
-
-            // Consumed: a second take falls back to the scan path.
-            assert!(batcher.take_session_aggregate(21).is_none());
-            batcher.shutdown().await;
-        });
-    }
-
-    #[test]
-    fn session_aggregate_without_session_start_is_untrusted() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-            let batcher = EventBatcher::start(path.clone());
-            // Daemon (re)started mid-build: compiles arrive without a
-            // SessionStart. Earlier events may already be in the state DB, so
-            // the incremental rollup must NOT claim authority.
-            batcher.record(sample_event(33, "late", Some(9))).await;
-            batcher.flush().await;
-            assert!(
-                batcher.take_session_aggregate(33).is_none(),
-                "mid-session aggregates must force the state-DB-scan fallback"
-            );
-            batcher.shutdown().await;
-        });
-    }
-
-    #[test]
-    fn session_end_event_does_not_resurrect_aggregate() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-            let batcher = EventBatcher::start(path.clone());
-            batcher.record(session_start_event(55)).await;
-            assert!(batcher.take_session_aggregate(55).is_some());
-            // The finalizer records the SessionEnd terminator after the
-            // take; it must not re-create a (now-stale) entry.
-            batcher
-                .record(Event {
-                    ts_ms: 1_700_000_000_500,
-                    session_id: Some(55),
-                    kind: EventKind::SessionEnd,
-                    crate_name: None,
-                    duration_us: None,
-                    target_dir: None,
-                    exit_code: Some(0),
-                })
-                .await;
-            assert!(batcher.take_session_aggregate(55).is_none());
-            batcher.shutdown().await;
-        });
-    }
-
-    #[test]
-    fn batcher_batches_at_capacity_boundary() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-            let batcher = EventBatcher::start(path.clone());
-            // Push more than MAX_BATCH_ROWS to force an auto-flush before
-            // we explicitly call flush().
-            for i in 0..(MAX_BATCH_ROWS + 7) {
-                batcher
-                    .record(sample_event(7, &format!("c{i}"), Some(i as u64)))
-                    .await;
-            }
-            batcher.flush().await;
-            let (count, _, _) = aggregate_session(&path, 7).expect("agg");
-            assert_eq!(count as usize, MAX_BATCH_ROWS + 7);
-            batcher.shutdown().await;
-        });
-    }
-
-    #[test]
-    fn failed_flush_retains_rows_for_retry() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            crate::daemon::db::ensure_initialized(&path).expect("init");
-
-            // soldr#2714: the subject is retention after a failed write, not
-            // SQLite's OS-owned file-lock lifetime. Fail the first writer call
-            // before it opens the database, then let the same batch retry
-            // through the production writer. This has no sleep, retry budget,
-            // delete/recreate, corruption, or reopen race on Windows.
-            let fail_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let writer: BatchWriter = {
-                let fail_once = Arc::clone(&fail_once);
-                Arc::new(move |path, batch| {
-                    if fail_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                        return Err(std::io::Error::other("injected first-write failure"));
-                    }
-                    write_batch(path, batch)
-                })
-            };
-            let batcher = EventBatcher::start_with_batch_writer(path.clone(), writer);
-            batcher
-                .record(sample_event(101, "retained", Some(7)))
-                .await
-                .expect("queue event");
-            assert!(
-                batcher.flush().await.is_err(),
-                "the injected first-write failure must fail the flush"
-            );
-            batcher.flush().await.expect("retry flush");
-            let (count, _, _) = aggregate_session(&path, 101).expect("aggregate");
-            assert_eq!(count, 1, "failed batch must be retried, not dropped");
-            assert!(
-                !fail_once.load(std::sync::atomic::Ordering::SeqCst),
-                "the deterministic first-write seam must have been consumed"
-            );
-            batcher.shutdown().await.expect("shutdown");
-        });
-    }
-
-    // soldr#3688: a permanently unwritable state DB must neither grow the
-    // buffer without bound nor retry the write on every insert.
-    #[test]
-    fn unwritable_state_db_keeps_buffer_bounded_and_backs_off() {
-        let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let dir = TempDir::new().expect("tempdir");
-            let path = dir.path().join("state.sqlite3");
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let writer: BatchWriter = {
-                let calls = Arc::clone(&calls);
-                Arc::new(move |_path, _batch| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Err(std::io::Error::other("state DB unwritable"))
-                })
-            };
-            let batcher = EventBatcher::start_with_batch_writer(path, writer);
-            const PUSHED: usize = 10_000;
-            for i in 0..PUSHED {
-                batcher
-                    .record(sample_event(5, "c", Some(i as u64)))
-                    .await
-                    .expect("queue event");
-            }
-            assert!(batcher.flush().await.is_err(), "writes keep failing");
-            let retained = batcher.retained_events();
-            assert!(
-                retained <= MAX_RETAINED_ROWS,
-                "retained {retained} rows, cap is {MAX_RETAINED_ROWS}"
-            );
-            assert_eq!(
-                batcher.dropped_events() as usize + retained,
-                PUSHED,
-                "every row is either retained or counted as dropped"
-            );
-            let attempts = calls.load(Ordering::SeqCst);
-            assert!(
-                attempts < 20,
-                "{attempts} write attempts for {PUSHED} inserts: retries must back off"
-            );
-        });
-    }
-}
+#[path = "event_batcher_tests.rs"]
+mod tests;
