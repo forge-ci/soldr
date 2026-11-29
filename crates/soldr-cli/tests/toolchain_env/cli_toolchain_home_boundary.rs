@@ -97,11 +97,20 @@ fn managed_toolchain_binary_keeps_soldr_toolchain_homes() {
         .lines()
         .find(|line| line.starts_with("cargo "))
         .unwrap_or_else(|| panic!("managed cargo override was not invoked: {log}"));
+    // soldr#4402: one CARGO_HOME per host. A managed toolchain no longer
+    // forks the cargo home into Soldr's root; it gets the host's ~/.cargo.
     assert!(
-        path_display_variants(&managed_cargo_home)
+        !path_display_variants(&managed_cargo_home)
             .iter()
             .any(|path| cargo_line.contains(&format!("cargo_home={path}"))),
-        "managed Cargo must receive Soldr's managed CARGO_HOME: {cargo_line}"
+        "a managed toolchain must not fork CARGO_HOME into Soldr's root: {cargo_line}"
+    );
+    assert!(
+        cargo_line
+            .split_whitespace()
+            .any(|field| field.starts_with("cargo_home=")
+                && field.trim_end_matches(['/', '\\']).ends_with(".cargo")),
+        "a managed toolchain must use the one host CARGO_HOME (<home>/.cargo): {cargo_line}"
     );
     assert!(
         path_display_variants(&managed_rustup_home)
@@ -204,11 +213,20 @@ fn relative_managed_rustc_wrapper_uses_soldr_toolchain_homes() {
         .lines()
         .find(|line| line.starts_with("rustc "))
         .unwrap_or_else(|| panic!("managed rustc version probe did not run: {log}"));
+    // soldr#4402: one CARGO_HOME per host. A managed toolchain no longer
+    // forks the cargo home into Soldr's root; it gets the host's ~/.cargo.
     assert!(
-        path_display_variants(&managed_cargo_home)
+        !path_display_variants(&managed_cargo_home)
             .iter()
             .any(|path| rustc_line.contains(&format!("cargo_home={path}"))),
-        "relative managed rustc must receive Soldr's managed CARGO_HOME: {rustc_line}"
+        "a managed toolchain must not fork CARGO_HOME into Soldr's root: {rustc_line}"
+    );
+    assert!(
+        rustc_line
+            .split_whitespace()
+            .any(|field| field.starts_with("cargo_home=")
+                && field.trim_end_matches(['/', '\\']).ends_with(".cargo")),
+        "a managed toolchain must use the one host CARGO_HOME (<home>/.cargo): {rustc_line}"
     );
     assert!(
         path_display_variants(&managed_rustup_home)
