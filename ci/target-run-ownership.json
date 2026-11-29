@@ -94,6 +94,7 @@
         "cli_dispatch",
         "cli_cargo_signal_diagnostics",
         "cli_dylint_wrapper",
+        "cli_lint_ci_deprecation",
         "cli_reentrancy_guard",
         "cli_reentrancy_guard_canary",
         "cli_toolchain_download_guard",

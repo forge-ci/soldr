@@ -450,7 +450,13 @@ fn lint_ci_deprecation_names_the_exact_replacement() {
     assert!(notice.contains("use `soldr lint` "), "{notice}");
     assert_eq!(notice.lines().count(), 1);
     let notice = ci_deprecation_notice(&strings(&["ci", "--format", "json"]));
-    assert!(notice.contains("use `soldr lint --ci-format json`"), "{notice}");
+    assert!(
+        notice.contains("use `soldr lint --ci-format json`"),
+        "{notice}"
+    );
     let notice = ci_deprecation_notice(&strings(&["ci", "--format=human"]));
-    assert!(notice.contains("use `soldr lint --ci-format=human`"), "{notice}");
+    assert!(
+        notice.contains("use `soldr lint --ci-format=human`"),
+        "{notice}"
+    );
 }
