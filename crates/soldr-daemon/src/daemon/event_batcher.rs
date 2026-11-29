@@ -690,7 +690,19 @@ async fn flush_batch(
     // `buf` cannot grow while we await: `drain_loop` holds `&mut buf` across
     // this call, so inbound events queue in the bounded channel.
     let batch = std::mem::take(buf);
-    match writer.write(batch).await {
+    let reply = writer.write(batch).await;
+    settle_flush(reply, buf, stats, count)
+}
+
+/// Account for one writer reply: restore the rows on a write error so the
+/// next flush retries them, count them as dropped when the writer is gone.
+fn settle_flush(
+    reply: Result<WriteReply, String>,
+    buf: &mut Vec<Event>,
+    stats: &BatcherStats,
+    count: usize,
+) -> Result<(), String> {
+    match reply {
         Ok((Ok(Ok(())), _consumed)) => Ok(()),
         Ok((Ok(Err(err)), batch)) => {
             // Put the rows back so the next flush retries them.
