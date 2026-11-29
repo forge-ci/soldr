@@ -42,7 +42,9 @@ jobs:
     # queue run completes, and the push to main that follows each merge runs
     # this sweep plus ci.yml's end-of-run one, so nothing goes unswept.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-24.04
+    # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
+    # and an unset FORGE_QUICK_LABELS stay on hosted.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     # One sweep at a time, repository-wide, and never cancelled mid-delete.
     concurrency:
@@ -52,7 +54,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           # A same-repository author can lose write access before a rerun.
           # Cache control always executes reviewed base code on PR events.
@@ -86,13 +88,15 @@ jobs:
     # the very overage the sweep is removing. The next main push, schedule or PR
     # judges the converged state.
     if: ${{ github.event_name != 'workflow_run' }}
-    runs-on: ubuntu-24.04
+    # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
+    # and an unset FORGE_QUICK_LABELS stay on hosted.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false

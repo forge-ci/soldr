@@ -83,7 +83,11 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         for forbidden in ("setup-uv", "setup-python", "uv run", "pip install"):
             assert forbidden not in steps, (job_id, forbidden)
         assert job["timeout-minutes"] <= 2, job_id
-        assert job["runs-on"] == "ubuntu-24.04", job_id
+        if job_id == ATTESTATIONS_JOB:
+            # actions/cache/save is not on the forge-quick allowlist.
+            assert job["runs-on"] == "ubuntu-24.04", job_id
+        else:
+            assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
         if job_id == ATTESTATIONS_JOB:
             continue  # pinned separately below
@@ -106,6 +110,14 @@ def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> N
 
 
 ATTESTATIONS_JOB = "attestations"
+
+# soldr#4351, ci.yml RUN-004: ci-pre's light jobs go to forge-quick through the kill
+# switch, and fork PRs never land on the self-hosted class.
+FORGE_QUICK_RUNS_ON = (
+    "${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request'"
+    " || github.event.pull_request.head.repo.full_name == github.repository)"
+    " && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}"
+)
 
 
 def test_attestation_publisher_reads_the_pr_but_runs_only_pinned_ci_lint() -> None:
