@@ -50,9 +50,16 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   delta:
+    needs: fleet
     name: Linux x64 (delta-cache)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # soldr#1978 item 8 burn-down. The workload is fixed -- workflow_dispatch
     # takes no inputs, so this always cooks + builds soldr itself. Ten observed
     # runs land at 10-23 min, so 90 min is ~4x headroom and still a quarter of
@@ -180,8 +187,9 @@ jobs:
           echo "delta job upload bytes: cook=${cook_bytes} delta=${delta_bytes} total=${total}"
 
   baseline:
+    needs: fleet
     name: Linux x64 (single-cache baseline)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # Same fixed workload and headroom as `delta` above (soldr#1978 item 8).
     timeout-minutes: 90
     outputs:
@@ -312,9 +320,9 @@ jobs:
 
   compare:
     name: Side-by-side comparison
-    needs: [delta, baseline]
+    needs: [fleet, delta, baseline]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # A single step that formats the two jobs' outputs into a markdown table
     # -- seconds of work (soldr#1978 item 8).
     timeout-minutes: 15

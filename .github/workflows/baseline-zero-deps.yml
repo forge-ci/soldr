@@ -36,6 +36,12 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   # soldr#1978 item 5. Both `build-soldr` legs used to run this identical
   # x86_64-unknown-linux-gnu build (~305s each). The existing cache could not
   # prevent it: its key has no `matrix.libc` component, so the legs share it,
@@ -46,9 +52,10 @@ jobs:
   # Building it once and passing it forward is the shape `ci.yml` already uses
   # for `e2e-cross-bootstrap-soldr`.
   bootstrap-soldr:
+    needs: fleet
     name: bootstrap soldr for the baseline images
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
@@ -101,9 +108,9 @@ jobs:
 
   build-soldr:
     name: Build soldr for ${{ matrix.target }}
-    needs: bootstrap-soldr
+    needs: [fleet, bootstrap-soldr]
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 45
     strategy:
@@ -269,9 +276,9 @@ jobs:
 
   docker-baseline:
     name: Bootstrap test (${{ matrix.libc }})
-    needs: build-soldr
+    needs: [fleet, build-soldr]
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'fast-build') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 60
     env:

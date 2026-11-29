@@ -82,7 +82,9 @@ def test_archive_shards_reclaim_before_download_and_keep_disk_guards():
         if step.get("uses", "").startswith("actions/download-artifact@")
     )
     assert reclaim_index < download_index
-    assert steps[reclaim_index]["if"] == "runner.os == 'Linux'"
+    assert steps[reclaim_index]["if"] == (
+        "runner.os == 'Linux' && runner.environment == 'github-hosted'"
+    )
     assert "--require-gib 20" in steps[reclaim_index]["run"]
     replay = next(
         step["run"]

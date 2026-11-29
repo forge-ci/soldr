@@ -33,6 +33,12 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   # soldr#1203 + soldr#1213 — perf/benchmark workflows are expensive
   # (build + bench + publish, ~30-60 min). The gate reconciles two
   # concerns:
@@ -45,8 +51,9 @@ jobs:
   # Net: one benchmark per active day, zero on quiet days, and no
   # benchmark runner on an ordinary main push.
   gate:
+    needs: fleet
     name: Decide whether to run
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # soldr#1978 item 8 burn-down: a fetch-depth-250 checkout plus perf_gate.py
     # is a seconds-to-minutes job; 10 min is deep headroom, well under the
     # 360-min default this replaces.

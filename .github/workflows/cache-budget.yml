@@ -45,6 +45,12 @@ permissions:
   actions: write
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   ci-pre:
     name: CI Pre
     if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.event != 'merge_group' }}
@@ -61,9 +67,10 @@ jobs:
   # reviewed workflow and code, never the queue candidate's. Dispatch runs it
   # too, so the sweep can be exercised without waiting for queue traffic.
   queue-cache-sweep:
+    needs: fleet
     name: End-of-queue cache sweep
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'merge_group' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     concurrency:
       group: cache-janitor
@@ -90,9 +97,10 @@ jobs:
         run: python3 -m ci_lint cache janitor --repo .
 
   closed-pr-cleanup:
+    needs: fleet
     name: Delete closed PR caches
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       contents: read

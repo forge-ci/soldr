@@ -177,11 +177,37 @@ def test_linux_x64_musl_replay_is_sharded_and_consumes_its_archive() -> None:
     assert _job_input(run, "artifact_name") == "soldr-ci-e2e-linux-x64-musl"
     assert _job_input(run, "target") == "x86_64-unknown-linux-musl"
     assert _job_input(run, "runs_on") == "ubuntu-24.04"
+    assert _job_input(run, "use_forge_pool") == "true"
     partitions = json.loads(_job_input(run, "replay_partitions").strip("'"))
     assert partitions == [
         {"label": f"{index}-of-6", "value": f"hash:{index}/6", "run_followup": False}
         for index in range(1, 7)
     ]
+
+
+def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> None:
+    same_repo = (
+        "(github.event_name != 'pull_request' || "
+        "github.event.pull_request.head.repo.full_name == github.repository)"
+    )
+    for filename, fallback, default, availability in (
+        (
+            "_ci-cross-build-linux.yml",
+            "'ubuntu-24.04'",
+            "true",
+            "(inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable)",
+        ),
+        ("_ci-target-run.yml", "inputs.runs_on", "false", "inputs.pool_unavailable"),
+    ):
+        workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
+        pool_input = f"      use_forge_pool:\n        type: boolean\n        default: {default}\n"
+        assert pool_input in workflow
+        assert f"&& {same_repo} && {availability} != 'true'" in workflow
+        assert f"fromJSON(vars.FORGE_POOL_LABELS) || {fallback}" in workflow
+
+    release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
+    release_build = _job_block(release, "e2e_macos_x64_build", "e2e_macos_x64_replay")
+    assert _job_input(release_build, "use_forge_pool") == "false"
 
 
 def test_windows_gnu_target_run_is_bounded_and_disk_safe() -> None:
@@ -581,7 +607,7 @@ def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     block = _job_block(ci, "build-linux-x64", "pep517-daemon-smoke")
     # The serial gate stays behind the real Lint job and CI mode. A docs-only
     # PR reports a cheap Lint context, so the host lane skips only that case.
-    assert "\n    needs: [ci-mode, path-selection, lint]\n" in block
+    assert "\n    needs: [fleet, ci-mode, path-selection, lint]\n" in block
     assert "needs.path-selection.outputs.docs_only != 'true'" in block
     assert "needs.lint.result == 'success'" in block
     assert "soldr#1676" in block
@@ -604,7 +630,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # path. The producer runs for opt-in ci-test and full modes.
     assert "needs.ci-mode.outputs.mode != 'minimal'" in producer_header
     assert "\n    needs: [fleet, ci-mode, build-linux-x64]\n" in producer_header
-    assert re.search(r"(?m)^    needs: \[ci-mode, path-selection, lint\]$", host)
+    assert re.search(r"(?m)^    needs: \[fleet, ci-mode, path-selection, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
     # no longer asks for it; the template skips the download on an empty name.

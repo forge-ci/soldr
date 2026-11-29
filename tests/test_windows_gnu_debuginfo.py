@@ -44,9 +44,7 @@ OVERRIDE = "CARGO_PROFILE_CI_NEXTEST_DEBUG"
 @pytest.fixture(scope="module")
 def cross_build_steps() -> list[dict]:
     doc = yaml.safe_load(CROSS_BUILD.read_text(encoding="utf-8"))
-    jobs = doc["jobs"]
-    assert len(jobs) == 1, f"expected one job, got {sorted(jobs)}"
-    return next(iter(jobs.values()))["steps"]
+    return doc["jobs"]["cross-build"]["steps"]
 
 
 def find_step(steps: list[dict], needle: str) -> dict:
@@ -94,7 +92,9 @@ def cross_built_targets() -> list[str]:
     return targets
 
 
-def test_the_condition_selects_gnu_windows_targets_and_no_others() -> None:
+def test_the_condition_selects_gnu_windows_targets_and_no_others(
+    cross_build_steps: list[dict],
+) -> None:
     """Evaluate the real predicate against the real target list.
 
     `contains(inputs.target, 'pc-windows-gnu')` is a substring test, and the
@@ -102,9 +102,7 @@ def test_the_condition_selects_gnu_windows_targets_and_no_others() -> None:
     msvc triples. So this applies the actual needle to the actual targets
     instead of asserting on the condition's text.
     """
-    steps = yaml.safe_load(CROSS_BUILD.read_text(encoding="utf-8"))
-    steps = next(iter(steps["jobs"].values()))["steps"]
-    condition = find_step(steps, OVERRIDE).get("if", "")
+    condition = find_step(cross_build_steps, OVERRIDE).get("if", "")
     match = re.search(r"contains\(\s*inputs\.target\s*,\s*'([^']+)'\s*\)", condition)
     assert match, f"condition is not a recognisable contains(): {condition!r}"
     needle = match.group(1)

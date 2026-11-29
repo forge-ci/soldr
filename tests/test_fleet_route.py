@@ -1,12 +1,11 @@
-"""fleet_route.py: the ci.yml `fleet` selector's runs-on decision."""
+"""Tests for Dell dispatcher availability from Signal's public pool status."""
 
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
-import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -14,67 +13,93 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "fleet_ro
 spec = importlib.util.spec_from_file_location("fleet_route", SCRIPT)
 assert spec and spec.loader
 fr = importlib.util.module_from_spec(spec)
-sys.modules["fleet_route"] = fr
 spec.loader.exec_module(fr)
 
-POOL = '["self-hosted","forge-pool"]'
-HOSTED = '"ubuntu-24.04"'
+LABELS = ["self-hosted", "forge-pool"]
+ORG = "forge-ci"
 
 
-def decide(**kw: str) -> Any:
-    args = {"mode": "", "labels": POOL, "selected": "", "same_repo": "true"} | kw
-    return fr.decide(**args)
+def _status(*hosts: object) -> dict:
+    return {
+        "schema": "forge-ci.pool-status",
+        "version": 1,
+        "orgs": {ORG: {"state": "ok", "dispatcher": {"hosts": list(hosts)}}},
+    }
 
 
-def test_auto_uses_the_selector_answer() -> None:
-    assert json.loads(decide(selected=POOL).runs_on) == ["self-hosted", "forge-pool"]
+def test_busy_and_queued_dispatcher_is_available() -> None:
+    busy = {
+        "age_s": 5,
+        "labels": LABELS,
+        "idle": 0,
+        "busy": 24,
+        "room": 0,
+        "spare": 0,
+        "queued": 10,
+        "hold": None,
+    }
+    assert fr.pool_unavailable(_status(busy), ORG, LABELS) is False
 
 
-def test_auto_without_an_answer_is_hosted() -> None:
-    # pool-select failed or timed out: never block on the pool.
-    route = decide(selected="")
-    assert route.runs_on == HOSTED and "no selector answer" in route.reason
+def test_all_matching_hosts_drained_are_unavailable_even_with_busy_runners() -> None:
+    drained = {
+        "age_s": 4,
+        "labels": LABELS,
+        "busy": 8,
+        "hold": {"reason": "drain", "age_s": 20},
+    }
+    assert fr.pool_unavailable(_status(drained, drained), ORG, LABELS) is True
+    busy = {**drained, "hold": None, "spare": 0}
+    assert fr.pool_unavailable(_status(drained, busy), ORG, LABELS) is False
 
 
-def test_selector_hosted_answer_is_standard_hosted() -> None:
-    assert decide(selected='"ubuntu-latest"').runs_on == HOSTED
+def test_pressure_hold_is_available() -> None:
+    pressured = {
+        "age_s": 4,
+        "labels": LABELS,
+        "spare": 0,
+        "hold": {"reason": "cache", "age_s": 20},
+    }
+    assert fr.pool_unavailable(_status(pressured), ORG, LABELS) is False
 
 
-@pytest.mark.parametrize(
-    "bad", ['"macos-15"', '"ubuntu-24.04-64core"', "{", '["x"]', "3"]
-)
-def test_cost_guard_only_standard_hosted_or_the_pool(bad: str) -> None:
-    assert decide(selected=bad).runs_on == HOSTED
+def test_no_online_matching_dispatcher_is_unavailable() -> None:
+    stale = {"age_s": 181, "labels": LABELS, "hold": None}
+    other = {"age_s": 4, "labels": ["self-hosted", "forge-quick"]}
+    assert fr.pool_unavailable(_status(stale, other), ORG, LABELS) is True
+    assert fr.pool_unavailable(_status(), ORG, LABELS) is True
+    status = _status()
+    status["orgs"][ORG]["dispatcher"] = None
+    assert fr.pool_unavailable(status, ORG, LABELS) is True
 
 
-def test_fork_is_always_hosted() -> None:
-    assert decide(same_repo="false", mode="pool", selected=POOL).runs_on == HOSTED
+@pytest.mark.parametrize("status", [None, {"schema": "unexpected"}, _status(None)])
+def test_unknown_status_keeps_the_pool_preference(status: object) -> None:
+    assert fr.pool_unavailable(status, ORG, LABELS) is None
 
 
-def test_unset_labels_is_hosted() -> None:
-    assert decide(labels="", mode="pool").runs_on == HOSTED
+@pytest.mark.parametrize("unavailable", [True, False, None])
+def test_main_writes_only_confirmed_outages(
+    unavailable: bool | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if unavailable is not None:
+        status = _status() if unavailable else _status({"age_s": 2, "labels": LABELS})
+        monkeypatch.setattr(
+            fr,
+            "urlopen",
+            lambda *args, **kwargs: io.BytesIO(json.dumps(status).encode()),
+        )
+    else:
 
+        def timeout(*_args: object, **_kwargs: object) -> None:
+            raise TimeoutError
 
-def test_kill_switch_hosted() -> None:
-    route = decide(mode="hosted", selected=POOL)
-    assert route.runs_on == HOSTED and "FORGE_POOL_MODE=hosted" in route.reason
-
-
-def test_kill_switch_pool_skips_selection() -> None:
-    assert json.loads(decide(mode="pool").runs_on) == ["self-hosted", "forge-pool"]
-
-
-def test_unknown_mode_is_auto() -> None:
-    assert decide(mode="bogus", selected="").runs_on == HOSTED
-
-
-def test_main_writes_output_and_logs(tmp_path: Path, monkeypatch, capsys) -> None:
+        monkeypatch.setattr(fr, "urlopen", timeout)
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    monkeypatch.setenv("FLEET_MODE", "hosted")
-    monkeypatch.setenv("FLEET_LABELS", POOL)
-    monkeypatch.setenv("FLEET_SELECTED", "")
-    monkeypatch.setenv("FLEET_SAME_REPO", "true")
+    monkeypatch.setenv("FLEET_LABELS", json.dumps(LABELS))
+    monkeypatch.setenv("FLEET_ORG", ORG)
     assert fr.main() == 0
-    assert out.read_text() == f"runs-on={HOSTED}\n"
-    assert "::notice title=fleet::" in capsys.readouterr().out
+    assert out.read_text(encoding="utf-8") == (
+        f"pool-unavailable={str(unavailable is True).lower()}\n"
+    )

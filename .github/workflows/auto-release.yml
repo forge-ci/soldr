@@ -938,6 +938,7 @@ jobs:
     if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success'
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      use_forge_pool: false
       target: x86_64-apple-darwin
       artifact_name: soldr-release-e2e-macos-x64
       source_ref: ${{ needs.prepare.outputs.commit_sha }}
