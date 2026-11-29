@@ -53,6 +53,8 @@ const MAX_REQUEST: usize = 4 * 1024 * 1024;
 const KILL_BYTE: u8 = b'K';
 const TERM_BYTE: u8 = b'T';
 const REAP_GRACE: Duration = Duration::from_secs(5);
+/// Reap backstop while children run, in case SIGCHLD went to another thread.
+const REAP_POLL_MS: libc::c_int = 50;
 
 struct Helper {
     master: OwnedFd,
@@ -540,8 +542,15 @@ fn helper_main(owner: libc::pid_t) -> i32 {
                 revents: 0,
             });
         }
+        // SIGCHLD is blocked only on this thread. If the helper shares its
+        // process with other threads (a test harness re-entering itself), a
+        // process-directed SIGCHLD can land on a thread that discards it and
+        // the signalfd never wakes. While children run, a short timeout makes
+        // the WNOHANG reap below a backstop, so no exit goes unreported.
+        let timeout = if running.is_empty() { -1 } else { REAP_POLL_MS };
         // SAFETY: pollfds is a live array of the given length.
-        let ready = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, -1) };
+        let ready =
+            unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout) };
         if ready == -1 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
