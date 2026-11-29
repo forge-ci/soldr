@@ -51,6 +51,7 @@
 //! `--target *-pc-windows-msvc`) will not reach the error path on a
 //! non-cross build.
 
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -521,9 +522,9 @@ fn restore_bin_exec_bits(bin_dir: &Path) -> Result<(), SoldrError> {
 }
 
 fn extract_tar_zst_tree<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
-    let zst = zstd::stream::read::Decoder::new(reader)
+    let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
-    let mut archive = tar::Archive::new(zst);
+    let mut archive = streaming::TarArchive::new(zst);
     archive.set_preserve_permissions(true);
     archive
         .unpack(dest)
@@ -539,19 +540,10 @@ mod tests {
     fn fake_llvm_archive(dir: &Path) -> PathBuf {
         let archive = dir.join("llvm.tar.zst");
         let file = std::fs::File::create(&archive).expect("create archive");
-        let zst = zstd::stream::write::Encoder::new(file, 1).expect("zstd");
-        let mut tar = tar::Builder::new(zst);
-        let body = b"#!/bin/sh\n";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        tar.append_data(&mut header, "hardlinked/bin/clang", &body[..])
+        let mut tar = kernal_api::archive::TarWriter::zstd(file, 1).expect("zstd");
+        tar.append_bytes("hardlinked/bin/clang", b"#!/bin/sh\n", 0o644)
             .expect("append");
-        tar.into_inner()
-            .expect("tar")
-            .finish()
-            .expect("zstd finish");
+        tar.finish().expect("tar.zst finish");
         archive
     }
 

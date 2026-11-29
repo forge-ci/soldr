@@ -2,6 +2,7 @@
 //!
 //! Compose in a private staging tree, then rename under sdk/. Never overlay a
 //! running LLVM installation: other slots may be using its Linux/Darwin files.
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
 use kernal_api::hash::Sha256Hasher;
@@ -84,8 +85,8 @@ async fn ensure_from_index(
     // runtime subtree to join the composed resources. Headers remain LLVM's.
     let input = staging.path().join("compiler-rt-input");
     std::fs::create_dir(&input)?;
-    let decoder = zstd::stream::read::Decoder::new(std::fs::File::open(downloaded.path())?)?;
-    super::tar_extract::unpack_tar(&mut tar::Archive::new(decoder), &input)?;
+    let decoder = streaming::ZstdDecoder::new(std::fs::File::open(downloaded.path())?)?;
+    super::tar_extract::unpack_tar(&mut streaming::TarArchive::new(decoder), &input)?;
     let overlay = input.join(relative).join("lib/windows");
     copy_resources(&overlay, &staging.path().join(relative).join("lib/windows"))?;
     std::fs::write(staging.path().join(UNIT_RECORD), &record)?;

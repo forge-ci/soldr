@@ -2,6 +2,7 @@
 //!
 //! Extracted from `fetch/mod.rs` during the >1k-LOC refactor.
 
+use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -312,11 +313,11 @@ async fn download_and_extract_with_pin_inner(
             &desired_binaries,
         )?;
     } else if dispatch_name.ends_with(".tar.zst") || dispatch_name.ends_with(".tzst") {
-        let zst = zstd::stream::read::Decoder::new(std::fs::File::open(downloaded.path())?)?;
+        let zst = streaming::ZstdDecoder::new(std::fs::File::open(downloaded.path())?)?;
         extract_tar(zst, staging_dir, &desired_binaries)?;
     } else if dispatch_name.ends_with(".tar.bz2") || dispatch_name.ends_with(".tbz2") {
         // soldr#3735: binstall `pkg-fmt = "tbz2"` (pure-Rust bzip2 backend).
-        let bz = bzip2::read::BzDecoder::new(std::fs::File::open(downloaded.path())?);
+        let bz = streaming::bzip2_decoder(std::fs::File::open(downloaded.path())?);
         extract_tar(bz, staging_dir, &desired_binaries)?;
     } else if dispatch_name.ends_with(".tar") {
         extract_tar(
@@ -434,7 +435,7 @@ fn extract_zip<R: std::io::Read + std::io::Seek>(
     binary_names: &[String],
 ) -> Result<(), SoldrError> {
     let mut archive =
-        zip::ZipArchive::new(reader).map_err(|e| SoldrError::Archive(e.to_string()))?;
+        streaming::ZipArchive::new(reader).map_err(|e| SoldrError::Archive(e.to_string()))?;
     let mut found = std::collections::BTreeSet::new();
 
     for i in 0..archive.len() {
@@ -472,7 +473,7 @@ fn extract_tar_gz<R: std::io::Read>(
     dest_dir: &Path,
     binary_names: &[String],
 ) -> Result<(), SoldrError> {
-    let gz = flate2::read::GzDecoder::new(reader);
+    let gz = streaming::gzip_decoder(reader);
     extract_tar(gz, dest_dir, binary_names)
 }
 
@@ -481,11 +482,11 @@ fn extract_tar_xz<R: std::io::Read>(
     dest_dir: &Path,
     binary_names: &[String],
 ) -> Result<(), SoldrError> {
-    let xz = xz2::read::XzDecoder::new(reader);
+    let xz = streaming::xz_decoder(reader);
     extract_tar(xz, dest_dir, binary_names)
 }
 
-/// Walk a `tar::Archive` over any reader and copy entries whose file
+/// Walk a `kernal_api::archive::streaming::TarArchive` over any reader and copy entries whose file
 /// name matches one of `binary_names` into `dest_dir`. Shared between
 /// the `.tar.gz` and `.tar.xz` extract paths.
 fn extract_tar<R: std::io::Read>(
@@ -493,7 +494,7 @@ fn extract_tar<R: std::io::Read>(
     dest_dir: &Path,
     binary_names: &[String],
 ) -> Result<(), SoldrError> {
-    let mut archive = tar::Archive::new(reader);
+    let mut archive = streaming::TarArchive::new(reader);
     let mut found = std::collections::BTreeSet::new();
 
     for entry in archive
@@ -551,9 +552,9 @@ mod tests {
     fn build_tarball(binary_name: &str, payload: &[u8]) -> Vec<u8> {
         let mut tar_bytes = Vec::new();
         {
-            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let mut builder = streaming::TarBuilder::new(&mut tar_bytes);
             let entry_path = format!("cargo-zigbuild-x86_64-unknown-linux-gnu/{binary_name}");
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(payload.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
@@ -566,7 +567,7 @@ mod tests {
     }
 
     fn xz_compress(data: &[u8]) -> Vec<u8> {
-        let mut compressor = xz2::write::XzEncoder::new(Vec::new(), 6);
+        let mut compressor = streaming::XzEncoder::new(Vec::new(), 6);
         compressor.write_all(data).expect("write");
         compressor.finish().expect("finish")
     }

@@ -2,6 +2,7 @@
 //! loopback HTTP server stands in for GitHub Releases; nothing leaves the
 //! host.
 
+use kernal_api::archive::streaming;
 use std::path::PathBuf;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,8 +23,8 @@ fn fixture_zip() -> Vec<u8> {
     use std::io::Write;
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
-        let mut zip = zip::ZipWriter::new(&mut cursor);
-        let opts = zip::write::SimpleFileOptions::default();
+        let mut zip = streaming::ZipWriter::new(&mut cursor);
+        let opts = streaming::SimpleFileOptions::default();
         zip.start_file(format!("foo-{TRIPLE}/foo"), opts).unwrap();
         zip.write_all(BINARY_BODY).unwrap();
         zip.finish().unwrap();

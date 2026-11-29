@@ -113,7 +113,7 @@ pub mod sqlite_sysroot;
 pub mod syslib_common;
 /// soldr#2300 — tar extraction that materializes symlink entries with
 /// the correct NTFS flavor on Windows (dir links must be `symlink_dir`
-/// or they are non-traversable). Byte-identical to `tar::Archive::unpack`
+/// or they are non-traversable). Byte-identical to `kernal_api::archive::streaming::TarArchive::unpack`
 /// on non-Windows.
 pub mod tar_extract;
 /// soldr#1264 follow-on — manual uv-provisioned maturin env (fallback

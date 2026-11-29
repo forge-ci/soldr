@@ -26,6 +26,7 @@
 //! also appends `KEY=VALUE` lines (e.g. `SDKROOT=/opt/...`) to that
 //! file so a GitHub-Actions runner can pick them up in $GITHUB_ENV.
 
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -821,11 +822,11 @@ pub(crate) fn save_prepare_state(
     // (`-T0` equivalent) lets level 12 finish in a fraction of -19's
     // wall time while keeping the archive small enough to fit GHA's
     // 10 GiB per-repo cache budget comfortably.
-    let mut encoder = zstd::stream::write::Encoder::new(file, 12)
+    let mut encoder = streaming::ZstdEncoder::new(file, 12)
         .map_err(|e| SoldrError::Archive(format!("zstd encoder init: {e}")))?;
     let _ = encoder.multithread(num_cpus_for_zstd());
     let encoder = encoder.auto_finish();
-    let mut builder = tar::Builder::new(encoder);
+    let mut builder = streaming::TarBuilder::new(encoder);
     builder.follow_symlinks(false);
     for root in &roots {
         let rel = match root.strip_prefix(&paths.root) {
@@ -871,9 +872,9 @@ pub(crate) fn restore_prepare_state(archive: &Path, paths: &SoldrPaths) -> Resul
     let legacy_home_relative = {
         let file = std::fs::File::open(archive)
             .map_err(|e| SoldrError::Other(format!("open {}: {e}", archive.display())))?;
-        let zst = zstd::stream::read::Decoder::new(file)
+        let zst = streaming::ZstdDecoder::new(file)
             .map_err(|e| SoldrError::Archive(format!("zstd decoder: {e}")))?;
-        let mut probe = tar::Archive::new(zst);
+        let mut probe = streaming::TarArchive::new(zst);
         let mut legacy = false;
         for entry in probe
             .entries()
@@ -897,9 +898,9 @@ pub(crate) fn restore_prepare_state(archive: &Path, paths: &SoldrPaths) -> Resul
     };
     let file = std::fs::File::open(archive)
         .map_err(|e| SoldrError::Other(format!("open {}: {e}", archive.display())))?;
-    let zst = zstd::stream::read::Decoder::new(file)
+    let zst = streaming::ZstdDecoder::new(file)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder: {e}")))?;
-    let mut tarball = tar::Archive::new(zst);
+    let mut tarball = streaming::TarArchive::new(zst);
     std::fs::create_dir_all(&destination)?;
     tarball
         .unpack(&destination)

@@ -24,6 +24,7 @@
 
 use crate::cache_lib::target_registry::RegistryError;
 use crate::core::hex_lower;
+use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::fs::File;
 use std::io::Read;
@@ -135,7 +136,7 @@ pub fn pack_cook_archive_at_level(
     let temp_path = tmp_dir.join(format!("cook-{pid}-{nanos}.tar.zst.tmp"));
 
     let temp_file = File::create(&temp_path)?;
-    let mut encoder = zstd::Encoder::new(temp_file, level).map_err(io_err)?;
+    let mut encoder = streaming::ZstdEncoder::new(temp_file, level).map_err(io_err)?;
     if cook_uses_long_window(level) {
         encoder.long_distance_matching(true).map_err(io_err)?;
         encoder.window_log(COOK_ZSTD_LONG_WINDOW).map_err(io_err)?;
@@ -150,7 +151,7 @@ pub fn pack_cook_archive_at_level(
     {
         // tar archive: entries recorded relative to source_dir's parent
         // so the leading path component is the profile name.
-        let mut tar_builder = tar::Builder::new(&mut encoder);
+        let mut tar_builder = streaming::TarBuilder::new(&mut encoder);
         let prefix_name = source_dir
             .file_name()
             .map(|n| n.to_owned())
@@ -191,7 +192,7 @@ pub fn pack_cook_archive_at_level(
 /// and turn a hydrate into a broad rebuild. Pax fractional mtimes retain that
 /// ordering while keeping the artifact a normal tar stream.
 fn append_tree_with_precise_mtimes<W: std::io::Write>(
-    builder: &mut tar::Builder<W>,
+    builder: &mut streaming::TarBuilder<W>,
     source_root: &Path,
     archive_root: &Path,
 ) -> Result<(), RegistryError> {
@@ -225,7 +226,9 @@ fn append_tree_with_precise_mtimes<W: std::io::Write>(
     Ok(())
 }
 
-fn pax_mtime(entry: &mut tar::Entry<'_, impl Read>) -> Option<zccache::core::mtime::FileTime> {
+fn pax_mtime(
+    entry: &mut streaming::TarEntry<'_, impl Read>,
+) -> Option<zccache::core::mtime::FileTime> {
     let extensions = entry.pax_extensions().ok()??;
     for extension in extensions.flatten() {
         if extension.key().ok()? != "mtime" {
@@ -562,8 +565,8 @@ pub fn extract_skip_existing(
     dest_root: &Path,
 ) -> Result<ExtractReport, RegistryError> {
     let file = File::open(archive_path)?;
-    let decoder = zstd::Decoder::new(file).map_err(io_err)?;
-    let mut archive = tar::Archive::new(decoder);
+    let decoder = streaming::ZstdDecoder::new(file).map_err(io_err)?;
+    let mut archive = streaming::TarArchive::new(decoder);
     let mut report = ExtractReport::default();
 
     for entry in archive.entries().map_err(io_err)? {

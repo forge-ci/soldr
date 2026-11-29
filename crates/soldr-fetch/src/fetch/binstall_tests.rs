@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::fetch::binstall_template::{self, PkgFmt, TemplateVars};
+use kernal_api::archive::streaming;
 use std::collections::HashMap;
 use std::io::Write as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,9 +16,9 @@ const VERSION: &str = "1.2.3";
 fn tar_of(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut tar_bytes = Vec::new();
     {
-        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut builder = streaming::TarBuilder::new(&mut tar_bytes);
         for (name, payload, mode) in entries {
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(payload.len() as u64);
             header.set_mode(*mode);
             header.set_cksum();
@@ -31,7 +32,7 @@ fn tar_of(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::fast());
     gz.write_all(bytes).expect("gzip");
     gz.finish().expect("gzip finish")
 }
@@ -104,7 +105,7 @@ async fn fixture(pkg_url: &str, pkg_fmt: Option<&str>, asset_suffix: &str, zstd:
     let bin_entry = format!("{CRATE}-{VERSION}/bin/{binary}");
     let tar = tar_of(&[(&bin_entry, payload, 0o755)]);
     let body = if zstd {
-        zstd::stream::encode_all(&tar[..], 3).expect("zstd")
+        kernal_api::archive::zstd_encode(&tar[..], 3).expect("zstd")
     } else {
         gzip(&tar)
     };
@@ -432,7 +433,7 @@ fn bin_tar() -> Vec<u8> {
 #[test]
 fn tbz2_pkg_fmt_resolves() {
     runtime().block_on(async {
-        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        let mut bz = streaming::BzEncoder::new(Vec::new(), streaming::Bzip2Compression::fast());
         bz.write_all(&bin_tar()).expect("bzip2");
         let body = bz.finish().expect("bzip2 finish");
         let s = serve_crate(
@@ -454,7 +455,7 @@ fn default_pkg_url_guess_resolves_without_pkg_url() {
     runtime().block_on(async {
         // No [package.metadata.binstall] at all: binstall's default guesses
         // against `{ repo }/releases/download/...` must find the asset.
-        let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+        let mut xz = streaming::XzEncoder::new(Vec::new(), 1);
         xz.write_all(&bin_tar()).expect("xz");
         let body = xz.finish().expect("xz finish");
         let s = serve_crate(

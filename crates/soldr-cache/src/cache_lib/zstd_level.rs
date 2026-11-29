@@ -31,7 +31,7 @@ pub fn parse_zstd_level(raw: &str) -> Result<i32, String> {
     if level == 0 {
         return Ok(NONE_LEVEL);
     }
-    let range = zstd::compression_level_range();
+    let range = kernal_api::archive::streaming::zstd_compression_level_range();
     if !range.contains(&level) {
         return Err(format!(
             "zstd level {level} is outside {}..={}",

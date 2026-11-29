@@ -29,7 +29,8 @@ fn main() {
 
     let json_bytes = std::fs::read(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
 
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 19).expect("zstd encoder init");
+    let mut encoder = kernal_api::archive::streaming::ZstdEncoder::new(Vec::new(), 19)
+        .expect("zstd encoder init");
     encoder.write_all(&json_bytes).expect("zstd compress write");
     let compressed = encoder.finish().expect("zstd compress finish");
 

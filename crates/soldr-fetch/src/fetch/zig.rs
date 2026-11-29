@@ -16,6 +16,7 @@
 //!   3. Managed fetch from `https://ziglang.org/download/...`, cached
 //!      at `~/.soldr/bin/zig-<MANAGED_ZIG_VERSION>/`.
 
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -376,8 +377,8 @@ fn zig_download_url(version: &str) -> Result<(String, String), SoldrError> {
 }
 
 fn extract_tar_xz_tree<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
-    let xz = xz2::read::XzDecoder::new(reader);
-    let mut archive = tar::Archive::new(xz);
+    let xz = streaming::xz_decoder(reader);
+    let mut archive = streaming::TarArchive::new(xz);
     archive
         .unpack(dest)
         .map_err(|e| SoldrError::Archive(e.to_string()))?;
@@ -389,7 +390,7 @@ fn extract_zip_tree<R: std::io::Read + std::io::Seek>(
     dest: &Path,
 ) -> Result<(), SoldrError> {
     let mut archive =
-        zip::ZipArchive::new(reader).map_err(|e| SoldrError::Archive(e.to_string()))?;
+        streaming::ZipArchive::new(reader).map_err(|e| SoldrError::Archive(e.to_string()))?;
     archive
         .extract(dest)
         .map_err(|e| SoldrError::Archive(e.to_string()))?;
@@ -400,8 +401,10 @@ fn extract_zip_tree<R: std::io::Read + std::io::Seek>(
 mod tests {
     use super::*;
 
-    fn zip_with(build: impl FnOnce(&mut zip::ZipWriter<std::io::Cursor<Vec<u8>>>)) -> Vec<u8> {
-        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    fn zip_with(
+        build: impl FnOnce(&mut streaming::ZipWriter<std::io::Cursor<Vec<u8>>>),
+    ) -> Vec<u8> {
+        let mut zw = streaming::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         build(&mut zw);
         zw.finish().unwrap().into_inner()
     }
@@ -412,7 +415,7 @@ mod tests {
     #[test]
     fn extract_zip_tree_rejects_traversal_and_escaping_symlink() {
         use std::io::Write;
-        let opts = zip::write::SimpleFileOptions::default();
+        let opts = streaming::SimpleFileOptions::default();
 
         let outer = tempfile::tempdir().unwrap();
         let dest = outer.path().join("dest");
@@ -574,10 +577,10 @@ mod tests {
         let root = managed_zig_archive_root();
         let archive = dir.join("zig-fixture.tar.xz");
         let file = std::fs::File::create(&archive).unwrap();
-        let xz = xz2::write::XzEncoder::new(file, 0);
-        let mut builder = tar::Builder::new(xz);
+        let xz = streaming::XzEncoder::new(file, 0);
+        let mut builder = streaming::TarBuilder::new(xz);
         let mut add = |name: String, data: &[u8]| {
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(data.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();

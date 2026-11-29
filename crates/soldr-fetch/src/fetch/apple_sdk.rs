@@ -8,6 +8,7 @@
 //!      by `(SDK version, SDK shape)` and sha256-verified before
 //!      extraction.
 
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -512,9 +513,9 @@ fn validate_extracted_sdk(sdk_dir: &Path) -> Result<(), SoldrError> {
 }
 
 fn extract_tar_zst_tree<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
-    let zst = zstd::stream::read::Decoder::new(reader)
+    let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
-    let mut archive = tar::Archive::new(zst);
+    let mut archive = streaming::TarArchive::new(zst);
     unpack_tar_filtered(&mut archive, dest, |path| {
         if is_optional_man_entry(path) {
             return Ok(true);
@@ -893,9 +894,9 @@ mod tests {
     fn extract_skips_windows_invalid_manpage_names() {
         let mut raw = Vec::new();
         {
-            let encoder = zstd::stream::write::Encoder::new(&mut raw, 1).expect("zstd");
-            let mut builder = tar::Builder::new(encoder);
-            let mut header = tar::Header::new_gnu();
+            let encoder = streaming::ZstdEncoder::new(&mut raw, 1).expect("zstd");
+            let mut builder = streaming::TarBuilder::new(encoder);
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(3);
             header.set_mode(0o644);
             header.set_cksum();
@@ -912,8 +913,8 @@ mod tests {
                 "package/sdk/usr/",
                 "package/sdk/usr/lib/",
             ] {
-                let mut header = tar::Header::new_gnu();
-                header.set_entry_type(tar::EntryType::Directory);
+                let mut header = streaming::TarHeader::new_gnu();
+                header.set_entry_type(streaming::TarEntryType::Directory);
                 header.set_size(0);
                 header.set_mode(0o755);
                 header.set_cksum();
@@ -921,7 +922,7 @@ mod tests {
                     .append_data(&mut header, dir, std::io::empty())
                     .expect("directory");
             }
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(3);
             header.set_mode(0o644);
             header.set_cksum();
@@ -951,9 +952,9 @@ mod tests {
     fn extract_rejects_invalid_paths_outside_optional_man_tree() {
         let mut raw = Vec::new();
         {
-            let encoder = zstd::stream::write::Encoder::new(&mut raw, 1).expect("zstd");
-            let mut builder = tar::Builder::new(encoder);
-            let mut header = tar::Header::new_gnu();
+            let encoder = streaming::ZstdEncoder::new(&mut raw, 1).expect("zstd");
+            let mut builder = streaming::TarBuilder::new(encoder);
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(3);
             header.set_mode(0o644);
             header.set_cksum();

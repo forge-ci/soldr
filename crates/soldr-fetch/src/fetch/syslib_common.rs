@@ -27,6 +27,7 @@
 //! same flow six times would just be six copies of the same bug
 //! site.
 
+use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
 use super::manifest_lookup;
@@ -228,9 +229,9 @@ fn missing_catalogue_entry_message(
 }
 
 fn extract_tar_zst<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
-    let zst = zstd::stream::read::Decoder::new(reader)
+    let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
-    let mut archive = tar::Archive::new(zst);
+    let mut archive = streaming::TarArchive::new(zst);
     // soldr#2300: symlink-aware unpack — on Windows, dir symlinks such as
     // the GNU/Linux sysroot's `usr/lib -> lib64` must be created with the
     // directory flavor (or copied) to be traversable.

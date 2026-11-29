@@ -233,14 +233,14 @@ pub fn save_with_projection(
     write_archive_file(opts.out, |out_file| {
     let out_buf = BufWriter::with_capacity(8 * 1024 * 1024, out_file);
     let mut zstd_encoder =
-        zstd::stream::write::Encoder::new(out_buf, opts.zstd_level).map_err(SaveLoadError::Zstd)?;
+        kernal_api::archive::streaming::ZstdEncoder::new(out_buf, opts.zstd_level).map_err(SaveLoadError::Zstd)?;
     zstd_encoder
         .multithread(num_cpus_for(opts.threads))
         .map_err(SaveLoadError::Zstd)?;
 
     {
-        let mut tar_builder = tar::Builder::new(&mut zstd_encoder);
-        tar_builder.mode(tar::HeaderMode::Deterministic);
+        let mut tar_builder = kernal_api::archive::streaming::TarBuilder::new(&mut zstd_encoder);
+        tar_builder.mode(kernal_api::archive::streaming::TarHeaderMode::Deterministic);
 
         // 1) manifest as a regular file at archive root
         {
@@ -513,15 +513,15 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>> {
 }
 
 fn append_manifest_entry<W: Write>(
-    tar_builder: &mut tar::Builder<W>,
+    tar_builder: &mut kernal_api::archive::streaming::TarBuilder<W>,
     manifest: &Manifest,
     manifest_bytes: &[u8],
 ) -> Result<()> {
-    let mut header = tar::Header::new_gnu();
+    let mut header = kernal_api::archive::streaming::TarHeader::new_gnu();
     header.set_size(manifest_bytes.len() as u64);
     header.set_mode(0o644);
     header.set_mtime(manifest.saved_at_ms.max(0) as u64 / 1000);
-    header.set_entry_type(tar::EntryType::Regular);
+    header.set_entry_type(kernal_api::archive::streaming::TarEntryType::Regular);
     header.set_cksum();
     tar_builder
         .append_data(&mut header, MANIFEST_NAME, manifest_bytes)
@@ -540,7 +540,7 @@ fn append_manifest_entry<W: Write>(
 /// payload (it is the delta-metadata-only shape), so the archive stays
 /// loadable; any other open error still fails loudly.
 fn append_cache_file_entry<W: Write>(
-    tar_builder: &mut tar::Builder<W>,
+    tar_builder: &mut kernal_api::archive::streaming::TarBuilder<W>,
     cache_dir: &Path,
     abs: &Path,
     meta: &std::fs::Metadata,
@@ -552,7 +552,7 @@ fn append_cache_file_entry<W: Write>(
 }
 
 fn append_cache_file_entry_at<W: Write>(
-    tar_builder: &mut tar::Builder<W>,
+    tar_builder: &mut kernal_api::archive::streaming::TarBuilder<W>,
     abs: &Path,
     rel: &Path,
     meta: &std::fs::Metadata,
@@ -572,7 +572,7 @@ fn append_cache_file_entry_at<W: Write>(
         }
         Err(e) => return Err(io(abs, e)),
     };
-    let mut header = tar::Header::new_gnu();
+    let mut header = kernal_api::archive::streaming::TarHeader::new_gnu();
     header.set_metadata(meta);
     header.set_cksum();
     tar_builder
@@ -598,14 +598,14 @@ fn write_delta_archive(
     write_archive_file(out, |out_file| {
     let out_buf = BufWriter::with_capacity(8 * 1024 * 1024, out_file);
     let mut zstd_encoder =
-        zstd::stream::write::Encoder::new(out_buf, zstd_level).map_err(SaveLoadError::Zstd)?;
+        kernal_api::archive::streaming::ZstdEncoder::new(out_buf, zstd_level).map_err(SaveLoadError::Zstd)?;
     zstd_encoder
         .multithread(num_cpus_for(threads))
         .map_err(SaveLoadError::Zstd)?;
 
     {
-        let mut tar_builder = tar::Builder::new(&mut zstd_encoder);
-        tar_builder.mode(tar::HeaderMode::Deterministic);
+        let mut tar_builder = kernal_api::archive::streaming::TarBuilder::new(&mut zstd_encoder);
+        tar_builder.mode(kernal_api::archive::streaming::TarHeaderMode::Deterministic);
 
         append_manifest_entry(&mut tar_builder, manifest, &manifest_bytes)?;
 
@@ -657,8 +657,8 @@ fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> R
 pub fn read_manifest_from_archive(archive: &Path) -> Result<Manifest> {
     let in_file = File::open(archive).map_err(|e| io(archive, e))?;
     let buf = BufReader::with_capacity(16 * 1024 * 1024, in_file);
-    let zstd_reader = zstd::stream::read::Decoder::new(buf).map_err(SaveLoadError::Zstd)?;
-    let mut tar_reader = tar::Archive::new(zstd_reader);
+    let zstd_reader = kernal_api::archive::streaming::ZstdDecoder::new(buf).map_err(SaveLoadError::Zstd)?;
+    let mut tar_reader = kernal_api::archive::streaming::TarArchive::new(zstd_reader);
     for entry in tar_reader.entries().map_err(SaveLoadError::BareIo)? {
         let mut entry = entry.map_err(SaveLoadError::BareIo)?;
         let path = entry.path().map_err(SaveLoadError::BareIo)?.into_owned();

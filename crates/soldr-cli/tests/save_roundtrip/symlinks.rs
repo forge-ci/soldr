@@ -19,6 +19,7 @@
 //! self-contained `mod symlinks { .. }` block, so it is the natural seam.
 
 use super::*;
+use kernal_api::archive::streaming;
 use prost::Message as _;
 use soldr_cli::cache_lib::save::{Manifest, SymlinkEntry, MANIFEST_NAME};
 
@@ -252,21 +253,21 @@ fn load_refuses_crafted_escaping_symlink_manifest() {
     let archive = dir.path().join("crafted.tar.zst");
     {
         let out = fs::File::create(&archive).unwrap();
-        let mut enc = zstd::stream::write::Encoder::new(out, 1).unwrap();
+        let mut enc = streaming::ZstdEncoder::new(out, 1).unwrap();
         {
-            let mut tar = tar::Builder::new(&mut enc);
-            let mut header = tar::Header::new_gnu();
+            let mut tar = streaming::TarBuilder::new(&mut enc);
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(manifest_bytes.len() as u64);
             header.set_mode(0o644);
-            header.set_entry_type(tar::EntryType::Regular);
+            header.set_entry_type(streaming::TarEntryType::Regular);
             header.set_cksum();
             tar.append_data(&mut header, MANIFEST_NAME, &manifest_bytes[..])
                 .unwrap();
             let body: &[u8] = b"payload";
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(body.len() as u64);
             header.set_mode(0o644);
-            header.set_entry_type(tar::EntryType::Regular);
+            header.set_entry_type(streaming::TarEntryType::Regular);
             header.set_cksum();
             tar.append_data(&mut header, "cache/payload.bin", body)
                 .unwrap();

@@ -29,7 +29,7 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
 /// Unpack `archive` into `dest`. Tar creates symlinks natively on Linux;
 /// the `filter` (when present) skips matching entries.
 pub fn unpack_archive_entries<R, F>(
-    archive: &mut tar::Archive<R>,
+    archive: &mut kernal_api::archive::streaming::TarArchive<R>,
     dest: &Path,
     mut filter: Option<F>,
 ) -> std::io::Result<()>

@@ -2,6 +2,7 @@
 //! production-source ceiling.
 
 use super::*;
+use kernal_api::archive::streaming;
 
 #[test]
 fn projected_snapshot_uses_portable_paths_in_full_and_delta_archives() {
@@ -432,7 +433,7 @@ fn a_file_that_vanishes_before_the_append_is_skipped_not_fatal() {
     let out = tmp.path().join("out.tar");
     let appended = {
         let file = File::create(&out).expect("create");
-        let mut tar_builder = tar::Builder::new(file);
+        let mut tar_builder = streaming::TarBuilder::new(file);
         let appended = append_cache_file_entry(&mut tar_builder, cache, &abs, &meta)
             .expect("a vanished file must not fail the save");
         tar_builder.finish().expect("finish");
@@ -449,14 +450,14 @@ fn a_file_that_vanishes_before_the_append_is_skipped_not_fatal() {
         .expect("present");
     let appended = {
         let file = File::create(&out).expect("create");
-        let mut tar_builder = tar::Builder::new(file);
+        let mut tar_builder = streaming::TarBuilder::new(file);
         let appended =
             append_cache_file_entry(&mut tar_builder, cache, &keep, &meta).expect("append");
         tar_builder.finish().expect("finish");
         appended
     };
     assert!(appended, "a present file must still be archived");
-    let entries = tar::Archive::new(File::open(&out).expect("open"))
+    let entries = streaming::TarArchive::new(File::open(&out).expect("open"))
         .entries()
         .expect("entries")
         .count();
@@ -681,7 +682,7 @@ fn extract_one_returns_error_with_failing_path() {
     // is a parent directory. create_dir_all should bail.
     let job = ExtractJob {
         dest: blocking_file.join("child.bin"),
-        entry_type: tar::EntryType::Regular,
+        entry_type: streaming::TarEntryType::Regular,
         body: b"unused".to_vec(),
         mtime_secs: None,
         mtime_ns: None,
@@ -728,7 +729,7 @@ fn dropping_dispatch_without_finish_still_waits_for_workers() {
         dispatch
             .send(ExtractJob {
                 dest: dest.clone(),
-                entry_type: tar::EntryType::Regular,
+                entry_type: streaming::TarEntryType::Regular,
                 body: b"payload".to_vec(),
                 mtime_secs: None,
                 mtime_ns: None,
@@ -940,7 +941,7 @@ mod etxtbsy_tests {
     fn regular_job(dest: PathBuf, body: &[u8], mode: Option<u32>) -> ExtractJob {
         ExtractJob {
             dest,
-            entry_type: tar::EntryType::Regular,
+            entry_type: kernal_api::archive::streaming::TarEntryType::Regular,
             body: body.to_vec(),
             mtime_secs: Some(1_700_000_000),
             mtime_ns: None,

@@ -1,4 +1,5 @@
 use super::*;
+use kernal_api::archive::streaming;
 
 fn fixture() -> ManifestIndex {
     ManifestIndex::from_v2_json(include_str!(
@@ -126,10 +127,10 @@ fn rejects_wrong_host_target_version_and_missing_or_misbound_units() {
 }
 
 fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-    let mut tar = tar::Builder::new(encoder);
+    let encoder = streaming::ZstdEncoder::new(Vec::new(), 1).unwrap();
+    let mut tar = streaming::TarBuilder::new(encoder);
     for (name, bytes) in files {
-        let mut header = tar::Header::new_gnu();
+        let mut header = streaming::TarHeader::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o755);
         // Match published GNU tar bundles. append_data/set_path normalize `./`,

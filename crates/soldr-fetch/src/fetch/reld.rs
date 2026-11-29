@@ -275,6 +275,7 @@ mod tests {
     use super::*;
     use crate::core::SoldrPaths;
     use crate::fetch::trust;
+    use kernal_api::archive::streaming;
     use kernal_api::hash::Sha256Hasher;
     use std::io::Write as _;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -295,8 +296,8 @@ mod tests {
     /// (plus the platform's exe suffix) with the given body, mirroring the
     /// on-disk shape a real release asset extracts into.
     fn build_fixture_archive(body: &[u8]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_gnu();
+        let mut builder = streaming::TarBuilder::new(Vec::new());
+        let mut header = streaming::TarHeader::new_gnu();
         header.set_size(body.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
@@ -306,7 +307,7 @@ mod tests {
             .expect("append fixture reld binary");
         let tar_bytes = builder.into_inner().expect("finish tar");
 
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::default());
         gz.write_all(&tar_bytes).expect("write tar into gzip");
         gz.finish().expect("finish gzip")
     }
@@ -554,19 +555,19 @@ mod tests {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut builder = tar::Builder::new(Vec::new());
+        let mut builder = streaming::TarBuilder::new(Vec::new());
         for (name, body) in [
             ("reld-v0.2.3-x/reld", b"reld".as_slice()),
             ("reld-v0.2.3-x/libllvm_ld.so", b"engine".as_slice()),
             ("reld-v0.2.3-x/LICENSE-LLVM.txt", b"llvm".as_slice()),
         ] {
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(body.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
             builder.append_data(&mut header, name, body).unwrap();
         }
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::default());
         gz.write_all(&builder.into_inner().unwrap()).unwrap();
         let body = gz.finish().unwrap();
         let asset = ReleaseAsset {
@@ -601,9 +602,9 @@ mod tests {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut builder = tar::Builder::new(Vec::new());
+        let mut builder = streaming::TarBuilder::new(Vec::new());
         for name in ["d/reld", "d/reld-link"] {
-            let mut header = tar::Header::new_gnu();
+            let mut header = streaming::TarHeader::new_gnu();
             header.set_size(4);
             header.set_mode(0o755);
             header.set_cksum();
@@ -611,7 +612,7 @@ mod tests {
                 .append_data(&mut header, name, b"new!".as_slice())
                 .unwrap();
         }
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::default());
         gz.write_all(&builder.into_inner().unwrap()).unwrap();
         let body = gz.finish().unwrap();
         let asset = ReleaseAsset {

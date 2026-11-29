@@ -262,10 +262,9 @@ control-signal = []
 tauri-webview-test-support = ["tauri-webview", "dep:png"]
 hash-sha256 = ["dep:sha2"]
 archive = ["dep:zip", "dep:tar", "dep:zstd", "dep:flate2", "dep:bzip2", "dep:xz2"]
-# tar.xz / tar.bz2 decoding through pure-Rust backends. `zip` is built with
-# Deflate only, so these features are the sole source of lzma-rust2 / bzip2.
+# Enable tar.xz and tar.bz2 for the high-level extraction API.
 archive-xz = ["archive", "dep:lzma-rust2"]
-archive-bzip2 = ["archive", "dep:bzip2"]
+archive-bzip2 = ["archive"]
 # Test-only native authentication and guest-header experiment.
 archive-auth-test-support = ["archive", "dep:openssl", "dep:tempfile"]
 # One HTTP client, two TLS backends: `http-client` uses the platform's native

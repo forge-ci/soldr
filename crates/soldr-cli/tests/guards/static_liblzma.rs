@@ -17,40 +17,18 @@ use crate::common;
 
 #[test]
 fn xz2_statically_links_lzma() {
-    let root = common::workspace_root();
-    let manifest =
-        std::fs::read_to_string(root.join("Cargo.toml")).expect("read workspace Cargo.toml");
-
-    let mut in_section = false;
-    let mut xz2_line: Option<String> = None;
-    for raw in manifest.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_section = line == "[workspace.dependencies]";
-            continue;
-        }
-        if in_section {
-            if let Some(rest) = line.strip_prefix("xz2") {
-                let rest = rest.trim_start();
-                if rest.starts_with('=') {
-                    xz2_line = Some(line.to_string());
-                    break;
-                }
-            }
-        }
-    }
-
-    let xz2_line = xz2_line
-        .expect("[workspace.dependencies] must declare xz2 (see fetch::archive .tar.xz support)");
+    let path = common::workspace_root().join("_vender/kernal-api/Cargo.toml");
+    let manifest = std::fs::read_to_string(path).expect("read vendored kernal-api Cargo.toml");
+    let manifest: toml::Value = toml::from_str(&manifest).expect("parse kernal-api Cargo.toml");
+    let features = manifest["dependencies"]["xz2"]["features"]
+        .as_array()
+        .expect("kernal-api must declare features for its xz2 dependency");
 
     assert!(
-        xz2_line.contains("\"static\""),
-        "xz2 in [workspace.dependencies] is `{xz2_line}` and does not enable the \"static\" \
-         feature. Without it, lzma-sys dynamically links whatever liblzma pkg-config finds on \
-         the build host; auditwheel then vendors that into soldr.libs/ with an \
-         $ORIGIN/../soldr.libs RPATH that soldr's relocated shim images cannot resolve, and \
-         every wrapped compile fails with \"error while loading shared libraries: liblzma...\". \
-         Declare it as `xz2 = {{ version = \"0.1\", features = [\"static\"] }}`."
+        features
+            .iter()
+            .any(|feature| feature.as_str() == Some("static")),
+        "kernal-api must enable xz2's static feature so relocated Soldr executables can run"
     );
 }
 

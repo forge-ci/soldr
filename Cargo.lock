@@ -2065,8 +2065,10 @@ version = "0.1.42"
 dependencies = [
  "blake3",
  "bytes",
+ "bzip2",
  "crash-handler",
  "dirs",
+ "flate2",
  "framehop",
  "futures-core",
  "futures-util",
@@ -2092,6 +2094,7 @@ dependencies = [
  "sha2 0.10.9",
  "strsim",
  "sysinfo",
+ "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -2101,6 +2104,9 @@ dependencies = [
  "widestring",
  "winapi",
  "windows-sys 0.61.2",
+ "xz2",
+ "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -3996,13 +4002,11 @@ dependencies = [
  "serde_json",
  "soldr-core",
  "soldr-platform",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
  "toml",
  "tracing",
  "zccache",
- "zstd",
 ]
 
 [[package]]
@@ -4035,7 +4039,6 @@ dependencies = [
  "soldr-daemon",
  "soldr-fetch",
  "soldr-platform",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -4045,8 +4048,6 @@ dependencies = [
  "widestring",
  "windows-sys 0.61.2",
  "zccache",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -4097,8 +4098,6 @@ dependencies = [
 name = "soldr-fetch"
 version = "0.9.62"
 dependencies = [
- "bzip2",
- "flate2",
  "kernal-api",
  "minisign-verify",
  "semver",
@@ -4106,15 +4105,11 @@ dependencies = [
  "serde_json",
  "soldr-core",
  "soldr-platform",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "toml",
  "url",
- "xz2",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -4137,7 +4132,6 @@ dependencies = [
  "running-process",
  "serde",
  "serde_json",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
