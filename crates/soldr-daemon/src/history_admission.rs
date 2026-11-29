@@ -54,6 +54,25 @@ pub(crate) fn available_bytes(snapshot: &HostResourceSnapshot) -> Option<u64> {
     }
 }
 
+/// Assumed tree peak for a cold-start heavy unit (soldr#4331): no trusted
+/// history, but it matches the name lists or the heavy `--test` link size.
+/// Calibrated from the worst measured kill these rules were added for
+/// (`soldr_cli --test` dying above 5 GiB, see `amalgamation.rs`), rounded up.
+pub(crate) const COLD_START_HEAVY_PEAK_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+/// Slots for a cold-start heavy unit: [`history_weight`] on the assumed peak.
+/// Every slot when memory cannot be read, the old exclusive protection. On a
+/// two-slot 7 GiB hosted runner this is still both slots.
+pub(crate) fn cold_start_weight(available: Option<u64>, max: u32) -> u32 {
+    let assumed = UnitMemory {
+        peak_rss_bytes: COLD_START_HEAVY_PEAK_BYTES,
+        tree_peak_rss_bytes: COLD_START_HEAVY_PEAK_BYTES,
+        updated_ms: 0,
+        samples: MIN_TRUSTED_SAMPLES,
+    };
+    history_weight(Some(assumed), available, max).unwrap_or(max.max(1))
+}
+
 /// Weighted admission (soldr#4331): how many of the `max` compiler slots a
 /// trusted, remembered unit should hold so the slots it shares with other
 /// compiles stay within the memory available right now.

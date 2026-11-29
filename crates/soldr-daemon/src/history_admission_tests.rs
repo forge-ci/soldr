@@ -83,6 +83,16 @@ fn headroom_is_applied_before_comparing() {
 }
 
 #[test]
+fn cold_start_heavy_units_scale_with_the_host() {
+    // A 7 GiB two-slot hosted runner keeps full-width protection; a large
+    // host runs a cold heavy link beside the rest; no reading takes all.
+    assert_eq!(cold_start_weight(Some(7 * GIB), 2), 2);
+    assert_eq!(cold_start_weight(Some(90 * GIB), 10), 1);
+    assert_eq!(cold_start_weight(Some(30 * GIB), 10), 3);
+    assert_eq!(cold_start_weight(None, 10), 10);
+}
+
+#[test]
 fn available_memory_prefers_cgroup_headroom_over_mem_available() {
     let bounded = soldr_platform::host::resources::HostResourceSnapshot {
         cgroup_limit_bytes: Some(16 * GIB),

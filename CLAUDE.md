@@ -249,7 +249,8 @@ Work down it. Stop at the first rung that actually fits the problem.
    before zccache takes a compile slot. Soldr no longer requests zccache's
    exclusive resource lock for its own units. A trusted history overrides the
    name lists and the `--test` extern-size rule; a fresh root (every CI run)
-   has none, so those remain the cold-start rule and take every slot.
+   has none, so those remain the cold-start rule: such a unit is weighed as a
+   6 GiB peak (still every slot on a two-slot hosted runner).
    `soldr daemon status` reports weighted waits, holds and grants.
 3. **Give the machine headroom.** `.github/scripts/setup_ci_swap.sh` — 14 GB of
    swap for <1 s. Note that soldr#2453's own workflow comment records which rung

@@ -104,8 +104,8 @@ impl ResidentCompileAdmission {
     /// A trusted measured history decides (see
     /// [`crate::history_admission::history_weight`]); the cold-start name and
     /// extern-size rules in `amalgamation.rs` only apply to a unit this machine
-    /// has not measured twice, and then ask for every slot (the old exclusive
-    /// protection). Everything else is weight 1. The weight never exceeds the
+    /// has not measured twice, and then weigh an assumed worst-case peak
+    /// against available memory ([`crate::history_admission::cold_start_weight`]). Everything else is weight 1. The weight never exceeds the
     /// slots resident leases leave to compilers, so a heavy unit cannot queue
     /// forever behind a long nextest reservation.
     fn weight_for(&self, request: &HostCompilerRequest<'_>) -> (u32, bool) {
@@ -145,7 +145,11 @@ impl ResidentCompileAdmission {
                 1
             }
         } else if crate::amalgamation::cold_start_requires_full_width(args) {
-            max
+            let snapshot = soldr_platform::host::resources::HostResourceSnapshot::capture();
+            crate::history_admission::cold_start_weight(
+                crate::history_admission::available_bytes(&snapshot),
+                max,
+            )
         } else {
             1
         };
@@ -334,17 +338,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cold_start_heavy_unit_takes_every_usable_slot() {
-        // No history: the cold-start rule asks for every slot resident leases
-        // leave free, never more (soldr#4331).
+    async fn cold_start_heavy_unit_never_exceeds_usable_slots() {
+        // The cold-start weight depends on this host's memory; whatever it
+        // is, it never exceeds the slots resident leases leave free.
         let admission = ResidentCompileAdmission::new(10);
         let args: Vec<String> = ["--crate-name", "kernal_api", "--crate-type", "lib"]
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        assert_eq!(admission.weight_for_args(true, &args), (10, true));
-        let _lease = admission.acquire_resident(6).await.expect("lease");
-        assert_eq!(admission.weight_for_args(true, &args), (4, true));
+        let (weight, _) = admission.weight_for_args(true, &args);
+        assert!((1..=10).contains(&weight));
+        let _lease = admission.acquire_resident(8).await.expect("lease");
+        assert!(admission.weight_for_args(true, &args).0 <= 2);
         assert_eq!(admission.weight_for_args(false, &args), (1, false));
         let light: Vec<String> = ["--crate-name", "serde", "--crate-type", "lib"]
             .iter()
