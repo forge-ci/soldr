@@ -306,6 +306,15 @@ mod runtime;
 /// ownership names before later phases move a capability behind them.
 pub mod platform;
 
+/// Opt-in logging interoperability for applications that own their subscriber setup.
+#[cfg(any(
+    feature = "log-tracing",
+    feature = "log-appender",
+    feature = "log-subscriber",
+    feature = "log-console"
+))]
+pub mod log;
+
 #[cfg(feature = "ipc")]
 pub use platform::ipc;
 

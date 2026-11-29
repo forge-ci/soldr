@@ -144,6 +144,11 @@ terminal-input = []
 fs = ["dep:cap-fs-ext", "dep:cap-std", "dep:dirs", "dep:filetime", "dep:globset", "dep:jwalk", "dep:reflink-copy", "dep:tempfile", "dep:widestring"]
 # Native disk accounting without the general-purpose filesystem dependencies.
 fs-scan = []
+# Logging interoperability for applications that install their own subscribers.
+log-tracing = ["dep:tracing"]
+log-appender = ["dep:tracing-appender"]
+log-subscriber = ["tracing-subscriber/env-filter"]
+log-console = ["dep:console-subscriber"]
 # Filesystem-change-notification primitive: watcher construction and event
 # classification only, not debouncing, ignore-lists, or cache-invalidation
 # policy. Linux and macOS privately adapt the exact-pinned `notify` release;
@@ -458,6 +463,7 @@ tonic = { version = "=0.14.6", default-features = false, features = [
   "transport",
 ], optional = true }
 tracing = { version = "=0.1.44", optional = true }
+tracing-appender = { version = "=0.2.5", optional = true }
 tracing-subscriber = { version = "=0.3.23", optional = true }
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"], optional = true }
 url = { version = "=2.5.8", optional = true }
