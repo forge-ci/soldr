@@ -17,7 +17,7 @@ fn reld_selection(
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -345,7 +345,7 @@ fn darwin_prepare_exports_blessed_env_for_deferred_cook() {
     let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
     let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
 
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(run(
             "x86_64-apple-darwin".to_string(),

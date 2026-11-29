@@ -123,7 +123,7 @@ fn broker_stop_terminates_running_broker() {
 /// must exit of its own accord.
 ///
 /// Every broker stop used to burn the full 10s drain deadline and then
-/// SIGKILL: the broker fanned one `tokio::sync::Notify` out to three loops
+/// SIGKILL: the broker fanned one `kernal_api::rt::tokio::sync::Notify` out to three loops
 /// (accept, route reaper, RSS watchdog) but signalled it with `notify_one()`,
 /// which wakes exactly one waiter. The reaper registered first and swallowed
 /// every SHUTDOWN, so the accept loop that owns the exit never heard it.

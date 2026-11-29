@@ -1512,7 +1512,7 @@ fn nextest_archive_linux_bootstrap_reconstructs_zig_linker_env() {
         let mut env = Vec::new();
         let mut cargo_args = Vec::new();
 
-        tokio::runtime::Runtime::new()
+        kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(append_subcommand_transitive_bin_dirs(
                 "nextest",
@@ -1611,7 +1611,7 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
     let mut env = Vec::new();
     let mut cargo_args = Vec::new();
 
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(append_subcommand_transitive_bin_dirs(
             "nextest",

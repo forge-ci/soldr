@@ -17,10 +17,10 @@
 struct ControlContext {
     daemon_identity: running_process::broker::backend_handle::DaemonProcess,
     shutdown: Arc<crate::daemon::maintenance::ShutdownSignal>,
-    state: tokio::sync::watch::Receiver<Option<Arc<State>>>,
+    state: kernal_api::rt::tokio::sync::watch::Receiver<Option<Arc<State>>>,
     /// Permits for control requests being served; see
     /// [`MAX_CONTROL_REQUESTS_IN_FLIGHT`].
-    in_flight: Arc<tokio::sync::Semaphore>,
+    in_flight: Arc<kernal_api::rt::tokio::sync::Semaphore>,
 }
 
 /// soldr#3839: a wedged daemon held 542 control sockets, one parked task per
@@ -34,13 +34,13 @@ impl ControlContext {
     fn new(
         daemon_identity: running_process::broker::backend_handle::DaemonProcess,
         shutdown: Arc<crate::daemon::maintenance::ShutdownSignal>,
-        state: tokio::sync::watch::Receiver<Option<Arc<State>>>,
+        state: kernal_api::rt::tokio::sync::watch::Receiver<Option<Arc<State>>>,
     ) -> Self {
         Self {
             daemon_identity,
             shutdown,
             state,
-            in_flight: Arc::new(tokio::sync::Semaphore::new(
+            in_flight: Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(
                 MAX_CONTROL_REQUESTS_IN_FLIGHT,
             )),
         }
@@ -59,7 +59,7 @@ impl ControlContext {
 
 /// The control accept task, aborted when dropped: a bringup that returns early
 /// must not leave an accept loop holding the endpoint it claimed.
-struct AcceptTask(tokio::task::JoinHandle<()>);
+struct AcceptTask(kernal_api::rt::tokio::task::JoinHandle<()>);
 
 impl AcceptTask {
     fn abort(&self) {
@@ -92,7 +92,7 @@ async fn run_accept_loop_unix(
         }
         let peer = crate::daemon::ipc_peer::PeerIdentity::from_accepted_peer(&accepted.peer);
         let control = control.clone();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let _ = handle_connection(accepted.stream, control, peer).await;
         });
     }
@@ -127,11 +127,11 @@ fn spawn_windows_pipe_instance(
     control: ControlContext,
     first_pipe_instance: bool,
 ) {
-    // Keep this launcher synchronous. Calling `tokio::spawn` directly from
+    // Keep this launcher synchronous. Calling `kernal_api::rt::tokio::spawn` directly from
     // `accept_windows_pipe_instance` would make the async function's opaque
     // future recursively depend on itself, which Windows rejects because its
     // `Send` bound cannot be inferred.
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         if let Err(error) =
             accept_windows_pipe_instance(pipe_name, control, first_pipe_instance).await
         {
@@ -158,7 +158,7 @@ async fn accept_windows_pipe_instance(
     // Drop the instance as soon as shutdown starts. Otherwise a wrapper can
     // connect after the compile service has latched shut. Unix drops its
     // listener with the accept task; this gives Windows the same fallback.
-    let connected = tokio::select! {
+    let connected = kernal_api::rt::tokio::select! {
         result = crate::platform::ipc::peer::pipe_server_connect(&mut server) => result.is_ok(),
         _ = control.shutdown.wait() => return Ok(()),
     };

@@ -9,11 +9,11 @@ use crate::fetch::stream_download::get_request;
 use crate::fetch::stream_download::{
     send_control_request_with_pool, stream_response_to_temp_file_with_pool, ASSET_SAFETY_TIMEOUT,
 };
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 async fn serve_redirect_chain(redirects: u32) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -22,7 +22,7 @@ async fn serve_redirect_chain(redirects: u32) -> String {
     let address = listener.local_addr().expect("redirect chain address");
     let url = format!("http://{address}/asset");
     let location = url.clone();
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         for hop in 0..=redirects {
             let (mut socket, _) = listener.accept().await.expect("accept redirect chain hop");
             let mut request = [0_u8; 1024];
@@ -78,7 +78,7 @@ fn manual_redirect_limit_rejects_sixth_and_redacts_unsafe_target() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let location = format!("http://{address}/asset?secret=redacted");
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             for _ in 0..=super::MAX_REDIRECT_HOPS {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0_u8; 1024];
@@ -151,19 +151,19 @@ fn mixed_workload_never_exceeds_bulk_plus_quick_total_capacity() {
         let small_current = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hw_task = Arc::clone(&small_hw);
         let cur_task = Arc::clone(&small_current);
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
                 };
                 let hw = Arc::clone(&hw_task);
                 let cur = Arc::clone(&cur_task);
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let mut buf = vec![0u8; 1024];
                     let _ = socket.read(&mut buf).await;
                     let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                     hw.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_millis(60)).await;
                     let _ = socket
                         .write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
@@ -180,7 +180,7 @@ fn mixed_workload_never_exceeds_bulk_plus_quick_total_capacity() {
             .map(|_| {
                 let quick = Arc::clone(&quick);
                 let url = small_url.clone();
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let client = test_client();
                     send_control_request_with_pool(
                         get_request(&client, &url),

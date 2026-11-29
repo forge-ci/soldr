@@ -3,14 +3,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 async fn serve_chunks(chunks: Vec<(Vec<u8>, Duration)>, content_length: usize) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind server");
     let address = listener.local_addr().expect("server address");
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.expect("accept client");
         let mut request = [0_u8; 1024];
         let _ = socket.read(&mut request).await;
@@ -25,7 +25,7 @@ async fn serve_chunks(chunks: Vec<(Vec<u8>, Duration)>, content_length: usize) -
                 .expect("write headers");
         for (chunk, pause_after) in chunks {
             socket.write_all(&chunk).await.expect("write chunk");
-            tokio::time::sleep(pause_after).await;
+            kernal_api::rt::tokio::time::sleep(pause_after).await;
         }
         let _ = socket.shutdown().await;
     });
@@ -40,8 +40,8 @@ pub(super) fn test_client() -> kernal_api::http::Client {
     .expect("create test HTTP client")
 }
 
-pub(super) fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+pub(super) fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("build test runtime")
@@ -174,11 +174,11 @@ fn header_timeout_is_separate_from_body_idle_timeout() {
     runtime().block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind server");
         let address = listener.local_addr().expect("server address");
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept client");
             let mut request = [0_u8; 1024];
             let _ = socket.read(&mut request).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
             let _ = socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                 .await;
@@ -496,7 +496,7 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
     let stalled_zero_start_once = Arc::new(Mutex::new(false));
 
     let seen_for_task = Arc::clone(&seen_ranges);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
@@ -504,7 +504,7 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
             let body = Arc::clone(&body);
             let seen = Arc::clone(&seen_for_task);
             let stalled_zero_start_once = Arc::clone(&stalled_zero_start_once);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -543,7 +543,7 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
                     let _ = socket.write_all(&slice[..2.min(slice.len())]).await;
                     // Hang well past the test's stall timeout without
                     // closing -- this is what must trip the watchdog.
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
                     return;
                 }
 
@@ -615,13 +615,13 @@ async fn serve_range_always_failing(body: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("addr");
     let body = Arc::new(body);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
             let body = Arc::clone(&body);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -681,13 +681,13 @@ async fn serve_range_ignored_returns_200_full_body(body: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("addr");
     let body = Arc::new(body);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
             let body = Arc::clone(&body);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
                 // Deliberately ignore any Range header: always 200 + full body.
@@ -759,20 +759,20 @@ fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
                 let address = listener.local_addr().expect("addr");
                 let body = vec![7u8; 1024];
                 let body_for_task = body.clone();
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     loop {
                         let Ok((mut socket, _)) = listener.accept().await else {
                             return;
                         };
                         let body = body_for_task.clone();
-                        tokio::spawn(async move {
+                        kernal_api::rt::tokio::spawn(async move {
                             let mut buf = vec![0u8; 4096];
                             let n = socket.read(&mut buf).await.unwrap_or(0);
                             let request = String::from_utf8_lossy(&buf[..n]).to_string();
                             if parse_range_header(&request).is_some() {
                                 // Accept the connection but never respond --
                                 // simulates a fully stalled segment.
-                                tokio::time::sleep(Duration::from_secs(3600)).await;
+                                kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
                                 return;
                             }
                             let header = format!(
@@ -839,7 +839,7 @@ fn response_headers(accept_ranges: bool, content_length: Option<u64>) -> String 
 async fn serve_fixed_response(status_and_headers: String, body: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.expect("accept");
         let mut buf = vec![0u8; 1024];
         let _ = socket.read(&mut buf).await;
@@ -913,7 +913,7 @@ pub(super) async fn serve_range_tracking_concurrency(
     let current = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let high_water = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hw_for_task = Arc::clone(&high_water);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
@@ -921,7 +921,7 @@ pub(super) async fn serve_range_tracking_concurrency(
             let body = Arc::clone(&body);
             let current = Arc::clone(&current);
             let high_water = Arc::clone(&hw_for_task);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -942,7 +942,7 @@ pub(super) async fn serve_range_tracking_concurrency(
 
                 // Hold the connection open briefly so overlapping
                 // segment requests actually overlap in wall-clock time.
-                tokio::time::sleep(Duration::from_millis(80)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(80)).await;
 
                 let total = body.len();
                 let slice = &body[s as usize..=(e as usize).min(total - 1)];
@@ -1025,7 +1025,7 @@ fn two_concurrent_downloads_share_one_pool() {
             ASSET_SAFETY_TIMEOUT,
             Arc::clone(&pool),
         );
-        let (asset_a, asset_b) = tokio::join!(fut_a, fut_b);
+        let (asset_a, asset_b) = kernal_api::rt::tokio::join!(fut_a, fut_b);
         let asset_a = asset_a.expect("download a must complete");
         let asset_b = asset_b.expect("download b must complete");
 
@@ -1046,15 +1046,15 @@ fn two_concurrent_downloads_share_one_pool() {
 async fn serve_range_hangs_forever() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(3600)).await;
             });
         }
     });
@@ -1142,11 +1142,11 @@ fn slow_header_fast_body_succeeds() {
             let address = listener.local_addr().expect("addr");
             let body = vec![9u8; 64];
             let body_for_task = body.clone();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.expect("accept");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(400)).await;
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-63/64\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body_for_task.len()
@@ -1184,11 +1184,11 @@ fn redirect_hop_resets_connect_clock() {
             let address2 = listener2.local_addr().expect("addr2");
             let body = vec![5u8; 32];
             let body_for_task = body.clone();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener2.accept().await.expect("accept hop2");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(1200)).await;
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-31/32\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body_for_task.len()
@@ -1201,11 +1201,11 @@ fn redirect_hop_resets_connect_clock() {
 
             let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("bind hop1");
             let address1 = listener1.local_addr().expect("addr1");
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener1.accept().await.expect("accept hop1");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(1200)).await;
                 let header = format!(
                     "HTTP/1.1 302 Found\r\nLocation: {hop2_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
@@ -1248,7 +1248,7 @@ fn cross_origin_redirect_does_not_forward_bearer_token() {
             let address_b = listener_b.local_addr().expect("addr b");
             let request_at_b = Arc::new(std::sync::Mutex::new(String::new()));
             let request_at_b_task = Arc::clone(&request_at_b);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener_b.accept().await.expect("accept b");
                 let mut buf = vec![0u8; 4096];
                 let n = socket.read(&mut buf).await.expect("read b");
@@ -1263,7 +1263,7 @@ fn cross_origin_redirect_does_not_forward_bearer_token() {
             let listener_a = TcpListener::bind("127.0.0.1:0").await.expect("bind a");
             let address_a = listener_a.local_addr().expect("addr a");
             let redirect = format!("http://{address_b}/asset");
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener_a.accept().await.expect("accept a");
                 let mut buf = vec![0u8; 4096];
                 let _ = socket.read(&mut buf).await;
@@ -1300,15 +1300,15 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
     runtime().block_on(async {
         let listener_a = TcpListener::bind("127.0.0.1:0").await.expect("bind a");
         let address_a = listener_a.local_addr().expect("addr a");
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener_a.accept().await else {
                     return;
                 };
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     let _ = socket.read(&mut buf).await;
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_secs(30)).await;
                 });
             }
         });
@@ -1323,7 +1323,7 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
         let pool_a = Arc::clone(&pool);
         let client_a = client.clone();
         let file_a = kernal_api::fs::temporary_file().expect("tempfile a");
-        let seg_a = tokio::spawn(async move {
+        let seg_a = kernal_api::rt::tokio::spawn(async move {
             fetch_segment_once(
                 &client_a,
                 &url_a,
@@ -1337,7 +1337,7 @@ fn preempted_segment_requeues_without_spending_retry_budget() {
             .await
         });
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
 
         let config = SegmentedDownloadConfig {
             enabled: true,
@@ -1416,7 +1416,7 @@ fn quick_pool_serves_control_requests_while_bulk_pool_is_saturated() {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
             let mut buf = vec![0u8; 1024];
             let _ = socket.read(&mut buf).await;

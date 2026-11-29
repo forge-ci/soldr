@@ -6,7 +6,7 @@ use std::time::Duration;
 
 fn control_without_state() -> (
     ControlContext,
-    tokio::sync::watch::Sender<Option<Arc<State>>>,
+    kernal_api::rt::tokio::sync::watch::Sender<Option<Arc<State>>>,
 ) {
     use running_process::broker::protocol::Endpoint;
     let daemon_identity = running_process::broker::backend_handle::DaemonProcess::current_process(
@@ -19,7 +19,7 @@ fn control_without_state() -> (
     .expect("current test process identity");
     // State is never published, so any request that needs it waits forever,
     // standing in for a wedged handler.
-    let (publisher, state) = tokio::sync::watch::channel(None);
+    let (publisher, state) = kernal_api::rt::tokio::sync::watch::channel(None);
     let control = ControlContext::new(
         daemon_identity,
         Arc::new(crate::daemon::maintenance::ShutdownSignal::default()),
@@ -30,22 +30,22 @@ fn control_without_state() -> (
 
 async fn serve(request: Request, hang_up: bool) -> bool {
     let (control, _publisher) = control_without_state();
-    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let (mut client, server) = kernal_api::rt::tokio::io::duplex(64 * 1024);
     crate::daemon::ipc::write_frame_async(&mut client, &request)
         .await
         .expect("write request");
-    let task = tokio::spawn(handle_connection(
+    let task = kernal_api::rt::tokio::spawn(handle_connection(
         server,
         control,
         crate::daemon::ipc_peer::PeerIdentity::unknown(),
     ));
     if hang_up {
         drop(client);
-        tokio::time::timeout(Duration::from_secs(5), task)
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), task)
             .await
             .is_ok()
     } else {
-        let done = tokio::time::timeout(Duration::from_millis(300), task)
+        let done = kernal_api::rt::tokio::time::timeout(Duration::from_millis(300), task)
             .await
             .is_ok();
         drop(client);
@@ -53,13 +53,13 @@ async fn serve(request: Request, hang_up: bool) -> bool {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn read_only_request_is_abandoned_when_the_client_hangs_up() {
     assert!(serve(Request::Status, true).await);
     assert!(serve(Request::CompileStats, true).await);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn read_only_request_keeps_waiting_while_the_client_is_connected() {
     assert!(!serve(Request::Status, false).await);
 }
@@ -77,20 +77,20 @@ fn mutating_and_lease_requests_are_never_cancelled() {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn requests_past_the_in_flight_cap_get_a_loud_error() {
     let (mut control, _publisher) = control_without_state();
-    control.in_flight = Arc::new(tokio::sync::Semaphore::new(0));
-    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    control.in_flight = Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(0));
+    let (mut client, server) = kernal_api::rt::tokio::io::duplex(64 * 1024);
     crate::daemon::ipc::write_frame_async(&mut client, &Request::CompileStats)
         .await
         .expect("write request");
-    let task = tokio::spawn(handle_connection(
+    let task = kernal_api::rt::tokio::spawn(handle_connection(
         server,
         control,
         crate::daemon::ipc_peer::PeerIdentity::unknown(),
     ));
-    let response: Response = tokio::time::timeout(
+    let response: Response = kernal_api::rt::tokio::time::timeout(
         Duration::from_secs(5),
         crate::daemon::ipc::read_frame_async(&mut client),
     )
@@ -108,11 +108,11 @@ async fn requests_past_the_in_flight_cap_get_a_loud_error() {
 
 #[test]
 fn touch_receipt_bypasses_saturated_control_requests() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let (mut control, _publisher) = control_without_state();
-        control.in_flight = Arc::new(tokio::sync::Semaphore::new(0));
-        let (mut client, server) = tokio::io::duplex(4096);
+        control.in_flight = Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(0));
+        let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
         crate::daemon::ipc::write_frame_async(
             &mut client,
             &Request::RecordTargetTouch {
@@ -122,12 +122,12 @@ fn touch_receipt_bypasses_saturated_control_requests() {
         )
         .await
         .unwrap();
-        let task = tokio::spawn(handle_connection(
+        let task = kernal_api::rt::tokio::spawn(handle_connection(
             server,
             control,
             crate::daemon::ipc_peer::PeerIdentity::unknown(),
         ));
-        let response: Response = tokio::time::timeout(
+        let response: Response = kernal_api::rt::tokio::time::timeout(
             Duration::from_secs(2),
             crate::daemon::ipc::read_frame_async(&mut client),
         )

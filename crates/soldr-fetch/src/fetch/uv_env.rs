@@ -312,7 +312,7 @@ mod tests {
         std::fs::write(&exe, b"stub").unwrap();
         std::fs::write(env_dir.join(COMPLETE_SENTINEL), b"ok\n").unwrap();
 
-        let got = tokio::runtime::Runtime::new()
+        let got = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(provision_pypi_tool_via_uv(
                 &paths, "maturin", "9.9.9", "maturin",

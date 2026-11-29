@@ -382,7 +382,7 @@ async fn run_segmented(client: &Client, url: &str, out: &Path, n: u32) -> Result
         let client = client.clone();
         let url = url.to_string();
         let file = Arc::clone(&file);
-        tasks.push(tokio::spawn(async move {
+        tasks.push(kernal_api::rt::tokio::spawn(async move {
             let range = format!("bytes={start}-{end_inclusive}");
             let mut resp = get(&client, &url, Some(&range)).await?;
             if resp.status() != 206 {
@@ -491,7 +491,7 @@ fn median(mut v: Vec<f64>) -> f64 {
     }
 }
 
-/// A plain `#[tokio::main]` polls the top-level future on the process's
+/// A plain `#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]` polls the top-level future on the process's
 /// original OS thread, which on Windows defaults to a 1 MiB stack. This
 /// benchmark's `main` body (many nested loops, `BTreeMap`s, per-repeat
 /// vectors) produces a large generated future state machine in debug
@@ -504,7 +504,7 @@ fn main() -> Result<()> {
         .name("dl-bench-main".to_string())
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            tokio::runtime::Builder::new_multi_thread()
+            kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("build tokio runtime")

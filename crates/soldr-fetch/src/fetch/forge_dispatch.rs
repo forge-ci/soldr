@@ -315,7 +315,7 @@ pub async fn poll_forge_run(req: &ForgeRequest, since_iso: &str) -> Result<Actio
                 run_url: last_run_url,
             });
         }
-        tokio::time::sleep(interval).await;
+        kernal_api::rt::tokio::time::sleep(interval).await;
         interval = std::cmp::min(interval * 2, POLL_INTERVAL_MAX);
 
         let resp = super::stream_download::send_control_request(

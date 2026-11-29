@@ -43,9 +43,9 @@ use std::sync::Arc;
 
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::http::Client;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::OnceCell;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::sync::OnceCell;
 
 use super::{is_mirrored_host, MIRROR_SHA256_HEADER};
 use crate::fetch::stream_download::{
@@ -218,7 +218,7 @@ impl Proxy {
         loop {
             let (socket, _) = self.listener.accept().await?;
             let inner = Arc::clone(&self.inner);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let _ = handle(&inner, socket).await;
                 let _ = store::write_atomic(
                     &inner.store,
@@ -856,6 +856,8 @@ async fn send_body(socket: &mut TcpStream, file: std::fs::File, length: u64) -> 
     if crate::platform::fs::sendfile::send_file(socket, &file, length).await? {
         return Ok(());
     }
-    let mut file = tokio::fs::File::from_std(file);
-    tokio::io::copy(&mut file, socket).await.map(|_| ())
+    let mut file = kernal_api::rt::tokio::fs::File::from_std(file);
+    kernal_api::rt::tokio::io::copy(&mut file, socket)
+        .await
+        .map(|_| ())
 }

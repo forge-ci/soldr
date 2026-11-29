@@ -4,8 +4,8 @@ use std::io::{self, Write};
 use std::process::Command;
 use std::time::Duration;
 
+use kernal_api::rt::tokio::time::{timeout_at, Instant};
 use soldr_fetch::fetch::ForgePairingClient;
-use tokio::time::{timeout_at, Instant};
 
 use crate::core::{SoldrError, SoldrPaths};
 

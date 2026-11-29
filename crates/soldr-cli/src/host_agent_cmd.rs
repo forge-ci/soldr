@@ -70,12 +70,12 @@ async fn execute(command: AgentCommand) -> soldr_agent::Result<i32> {
                 config.key = key;
             }
             let key = host_identity::load_or_create(&config.key)?;
-            let (stop, receiver) = tokio::sync::watch::channel(false);
+            let (stop, receiver) = kernal_api::rt::tokio::sync::watch::channel(false);
             let run = soldr_agent::runtime::run(config, key, receiver);
-            tokio::pin!(run);
-            tokio::select! {
+            kernal_api::rt::tokio::pin!(run);
+            kernal_api::rt::tokio::select! {
                 result = &mut run => result?,
-                result = tokio::signal::ctrl_c() => {
+                result = kernal_api::rt::tokio::signal::ctrl_c() => {
                     result?;
                     stop.send(true)?;
                     run.await?;

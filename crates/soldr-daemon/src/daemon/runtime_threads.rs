@@ -27,8 +27,8 @@ pub(crate) const DAEMON_THREAD_KEEP_ALIVE: Duration = Duration::from_secs(u32::M
 
 /// Apply the thread-lifetime policy to a daemon runtime builder.
 pub(crate) fn keep_threads_for_daemon_lifetime(
-    builder: &mut tokio::runtime::Builder,
-) -> &mut tokio::runtime::Builder {
+    builder: &mut kernal_api::rt::tokio::runtime::Builder,
+) -> &mut kernal_api::rt::tokio::runtime::Builder {
     builder.thread_keep_alive(DAEMON_THREAD_KEEP_ALIVE)
 }
 

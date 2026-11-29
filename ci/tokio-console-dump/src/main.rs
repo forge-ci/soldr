@@ -246,7 +246,7 @@ async fn connect(
         match InstrumentClient::connect(endpoint.to_owned()).await {
             Ok(client) => return Ok(client),
             Err(error) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(20)).await;
                 drop(error);
             }
             Err(error) => return Err(error),
@@ -254,14 +254,14 @@ async fn connect(
     }
 }
 
-#[tokio::main]
+#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (endpoint, capture_duration, output_path, stop_file) =
         parse_args().map_err(io::Error::other)?;
     let mut client = connect(&endpoint).await?;
     let request = tonic::Request::new(InstrumentRequest {});
     let mut stream = client.watch_updates(request).await?.into_inner();
-    let deadline = tokio::time::Instant::now() + capture_duration;
+    let deadline = kernal_api::rt::tokio::time::Instant::now() + capture_duration;
 
     let mut metadata = HashMap::new();
     let mut identities = HashMap::new();
@@ -276,11 +276,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dropped_events = 0_u64;
 
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(kernal_api::rt::tokio::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let Some(update) = tokio::time::timeout(remaining, stream.next())
+        let Some(update) = kernal_api::rt::tokio::time::timeout(remaining, stream.next())
             .await
             .ok()
             .flatten()

@@ -265,7 +265,7 @@ async fn fetch_redirect_manifest(manifest_url: &str) -> Result<(String, Vec<Stri
         })?;
         Ok((body, origins))
     };
-    tokio::time::timeout(REDIRECT_FETCH_TIMEOUT, attempt)
+    kernal_api::rt::tokio::time::timeout(REDIRECT_FETCH_TIMEOUT, attempt)
         .await
         .map_err(|_| SoldrError::Network("redirect manifest fetch timed out".into()))?
 }

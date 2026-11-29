@@ -91,7 +91,7 @@ mod tests {
     fn ensure_zlib_ng_sysroot_rejects_unknown_target() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let result = tokio::runtime::Runtime::new()
+        let result = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_zlib_ng_sysroot(&paths, "wasm32-unknown-unknown"));
         let err = result.expect_err("unsupported target must error");

@@ -67,7 +67,7 @@ pub const FETCH_OVERLAP_ENV_VAR: &str = "SOLDR_FETCH_OVERLAP";
 /// [`spawn_for_blessed_build`]; await [`DepPrefetch::join`] before the
 /// main cargo build spawns.
 pub(crate) struct DepPrefetch {
-    child: tokio::process::Child,
+    child: kernal_api::rt::tokio::process::Child,
     started: Instant,
 }
 
@@ -149,7 +149,7 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let mut command = tokio::process::Command::from(command);
+    let mut command = kernal_api::rt::tokio::process::Command::from(command);
     command.kill_on_drop(true);
     // soldr#3098: spawns share, staged writes exclude.
     let spawned = {

@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
-use tokio::sync::Notify;
-use tokio::task::JoinSet;
+use kernal_api::rt::tokio::sync::Notify;
+use kernal_api::rt::tokio::task::JoinSet;
 use url::Url;
 
 use super::catalogue_lookup::MANIFEST_FETCH_TIMEOUT;
@@ -277,7 +277,7 @@ impl Drop for PartAdmission {
         // No await is available in Drop.  Spawn is safe here: this object is
         // only created under Tokio by the multipart downloader, and the task
         // releases the logical admission even when cancelled or panicked.
-        tokio::spawn(async move { coordinator.release().await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.release().await });
     }
 }
 
@@ -300,7 +300,7 @@ impl Drop for PartWaiter {
         }
         let coordinator = Arc::clone(&self.coordinator);
         let job = self.job;
-        tokio::spawn(async move { coordinator.cancel_waiter(job).await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.cancel_waiter(job).await });
     }
 }
 
@@ -316,7 +316,7 @@ impl Drop for PartJob {
         }
         let coordinator = Arc::clone(&self.coordinator);
         let job = self.id;
-        tokio::spawn(async move { coordinator.unregister(job).await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.unregister(job).await });
     }
 }
 
@@ -424,7 +424,7 @@ pub(crate) async fn materialize_catalogue_parts(
                 {
                     let delay = window.cooldown;
                     if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                        kernal_api::rt::tokio::time::sleep(delay).await;
                     }
                     ready.push_back(index);
                 } else {
@@ -605,7 +605,7 @@ impl CacheLock {
             match kernal_api::fs_try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Self(file)),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_millis(15)).await;
                 }
                 Err(error) => return Err(SoldrError::from(error)),
             }
@@ -836,7 +836,7 @@ pub(crate) async fn stream_catalogue_asset_body(
     body_timeout: std::time::Duration,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let safe_url = super::stream_download::safe_asset_url(url);
-    tokio::time::timeout(
+    kernal_api::rt::tokio::time::timeout(
         body_timeout,
         super::stream_download::stream_response_to_temp_file(
             response,

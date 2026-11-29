@@ -629,9 +629,9 @@ pub async fn run_watchdog(
         ..Default::default()
     };
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = shutdown.wait() => return,
-            _ = tokio::time::sleep(RSS_SAMPLE_INTERVAL) => {}
+            _ = kernal_api::rt::tokio::time::sleep(RSS_SAMPLE_INTERVAL) => {}
         }
         if shutdown.is_requested() {
             return;

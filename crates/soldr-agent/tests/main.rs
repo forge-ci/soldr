@@ -1,12 +1,12 @@
-use futures_util::{SinkExt, StreamExt};
 use kernal_api::crypto::ed25519::{verify_strict, SigningKey};
+use kernal_api::rt::futures_util::{SinkExt, StreamExt};
+use kernal_api::rt::tokio::{net::TcpListener, sync::watch};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use soldr_agent::{
     backoff::Backoff, checks, config::Config, host_identity, proto::*, runtime, status::Status,
 };
 use std::{path::Path, time::Duration};
-use tokio::{net::TcpListener, sync::watch};
 use tokio_tungstenite::tungstenite::Message;
 
 fn fixture(name: &str) -> Value {
@@ -167,18 +167,18 @@ fn config_requires_secure_signal_and_lan_health() {
 }
 #[test]
 fn backoff_schedule_uses_a_deterministic_clock_and_caps_at_30s() {
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        tokio::time::pause();
+        kernal_api::rt::tokio::time::pause();
         let mut backoff = Backoff::default();
         for expected in [1, 2, 4, 8, 16, 30, 30] {
             let delay = backoff.next_delay(0);
             assert_eq!(delay, Duration::from_secs(expected));
-            let start = tokio::time::Instant::now();
-            tokio::time::advance(delay).await;
+            let start = kernal_api::rt::tokio::time::Instant::now();
+            kernal_api::rt::tokio::time::advance(delay).await;
             assert_eq!(start.elapsed(), delay);
         }
         backoff.reset();
@@ -194,7 +194,7 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
         eprintln!("skipped: phone-home integration requires Linux /proc boot facts");
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -207,7 +207,7 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
             dir.path(),
         );
         let (stop, rx) = watch::channel(false);
-        let agent = tokio::spawn(runtime::run(c, key, rx));
+        let agent = kernal_api::rt::tokio::spawn(runtime::run(c, key, rx));
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_hdr_async(
             stream,
@@ -261,7 +261,7 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
 }
 #[test]
 fn load_failure_fails_open_with_warning_and_health_is_fresh() {
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -294,9 +294,9 @@ fn load_failure_fails_open_with_warning_and_health_is_fresh() {
         assert!(checks.is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(runtime::health_server(listener, std::sync::Arc::new(c)));
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let server = kernal_api::rt::tokio::spawn(runtime::health_server(listener, std::sync::Arc::new(c)));
+        use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = kernal_api::rt::tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
@@ -321,7 +321,7 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
         eprintln!("skipped: child probe fixture requires the Linux host agent environment");
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -336,7 +336,7 @@ fn probe_timeout_preserves_stderr_and_kills_descendants() {
         assert!(!result.ok);
         assert!(result.detail.contains("timed out"));
         assert!(result.detail.contains("probe-stderr"));
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(!marker.exists(), "timeout must kill the descendant too");
         let result = checks::probe("sh", &["-c".into(), "echo diagnostic >&2; exit 7".into()])
             .await

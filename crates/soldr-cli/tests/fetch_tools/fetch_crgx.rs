@@ -9,7 +9,7 @@
 
 use soldr_cli::fetch::{fetch_tool, VersionSpec};
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn fetch_crgx_and_run() {
     const CRGX_VERSION: &str = "0.1.0";
 

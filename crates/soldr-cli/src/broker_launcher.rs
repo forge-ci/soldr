@@ -31,7 +31,7 @@ pub(crate) struct SoldrBackendLauncher {
     /// with progress reports (soldr#3836).
     placed_images: std::sync::Mutex<HashMap<String, PlacedImage>>,
     route_deadlines: Mutex<HashMap<String, std::time::Instant>>,
-    progress: tokio::sync::broadcast::Sender<LauncherProgress>,
+    progress: kernal_api::rt::tokio::sync::broadcast::Sender<LauncherProgress>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +56,7 @@ struct FileFingerprint {
 impl SoldrBackendLauncher {
     #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
     pub(crate) fn new() -> Self {
-        let (progress, _) = tokio::sync::broadcast::channel(256);
+        let (progress, _) = kernal_api::rt::tokio::sync::broadcast::channel(256);
         Self {
             placed_images: std::sync::Mutex::new(HashMap::new()),
             route_deadlines: Mutex::new(HashMap::new()),
@@ -90,7 +90,9 @@ impl SoldrBackendLauncher {
         Ok(())
     }
 
-    pub(crate) fn subscribe_progress(&self) -> tokio::sync::broadcast::Receiver<LauncherProgress> {
+    pub(crate) fn subscribe_progress(
+        &self,
+    ) -> kernal_api::rt::tokio::sync::broadcast::Receiver<LauncherProgress> {
         self.progress.subscribe()
     }
 

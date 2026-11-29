@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::{stream, TryStreamExt};
 use kernal_api::fs::{DirectoryWalk, PatternSetBuilder};
 use kernal_api::hash::{sha256_reader, Sha256Hasher};
 use kernal_api::http_server::Response;
+use kernal_api::rt::bytes::Bytes;
+use kernal_api::rt::futures_util::{stream, TryStreamExt};
+use kernal_api::rt::tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use super::snapshot::relative_path;
 use super::wire::{self, Blob, Fetch};
@@ -152,8 +152,8 @@ pub(super) fn serve_file(
     let mime_type = artifact_mime_type(Path::new(path));
     let mut file = open_artifact(output, path)?;
     let (tx, rx) = mpsc::channel(CHUNK_QUEUE);
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let runtime = kernal_api::rt::tokio::runtime::Handle::current();
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         let writer = ChunkWriter {
             tx: &tx,
             runtime: &runtime,
@@ -187,7 +187,7 @@ pub(super) fn serve_file(
 
 struct ChunkWriter<'a> {
     tx: &'a mpsc::Sender<io::Result<Vec<u8>>>,
-    runtime: &'a tokio::runtime::Handle,
+    runtime: &'a kernal_api::rt::tokio::runtime::Handle,
 }
 
 impl ChunkWriter<'_> {
@@ -272,7 +272,7 @@ pub(super) async fn download_test_executable(
         true,
     )
     .await?;
-    tokio::fs::rename(staged, &executable).await?;
+    kernal_api::rt::tokio::fs::rename(staged, &executable).await?;
     Ok(executable)
 }
 
@@ -284,7 +284,7 @@ async fn download_one(
     accept_identity: bool,
 ) -> io::Result<()> {
     let path = staging.path().join(relative_path(&entry.path)?);
-    let mut response = tokio::time::timeout(
+    let mut response = kernal_api::rt::tokio::time::timeout(
         IO_IDLE,
         client.http.get_stream(
             &format!("/v1/sessions/{session}/artifact"),
@@ -306,12 +306,14 @@ async fn download_one(
         )));
     }
     let (tx, rx) = mpsc::channel(CHUNK_QUEUE);
-    let writer = tokio::task::spawn_blocking(move || {
+    let writer = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let _staging = staging;
         save(path, &entry, rx, compressed)
     });
     let transfer = async {
-        while let Some(chunk) = tokio::time::timeout(IO_IDLE, response.next_chunk()).await?? {
+        while let Some(chunk) =
+            kernal_api::rt::tokio::time::timeout(IO_IDLE, response.next_chunk()).await??
+        {
             if tx.send(Ok(Bytes::from_owner(chunk))).await.is_err() {
                 break;
             }
@@ -341,7 +343,7 @@ fn save(
     let chunks = ChunkReader {
         rx,
         current: Cursor::new(Bytes::new()),
-        runtime: tokio::runtime::Handle::current(),
+        runtime: kernal_api::rt::tokio::runtime::Handle::current(),
     };
     let mut reader: Box<dyn Read> = if compressed {
         Box::new(streaming::ZstdDecoder::new(chunks)?)
@@ -382,7 +384,7 @@ fn save(
 struct ChunkReader {
     rx: mpsc::Receiver<io::Result<Bytes>>,
     current: Cursor<Bytes>,
-    runtime: tokio::runtime::Handle,
+    runtime: kernal_api::rt::tokio::runtime::Handle,
 }
 
 impl Read for ChunkReader {

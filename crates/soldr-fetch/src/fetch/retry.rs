@@ -178,7 +178,7 @@ where
                      {err}; retrying in {backoff:?}"
                 );
                 if !backoff.is_zero() {
-                    tokio::time::sleep(backoff).await;
+                    kernal_api::rt::tokio::time::sleep(backoff).await;
                 }
                 backoff = backoff.saturating_mul(2);
                 attempt += 1;
@@ -200,7 +200,7 @@ mod tests {
     const TINY_BUDGET: Duration = Duration::from_millis(200);
 
     fn block_on<F: Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
+        kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("build test runtime")
@@ -326,7 +326,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 async {
                     // Each attempt consumes a large slice of FETCH_TOTAL_BUDGET.
-                    tokio::time::sleep(TINY_BUDGET / 2).await;
+                    kernal_api::rt::tokio::time::sleep(TINY_BUDGET / 2).await;
                     Err(SoldrError::Network("timed out".into()))
                 }
             },
@@ -358,7 +358,8 @@ mod tests {
                 calls.set(calls.get() + 1);
                 async {
                     if calls.get() == 1 {
-                        tokio::time::sleep(TINY_BUDGET + Duration::from_millis(20)).await;
+                        kernal_api::rt::tokio::time::sleep(TINY_BUDGET + Duration::from_millis(20))
+                            .await;
                         Err(SoldrError::Network("truncated after progress".into()))
                     } else {
                         Ok("recovered")

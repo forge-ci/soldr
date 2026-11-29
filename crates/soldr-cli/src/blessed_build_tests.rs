@@ -59,7 +59,7 @@ fn native_windows_msvc_gets_no_xwin_prep() {
     } else {
         "x86_64-pc-windows-msvc"
     };
-    let result = tokio::runtime::Runtime::new()
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(prepare(&paths, target, &[]));
 
@@ -94,11 +94,9 @@ fn linux_targets_get_no_xwin_or_sdk_prep() {
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let result = tokio::runtime::Runtime::new().unwrap().block_on(prepare(
-        &paths,
-        "x86_64-unknown-linux-musl",
-        &[],
-    ));
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(prepare(&paths, "x86_64-unknown-linux-musl", &[]));
     std::env::remove_var(USE_LEGACY_VENDORED_SYS_ENV_VAR);
     std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
     let prep = result.expect("linux musl target should not error");
@@ -265,11 +263,9 @@ fn windows_gnu_requires_supported_mingw_host() {
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let result = tokio::runtime::Runtime::new().unwrap().block_on(prepare(
-        &paths,
-        "x86_64-pc-windows-gnu",
-        &[],
-    ));
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(prepare(&paths, "x86_64-pc-windows-gnu", &[]));
 
     match prev_sys {
         Some(v) => std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, v),
@@ -344,7 +340,7 @@ fn cmake_injection_respects_system_opt_out() {
     let mut prep = BlessedPrep::default();
 
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(inject_cmake_tooling(&paths, &mut prep));
     std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
@@ -361,7 +357,7 @@ fn cmake_injection_defers_to_user_cmake_env() {
     // entirely — no fetch attempt, no env, no PATH dirs.
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
 
     for user_var in ["CMAKE", "CMAKE_GENERATOR"] {
         let mut prep = BlessedPrep::default();

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 /// A panic or cancellation inside the blocking pool is an I/O-shaped
 /// failure from the caller's perspective: the operation did not happen and
 /// there is nothing to retry inline.
-fn join_err(error: tokio::task::JoinError) -> RegistryError {
+fn join_err(error: kernal_api::rt::tokio::task::JoinError) -> RegistryError {
     RegistryError::Io(std::io::Error::other(format!(
         "state-store blocking task failed: {error}"
     )))
@@ -36,7 +36,9 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, RegistryError> + Send + 'static,
 {
-    tokio::task::spawn_blocking(work).await.map_err(join_err)?
+    kernal_api::rt::tokio::task::spawn_blocking(work)
+        .await
+        .map_err(join_err)?
 }
 
 pub async fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {

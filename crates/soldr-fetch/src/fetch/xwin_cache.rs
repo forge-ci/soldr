@@ -624,7 +624,7 @@ mod tests {
     fn unsupported_target_yields_unsupported_platform() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let result = tokio::runtime::Runtime::new()
+        let result = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_xwin_cache(&paths, "x86_64-unknown-linux-gnu"));
         let err = result.expect_err("non-msvc target must error");

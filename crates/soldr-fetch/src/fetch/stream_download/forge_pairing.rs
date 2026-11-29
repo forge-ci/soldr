@@ -3,8 +3,8 @@
 use std::io;
 use std::time::Duration;
 
+use kernal_api::rt::tokio::time::sleep;
 use serde::Deserialize;
-use tokio::time::sleep;
 
 use super::forge_http::ForgeCiHttp;
 

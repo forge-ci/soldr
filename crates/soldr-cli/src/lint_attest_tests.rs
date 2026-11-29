@@ -217,7 +217,7 @@ fn workspace_is_canonical_from_member_directory() {
     assert_eq!(workspace(&member).unwrap().0, temp.path());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn dirty_attestation_exits_three_before_running_commands() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(temp.path(), &["init", "--quiet"]);
@@ -225,7 +225,7 @@ async fn dirty_attestation_exits_three_before_running_commands() {
     assert_eq!(run_at(temp.path(), true, false).await.unwrap(), 3);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn bad_declaration_and_usage_exit_two() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
@@ -333,7 +333,7 @@ fn offline_attestation_refuses_missing_plugins_without_fetching() {
     let _path = crate::EnvVarGuard::set("PATH", temp.path());
     let _offline = crate::EnvVarGuard::set("SOLDR_ATTEST_OFFLINE", "1");
     let paths = SoldrPaths::with_root(temp.path().join("state"));
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     for sub in ["nextest", "dylint"] {
         let outcome = runtime.block_on(crate::cargo_front_door::ensure_known_subcommand_tool(
             &[sub.into(), "run".into()],

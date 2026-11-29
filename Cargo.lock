@@ -3986,14 +3986,12 @@ dependencies = [
 name = "soldr-agent"
 version = "0.9.64"
 dependencies = [
- "futures-util",
  "kernal-api",
  "prost",
  "serde",
  "serde_json",
  "soldr-fetch",
  "soldr-platform",
- "tokio",
  "tokio-tungstenite",
  "toml",
  "url",
@@ -4021,10 +4019,7 @@ dependencies = [
 name = "soldr-cli"
 version = "0.9.64"
 dependencies = [
- "bytes",
  "clap",
- "futures-util",
- "interprocess",
  "kernal-api",
  "libc",
  "prost",
@@ -4041,7 +4036,6 @@ dependencies = [
  "soldr-fetch",
  "soldr-platform",
  "thiserror 2.0.20",
- "tokio",
  "toml",
  "toml_edit",
  "tracing",
@@ -4070,7 +4064,6 @@ name = "soldr-daemon"
 version = "0.9.64"
 dependencies = [
  "console-subscriber",
- "interprocess",
  "kernal-api",
  "libc",
  "prost",
@@ -4082,7 +4075,6 @@ dependencies = [
  "soldr-core",
  "soldr-platform",
  "thiserror 2.0.20",
- "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -4103,7 +4095,6 @@ dependencies = [
  "soldr-core",
  "soldr-platform",
  "thiserror 2.0.20",
- "tokio",
  "toml",
  "url",
 ]
@@ -4121,14 +4112,12 @@ dependencies = [
 name = "soldr-platform"
 version = "0.9.64"
 dependencies = [
- "interprocess",
  "kernal-api",
  "libc",
  "running-process",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "windows-sys 0.61.2",
 ]
 

@@ -85,7 +85,7 @@ fn apply_from_project_with_config(body: &str) -> std::process::Command {
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,
@@ -207,7 +207,7 @@ fn apply_from_project_with_cargo_toml_metadata_linker(reld_bin: &Path) -> std::p
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,
@@ -370,7 +370,7 @@ fn dylint_scope_never_injects_the_automatic_linker() {
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,
@@ -415,7 +415,7 @@ fn dylint_scope_without_any_declared_config_still_injects_nothing() {
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,
@@ -448,7 +448,7 @@ fn dylint_scope_still_honors_an_explicit_linker_request() {
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,
@@ -491,7 +491,7 @@ fn plain_builds_do_not_read_lint_library_configs() {
 
     let mut command = std::process::Command::new("cargo");
     let _cwd = crate::CwdGuard::enter(&project);
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(target::apply_linker_override(
             &mut command,

@@ -489,7 +489,7 @@ impl HostAdmissionClassifier for RecordingSoldrPolicy {
 // hit never reaches the product classifier or takes compiler admission.
 // Keep the test here, against the exact zccache release Soldr embeds, so a
 // future pin cannot silently move the callback ahead of hit detection.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn pinned_embedded_hook_runs_after_cache_hit_classification() {
     use zccache::audit::{AuditId, AuditMode};
     use zccache::embedded::{
@@ -568,7 +568,7 @@ async fn pinned_embedded_hook_runs_after_cache_hit_classification() {
 // Soldr's embedded admission policy.  A pure argv test above cannot catch
 // a future zccache change that drops `--test` or calls the host policy
 // with a non-Rust family on this pipeline.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn pinned_embedded_hook_marks_real_soldr_daemon_test_rustc_exclusive() {
     use zccache::audit::{AuditId, AuditMode};
     use zccache::embedded::{

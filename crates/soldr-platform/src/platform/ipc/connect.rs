@@ -24,8 +24,15 @@ pub type BoxedSyncStream = Box<dyn SyncStream>;
 
 /// Combined asynchronous transport surface, matching the generic
 /// bounds of the daemon's async frame codec.
-pub trait AsyncStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncStream for T {}
+pub trait AsyncStream:
+    kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin + Send
+{
+}
+impl<
+        T: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin + Send,
+    > AsyncStream for T
+{
+}
 
 /// A boxed async transport usable by the daemon's async frame codec:
 /// the Windows named-pipe client on Windows, a `tokio` UnixStream

@@ -52,7 +52,7 @@ pub(super) async fn try_relay(
     };
     eprintln!("Forge CI build session {}", session.id);
 
-    let result = tokio::select! {
+    let result = kernal_api::rt::tokio::select! {
         result = control::receive(&client, &session.id) => result,
         result = relay_requests(&client, &root, &session.id) => result,
     };
@@ -93,7 +93,7 @@ async fn relay_requests(client: &Client, root: &Path, session: &str) -> io::Resu
                 )
                 .await?;
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
@@ -128,7 +128,7 @@ async fn run_request(
         request.sha256,
     )
     .await?;
-    let mut command = tokio::process::Command::new(&executable);
+    let mut command = kernal_api::rt::tokio::process::Command::new(&executable);
     command
         .current_dir(cwd)
         .args(request.args)

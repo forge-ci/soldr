@@ -146,8 +146,8 @@ fn one_row_catalogue(owner: &str, repo: &str, tag: &str, asset: &str, nonce: u12
     .to_string()
 }
 
-fn current_thread_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn current_thread_runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -316,7 +316,7 @@ fn concurrent_callers_share_one_fetch() {
     // A multi-thread runtime on purpose: under plain `cargo test` this is the
     // shape that used to duplicate the fetch *and* the leak, and nextest's
     // one-process-per-test isolation is exactly why nobody saw it.
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
@@ -325,7 +325,9 @@ fn concurrent_callers_share_one_fetch() {
     let results = rt.block_on(async {
         // Every task is spawned before any is awaited, so they genuinely
         // overlap rather than running one after another.
-        let tasks: Vec<_> = (0..8).map(|_| tokio::spawn(get_or_fetch())).collect();
+        let tasks: Vec<_> = (0..8)
+            .map(|_| kernal_api::rt::tokio::spawn(get_or_fetch()))
+            .collect();
         let mut out = Vec::with_capacity(tasks.len());
         for task in tasks {
             out.push(task.await.expect("catalogue task panicked"));

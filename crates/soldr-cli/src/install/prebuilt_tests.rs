@@ -5,8 +5,8 @@
 use kernal_api::archive::streaming;
 use std::path::PathBuf;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 
 use super::acquire;
 use super::plan::{AcquisitionPlan, ResolvedInstall};
@@ -36,13 +36,13 @@ fn fixture_zip() -> Vec<u8> {
 async fn serve(body: Vec<u8>, asset_name: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
             let body = body.clone();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut req = [0u8; 2048];
                 let _ = socket.read(&mut req).await;
                 let head = format!(
@@ -82,7 +82,7 @@ fn resolved_release(root: PathBuf) -> ResolvedInstall {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", flavor = "multi_thread")]
 async fn release_asset_plan_installs_verified_binary_without_build() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-home"));
@@ -123,7 +123,7 @@ async fn release_asset_plan_installs_verified_binary_without_build() {
     assert_eq!(std::fs::read(&placed.binary).unwrap(), BINARY_BODY);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", flavor = "multi_thread")]
 async fn release_asset_sha256_mismatch_is_refused() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-home"));

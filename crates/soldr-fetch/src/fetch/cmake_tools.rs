@@ -215,7 +215,7 @@ mod tests {
     fn ensure_bundles_reject_unsupported_host() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
         let err = rt
             .block_on(ensure_cmake_bundle(&paths, "wasm32-unknown-unknown"))
             .expect_err("unsupported host must error");

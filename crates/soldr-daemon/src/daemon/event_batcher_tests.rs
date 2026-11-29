@@ -5,7 +5,7 @@
 use super::*;
 use crate::daemon::db::{aggregate_session, list_builds, EventKind};
 use kernal_api::fs::TemporaryDirectory as TempDir;
-use tokio::runtime::Builder;
+use kernal_api::rt::tokio::runtime::Builder;
 
 fn sample_event(session: u64, krate: &str, dur_us: Option<u64>) -> Event {
     Event {
@@ -304,7 +304,7 @@ fn burst_of_flushes_opens_at_most_one_state_db_connection() {
         let mut tasks = Vec::new();
         for p in 0..PRODUCERS {
             let batcher = batcher.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(kernal_api::rt::tokio::spawn(async move {
                 for i in 0..5 {
                     batcher
                         .record(sample_event(400, &format!("p{p}c{i}"), Some(i)))
@@ -360,11 +360,11 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
             .record(sample_event(1, "first", Some(1)))
             .await
             .unwrap();
-        let first = tokio::spawn({
+        let first = kernal_api::rt::tokio::spawn({
             let batcher = batcher.clone();
             async move { batcher.flush().await }
         });
-        tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        kernal_api::rt::tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
             .await
             .unwrap();
         let mut queued = Vec::new();
@@ -374,7 +374,9 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
                 .await
                 .unwrap();
             let batcher = batcher.clone();
-            queued.push(tokio::spawn(async move { batcher.flush().await }));
+            queued.push(kernal_api::rt::tokio::spawn(async move {
+                batcher.flush().await
+            }));
         }
         // Release only once all 10 rows and 10 flushes sit in the channel
         // behind the in-flight write. Waits on channel occupancy rather
@@ -385,7 +387,7 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
                 Instant::now() < deadline,
                 "queued flushes never reached the batcher"
             );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(5)).await;
         }
         release_tx.send(()).unwrap();
         first.await.unwrap().expect("first flush");

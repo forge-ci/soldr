@@ -63,9 +63,9 @@ impl ControlListener for WindowsControlListener {
 /// broker's own SESSION bind uses.
 pub fn bind_owner_only_listener(
     socket_path: &str,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
-    use interprocess::local_socket::ListenerOptions;
-    use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+    use kernal_api::ipc::raw::local_socket::ListenerOptions;
+    use kernal_api::ipc::raw::os::windows::local_socket::ListenerOptionsExt as _;
     use running_process::broker::server::singleton_bind::wrap_socket_name;
 
     let name = wrap_socket_name(socket_path).map_err(io::Error::other)?;

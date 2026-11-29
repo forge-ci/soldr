@@ -11,6 +11,7 @@
 //!   probe on the same handler is answered (mux `ProbeAnswered`), so the SESSION
 //!   endpoint stays broker-probe-compatible — the coexistence Option A requires.
 
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use running_process::broker::backend_handle::DaemonProcess;
 use running_process::broker::protocol::{
     encode_framed, try_decode_framed, Endpoint, Frame, BACKEND_HANDLE_PROBE_PAYLOAD_PROTOCOL,
@@ -19,15 +20,14 @@ use running_process::broker::protocol_v2::{
     session_frame, SessionEnvVar, SessionExit, SessionFrame,
 };
 use running_process::broker::session_codec::{encode_session_frame, try_decode_session_frame};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use std::sync::Arc;
 
 use super::{
-    bind_session_listener, handoff_endpoint_path, local_session_name,
-    private_control_endpoint_from_session, serve_handoff_endpoint_with_readiness,
-    serve_session_connection, serve_session_endpoint_with_readiness, soldr_session_endpoint_mux,
-    spawn_handoff_control_plane, CompileServiceReadiness,
+    bind_session_listener, handoff_endpoint_path, private_control_endpoint_from_session,
+    serve_handoff_endpoint_with_readiness, serve_session_connection,
+    serve_session_endpoint_with_readiness, soldr_session_endpoint_mux, spawn_handoff_control_plane,
+    CompileServiceReadiness,
 };
 use crate::core::SoldrPaths;
 use crate::zccache_embedded::SoldrZccacheService;
@@ -65,7 +65,7 @@ fn test_daemon_identity() -> DaemonProcess {
 /// Read `SessionFrame`s off `client` until the terminal `Exit`.
 async fn read_until_exit<R>(client: &mut R) -> (Vec<u8>, SessionExit)
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -90,7 +90,7 @@ where
 
 #[test]
 fn session_endpoint_serves_real_compile_via_mux() {
-    tokio::runtime::Builder::new_multi_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -157,7 +157,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
             let service = CompileServiceReadiness::ready_without_events(Arc::new(service));
             let mux = soldr_session_endpoint_mux(daemon);
 
-            let (mut client, server) = tokio::io::duplex(1 << 20);
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(1 << 20);
             let client_fut = async {
                 let hello = encode_session_frame(
                     &SessionFrame {
@@ -171,7 +171,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
                 read_until_exit(&mut client).await
             };
 
-            let (handler_res, (stdout, exit)) = tokio::join!(
+            let (handler_res, (stdout, exit)) = kernal_api::rt::tokio::join!(
                 serve_session_connection(server, &service, &paths, &mux),
                 client_fut
             );
@@ -198,7 +198,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
 
 #[test]
 fn session_endpoint_answers_backend_handle_probe() {
-    tokio::runtime::Builder::new_multi_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -219,7 +219,7 @@ fn session_endpoint_answers_backend_handle_probe() {
                 .with_request_id(request_id);
             let probe_bytes = encode_framed(&probe).expect("encode probe request");
 
-            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(1 << 16);
             let client_fut = async {
                 client.write_all(&probe_bytes).await.expect("send probe");
                 client.flush().await.expect("flush");
@@ -241,7 +241,7 @@ fn session_endpoint_answers_backend_handle_probe() {
                 reply
             };
 
-            let (handler_res, reply) = tokio::join!(
+            let (handler_res, reply) = kernal_api::rt::tokio::join!(
                 serve_session_connection(server, &service, &paths, &mux),
                 client_fut
             );
@@ -275,14 +275,11 @@ fn unique_session_socket(temp: &kernal_api::fs::TemporaryDirectory) -> String {
 
 #[test]
 fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
-    tokio::runtime::Builder::new_multi_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            use interprocess::local_socket::tokio::prelude::*;
-            use interprocess::local_socket::tokio::Stream;
-
             let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let socket = unique_session_socket(&temp);
             let listener = bind_session_listener(&socket).expect("bind SESSION listener");
@@ -294,14 +291,15 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
                     .expect("start embedded zccache service"),
             ));
             let mux = Arc::new(soldr_session_endpoint_mux(test_daemon_identity()));
-            let server = tokio::spawn(serve_session_endpoint_with_readiness(
+            let server = kernal_api::rt::tokio::spawn(serve_session_endpoint_with_readiness(
                 listener, service, paths, mux,
             ));
 
             // Dial the real transport (the listener is bound before accept runs,
             // so the connect queues in the backlog).
-            let name = local_session_name(&socket).expect("socket name");
-            let mut client = Stream::connect(name)
+            let timeout = std::time::Duration::from_secs(10);
+            let endpoint = kernal_api::ipc::Endpoint::new(socket).expect("socket name");
+            let mut client = kernal_api::ipc::AsyncStream::connect_within(&endpoint, timeout)
                 .await
                 .expect("connect SESSION endpoint");
 
@@ -310,8 +308,11 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
             let probe = Frame::request(BACKEND_HANDLE_PROBE_PAYLOAD_PROTOCOL, nonce)
                 .with_request_id(request_id);
             let probe_bytes = encode_framed(&probe).expect("encode probe request");
-            client.write_all(&probe_bytes).await.expect("send probe");
-            client.flush().await.expect("flush");
+            client
+                .write_all_within(&probe_bytes, timeout)
+                .await
+                .expect("send probe");
+            client.flush_within(timeout).await.expect("flush");
 
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -319,7 +320,10 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
                 if let Some(decoded) = try_decode_framed(&buf).expect("decode framed probe reply") {
                     break decoded.frame;
                 }
-                let n = client.read(&mut chunk).await.expect("read probe reply");
+                let n = client
+                    .read_within(&mut chunk, timeout)
+                    .await
+                    .expect("read probe reply");
                 assert!(n > 0, "endpoint closed before answering probe");
                 buf.extend_from_slice(&chunk[..n]);
             };
@@ -423,7 +427,10 @@ impl Drop for ParkedWorkers {
 /// spawns can queue behind a worker that is about to block). Readiness is a
 /// signal, not a polling deadline, and the release is the guard, not a sleep
 /// that could expire before the test finishes on a loaded runner.
-fn saturate_runtime_workers(runtime: &tokio::runtime::Runtime, workers: usize) -> ParkedWorkers {
+fn saturate_runtime_workers(
+    runtime: &kernal_api::rt::tokio::runtime::Runtime,
+    workers: usize,
+) -> ParkedWorkers {
     let release = Arc::new(std::sync::Barrier::new(workers + 1));
     for _ in 0..workers {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -482,7 +489,7 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
         return;
     }
 
-    let compile_runtime = tokio::runtime::Builder::new_multi_thread()
+    let compile_runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(WORKERS)
         .enable_all()
         .build()

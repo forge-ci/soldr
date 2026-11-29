@@ -36,8 +36,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::watch;
+use kernal_api::rt::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use kernal_api::rt::tokio::sync::watch;
 
 use running_process::broker::backend_handle::DaemonProcess;
 use running_process::broker::backend_sdk::{BackendEndpointMux, LegacyClassification, MuxPoll};
@@ -125,7 +125,9 @@ impl CompileServiceReadiness {
     /// if bringup hangs, every SESSION connection used to park here forever
     /// while its client gave up (soldr#3836 audit).
     async fn wait(&self) -> io::Result<Arc<SoldrZccacheService>> {
-        match tokio::time::timeout(SERVICE_READY_DEADLINE, self.wait_unbounded()).await {
+        match kernal_api::rt::tokio::time::timeout(SERVICE_READY_DEADLINE, self.wait_unbounded())
+            .await
+        {
             Ok(result) => result,
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -408,7 +410,7 @@ pub(crate) fn resolve_session_listener(paths: &SoldrPaths) -> io::Result<Option<
 }
 
 /// The tokio local-socket listener type served by the SESSION endpoint.
-pub type SessionListener = interprocess::local_socket::tokio::Listener;
+pub type SessionListener = kernal_api::ipc::raw::local_socket::tokio::Listener;
 
 /// Bind a tokio local-socket SESSION listener at `socket_path`.
 ///
@@ -421,11 +423,6 @@ pub fn bind_session_listener(socket_path: &str) -> io::Result<SessionListener> {
     // macOS bind-then-tighten, Windows namespaced pipes with an
     // owner+SYSTEM SDDL.
     crate::platform::ipc::listener::bind_owner_only_listener(socket_path)
-}
-
-fn local_session_name(socket_path: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
-    running_process::broker::server::singleton_bind::wrap_socket_name(socket_path)
-        .map_err(io::Error::other)
 }
 
 /// Accept SESSION connections on `listener` and serve each through
@@ -461,7 +458,7 @@ pub(crate) async fn serve_session_endpoint_with_readiness(
     paths: SoldrPaths,
     mux: Arc<SessionMux>,
 ) -> io::Result<()> {
-    use interprocess::local_socket::tokio::prelude::*;
+    use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
 
     loop {
         let stream = listener.accept().await?;
@@ -472,7 +469,7 @@ pub(crate) async fn serve_session_endpoint_with_readiness(
         let service = service.clone();
         let paths = paths.clone();
         let mux = Arc::clone(&mux);
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             if let Err(err) = serve_session_connection(stream, &service, &paths, &mux).await {
                 eprintln!("soldr-daemon: SESSION endpoint connection ended: {err}");
             }
@@ -498,7 +495,7 @@ pub(crate) async fn serve_session_endpoint_with_readiness(
 ///
 /// [`DEFAULT_HANDOFF_ACK_DEADLINE`]: running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE
 pub(crate) struct HandoffControlPlane {
-    shutdown: Arc<tokio::sync::Notify>,
+    shutdown: Arc<kernal_api::rt::tokio::sync::Notify>,
 }
 
 impl HandoffControlPlane {
@@ -521,15 +518,18 @@ pub(crate) fn spawn_session_endpoint_servers(
     readiness: CompileServiceReadiness,
     paths: SoldrPaths,
     mux: Arc<SessionMux>,
-) -> io::Result<(tokio::task::JoinHandle<()>, HandoffControlPlane)> {
+) -> io::Result<(
+    kernal_api::rt::tokio::task::JoinHandle<()>,
+    HandoffControlPlane,
+)> {
     let handoff = spawn_handoff_control_plane(
         handoff_endpoint,
         readiness.clone(),
         paths.clone(),
         Arc::clone(&mux),
-        tokio::runtime::Handle::current(),
+        kernal_api::rt::tokio::runtime::Handle::current(),
     )?;
-    let session = tokio::spawn(async move {
+    let session = kernal_api::rt::tokio::spawn(async move {
         if let Err(error) =
             serve_session_endpoint_with_readiness(session_listener, readiness, paths, mux).await
         {
@@ -554,15 +554,15 @@ pub(crate) fn spawn_handoff_control_plane(
     service: CompileServiceReadiness,
     paths: SoldrPaths,
     mux: Arc<SessionMux>,
-    compile_runtime: tokio::runtime::Handle,
+    compile_runtime: kernal_api::rt::tokio::runtime::Handle,
 ) -> io::Result<HandoffControlPlane> {
-    let shutdown = Arc::new(tokio::sync::Notify::new());
+    let shutdown = Arc::new(kernal_api::rt::tokio::sync::Notify::new());
     let stop = Arc::clone(&shutdown);
     let (bound_tx, bound_rx) = std::sync::mpsc::channel::<io::Result<()>>();
     std::thread::Builder::new()
         .name("soldr-daemon-handoff".to_owned())
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread()
+            let runtime = match kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
@@ -581,7 +581,7 @@ pub(crate) fn spawn_handoff_control_plane(
                     }
                 };
                 let _ = bound_tx.send(Ok(()));
-                tokio::select! {
+                kernal_api::rt::tokio::select! {
                     result = serve_handoff_endpoint_with_readiness(
                         listener,
                         service,
@@ -618,9 +618,9 @@ pub(crate) async fn serve_handoff_endpoint_with_readiness(
     service: CompileServiceReadiness,
     paths: SoldrPaths,
     mux: Arc<SessionMux>,
-    compile_runtime: tokio::runtime::Handle,
+    compile_runtime: kernal_api::rt::tokio::runtime::Handle,
 ) -> io::Result<()> {
-    use interprocess::local_socket::tokio::prelude::*;
+    use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
 
     let expected_service_name =
         std::env::var(running_process::broker::server::BACKEND_ENV_SERVICE_NAME)
@@ -641,7 +641,7 @@ pub(crate) async fn serve_handoff_endpoint_with_readiness(
         let mux = Arc::clone(&mux);
         let expected_service_name = expected_service_name.clone();
         let compile_runtime = compile_runtime.clone();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             match receive_handed_off_session(control, &expected_service_name).await {
                 Ok(client) => {
                     compile_runtime.spawn(async move {
@@ -669,7 +669,9 @@ pub(crate) async fn serve_handoff_endpoint_with_readiness(
     }
 }
 
-fn session_peer_is_current_user(stream: &interprocess::local_socket::tokio::Stream) -> bool {
+fn session_peer_is_current_user(
+    stream: &kernal_api::ipc::raw::local_socket::tokio::Stream,
+) -> bool {
     use running_process::broker::server::{connection, PeerCredentialPolicy};
     let Some(policy) = PeerCredentialPolicy::current_user() else {
         return false;
@@ -678,7 +680,7 @@ fn session_peer_is_current_user(stream: &interprocess::local_socket::tokio::Stre
 }
 
 async fn read_handoff_offer_async(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
     expected_service_name: &str,
 ) -> io::Result<running_process::broker::protocol::HandoffOffer> {
     use prost::Message as _;
@@ -710,12 +712,12 @@ async fn read_handoff_offer_async(
 }
 
 async fn accept_handoff_offer_async(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
     offer: &running_process::broker::protocol::HandoffOffer,
 ) -> io::Result<()> {
+    use kernal_api::rt::tokio::io::AsyncWriteExt as _;
     use prost::Message as _;
     use running_process::broker::protocol::HandoffAck;
-    use tokio::io::AsyncWriteExt as _;
 
     let ack = HandoffAck {
         token: offer.token.clone(),
@@ -757,12 +759,12 @@ async fn accept_handoff_offer_async(
 }
 
 async fn read_envelope_body(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
 ) -> io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
+    use kernal_api::rt::tokio::io::AsyncReadExt as _;
 
     let mut header = [0_u8; 5];
-    tokio::time::timeout(
+    kernal_api::rt::tokio::time::timeout(
         running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE,
         stream.read_exact(&mut header),
     )
@@ -782,7 +784,7 @@ async fn read_envelope_body(
         ));
     }
     let mut body = vec![0_u8; len];
-    tokio::time::timeout(
+    kernal_api::rt::tokio::time::timeout(
         running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE,
         stream.read_exact(&mut body),
     )
@@ -805,7 +807,7 @@ enum HandedOffClient {
 }
 
 impl HandedOffClient {
-    fn into_stream(self) -> io::Result<interprocess::local_socket::tokio::Stream> {
+    fn into_stream(self) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Stream> {
         match self {
             Self::Descriptor(fd) => {
                 crate::platform::ipc::handoff::session_stream_from_received_fd(fd)
@@ -818,7 +820,7 @@ impl HandedOffClient {
 }
 
 async fn receive_handed_off_session(
-    control: interprocess::local_socket::tokio::Stream,
+    control: kernal_api::ipc::raw::local_socket::tokio::Stream,
     expected_service_name: &str,
 ) -> io::Result<HandedOffClient> {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
@@ -840,11 +842,12 @@ async fn receive_handed_off_session(
         // SCM_RIGHTS transport: receive the descriptor (with its token
         // prelude) on the blocking pool, then verify the token against
         // the framed offer before trusting the descriptor.
-        let (mut control, received_fd, transport_token) = tokio::task::spawn_blocking(move || {
-            crate::platform::ipc::handoff::receive_unix_descriptor(control)
-        })
-        .await
-        .map_err(|error| io::Error::other(format!("handoff receive task failed: {error}")))??;
+        let (mut control, received_fd, transport_token) =
+            kernal_api::rt::tokio::task::spawn_blocking(move || {
+                crate::platform::ipc::handoff::receive_unix_descriptor(control)
+            })
+            .await
+            .map_err(|error| io::Error::other(format!("handoff receive task failed: {error}")))??;
         let offer = match read_handoff_offer_async(&mut control, expected_service_name).await {
             Ok(offer) => offer,
             Err(error) => {

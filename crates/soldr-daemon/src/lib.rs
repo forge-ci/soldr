@@ -12,7 +12,7 @@
 //! crate root (rule M2).
 
 // running-process 4.10.21 nests the SESSION endpoint's connection future one
-// level deeper; proving it `Send` for `tokio::spawn` then exceeds the default
+// level deeper; proving it `Send` for `kernal_api::rt::tokio::spawn` then exceeds the default
 // limit of 128 (E0275 at daemon/session_endpoint.rs).
 #![recursion_limit = "256"]
 #![allow(dead_code)]

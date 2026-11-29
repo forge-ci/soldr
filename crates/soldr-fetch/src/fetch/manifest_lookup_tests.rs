@@ -5,10 +5,10 @@ use crate::fetch::manifest_lookup::catalogue_transport::*;
 use crate::fetch::manifest_lookup::resolved_download_label;
 use crate::fetch::manifest_lookup::toolchain_origin::DEFAULT_TOOLCHAIN_ORIGIN;
 use kernal_api::hash::Sha256Hasher;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 fn sample_json() -> &'static str {
     r#"{
@@ -133,14 +133,14 @@ fn catalogue_asset_digest_is_mandatory() {
 
 #[test]
 fn catalogue_asset_body_keeps_a_response_wide_deadline() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("build test runtime");
     runtime.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind server");
         let address = listener.local_addr().expect("server address");
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept client");
             let mut request = [0_u8; 1024];
             let _ = socket.read(&mut request).await;
@@ -148,7 +148,7 @@ fn catalogue_asset_body_keeps_a_response_wide_deadline() {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\npartial")
                 .await
                 .expect("write partial body");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
         });
         let url = format!("http://{address}/catalogue-asset");
         let client = super::super::stream_download::asset_http_client("test catalogue asset")
@@ -1136,7 +1136,7 @@ fn multipart_window_ramps_and_halves_on_retryable_overload() {
 
 #[test]
 fn process_wide_part_coordinator_round_robins_and_releases_on_drop() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -1149,7 +1149,7 @@ fn process_wide_part_coordinator_round_robins_and_releases_on_drop() {
         let wait_second = {
             let coordinator = Arc::clone(&coordinator);
             let job = Arc::clone(&second_job);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let permit = coordinator.acquire(job.id).await;
                 drop(permit);
                 "second"
@@ -1158,38 +1158,40 @@ fn process_wide_part_coordinator_round_robins_and_releases_on_drop() {
         let wait_first = {
             let coordinator = Arc::clone(&coordinator);
             let job = Arc::clone(&first_job);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let permit = coordinator.acquire(job.id).await;
                 drop(permit);
                 "first"
             })
         };
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         drop(first);
-        let winner = tokio::time::timeout(Duration::from_secs(1), wait_second)
+        let winner = kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), wait_second)
             .await
             .expect("second asset must receive the next global grant")
             .unwrap();
         assert_eq!(winner, "second");
-        assert!(tokio::time::timeout(Duration::from_secs(1), wait_first)
-            .await
-            .expect("first asset remains runnable after its turn")
-            .is_ok());
+        assert!(
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), wait_first)
+                .await
+                .expect("first asset remains runnable after its turn")
+                .is_ok()
+        );
 
         let held = coordinator.acquire(first_job.id).await;
         let blocked = {
             let coordinator = Arc::clone(&coordinator);
             let job = Arc::clone(&second_job);
-            tokio::spawn(async move { coordinator.acquire(job.id).await })
+            kernal_api::rt::tokio::spawn(async move { coordinator.acquire(job.id).await })
         };
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         assert!(
             !blocked.is_finished(),
             "one global admission is the hard cap"
         );
         drop(held);
         drop(
-            tokio::time::timeout(Duration::from_secs(1), blocked)
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), blocked)
                 .await
                 .expect("dropped admission must not leak the global slot")
                 .unwrap(),
@@ -1207,16 +1209,18 @@ fn process_wide_part_coordinator_round_robins_and_releases_on_drop() {
         let cancelled = {
             let coordinator = Arc::clone(&coordinator);
             let job = Arc::clone(&second_job);
-            tokio::spawn(async move { coordinator.acquire(job.id).await })
+            kernal_api::rt::tokio::spawn(async move { coordinator.acquire(job.id).await })
         };
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         cancelled.abort();
         let _ = cancelled.await;
         drop(held);
-        let permit =
-            tokio::time::timeout(Duration::from_secs(1), coordinator.acquire(first_job.id))
-                .await
-                .expect("cancelled waiter must not block an idle peer");
+        let permit = kernal_api::rt::tokio::time::timeout(
+            Duration::from_secs(1),
+            coordinator.acquire(first_job.id),
+        )
+        .await
+        .expect("cancelled waiter must not block an idle peer");
         drop(permit);
     });
 }
@@ -1239,7 +1243,7 @@ fn multipart_copy_hashes_without_whole_file_buffering() {
 
 #[test]
 fn multipart_part_tail_probe_accepts_exact_206_without_nested_fanout() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -1249,7 +1253,7 @@ fn multipart_part_tail_probe_accepts_exact_206_without_nested_fanout() {
             let address = listener.local_addr().unwrap();
             let requests = Arc::new(StdMutex::new(Vec::new()));
             let seen = Arc::clone(&requests);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 for response_number in 0..2 {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let mut request = vec![0; 1024];
@@ -1287,14 +1291,14 @@ fn multipart_part_tail_probe_accepts_exact_206_without_nested_fanout() {
 
 #[test]
 fn multipart_part_transport_refuses_redirects() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
+        let server = kernal_api::rt::tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 1024];
             let _ = socket.read(&mut request).await.unwrap();
@@ -1321,14 +1325,14 @@ fn multipart_part_transport_refuses_redirects() {
 
 #[test]
 fn multipart_http_429_preserves_capped_retry_after_without_url_credentials() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 1024];
                 let _ = socket.read(&mut request).await.unwrap();
@@ -1357,7 +1361,7 @@ fn multipart_http_429_preserves_capped_retry_after_without_url_credentials() {
 
 #[test]
 fn multipart_tail_ignored_or_malformed_restarts_whole_part() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -1370,7 +1374,7 @@ fn multipart_tail_ignored_or_malformed_restarts_whole_part() {
             ] {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let address = listener.local_addr().unwrap();
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     for response in [
                         "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
                         invalid_tail,
@@ -1397,14 +1401,14 @@ fn multipart_tail_ignored_or_malformed_restarts_whole_part() {
 
 #[test]
 fn cancelling_streaming_part_keeps_only_unverified_sha_partial() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 1024];
             let _ = socket.read(&mut request).await.unwrap();
@@ -1412,12 +1416,12 @@ fn cancelling_streaming_part_keeps_only_unverified_sha_partial() {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcd")
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(60)).await;
         });
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let object = dir.path().join("sha-key");
         let url = format!("http://{address}/part");
-        let task = tokio::spawn({
+        let task = kernal_api::rt::tokio::spawn({
             let object = object.clone();
             async move { download_catalogue_part(&url, &object, 8).await }
         });
@@ -1431,7 +1435,7 @@ fn cancelling_streaming_part_keeps_only_unverified_sha_partial() {
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(
             std::fs::read(object.with_extension("partial")).unwrap(),
@@ -1457,9 +1461,12 @@ fn cancelling_streaming_part_keeps_only_unverified_sha_partial() {
         let job = coordinator.register().await;
         let permit = coordinator.acquire(job.id).await;
         drop(permit);
-        let next = tokio::time::timeout(Duration::from_secs(1), coordinator.acquire(job.id))
-            .await
-            .expect("cancel/drop must release admission");
+        let next = kernal_api::rt::tokio::time::timeout(
+            Duration::from_secs(1),
+            coordinator.acquire(job.id),
+        )
+        .await
+        .expect("cancel/drop must release admission");
         drop(next);
     });
 }

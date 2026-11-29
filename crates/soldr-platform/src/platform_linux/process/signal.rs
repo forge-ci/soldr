@@ -14,7 +14,7 @@
 /// signal 15 instead of taking the fast-exit path (main run 42359197307).
 /// Must be called inside a Tokio runtime.
 pub fn wait_for_terminate_signal() -> impl std::future::Future<Output = bool> + Send {
-    let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    let term = kernal_api::rt::tokio::signal::unix::signal(kernal_api::rt::tokio::signal::unix::SignalKind::terminate());
     async move {
         let Ok(mut term) = term else {
             return false;
@@ -48,7 +48,7 @@ mod tests {
     /// (killed by signal 15) instead of the fast-exit path.
     #[test]
     fn handler_is_installed_before_the_future_is_polled() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .build()
             .expect("runtime");

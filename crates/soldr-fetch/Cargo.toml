@@ -16,9 +16,8 @@ soldr-platform = { path = "../soldr-platform" }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-client-rustls", "json"] }
+kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-client-rustls", "json", "rt"] }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
 # soldr#4316: `soldr proxy` checks npm `integrity` (sha512, base64), which

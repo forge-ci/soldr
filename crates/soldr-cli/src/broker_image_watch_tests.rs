@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TICK: Duration = Duration::from_millis(2);
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .start_paused(true)
         .enable_all()
         .build()
@@ -23,7 +23,7 @@ fn watch_for(budget: Duration, mut script: impl FnMut(usize) -> Option<bool>) ->
     let watch = run_home_watch(Arc::clone(&shutdown), TICK, move || {
         script(counter.fetch_add(1, Ordering::Relaxed))
     });
-    let _ = runtime().block_on(async { tokio::time::timeout(budget, watch).await });
+    let _ = runtime().block_on(async { kernal_api::rt::tokio::time::timeout(budget, watch).await });
     (shutdown.is_requested(), checks.load(Ordering::Relaxed))
 }
 
@@ -76,7 +76,7 @@ fn an_external_shutdown_ends_the_watch() {
     let shutdown = Arc::new(ShutdownSignal::default());
     shutdown.request();
     runtime().block_on(async {
-        tokio::time::timeout(
+        kernal_api::rt::tokio::time::timeout(
             Duration::from_secs(5),
             run_home_watch(Arc::clone(&shutdown), BROKER_HOME_CHECK_INTERVAL, || {
                 Some(true)
