@@ -141,7 +141,12 @@ impl Fixture {
     }
 
     fn soldr(&self, scope: &str, args: &[&str]) -> Output {
-        isolated_soldr_command()
+        self.soldr_command(scope, args).output().expect("run soldr")
+    }
+
+    fn soldr_command(&self, scope: &str, args: &[&str]) -> std::process::Command {
+        let mut command = isolated_soldr_command();
+        command
             .args(args)
             .current_dir(&self.workspace)
             .env("HOME", &self.home)
@@ -156,9 +161,8 @@ impl Fixture {
             .env_remove("CARGO_HOME")
             .env_remove("RUSTUP_HOME")
             .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("SOLDR_TEST_RUSTUP_BIN")
-            .output()
-            .expect("run soldr")
+            .env_remove("SOLDR_TEST_RUSTUP_BIN");
+        command
     }
 }
 
@@ -259,5 +263,78 @@ fn missing_component_in_read_only_lower_is_a_typed_error() {
     assert!(
         !stderr.contains("test tripwire"),
         "soldr reached rustup instead of failing with the typed error:\n{stderr}"
+    );
+}
+
+/// soldr#4308: a stamped hit in `SOLDR_TOOLCHAIN_LOWER` resolves the
+/// toolchain with zero network attempts. Every proxy variable points at a
+/// local listener that counts connections; any HTTP(S) request soldr makes
+/// (manifest, rustup, bundle download) would land there.
+#[test]
+fn lower_hit_makes_zero_network_attempts() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    if is_windows() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let proxy = format!("http://{}", listener.local_addr().expect("proxy addr"));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counter = {
+        let hits = Arc::clone(&hits);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        })
+    };
+
+    let fixture = Fixture::new();
+    set_tree_read_only(&fixture.lower, true);
+    let mut outputs = Vec::new();
+    for args in [
+        &["toolchain", "install"][..],
+        &["--no-cache", "cargo", "--version"][..],
+    ] {
+        let output = fixture
+            .soldr_command("scope-a", args)
+            .env("HTTP_PROXY", &proxy)
+            .env("HTTPS_PROXY", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .env("https_proxy", &proxy)
+            .env("all_proxy", &proxy)
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .expect("run soldr");
+        assert_success(&output, &format!("{args:?} over a lower hit"));
+        outputs.push(output);
+    }
+    set_tree_read_only(&fixture.lower, false);
+    stop.store(true, Ordering::SeqCst);
+    counter.join().expect("join proxy counter");
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "soldr made network attempts despite a stamped lower hit; stderr:\n{}",
+        outputs
+            .iter()
+            .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n---\n")
     );
 }
