@@ -13,6 +13,10 @@ name: CI target run (download + nextest run)
 on:
   workflow_call:
     inputs:
+      pool_unavailable:
+        type: string
+        default: "true"
+        description: Whether Signal confirmed the Dell pool unavailable.
       target:
         type: string
         required: true
@@ -21,6 +25,10 @@ on:
         type: string
         required: true
         description: GitHub Actions runner label.
+      use_forge_pool:
+        type: boolean
+        default: false
+        description: Use the x64 Dell pool for trusted Linux replay when configured.
       artifact_name:
         type: string
         required: true
@@ -97,7 +105,7 @@ permissions:
 jobs:
   target-run:
     name: target-run ${{ inputs.target }} (${{ matrix.replay.label }})
-    runs-on: ${{ inputs.runs_on }}
+    runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runs_on }}
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +172,7 @@ jobs:
 
       # Make room before toolchain/cache hydration and archive extraction.
       - name: Reclaim unused hosted Linux SDKs
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         shell: bash
         run: python ci/reclaim_runner_disk.py --require-gib 20
 

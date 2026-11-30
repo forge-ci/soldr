@@ -50,9 +50,16 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   resolve-matrix:
+    needs: fleet
     name: Resolve stress matrix
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # Checkout plus one resolver script; seconds in practice.
     timeout-minutes: 15
     outputs:
@@ -75,8 +82,8 @@ jobs:
 
   cross-build:
     name: ${{ matrix.name }} (${{ matrix.target }})
-    needs: resolve-matrix
-    runs-on: ${{ matrix.runner }}
+    needs: [fleet, resolve-matrix]
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runner }}
     # A cross-build of the whole soldr workspace; ~3x the observed warm time.
     timeout-minutes: 90
     strategy:
@@ -152,9 +159,9 @@ jobs:
 
   summarize:
     name: Grid summary
-    needs: cross-build
+    needs: [fleet, cross-build]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6

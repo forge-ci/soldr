@@ -30,6 +30,12 @@ permissions:
   actions: read
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   cross-build:
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
@@ -141,9 +147,9 @@ jobs:
 
   delete-disk:
     name: Delete the run's guest disk artifact
-    needs: [guest, restore]
+    needs: [fleet, guest, restore]
     if: always() && needs.guest.outputs.disk_exported == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

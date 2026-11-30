@@ -1,17 +1,4 @@
-"""Every Linux job in ci.yml and ci-pre.yml runs on the forge-ci fleet.
-
-Owner directive 2026-11-29: gating jobs sat queued on busy GitHub-hosted
-`ubuntu-24.04` runners while the Dells were idle. Each Linux job goes through
-one kill-switch expression:
-
-* `forge-quick` (FORGE_QUICK_LABELS): tiny orchestration jobs that meet
-  ci.yml RUN-004 (timeout <= 2, allowlisted actions, no container);
-* `forge-pool` (FORGE_POOL_LABELS): everything else (the Dell runner image
-  mirrors hosted Ubuntu: sudo, docker, uv, python3).
-
-Unsetting the variable sends the jobs back to hosted runners, and a fork PR
-always stays hosted: self-hosted runners never run untrusted fork code.
-"""
+"""Contract for Dell routing and platform-specific hosted runners."""
 
 from __future__ import annotations
 
@@ -29,23 +16,14 @@ SAME_REPO = (
 
 
 def fleet_runs_on(var: str) -> str:
-    return (
-        f"${{{{ vars.{var} != '' && {SAME_REPO}"
-        f" && fromJSON(vars.{var}) || 'ubuntu-24.04' }}}}"
-    )
+    return f"${{{{ vars.{var} != '' && {SAME_REPO} && fromJSON(vars.{var}) || 'ubuntu-24.04' }}}}"
 
 
 QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
-# Dell-outage fallback: pool jobs take their runner from ONE early `fleet`
-# selector job (forge-quick, 2-minute timeout, continue-on-error) that asks
-# signal.forge-ci.com through forge-ci/ci.yml `actions/pool-select`. A
-# static FORGE_POOL_LABELS choice queued forever when the Dells were down; a
-# skipped, failed or empty selector now means hosted `ubuntu-24.04`.
-# `.github/scripts/fleet_route.py` holds the decision and the
-# FORGE_POOL_MODE (auto / hosted / pool) kill switch.
 POOL = (
-    f"${{{{ {SAME_REPO} && needs.fleet.outputs.runs-on != ''"
-    " && fromJSON(needs.fleet.outputs.runs-on) || 'ubuntu-24.04' }}"
+    "${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted'"
+    f" && {SAME_REPO} && needs.fleet.outputs.pool-unavailable != 'true'"
+    " && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}"
 )
 
 EXPECTED = {
@@ -74,6 +52,23 @@ EXPECTED = {
 
 def _jobs(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
+
+
+def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
+    hosted_jobs = {
+        "benchmark-stats.yml": {"benchmark", "deploy-pages"},
+        "macos-universal2-probe.yml": {"run-on-macos-x64"},
+        "windows-guest-probe.yml": {"guest", "restore"},
+    }
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        if workflow.name == "auto-release.yml":
+            continue
+        actual = {
+            job_id
+            for job_id, job in _jobs(workflow.name).items()
+            if job.get("runs-on") in ("ubuntu-24.04", "ubuntu-latest")
+        }
+        assert actual == hosted_jobs.get(workflow.name, set()), workflow.name
 
 
 @pytest.mark.parametrize("workflow", sorted(EXPECTED))
@@ -109,22 +104,44 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-@pytest.mark.parametrize("workflow", ["ci.yml"])
-def test_fleet_selector_survives_a_dell_outage(workflow: str) -> None:
-    fleet = _jobs(workflow)["fleet"]
-    assert fleet["runs-on"] == QUICK
-    assert fleet["timeout-minutes"] <= 2
-    assert fleet["continue-on-error"] is True
-    # No `if:`/`needs:`: it runs on every event, merge_group included.
-    assert "needs" not in fleet and "if" not in fleet
-    assert fleet["outputs"]["runs-on"] == "${{ steps.route.outputs.runs-on }}"
-    steps = fleet["steps"]
-    select = next(s for s in steps if s.get("id") == "select")
-    assert select["uses"].startswith("forge-ci/ci.yml/actions/pool-select@")
-    assert select["continue-on-error"] is True
-    route = next(s for s in steps if s.get("id") == "route")
+def test_dell_pool_availability_is_probed_once_by_a_shared_selector() -> None:
+    selector = _jobs("_ci-cross-build-linux.yml")["fleet"]
+    assert selector["runs-on"] == QUICK
+    assert selector["timeout-minutes"] <= 2
+    assert selector["continue-on-error"] is True
+    assert selector["outputs"]["pool-unavailable"] == (
+        "${{ steps.route.outputs.pool-unavailable }}"
+    )
+    route = next(step for step in selector["steps"] if step.get("id") == "route")
     assert "fleet_route.py" in route["run"]
-    assert route["continue-on-error"] is True
+    assert SAME_REPO in route["if"]
+    assert "vars.FORGE_POOL_MODE != 'hosted'" in route["if"]
+    assert "vars.FORGE_POOL_LABELS != ''" in route["if"]
+
+
+def test_all_direct_pool_jobs_read_dispatcher_availability() -> None:
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        jobs = _jobs(workflow.name)
+        for name, job in jobs.items():
+            runs_on = job.get("runs-on")
+            if (
+                not isinstance(runs_on, str)
+                or "fromJSON(vars.FORGE_POOL_LABELS)" not in runs_on
+            ):
+                continue
+            assert SAME_REPO in runs_on, (workflow.name, name)
+            assert "vars.FORGE_POOL_MODE != 'hosted'" in runs_on, (workflow.name, name)
+            assert "vars.FORGE_POOL_LABELS != ''" in runs_on, (workflow.name, name)
+            assert "pool-unavailable" in runs_on or "pool_unavailable" in runs_on
+            if "needs.fleet.outputs.pool-unavailable" in runs_on:
+                assert "fleet" in _needs(job)
+                if workflow.name == "_ci-cross-build-linux.yml":
+                    continue
+                assert (
+                    jobs["fleet"]["uses"]
+                    == "./.github/workflows/_ci-cross-build-linux.yml"
+                )
+                assert jobs["fleet"]["with"] == {"route_only": True}
 
 
 @pytest.mark.parametrize(

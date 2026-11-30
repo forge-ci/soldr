@@ -75,12 +75,19 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
+  fleet:
+    name: Select runner fleet
+    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    with:
+      route_only: true
+
   build-soldr:
+    needs: fleet
     # Never dispatched, so there is no history; mirrors perf-matrix build-soldr,
     # which peaks at 6.0 min on the same ubuntu-24.04 runner. soldr#1978 item 8.
     timeout-minutes: 45
     name: build-soldr (linux)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -122,11 +129,12 @@ jobs:
           retention-days: 7
 
   purge-demo-caches:
+    needs: fleet
     # Cache deletion only. soldr#1978 item 8.
     timeout-minutes: 15
     name: Purge demo caches
     if: ${{ inputs.run_mode == 'Purge cache and run cold build before warm build' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     steps:
       - name: Delete prior perf-cold-warm cache entries
         shell: bash
@@ -191,9 +199,10 @@ jobs:
     name: Cold build (${{ inputs.fixture }})
     if: ${{ inputs.run_mode == 'Purge cache and run cold build before warm build' }}
     needs:
+      - fleet
       - build-soldr
       - purge-demo-caches
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     env:
       SOLDR_DEBUG: "1"
     steps:
@@ -295,6 +304,7 @@ jobs:
     timeout-minutes: 90
     name: Warm build (${{ inputs.fixture }})
     needs:
+      - fleet
       - build-soldr
       - cold-build
     # In purge mode we wait for cold-build to succeed (otherwise the
@@ -302,7 +312,7 @@ jobs:
     # cold-build is skipped, and we just expect a cache from a
     # prior run to exist — same semantics as setup-soldr's demo.
     if: ${{ always() && needs.build-soldr.result == 'success' && (inputs.run_mode != 'Purge cache and run cold build before warm build' || needs.cold-build.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     env:
       SOLDR_DEBUG: "1"
     steps:

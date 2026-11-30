@@ -1,35 +1,13 @@
 #!/usr/bin/env python3
-"""Decide the runs-on value of ci.yml's pool jobs (the `fleet` selector job).
-
-A static `vars.FORGE_POOL_LABELS` choice left gating jobs queued forever
-when the Dell pool was offline: GitHub never re-routes a queued job. The
-`fleet` job runs forge-ci/ci.yml `actions/pool-select` once per run (it asks
-signal.forge-ci.com whether forge-pool has room) and this script turns that
-answer into the one JSON runs-on value every pool job reads through
-`needs.fleet.outputs.runs-on`.
-
-Inputs (environment):
-
-* FLEET_MODE: `vars.FORGE_POOL_MODE`, the kill switch editable without a
-  commit. `hosted` forces GitHub-hosted, `pool` forces the pool labels
-  without asking signal, anything else (default) is `auto`.
-* FLEET_LABELS: `vars.FORGE_POOL_LABELS` (JSON array); empty means hosted.
-* FLEET_SELECTED: pool-select's `runs-on` output; empty when the step was
-  skipped, failed or timed out.
-* FLEET_SAME_REPO: `true` unless the event is a fork pull request. A fork
-  always runs hosted: self-hosted runners never run untrusted fork code.
-
-Cost guard: the only hosted answer is standard `ubuntu-24.04`; any other
-selector answer (large, macOS, malformed) that is not exactly the pool
-labels becomes `ubuntu-24.04`. Every decision is logged as a notice.
-"""
+"""Report whether Signal confirms the Dell dispatcher pool is unavailable."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
-from dataclasses import dataclass
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -38,62 +16,89 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
-HOSTED = "ubuntu-24.04"
+STATUS_URL = "https://signal.forge-ci.com/v1/pool"
+DRAIN_REASONS = {"drain", "drained", "draining"}
+DISPATCHER_MAX_AGE_SECONDS = 180
 
 
-@dataclass(frozen=True)
-class Route:
-    """The JSON runs-on value for the pool jobs and why it was chosen."""
-
-    runs_on: str
-    reason: str
-
-
-def _labels(text: str) -> list[str] | None:
-    try:
-        value = json.loads(text)
-    except ValueError:
+def _dispatcher_hosts(status: object, org: str) -> list[object] | None:
+    if (
+        not isinstance(status, dict)
+        or status.get("schema") != "forge-ci.pool-status"
+        or status.get("version") != 1
+    ):
         return None
-    if isinstance(value, list) and value and all(isinstance(x, str) for x in value):
-        return value
-    return None
+    orgs = status.get("orgs")
+    entry = orgs.get(org.casefold()) if isinstance(orgs, dict) else None
+    if not isinstance(entry, dict) or entry.get("state") != "ok":
+        return None
+
+    dispatcher = entry.get("dispatcher")
+    if "dispatcher" in entry and dispatcher is None:
+        return []
+    hosts = dispatcher.get("hosts") if isinstance(dispatcher, dict) else None
+    return hosts if isinstance(hosts, list) else None
 
 
-def decide(*, mode: str, labels: str, selected: str, same_repo: str) -> Route:
-    """Choose the pool jobs' runs-on."""
-    hosted = json.dumps(HOSTED)
-    if same_repo != "true":
-        return Route(hosted, "fork pull request: hosted")
-    pool = _labels(labels) if labels else None
-    if pool is None:
-        return Route(hosted, "FORGE_POOL_LABELS unset or invalid: hosted")
-    mode = mode.strip().lower()
-    if mode == "hosted":
-        return Route(hosted, "kill switch FORGE_POOL_MODE=hosted")
-    if mode == "pool":
-        return Route(
-            json.dumps(pool), "kill switch FORGE_POOL_MODE=pool: pool without selection"
-        )
-    if not selected:
-        return Route(
-            hosted,
-            "no selector answer (pool-select skipped, failed or timed out): hosted",
-        )
-    if _labels(selected) == pool:
-        return Route(json.dumps(pool), "pool-select: forge-pool has room")
-    return Route(hosted, f"pool-select answered {selected[:60]!r}: standard hosted")
+def pool_unavailable(status: object, org: str, labels: list[str]) -> bool | None:
+    """Return None if the pool status could not be established."""
+    hosts = _dispatcher_hosts(status, org)
+    if hosts is None:
+        return None
+
+    wanted = {label.casefold() for label in labels}
+    unknown = False
+    for host in hosts:
+        if not isinstance(host, dict):
+            unknown = True
+            continue
+        lane_labels = host.get("labels")
+        if not isinstance(lane_labels, list) or not all(
+            isinstance(label, str) for label in lane_labels
+        ):
+            unknown = True
+            continue
+        if not wanted.issubset(label.casefold() for label in lane_labels):
+            continue
+        age = host.get("age_s")
+        if not isinstance(age, (int, float)) or isinstance(age, bool) or age < 0:
+            unknown = True
+            continue
+        if age > DISPATCHER_MAX_AGE_SECONDS:
+            continue
+        hold = host.get("hold")
+        reason = hold.get("reason") if isinstance(hold, dict) else None
+        if not isinstance(reason, str) or reason not in DRAIN_REASONS:
+            # A healthy or temporarily held lane can take the job when it frees up.
+            return False
+    return None if unknown else True
 
 
 def main() -> int:
-    route = decide(
-        mode=os.environ.get("FLEET_MODE", ""),
-        labels=os.environ.get("FLEET_LABELS", ""),
-        selected=os.environ.get("FLEET_SELECTED", ""),
-        same_repo=os.environ.get("FLEET_SAME_REPO", ""),
-    )
-    print(f"::notice title=fleet::runs-on {route.runs_on} ({route.reason})")
+    org = os.environ["FLEET_ORG"]
+    labels = json.loads(os.environ["FLEET_LABELS"])
+    if (
+        not isinstance(labels, list)
+        or not labels
+        or not all(isinstance(label, str) for label in labels)
+    ):
+        raise ValueError("FORGE_POOL_LABELS must be a JSON array of labels")
+    try:
+        query = urlencode({"org": org.casefold()})
+        with urlopen(f"{STATUS_URL}?{query}", timeout=8) as response:
+            status = json.load(response)
+        unavailable = pool_unavailable(status, org, labels)
+    except (OSError, ValueError):
+        unavailable = None
+
+    if unavailable is None:
+        print("::warning title=fleet::Signal status unknown; queueing on forge-pool")
+    elif unavailable:
+        print("::notice title=fleet::No online, undrained dispatcher matches the pool")
+    else:
+        print("::notice title=fleet::An online, undrained dispatcher matches the pool")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        out.write(f"runs-on={route.runs_on}\n")
+        out.write(f"pool-unavailable={str(unavailable is True).lower()}\n")
     return 0
 
 

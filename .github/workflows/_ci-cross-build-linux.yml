@@ -22,13 +22,23 @@ name: CI cross-build (linux host)
 on:
   workflow_call:
     inputs:
+      route_only:
+        type: boolean
+        default: false
+        description: Return the pool availability without building an archive.
+      pool_unavailable:
+        type: string
+        default: ""
+        description: Dispatcher availability already checked by the caller.
+      use_forge_pool:
+        type: boolean
+        default: true
+        description: Use the Dell pool for trusted runs when configured.
       target:
         type: string
-        required: true
         description: Target triple to cross-build for.
       artifact_name:
         type: string
-        required: true
         description: Name to use for the uploaded artifact.
       source_ref:
         type: string
@@ -58,6 +68,10 @@ on:
           catches target-incompatible test code, and it is the only such
           coverage on a lane with no replay.
 
+    outputs:
+      pool-unavailable:
+        value: ${{ jobs.fleet.outputs.pool-unavailable || 'false' }}
+
 permissions:
   contents: read
 
@@ -69,9 +83,35 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
+  fleet:
+    name: Check Dell dispatcher availability
+    if: ${{ inputs.use_forge_pool && inputs.pool_unavailable == '' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    continue-on-error: true
+    outputs:
+      pool-unavailable: ${{ steps.route.outputs.pool-unavailable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/fleet_route.py
+          sparse-checkout-cone-mode: false
+      - name: Check Signal
+        id: route
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        run: python3 .github/scripts/fleet_route.py
+
   cross-build:
+    needs: fleet
+    if: ${{ !cancelled() && !inputs.route_only }}
     name: cross-build ${{ inputs.target }} (linux host)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable) != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       # zstd-sys' build.rs probes pkg-config; pkg-config-rs refuses
