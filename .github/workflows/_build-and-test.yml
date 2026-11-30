@@ -13,6 +13,10 @@ name: _Build and Test
 on:
   workflow_call:
     inputs:
+      static_attested:
+        description: Exact-tree static CI receipt was verified.
+        type: boolean
+        default: false
       pool_unavailable:
         type: string
         default: "true"
@@ -567,6 +571,7 @@ jobs:
       # source lint cannot see this -- unification and transitive requests
       # restore a feature without touching a `.rs` file.
       - name: Verify embedded zccache feature graph (soldr#2901)
+        if: ${{ !inputs.static_attested }}
         shell: bash
         run: python3 ci/check_zccache_feature_graph.py
 
@@ -652,6 +657,9 @@ jobs:
           # already looks. Only stderr is duplicated; the console stream is
           # unchanged because tee writes back to fd 2.
           mkdir -p "$SOLDR_CACHE_DIR/logs"
+          if [[ "${{ inputs.static_attested }}" == "true" ]]; then
+            export SOLDR_CI_TEST_STATIC_ATTESTED=1
+          fi
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
             ci-test --target "${{ inputs.target }}" \
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log" >&2)

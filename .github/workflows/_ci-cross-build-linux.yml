@@ -22,6 +22,10 @@ name: CI cross-build (linux host)
 on:
   workflow_call:
     inputs:
+      static_attested:
+        description: Exact-tree static CI receipt was verified.
+        type: boolean
+        default: false
       route_only:
         type: boolean
         default: false
@@ -797,6 +801,7 @@ jobs:
             "target/${{ inputs.target }}/ci-nextest/soldr"
 
       - name: Target clippy uses the blessed lifecycle
+        if: ${{ !inputs.static_attested }}
         shell: bash
         run: |
           soldr cargo clippy \

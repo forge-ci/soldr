@@ -154,7 +154,8 @@ jobs:
       owner_unattested: ${{ needs.owner-attestation.outputs.verified == 'false' }}
       # Full coverage requires hosted Lint. Other tiers can use CI Pre's
       # exact-head PR proof or the merge-group local-gate verdict.
-      skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) && 'true' || 'false' }}
+      skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && (steps.gate.outputs.skip_lint == 'true' || steps.static.outputs.verified == 'true'))) && 'true' || 'false' }}
+      static_attested: ${{ steps.static.outputs.verified || 'false' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -177,9 +178,8 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
-      # Keep the legacy verifier for non-PR runs, including merge groups.
+      # The queue verifier and exact-tree receipt check share this pin.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        if: ${{ github.event_name != 'pull_request' }}
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
@@ -202,6 +202,73 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: PYTHONPATH=.ci-lint python3 -m ci_lint local-gate verify --repo . --trust --github-output
+
+      - name: Verify static CI receipt on the selected tree
+        id: static
+        if: >-
+          steps.mode.outputs.mode != 'full' &&
+          ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') ||
+           github.event_name == 'merge_group')
+        env:
+          PYTHONPATH: .ci-lint
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from ci_lint import attestations
+          from ci_lint.gate_trust import audit_sampled, glob_matches, trust_surfaces
+          from ci_lint.github_api import default_fetch_status
+          from ci_lint.local_gate import load_gate_config_at
+          from ci_lint.merge_queue_trust import decide_merge_group, merge_group_event
+          from ci_lint.proc import run_captured
+
+          def tree(revision):
+              result = run_captured(["git", "rev-parse", "--verify", f"{revision}^{{tree}}"])
+              return result.stdout.strip() if result.ok else None
+
+          candidate = "HEAD"
+          if os.environ["GITHUB_EVENT_NAME"] == "merge_group":
+              payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              repo = Path.cwd()
+              event = merge_group_event(payload, os.environ["GITHUB_REPOSITORY"])
+              group = decide_merge_group(
+                  repo, "merge_group", event, fetch=default_fetch_status,
+                  token=os.environ["GITHUB_TOKEN"],
+              )
+              # Prooft stamps Ci-Attestation receipts. The legacy trust
+              # verifier can authenticate the queue entry but still stop
+              # at the absence of the old aggregate Local-Gate trailer.
+              subject = group.pr_input
+              if subject is None or group.decision.reason not in {
+                  "trusted", "head-not-attested", "lanes-missing",
+              }:
+                  raise SystemExit(0)
+              candidate = subject.head_sha
+              base = load_gate_config_at(repo, subject.base_sha).config
+              diff = run_captured([
+                  "git", "diff", "--name-only", f"{subject.base_sha}...{candidate}",
+              ])
+              if not base or not base.trust or base.trust.mode != "enforce" or not diff.ok:
+                  raise SystemExit(0)
+              surfaces = trust_surfaces(repo, subject.base_sha, base)
+              if (audit_sampled(candidate, base.trust.audit_rate)
+                  or any(glob_matches(pattern, path) for path in diff.stdout.splitlines()
+                         for pattern in surfaces)):
+                  raise SystemExit(0)
+
+          selected_tree = tree("HEAD")
+          if not selected_tree or tree(candidate) != selected_tree:
+              raise SystemExit(0)
+          gate = attestations.GateDef("rust/all/ci-static", "rust")
+          definition = attestations.Definition(attestations.VERSION, (gate,), (), "soldr static CI")
+          result = attestations.verify_commit(Path.cwd(), candidate, definition, max_age_hours={})
+          statuses = [item.state for item in result.statuses if item.gate == gate.path]
+          if not result.malformed and statuses == [attestations.VALID]:
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                  output.write("verified=true\n")
+          PYTHON
 
   path-selection:
     name: CI path selection
@@ -431,6 +498,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/_build-and-test.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
@@ -722,6 +790,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-gnu
       artifact_name: soldr-ci-e2e-linux-x64-gnu
@@ -735,6 +804,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-gnu
       artifact_name: soldr-ci-e2e-linux-arm64
@@ -768,6 +838,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-musl
       artifact_name: soldr-ci-e2e-linux-x64-musl
@@ -801,6 +872,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-musl
       artifact_name: soldr-ci-e2e-linux-arm64-musl
@@ -828,6 +900,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-apple-darwin
       artifact_name: soldr-ci-e2e-macos-x64
@@ -856,6 +929,7 @@ jobs:
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-apple-darwin
       artifact_name: soldr-ci-e2e-macos-arm64
@@ -882,6 +956,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-x64
@@ -916,6 +991,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-gnu
       artifact_name: soldr-ci-e2e-windows-x64-gnu
@@ -950,6 +1026,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      static_attested: ${{ needs.ci-mode.outputs.static_attested == 'true' }}
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-arm64

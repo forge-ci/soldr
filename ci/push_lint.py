@@ -35,10 +35,18 @@ def fetch_base(remote: str, branch: str) -> str:
     return head.output.strip()
 
 
+def run_policy(base: str) -> int:
+    for lane in ("guards", "dependency-policy"):
+        status = local_gate.main(["--lane", lane], base_ref=base)
+        if status:
+            return status
+    return 0
+
+
 def run_lint(base: str, python_changed: bool) -> int:
     with ThreadPoolExecutor(max_workers=2) as pool:
         rust = pool.submit(run_rust_lint)
-        policy = pool.submit(local_gate.main, ["--lane", "guards"], base_ref=base)
+        policy = pool.submit(run_policy, base)
         python_status = 0
         if python_changed:
             python_status = run_python_lint()
