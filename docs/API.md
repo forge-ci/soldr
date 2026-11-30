@@ -3027,6 +3027,44 @@ Commands:
 
 The proxy uses a low-priority worker to publish known, catalogue-verified archives in the v1 extracted-tree cache. Multipart archives are checked as a whole after all parts are present. The tree root defaults to `<dir>/trees`. Set `SOLDR_EXTRACT_CACHE_DIR` to share an explicit path or set it to `off` to disable the tree cache. Queue overflow and extraction failures leave archive delivery intact. `soldr proxy stats --json --store <dir>` reports `tree_extracted`, `tree_extract_failed`, `tree_extract_dropped`, and `tree_hits` under `counters`. Read-only consumers can report a hit with a bodyless `POST /_soldr/tree-hit/<key>`.
 
+### GitHub Actions cache v2
+
+The node operator enables the Twirp listener by placing the rendered gh-runner
+fallback-cache policy at `<store>/actions-policy.json` before starting the
+proxy. The proxy checks `enabled` and `org_class` on each request. Serve the
+proxy through a runner-reachable HTTPS origin and keep its store and policy
+writable only by the node service and trusted runner supervisor.
+
+For each eligible job, the supervisor atomically provisions
+`<store>/actions-jobs/<lowercase SHA-256 of ACTIONS_RUNTIME_TOKEN>`. It derives
+the repository, cache ref and write permission from the authenticated runner
+assignment, and sets read refs to the base branch and default branch in that
+order. Use
+the effective GitHub cache scope for the event, including the PR merge ref
+for `pull_request`. The job record is JSON.
+
+| Field | Value |
+| --- | --- |
+| `repository` | GitHub owner and repository, e.g. `forge-ci/soldr` |
+| `write_ref` | Full GitHub ref used for the job’s own cache scope |
+| `allow_write` | Boolean cache write permission for that ref |
+| `read_refs` | Additional full branch refs in lookup order |
+| `expires_at` | Job expiry as Unix seconds |
+| `public_url` | HTTPS origin of this proxy |
+| `results_url` | Original GitHub Actions results origin |
+| `blob_secret` | Random 32-byte capability encoded as lowercase hex |
+
+Set `ACTIONS_RESULTS_URL` to the proxy origin only after provisioning succeeds
+and the endpoint is reachable. Remove the job record at teardown to revoke its
+blob URLs. A runner-side fallback must retain the original results URL for
+connection failures when the proxy process is unreachable.
+
+Cache misses and local store failures before an upload starts relay to GitHub.
+Other authenticated Twirp services relay their request bodies to GitHub.
+Local uploads use Azure-compatible blob URLs, and only finalized entries
+are restorable. The store accounts for private Actions blobs under its
+default quota alongside the download cache.
+
 **Proxy policy and quotas.** Pass `--routes <file.yaml>` to
 `soldr proxy serve` or `soldr proxy gc` to use a fleet policy or a standalone
 file with the same `url_cache` section. Without an explicit path, Soldr tries

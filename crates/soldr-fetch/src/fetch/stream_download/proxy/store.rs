@@ -35,6 +35,12 @@ pub fn blob_path(store: &Path, digest: &str) -> PathBuf {
     sharded(store, "blobs", digest)
 }
 
+// Actions blobs require a job-scoped grant. The generic digest route only
+// resolves the public blob namespace.
+pub(super) fn actions_blob_path(store: &Path, digest: &str) -> PathBuf {
+    sharded(store, "actions-blobs", digest)
+}
+
 fn url_key(url: &str) -> String {
     sha256_hex(url.as_bytes())
 }
@@ -183,7 +189,7 @@ pub(in crate::fetch) struct Blob {
     pub used: SystemTime,
 }
 
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -198,7 +204,9 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn blobs(store: &Path) -> Vec<Blob> {
-    entries(store, "blobs")
+    let mut blobs = entries(store, "blobs");
+    blobs.extend(entries(store, "actions-blobs"));
+    blobs
 }
 
 fn entries(store: &Path, kind: &str) -> Vec<Blob> {
@@ -277,6 +285,7 @@ pub fn verify(store: &Path) -> io::Result<VerifyReport> {
             continue;
         };
         verify_dir(&dir, &mut report)?;
+        super::actions_cache::prune_entries(&dir);
     }
     Ok(report)
 }
@@ -349,6 +358,7 @@ pub(super) fn gc_tier(
         Ok(true)
     })?;
     clean_url_records(store);
+    super::actions_cache::prune_entries(store);
     Ok(report)
 }
 
