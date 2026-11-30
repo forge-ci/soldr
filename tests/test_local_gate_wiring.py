@@ -403,17 +403,19 @@ def _fake_cargo(tmp_path: Path, *, build: bool = True) -> FakeCargo:
 
 @UNIX_ONLY
 @pytest.mark.parametrize(
-    ("layout", "expected"),
+    ("layout", "expected", "stale_lock"),
     [
-        (("debug",), ["--profile", "test"]),
+        (("debug",), ["--profile", "test"], False),
+        (("debug",), ["--profile", "test"], True),
         (
             ("x86_64-unknown-linux-gnu", "ci-nextest"),
             ["--profile", "ci-nextest", "--target", "x86_64-unknown-linux-gnu"],
+            False,
         ),
     ],
 )
 def test_a_scoped_run_builds_the_wrapper_once_into_the_test_profile_dir(
-    tmp_path: Path, layout: tuple[str, ...], expected: list[str]
+    tmp_path: Path, layout: tuple[str, ...], expected: list[str], stale_lock: bool
 ) -> None:
     """Step 3 (soldr#3454): `nextest run -p soldr-cli` never builds the
     wrapper's package, so the first test builds it with the run's own $CARGO,
@@ -425,6 +427,10 @@ def test_a_scoped_run_builds_the_wrapper_once_into_the_test_profile_dir(
     # CACHEDIR.TAG, because Cargo did not create the directory).
     (target / ".rustc_info.json").write_text("{}")
     test_binary = _echo_script(target.joinpath(*layout, "deps", "t-0123"), "test")
+    if stale_lock:
+        lock = test_binary.parent.parent / ".soldr-nextest-wrapper.build-lock"
+        lock.mkdir()
+        (lock / "pid").write_text("999999999\n", encoding="utf-8")
     fake = _fake_cargo(tmp_path)
     cargo, log = fake.path, fake.log
     runs: list[WrapperRun] = []
@@ -442,6 +448,7 @@ def test_a_scoped_run_builds_the_wrapper_once_into_the_test_profile_dir(
     for thread in threads:
         thread.join()
 
+    assert len(runs) == len(threads)
     for run in runs:
         assert run.returncode == 0, run.stderr
         assert run.stdout.strip() == f"built {test_binary} --exact a::b"
@@ -496,7 +503,7 @@ def test_a_dead_builders_lock_is_taken_over(tmp_path: Path) -> None:
     test_binary = _echo_script(profile / "deps" / "t", "test")
     stale = profile / ".soldr-nextest-wrapper.build-lock"
     stale.mkdir()
-    (stale / "pid").write_text("999999999\n")
+    (stale / "999999999").touch()
     fake = _fake_cargo(tmp_path)
     cargo, log = fake.path, fake.log
     run = _shim([str(test_binary)], None, CI="true", CARGO=str(cargo))
