@@ -7,6 +7,12 @@ pub fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// Whether the current Unix UID owns a file described by its metadata.
+pub fn is_owned_by_current_uid(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.uid() == uid()
+}
+
 /// The Windows admin-token probe has no Linux meaning: the callers that
 /// consult it gate the Windows-only optimize path. Unix privilege is
 /// conventionally checked with `geteuid() == 0`, which is not what the

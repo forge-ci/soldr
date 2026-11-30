@@ -17,9 +17,11 @@
 /// full spawn-retry budget, and every compile fell back to direct
 /// uncached rustc (the soldr#1657 degradation path firing on all of CI).
 /// All soldr-owned configuration must survive the spawn boundary, so the
-/// whole `SOLDR_*` namespace is overlaid onto the baseline. The embedded
-/// zccache trace below is the sole non-Soldr diagnostic exception.
+/// whole `SOLDR_*` namespace is overlaid onto the baseline. The exceptions
+/// below carry settings read by the embedded cache.
 pub(crate) const FORWARDED_ENV_PREFIX: &str = "SOLDR_";
+/// A validated Forge mount carried in the namespace understood by older brokers.
+pub(crate) const SOLDR_FORGE_NODE_CACHE_DIR_ENV: &str = "SOLDR_FORGE_NODE_CACHE_DIR";
 /// The `ZCCACHE_*` names that must survive the scrub, and why each one does.
 ///
 /// The rule is not "zccache variables are forwarded" -- `ZCCACHE_DISABLE` is
@@ -62,7 +64,21 @@ pub(crate) fn daemon_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)
 }
 
 pub(crate) fn forwarded_soldr_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    filter_forwarded_env(std::env::vars_os())
+    route_env(
+        std::env::vars_os(),
+        crate::cache_lib::forge_node_zccache_dir(),
+    )
+}
+
+fn route_env(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    node_cache: Option<std::path::PathBuf>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = filter_forwarded_env(vars);
+    if let Some(path) = node_cache {
+        env.push((SOLDR_FORGE_NODE_CACHE_DIR_ENV.into(), path.into_os_string()));
+    }
+    env
 }
 
 /// Pure filter behind [`forwarded_soldr_env`], split out so tests can
@@ -72,7 +88,10 @@ pub(crate) fn filter_forwarded_env(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     vars.into_iter()
-        .filter(|(name, _)| forwarded_env_name(name))
+        .filter(|(name, _)| {
+            forwarded_env_name(name)
+                && !name.eq_ignore_ascii_case(std::ffi::OsStr::new(SOLDR_FORGE_NODE_CACHE_DIR_ENV))
+        })
         .collect()
 }
 

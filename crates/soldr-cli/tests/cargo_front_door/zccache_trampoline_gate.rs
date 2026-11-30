@@ -34,9 +34,24 @@ impl EntryEnv {
     }
 
     fn run_spec(&self, spec: &str, args: &[&str]) -> Output {
-        common::isolated_soldr_command()
+        self.command()
             .arg(spec)
             .args(args)
+            .output()
+            .expect("run Soldr-owned zccache compatibility command")
+    }
+
+    fn node_cache_command(&self, mount: &std::path::Path) -> std::process::Command {
+        let mut command = self.command();
+        command
+            .env("FORGE_NODE_CACHE", "1")
+            .env("ZCCACHE_CACHE_DIR", mount);
+        command
+    }
+
+    fn command(&self) -> std::process::Command {
+        let mut command = common::isolated_soldr_command();
+        command
             // Keep every compatibility probe inside this test's Soldr-owned
             // root.  `ZCCACHE_CACHE_DIR` below is an inherited upstream
             // sentinel: the command must not adopt it as the daemon root.
@@ -45,8 +60,8 @@ impl EntryEnv {
             .env("USERPROFILE", self.home_dir.path())
             .env("ZCCACHE_CACHE_DIR", self.cache_dir.path())
             .env("ZCCACHE_DAEMON_NAMESPACE", &self.namespace)
-            .output()
-            .expect("run Soldr-owned zccache compatibility command")
+            .env_remove("FORGE_NODE_CACHE");
+        command
     }
 }
 
@@ -112,6 +127,70 @@ fn cache_root_uses_soldr_owned_resolution() {
         env.cache_dir.path().to_string_lossy(),
         "must ignore inherited ZCCACHE_CACHE_DIR"
     );
+}
+
+#[test]
+fn node_cache_uses_writable_owned_mount() {
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let mount = tempfile::tempdir().expect("create node cache mount");
+    let env = EntryEnv::new("node-cache");
+    let daemon = common::isolated_daemon::isolated_daemon_executable(
+        &common::soldr_daemon_bin(),
+        env.cache_dir.path(),
+    );
+    let output = env
+        .node_cache_command(mount.path())
+        .args(["daemon", "start"])
+        .env(
+            soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+            daemon,
+        )
+        .output()
+        .expect("start broker-owned daemon");
+    assert!(output.status.success(), "output: {}", combined(&output));
+    assert!(
+        mount.path().join("daemon-state").is_dir(),
+        "the embedded cache must initialize under the node mount"
+    );
+    let output = env
+        .node_cache_command(mount.path())
+        .args(["zccache", "cache-root", "--json"])
+        .output()
+        .expect("query node cache root");
+    let text = combined(&output);
+    assert!(output.status.success(), "output: {text}");
+    let json: Value = serde_json::from_str(&text).expect("cache-root JSON");
+    let mount = mount.path().canonicalize().expect("canonical mount path");
+    assert_eq!(json["cache_root"], mount.to_string_lossy().as_ref());
+}
+
+#[test]
+fn node_cache_ignores_readonly_mount() {
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let env = EntryEnv::new("readonly-node-cache");
+    let mount = tempfile::tempdir().expect("create node cache mount");
+    let mut permissions = mount
+        .path()
+        .metadata()
+        .expect("mount metadata")
+        .permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(mount.path(), permissions).expect("make mount read-only");
+    let output = env
+        .node_cache_command(mount.path())
+        .args(["zccache", "cache-root", "--json"])
+        .output()
+        .expect("query node cache root");
+    let text = combined(&output);
+    assert!(output.status.success(), "output: {text}");
+    let json: Value = serde_json::from_str(&text).expect("cache-root JSON");
+    let fallback = env.run(&["cache-root", "--json"]);
+    let fallback_root: Value = serde_json::from_slice(&fallback.stdout).expect("fallback JSON");
+    assert_eq!(json["cache_root"], fallback_root["cache_root"]);
 }
 
 #[test]

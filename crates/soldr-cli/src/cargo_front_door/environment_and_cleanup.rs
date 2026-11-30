@@ -36,8 +36,10 @@ impl FreshSoldrWorkspaceEnvGuard {
             };
         }
 
+        let node_cache = crate::cache_lib::forge_node_zccache_dir().is_some();
         let mut keys: Vec<OsString> = INHERITED_SOLDR_WORKSPACE_ENV_VARS
             .iter()
+            .filter(|&&key| !node_cache || key != crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR)
             .map(OsString::from)
             .collect();
         keys.extend(
@@ -356,8 +358,12 @@ pub(crate) fn apply_library_backtrace_policy(
 }
 
 fn scrub_inherited_soldr_workspace_env_for_child_cargo(command: &mut std::process::Command) {
+    let node_cache = crate::cache_lib::forge_node_zccache_dir();
     for key in INHERITED_SOLDR_WORKSPACE_ENV_VARS {
         command.env_remove(key);
+    }
+    if let Some(path) = node_cache {
+        command.env(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, path);
     }
     for key in std::env::vars_os()
         .map(|(key, _)| key)

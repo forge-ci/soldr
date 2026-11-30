@@ -242,9 +242,8 @@ impl SoldrZccacheService {
         let identity = derive_identity();
         // Broker generations may share one Soldr root. The route-scoped host
         // identity isolates their mutable zccache snapshots and writer locks.
-        let cache_root = private_zccache_cache_root(paths, &identity);
         let prepare_started = std::time::Instant::now();
-        prepare_embedded_cache_root(paths, daemon_identity, &cache_root)?;
+        let cache_root = node_cache::prepare_root(paths, daemon_identity, &identity)?;
         let prepare_root_ms = prepare_started.elapsed().as_millis() as u64;
         let scrub_started = std::time::Instant::now();
         scrub_existing_compile_journals(paths)?;
@@ -813,8 +812,7 @@ fn identity_for_route(route: Option<&str>) -> HostIdentity {
 /// Effective version directory used by the embedded backend. Keeping this in
 /// the sole zccache adapter prevents CLI history from guessing the layout.
 pub fn embedded_version_root(paths: &SoldrPaths) -> PathBuf {
-    private_zccache_cache_root(paths, &derive_identity())
-        .join(zccache::core::config::versioned_subdir())
+    embedded_cache_root(paths).join(zccache::core::config::versioned_subdir())
 }
 
 pub fn embedded_compile_journal_path(paths: &SoldrPaths) -> PathBuf {
@@ -978,8 +976,11 @@ pub fn resolve_disk_policy(paths: &SoldrPaths) -> Result<EmbeddedDiskPolicy, Emb
 }
 
 pub fn embedded_cache_root(paths: &SoldrPaths) -> std::path::PathBuf {
-    private_zccache_cache_root(paths, &derive_identity())
+    node_cache::resolve_root(paths, &derive_identity())
 }
+
+#[path = "zccache_embedded_node_cache.rs"]
+mod node_cache;
 
 #[cfg(test)]
 #[path = "zccache_embedded_process_tests.rs"]

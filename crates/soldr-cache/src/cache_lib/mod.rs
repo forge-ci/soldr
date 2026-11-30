@@ -114,6 +114,9 @@ pub const ZCCACHE_BINARY_ENV_VAR: &str = "SOLDR_ZCCACHE_BIN";
 /// Supported zccache cache-root override used for Soldr-owned artifact state.
 pub const ZCCACHE_CACHE_DIR_ENV_VAR: &str = "ZCCACHE_CACHE_DIR";
 
+/// Forge runner opt-in for the per-slot zccache mount.
+pub const FORGE_NODE_CACHE_ENV_VAR: &str = "FORGE_NODE_CACHE";
+
 /// Internal marker for `ZCCACHE_CACHE_DIR` values that were injected by soldr.
 pub const MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR: &str = "SOLDR_MANAGED_ZCCACHE_CACHE_DIR";
 
@@ -154,6 +157,39 @@ pub fn cache_enabled_from_env_var(value: Option<&OsStr>) -> bool {
 
 pub fn cache_enabled_in_current_process() -> bool {
     cache_enabled_from_env_var(std::env::var_os(CACHE_ENABLED_ENV_VAR).as_deref())
+}
+
+/// Resolve a Forge runner's existing, user-owned, writable zccache mount.
+/// Verify writability with a probe so read-only mounts and ACLs are respected.
+pub fn forge_node_zccache_dir() -> Option<PathBuf> {
+    if std::env::var_os(FORGE_NODE_CACHE_ENV_VAR).as_deref() != Some(OsStr::new("1")) {
+        return None;
+    }
+    let inherited = std::env::var_os(ZCCACHE_CACHE_DIR_ENV_VAR)?;
+    if std::env::var_os(MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR).as_ref() == Some(&inherited) {
+        return None;
+    }
+    validate_forge_node_zccache_dir(Path::new(&inherited))
+}
+
+/// Validate the mount both before registering it and inside the daemon.
+pub fn validate_forge_node_zccache_dir(mount: &Path) -> Option<PathBuf> {
+    if path_safety::is_link_or_reparse(&std::fs::symlink_metadata(mount).ok()?) {
+        return None;
+    }
+    let root = std::fs::canonicalize(mount).ok()?;
+    // Broker service registrations encode their environment in Unicode labels.
+    root.to_str()?;
+    let metadata = std::fs::symlink_metadata(&root).ok()?;
+    if !metadata.is_dir()
+        || path_safety::is_link_or_reparse(&metadata)
+        || !crate::platform::host::user::is_owned_by_current_uid(&metadata)
+        || metadata.permissions().readonly()
+    {
+        return None;
+    }
+    tempfile::tempdir_in(&root).ok()?.close().ok()?;
+    Some(root)
 }
 
 pub fn zccache_dir(paths: &SoldrPaths) -> PathBuf {
