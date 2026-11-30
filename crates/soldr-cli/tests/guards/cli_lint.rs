@@ -618,3 +618,124 @@ fn declared_lint_extra_runs_soldr_cargo_in_strict_mode() {
         );
     }
 }
+
+/// Downloads the pinned Python lint tools into uv's cache on a cold run.
+#[test]
+#[ignore = "requires uv and access to the pinned Python packages"]
+fn python_lint_checks_and_repairs_real_fixtures() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let lint = |args: &[&str]| {
+        isolated_soldr_command()
+            .args(["--no-cache", "lint"])
+            .args(args)
+            .current_dir(root.path())
+            .env_remove("CI")
+            .output()
+            .expect("run Python lint")
+    };
+    let source = root.path().join("fixture.py");
+    fs::write(&source, "value=1\n").expect("source");
+    assert!(
+        lint(&["python"]).status.success(),
+        "no pyproject should skip"
+    );
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[tool.ruff]\nline-length = 88\n[tool.basedpyright]\ntypeCheckingMode = \"basic\"\n",
+    )
+    .expect("pyproject");
+    for (code, diagnostic) in [
+        (
+            "import sys\nimport os\n\nprint(os.name, sys.platform)\n",
+            "I001",
+        ),
+        ("value=1\n", "Would reformat"),
+        ("value: int = \"wrong\"\n", "reportAssignmentType"),
+    ] {
+        fs::write(&source, code).expect("source");
+        let output = lint(&[]);
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.status.success() && log.contains(diagnostic),
+            "{log}"
+        );
+    }
+
+    fs::write(
+        &source,
+        "import sys\nimport os\n\nprint( os.name,sys.platform )\n",
+    )
+    .expect("source");
+    let fixed = lint(&["--fix"]);
+    assert!(fixed.status.success(), "{fixed:?}");
+    assert_eq!(
+        fs::read_to_string(source).unwrap(),
+        "import os\nimport sys\n\nprint(os.name, sys.platform)\n",
+    );
+    assert!(lint(&[]).status.success());
+}
+
+#[test]
+fn python_lint_detects_the_root_and_honors_opt_outs() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let nested = root.path().join("python");
+    fs::create_dir(&nested).expect("nested directory");
+    fs::create_dir(root.path().join(".git")).expect("Git worktree marker");
+    fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
+    fs::write(nested.join("pyproject.toml"), "").expect("nested pyproject");
+    let uv = fake_script_path(root.path(), "uv");
+    let script = if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        "@echo off\necho %*\nexit /b 27\n"
+    } else {
+        "#!/bin/sh\nprintf '%s\\n' \"$*\"\nexit 27\n"
+    };
+    write_fake_script(&uv, script);
+    let lint = |args: &[&str]| {
+        isolated_soldr_command()
+            .args(["--no-cache", "lint"])
+            .args(args)
+            .current_dir(&nested)
+            .env("PATH", prepend_to_path(root.path()))
+            .output()
+            .expect("run Python lint")
+    };
+    assert!(
+        lint(&["python"]).status.success(),
+        "nested pyproject is ignored"
+    );
+
+    fs::write(root.path().join("pyproject.toml"), "").expect("root pyproject");
+    let output = lint(&[]);
+    assert_eq!(output.status.code(), Some(27), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(
+            "tool run --isolated --from ruff==0.12.12 ruff format --force-exclude --check"
+        ),
+        "{output:?}"
+    );
+
+    for opt_out in ["python = false\nsteps = [\"python\"]", "steps = []"] {
+        fs::write(
+            root.path().join("Cargo.toml"),
+            format!("[workspace]\n[workspace.metadata.soldr.lint]\n{opt_out}\n"),
+        )
+        .expect("manifest");
+        let output = lint(&[]);
+        assert!(output.status.success(), "{opt_out}: {output:?}");
+    }
+
+    fs::write(
+        nested.join("Cargo.toml"),
+        "[workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"python\"]\n",
+    )
+    .expect("nested manifest");
+    let output = lint(&["--manifest-path", "Cargo.toml"]);
+    assert_eq!(output.status.code(), Some(27), "{output:?}");
+}

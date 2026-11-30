@@ -32,13 +32,15 @@ pub(crate) enum PlannedStep {
     Cargo { label: String, args: Vec<String> },
     /// A repo command.
     Extra(ExtraCommand),
+    /// One pinned Python tool invocation.
+    Python(ExtraCommand),
 }
 
 impl PlannedStep {
     pub(crate) fn label(&self) -> &str {
         match self {
             Self::Cargo { label, .. } => label,
-            Self::Extra(extra) => &extra.label,
+            Self::Extra(extra) | Self::Python(extra) => &extra.label,
         }
     }
 }
@@ -75,7 +77,7 @@ pub(crate) fn plan_extras(
 /// Find `tool`: a path (contains a separator) is taken relative to `root`;
 /// a bare name is searched on `PATH`, trying each `PATHEXT` suffix when the
 /// host defines one.
-fn resolve_tool(tool: &str, root: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_tool(tool: &str, root: &Path) -> Option<PathBuf> {
     if tool.contains('/') || tool.contains('\\') {
         let candidate = root.join(tool);
         return candidate.is_file().then_some(candidate);
@@ -130,7 +132,7 @@ pub(crate) fn run_extra_inherited(extra: &ExtraCommand) -> Result<i32, SoldrErro
 
 fn start_error(extra: &ExtraCommand, error: &std::io::Error) -> SoldrError {
     SoldrError::Other(format!(
-        "lint: failed to run extra step `{}`: {error}",
+        "lint: failed to run step `{}`: {error}",
         extra.label
     ))
 }
@@ -246,7 +248,7 @@ fn run_porcelain_single_step(
             prepare_cargo_step(args)?;
             cargo_step_command(soldr, args, cache_enabled, trust_inherited_soldr_env)
         }
-        PlannedStep::Extra(extra) => extra_command(extra),
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra),
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
     let mark = sink.mark;
@@ -409,7 +411,7 @@ pub(crate) async fn run_planned_steps(
             PlannedStep::Cargo { args, .. } => {
                 run_cargo_step(args, cache_enabled, trust_inherited_soldr_env).await?
             }
-            PlannedStep::Extra(extra) => run_extra_inherited(extra)?,
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => run_extra_inherited(extra)?,
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         record_step_evidence(&mut evidence, step, host_triple, code, duration_ms);
@@ -446,7 +448,7 @@ fn record_step_evidence(
             duration_ms,
             None,
         )),
-        PlannedStep::Extra(extra) => out.push(StepEvidence {
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => out.push(StepEvidence {
             gate: None,
             label: extra.label.clone(),
             tool: extra
@@ -481,7 +483,7 @@ fn record_missing_tail(
                 0,
                 Some("not executed after earlier step failure".into()),
             )),
-            PlannedStep::Extra(extra) => out.push(StepEvidence {
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => out.push(StepEvidence {
                 gate: None,
                 label: extra.label.clone(),
                 tool: extra

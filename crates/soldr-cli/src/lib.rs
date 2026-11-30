@@ -360,6 +360,7 @@ pub mod lint_ci;
 pub mod lint_cmd;
 pub mod lint_gate;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
+mod lint_python;
 pub(crate) mod lint_steps;
 pub(crate) mod lint_steps_parallel;
 pub(crate) mod llvm_fetch_wait;

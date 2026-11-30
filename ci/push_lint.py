@@ -24,7 +24,9 @@ class PlanReportCheck:
 
 
 def run_python_lint() -> int:
-    for _, command in local_gate.PYTHON_LINT_CHECKS:
+    """Run each check that the prooft Python gates attest."""
+    for name, command in local_gate.PYTHON_LINT_CHECKS:
+        print(f"Python lint: {name}", flush=True)
         status = subprocess.run(command, check=False).returncode
         if status:
             return status

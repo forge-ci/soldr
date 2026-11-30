@@ -456,6 +456,10 @@ pub(crate) enum Commands {
     /// suites. With `SOLDR_PORCELAIN=1`, `lint rust` prints one JSON summary
     /// line on success; a failing step's output is printed in full.
     ///
+    /// A root pyproject.toml enables Python lint with pinned Ruff and basedpyright.
+    /// Run only those checks with `lint python`. `--black` and `--isort` enable
+    /// Ruff formatting and import sorting. `--fix` applies both enabled modes.
+    ///
     /// `lint plan --format json` prints declared client work without compiling.
     /// `lint rust --attest` verifies a clean committed workspace and writes
     /// tree-bound evidence to stdout and `$SOLDR_HOME/attest/<tree>.json`.
@@ -464,7 +468,7 @@ pub(crate) enum Commands {
     /// report the rewritten files (`autofixed` in porcelain), so formatting
     /// alone never fails a lint. `--check`, or `CI` set, only verifies.
     Lint {
-        /// Suite selector (`rust`, `deps`, `ci`, `all`, or `plan`). Rust/deps/all
+        /// Suite selector (`rust`, `python`, `deps`, `ci`, `all`, or `plan`). Rust/deps/all
         /// accept cargo scope flags; `ci` (deprecated) accepts only `--format json|human`;
         /// `rust` accepts `--ci-format json|human` for the CI policy scan.
         /// `rust`/`all` additionally accept `--target <triple>` (repeatable)
