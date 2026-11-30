@@ -203,7 +203,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: d2545c7985880b00d8c51cfa4c42ca5fc24de919
+          ref: 81311841c73bcbb091974c8936b74a29169fa501
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint

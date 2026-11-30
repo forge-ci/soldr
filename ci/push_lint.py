@@ -9,7 +9,33 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from local_gate import PY, run_captured
+from local_gate import PY, PY_DIRS, RUFF, run_captured
+
+BASEDPYRIGHT = (
+    *PY,
+    "--with",
+    "basedpyright==1.40.2",
+    "--with",
+    "pytest>=8.0",
+    "--with",
+    "types-PyYAML",
+    "basedpyright",
+    "--baselinemode",
+    "discard",
+)
+PYTHON_CHECKS = (
+    (*RUFF, "ruff", "check", "--no-fix", "--extend-select", "I", *PY_DIRS),
+    (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
+    BASEDPYRIGHT,
+)
+
+
+def run_python_lint() -> int:
+    for command in PYTHON_CHECKS:
+        status = subprocess.run(command, check=False).returncode
+        if status:
+            return status
+    return 0
 
 
 def fetch_base(remote: str, branch: str) -> str:
@@ -31,9 +57,7 @@ def run_lint(python_changed: bool) -> int:
         )
         python_status = 0
         if python_changed:
-            python_status = subprocess.run(
-                [*PY, "python", "ci/local_gate.py", "--lane", "py-static"], check=False
-            ).returncode
+            python_status = run_python_lint()
         else:
             print("Python lint skipped: no Python inputs changed", flush=True)
         rust_status = rust.result().returncode
@@ -58,8 +82,8 @@ def main() -> int:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():
         raise ValueError("lint changed the commit or worktree")
-    gate = rule.PYTHON_LINT if changed else rule.PYTHON_UNCHANGED
-    repo.stamp([gate.path], secs=int(time.monotonic() - start))
+    gates = rule.PYTHON_LINT if changed else (rule.PYTHON_UNCHANGED,)
+    repo.stamp([gate.path for gate in gates], secs=int(time.monotonic() - start))
     return 0
 
 
