@@ -60,6 +60,8 @@ use store::blob_path;
 mod archive_indexes;
 #[path = "proxy/ecosystems.rs"]
 pub mod ecosystems;
+#[path = "proxy/oci.rs"]
+mod oci;
 #[path = "proxy/routes.rs"]
 pub mod routes;
 #[path = "proxy/store.rs"]
@@ -378,7 +380,10 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         "HEAD" => true,
         _ => return respond_status(&mut socket, 405).await,
     };
-    // Credentials are never relayed or cached; soldr clients send them direct.
+    if oci::is_target(&head.target) {
+        return oci::handle(inner, &mut socket, &head).await;
+    }
+    // Credentials are never relayed or cached on download routes.
     if head.header("authorization").is_some() || head.header("cookie").is_some() {
         return respond_status(&mut socket, 403).await;
     }
