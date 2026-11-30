@@ -53,8 +53,8 @@ async fn prepare_child_cargo(
     cache_enabled: bool,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<PreparedCargo, SoldrError> {
-    let explicit_toolchain = normalized.explicit_toolchain.as_deref();
-    let toolchain = resolve_cargo_toolchain(&normalized.args, explicit_toolchain, profile).await?;
+    let explicit = normalized.explicit_toolchain.as_deref();
+    let toolchain = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let ResolvedCargoToolchain {
         build_like_cargo,
         paths,
@@ -102,7 +102,7 @@ async fn prepare_child_cargo(
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
         build_like_cargo,
-        explicit_toolchain,
+        explicit_toolchain: explicit,
         dylint_plan: dylint.plan.as_ref(),
         dylint_dependency_cook: normalized.dylint_dependency_cook,
         transitive_env_overrides: &subcommand_tool_bootstrap.env,
@@ -127,7 +127,7 @@ async fn prepare_child_cargo(
     // gate on `build_like_cargo` because those have nothing to do with
     // rustc wrapping — they care about whether `target/` will be touched.
     let cache_enabled_for_cargo = cache_enabled;
-    run_pre_path_hooks(&args, &paths, &rustc, build_like_cargo, profile);
+    run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile);
     let child_path = apply_child_path_and_target(
         &mut command,
         ChildPathSpec {
@@ -273,7 +273,9 @@ async fn resolve_cargo_toolchain(
     // itself badly.
     maybe_hint_foreign_target_passthrough(args);
 
-    if !prepared_library_toolchain_covers_manifest(args, explicit_toolchain) {
+    if crate::toolchain_dir_name::absolute_toolchain_path(explicit_toolchain).is_some()
+        || !prepared_library_toolchain_covers_manifest(args, explicit_toolchain)
+    {
         crate::toolchain::ensure_cargo_toolchain(explicit_toolchain)?;
     }
     profile.mark("ensure_cargo_toolchain");
@@ -516,14 +518,14 @@ fn run_pre_path_hooks(
     args: &[String],
     paths: &SoldrPaths,
     rustc: &Path,
+    explicit_toolchain: Option<&str>,
     build_like_cargo: bool,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) {
-    // Issue #597: auto-install rustup components for `soldr cargo {fmt,
-    // clippy,miri}` when they're missing. Best-effort and silent on
-    // failure — cargo's own error surfaces if the auto-install fails.
-    // Honors SOLDR_NO_AUTO_COMPONENT=1.
-    component_install::maybe_install_component_for_subcommand(args, paths);
+    // A path toolchain is preinstalled, including any components it needs.
+    if crate::toolchain_dir_name::absolute_toolchain_path(explicit_toolchain).is_none() {
+        component_install::maybe_install_component_for_subcommand(args, paths);
+    }
 
     // PR 3 (#578, meta #579): cross-repo cook-index pre-flight hydrate.
     // Best-effort — every failure path is silent so a missing daemon,

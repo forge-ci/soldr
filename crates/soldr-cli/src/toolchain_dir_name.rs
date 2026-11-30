@@ -8,8 +8,30 @@
 //! a directory that exists under `<home>/toolchains/`.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// A Cargo +toolchain directive takes precedence over RUSTUP_TOOLCHAIN.
+pub(crate) fn absolute_toolchain_path(explicit: Option<&str>) -> Option<PathBuf> {
+    explicit
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR).map(PathBuf::from))
+        .filter(|path| path.is_absolute())
+}
+
+pub(crate) fn path_toolchain_binary(
+    toolchain: &Path,
+    tool: &str,
+) -> Result<PathBuf, crate::core::SoldrError> {
+    let bin = toolchain.join("bin");
+    crate::binaries::executable_in_dir(&bin, tool).ok_or_else(|| {
+        crate::core::SoldrError::Other(format!(
+            "toolchain directory {} is missing {}",
+            toolchain.display(),
+            bin.join(tool).display()
+        ))
+    })
+}
 
 /// The directory name under `<rustup_home>/toolchains/` that `toolchain`
 /// denotes: itself when that directory exists, otherwise the single installed
