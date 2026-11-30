@@ -7,6 +7,7 @@ depend on whether the job holds a slot and whether the slot is warm.
 
 import importlib.util
 import sys
+import tarfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -14,7 +15,6 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "node_cache_domain.py"
 RESTORE_GATE = "FORGE_NODE_CACHE_WARM"
 SAVE_GATE = "FORGE_NODE_CACHE_HELD"
-HOST_CI = "${{ env.SOLDR_CACHE_DIR }}"
 
 ACTIONS_CACHE_STEPS = (
     "Restore Tier-2 zccache object store (soldr#3039)",
@@ -58,11 +58,8 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
         assert (env.get(gate) != "1") == (restores if is_restore else saves), name
 
 
-def test_hosted_paths_and_keys_are_unchanged() -> None:
+def test_canonical_domain_and_dylint_paths() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert f"path: {HOST_CI}/cache/zccache/daemon-state" in _step_body(
-        workflow, ACTIONS_CACHE_STEPS[0]
-    )
     trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
     assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
     domain = _step_body(workflow, "Select canonical host CI cache domain")
@@ -289,3 +286,65 @@ def test_runner_temp_cannot_claim_a_persistent_slot(tmp_path: Path) -> None:
     }
     assert mod.acquire(env, "x", rt, tmp_path / "ws") is None
     assert not (rt / mod.STATE_FILE).exists()
+
+
+def test_tier_two_archive_path_is_the_same_on_both_runner_fleets() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for name in (ACTIONS_CACHE_STEPS[0], ACTIONS_CACHE_STEPS[-1]):
+        assert "path: target/.soldr-tier2/daemon-state" in _step_body(workflow, name)
+
+
+def test_tier_two_archive_alias_keeps_the_daemon_on_its_real_root(
+    tmp_path: Path,
+) -> None:
+    script = _load_script()
+    hosted = tmp_path / "hosted"
+    hosted_domain = tmp_path / "temp" / "host-ci"
+    dell = tmp_path / "dell"
+    dell_domain = tmp_path / "persistent" / "host-ci"
+    path = Path("target/.soldr-tier2/daemon-state")
+    for workspace, domain in ((hosted, hosted_domain), (dell, dell_domain)):
+        script.link_tier_two_archive(workspace, domain)
+        assert (workspace / path).parent.is_symlink()
+        assert (workspace / path).resolve() == domain / "cache/zccache/daemon-state"
+        assert not domain.is_symlink()
+    (hosted / path).mkdir()
+    (hosted / path / "index.bin").write_bytes(b"cache index")
+    archive = tmp_path / "cache.tar"
+    with tarfile.open(archive, "w") as output:
+        output.add(hosted / path, arcname=str(path))
+    with tarfile.open(archive) as saved:
+        # The cache's tar runs with the workspace as its working directory.
+        # This fixture controls all entries and checks extraction through the alias.
+        saved.extractall(dell, filter="fully_trusted")
+    assert (
+        dell_domain / "cache/zccache/daemon-state/index.bin"
+    ).read_bytes() == b"cache index"
+
+
+def test_restored_tier_two_store_retains_both_lineages_on_another_runner(
+    tmp_path: Path,
+) -> None:
+    script = _load_script()
+    domain = tmp_path / "persistent" / "host-ci"
+    source = tmp_path / "dell-temp/soldr-source-driver/linux/debug/soldr-daemon"
+    bootstrap = tmp_path / "dell-tools/setup-soldr/bin/soldr-daemon"
+    store = domain / "cache/zccache/daemon-state"
+    lineages = {
+        "bootstrap": "/hosted-temp/setup-soldr/bin/soldr-daemon",
+        "source": "/hosted-temp/soldr-source-driver/linux/debug/soldr-daemon",
+        "other": "/another-job/debug/soldr-daemon",
+    }
+    for name, lineage in lineages.items():
+        marker = store / f"embedded-v1-soldr-daemon-{name}" / "image-source"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(lineage, encoding="utf-8")
+
+    script.rebase_tier_two_lineages(domain, source, bootstrap)
+    for name, lineage in {
+        "bootstrap": str(bootstrap),
+        "source": str(source),
+        "other": lineages["other"],
+    }.items():
+        marker = store / f"embedded-v1-soldr-daemon-{name}" / "image-source"
+        assert marker.read_text(encoding="utf-8") == lineage
