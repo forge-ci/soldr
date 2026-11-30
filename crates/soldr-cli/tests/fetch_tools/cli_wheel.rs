@@ -406,7 +406,7 @@ fn soldr_wheel_release_prepares_the_host_target_against_glibc_2_17() {
             "#!/bin/sh\nexit 0\n",
         );
     }
-    std::fs::write(bundle.join(".complete"), "test bundle").expect("write GNU bundle stamp");
+    soldr_cli::fetch::syslib_common::seal_gnu_linux_bundle(&bundle).expect("seal GNU bundle");
 
     let output = wheel_command()
         .args(["wheel", "--release"])

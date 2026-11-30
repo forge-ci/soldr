@@ -11,7 +11,7 @@ The Dylint trees are linked separately:
 * ``target/dylint/{libraries,target}``      -> ``<slot>/dylint-trees/...``
 
 Cold slots are seeded by the actions/cache restore steps. A successful job
-marks its slot warm, so the next job can skip those restores. Saves are only
+records the Dylint inventory, so an intact slot can skip those restores. Saves are only
 needed when the job has no persistent slot.
 
 Older runners that only provide the shared Soldr root still need leases.
@@ -29,6 +29,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import stat
@@ -43,6 +45,7 @@ STALE_SECS = 6 * 3600
 LEASE = ".lease"
 WARM = ".warm"
 STATE_FILE = "forge-node-cache-slot"
+DYLINT_ATTACHED = "forge-node-cache-dylint-attached"
 DYLINT_TREES = ("libraries", "target")
 RUNNER_CACHE_DIRS = (
     "SOLDR_CACHE_DIR",
@@ -124,10 +127,9 @@ def acquire(
             return None
         print(f"node cache: leased {slot}")
     runner_temp.mkdir(parents=True, exist_ok=True)
+    (runner_temp / DYLINT_ATTACHED).unlink(missing_ok=True)
     (runner_temp / STATE_FILE).write_text(str(slot), encoding="utf-8")
-    warm = (slot / WARM).is_file()
-    if warm:
-        attach_dylint(runner_temp, workspace)
+    warm = _reuse_dylint(slot, runner_temp, workspace)
     if github_env:
         with Path(github_env).open("a", encoding="utf-8") as output:
             output.write("FORGE_NODE_CACHE_HELD=1\n")
@@ -187,7 +189,54 @@ def _discard_dylint_tree(path: Path) -> None:
         print(f"::warning::node cache: could not remove {path}: {exc}")
 
 
-def _replace_dylint_tree(source: Path, dest: Path) -> None:
+def _dylint_inventory(slot: Path) -> str:
+    """Fingerprint the path, type and size of every entry without reading payloads."""
+    root = slot / "dylint-trees"
+    digest = hashlib.sha256()
+
+    def visit(path: Path) -> None:
+        info = path.lstat()
+        mode = info.st_mode
+        value: str | int = 0
+        if stat.S_ISLNK(mode):
+            value = os.readlink(path)
+        elif stat.S_ISREG(mode):
+            value = info.st_size
+        record = (path.relative_to(root).as_posix(), stat.S_IFMT(mode), value)
+        digest.update(json.dumps(record).encode("utf-8") + b"\n")
+        if stat.S_ISDIR(mode):
+            for child in sorted(path.iterdir()):
+                visit(child)
+
+    for name in DYLINT_TREES:
+        tree = root / name
+        if tree.is_symlink() or not tree.is_dir():
+            raise FileNotFoundError(tree)
+        visit(tree)
+    return f"dylint-inventory-v1 {digest.hexdigest()}\n"
+
+
+def _dylint_cache_hit(slot: Path) -> bool:
+    try:
+        return (slot / WARM).read_text(encoding="utf-8") == _dylint_inventory(slot)
+    except (OSError, UnicodeError):
+        return False
+
+
+def _reuse_dylint(slot: Path, runner_temp: Path, workspace: Path) -> bool:
+    warm = _dylint_cache_hit(slot)
+    # A build can modify the trees. Only successful jobs may seal them again.
+    (slot / WARM).unlink(missing_ok=True)
+    if warm and attach_dylint(runner_temp, workspace, reuse=True):
+        return True
+    for tree in DYLINT_TREES:
+        path = workspace / "target" / "dylint" / tree
+        if path.is_symlink():
+            path.unlink()
+    return False
+
+
+def _replace_dylint_tree(source: Path | None, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Same-parent renames also work when we cannot modify the old tree's "..".
     suffix = uuid4().hex
@@ -195,7 +244,10 @@ def _replace_dylint_tree(source: Path, dest: Path) -> None:
     previous = dest.with_name(f".{dest.name}-{suffix}.previous")
     keep_previous = False
     try:
-        shutil.copytree(source, incoming, symlinks=True)
+        if source is None:
+            incoming.mkdir()
+        else:
+            shutil.copytree(source, incoming, symlinks=True)
         if dest.is_symlink() or dest.exists():
             dest.rename(previous)
             keep_previous = True
@@ -215,24 +267,30 @@ def _replace_dylint_tree(source: Path, dest: Path) -> None:
             _discard_dylint_tree(previous)
 
 
-def attach_dylint(runner_temp: Path, workspace: Path) -> None:
+def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) -> bool:
     try:
         state = runner_temp / STATE_FILE
         if not state.is_file():
-            return
+            return False
         slot = Path(state.read_text(encoding="utf-8").strip())
         for tree in DYLINT_TREES:
             path = workspace / "target" / "dylint" / tree
             dest = slot / "dylint-trees" / tree
             # Tar can replace a symlink at an archive root. Adopt the restored
             # tree before linking the workspace back to the slot.
-            if path.is_dir() and not path.is_symlink():
-                _replace_dylint_tree(path, dest)
+            if not reuse:
+                if path.is_symlink():
+                    path.unlink()
+                restored = path if path.is_dir() else None
+                _replace_dylint_tree(restored, dest)
             _link(path, dest)
+        (runner_temp / DYLINT_ATTACHED).touch()
+        return True
     # Cache population is optional, including on unexpected failures.
     # pylint: disable-next=broad-exception-caught
     except (Exception, KeyboardInterrupt) as exc:
         print(f"::warning::node cache: could not attach Dylint trees: {exc}")
+        return False
 
 
 def release(runner_temp: Path, *, success: bool = False) -> None:
@@ -240,11 +298,23 @@ def release(runner_temp: Path, *, success: bool = False) -> None:
     if not state.is_file():
         return
     slot = Path(state.read_text(encoding="utf-8").strip())
+    attached = runner_temp / DYLINT_ATTACHED
     try:
-        if success:
-            (slot / WARM).touch()
+        if success and attached.is_file():
+            try:
+                inventory = _dylint_inventory(slot)
+            except OSError as exc:
+                print(f"::warning::node cache: could not seal Dylint trees: {exc}")
+            else:
+                pending = slot / f".warm-{uuid4().hex}.incoming"
+                try:
+                    pending.write_text(inventory, encoding="utf-8")
+                    pending.replace(slot / WARM)
+                finally:
+                    pending.unlink(missing_ok=True)
     finally:
         shutil.rmtree(slot / LEASE, ignore_errors=True)
+        attached.unlink(missing_ok=True)
         state.unlink()
     print(f"node cache: finished {slot}")
 
