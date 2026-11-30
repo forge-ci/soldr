@@ -732,6 +732,7 @@ pub fn smoke_rustup_toolchain(cache_name: &str, target: &TargetTriple) -> Option
     (cache_name == "dylint-link").then(|| format!("nightly-{}", target.triple()))
 }
 
+// Machete chooses Cargo's argv protocol when it inherits CARGO from CI.
 fn smoke_command(
     binary_path: &std::path::Path,
     cache_name: &str,
@@ -739,11 +740,11 @@ fn smoke_command(
     arg: &str,
 ) -> std::process::Command {
     let mut command = std::process::Command::new(binary_path);
-    // cargo-llvm-cov requires the subcommand argument even for these probes.
-    if cache_name == "cargo-llvm-cov" {
-        command.arg("llvm-cov");
-    }
-    command.arg(arg);
+    match cache_name {
+        "cargo-llvm-cov" => command.args(["llvm-cov", arg]),
+        "cargo-machete" => command.env_remove("CARGO").arg(arg),
+        _ => command.arg(arg),
+    };
     if let Some(toolchain) = smoke_rustup_toolchain(cache_name, target) {
         command.env("RUSTUP_TOOLCHAIN", toolchain);
     }
@@ -795,7 +796,6 @@ pub fn smoke_test_or_evict(
     }
 
     let output = smoke_output(binary_path, cache_name, target, "--version");
-
     let evict = |reason: &str| {
         eprintln!(
             "soldr: smoke test FAILED for {cache_name} at {}: {reason} — evicting from cache",

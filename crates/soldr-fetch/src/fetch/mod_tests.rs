@@ -344,6 +344,25 @@ fn cargo_llvm_cov_smoke_uses_cargo_subcommand_protocol() {
 }
 
 #[test]
+fn cargo_machete_smoke_uses_standalone_protocol_with_inherited_cargo() {
+    let target = TargetTriple::host().unwrap();
+    for arg in ["--version", "--help"] {
+        let command = smoke_command(
+            std::path::Path::new("cargo-machete"),
+            "cargo-machete",
+            &target,
+            arg,
+        );
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [arg]);
+        // Machete selects Cargo argv parsing when CARGO is set and
+        // CARGO_PKG_NAME is absent. Probes always use standalone argv.
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "CARGO" && value.is_none()));
+    }
+}
+
+#[test]
 fn smoke_test_missing_file_errors() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let bogus = tmp.path().join("not-a-binary");
