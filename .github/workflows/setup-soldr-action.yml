@@ -91,8 +91,9 @@ jobs:
 
       # soldr's 5 GiB disk guard fails the dogfood build/tests closed when the
       # stock image leaves too little room (main run 41501629294). Make room.
+      # Self-hosted runner disks are managed by the host.
       - name: Reclaim runner disk
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: uv run --no-project --python 3.13 python ci/reclaim_runner_disk.py --require-gib 20
 
       - name: Smoke-test install.sh (soldr#2131)

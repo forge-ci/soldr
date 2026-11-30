@@ -63,6 +63,22 @@ def test_never_removes_lane_toolchains():
         assert not any(keep in d.lower() for d in reclaim.RECLAIM_DIRS)
 
 
+def test_all_disk_reclaim_steps_require_a_hosted_linux_runner():
+    import yaml
+
+    workflows = _PATH.parents[1] / ".github" / "workflows"
+    for path in sorted(workflows.glob("*.y*ml")):
+        source = path.read_text(encoding="utf-8")
+        if "ci/reclaim_runner_disk.py" not in source:
+            continue
+        for job_name, job in yaml.safe_load(source)["jobs"].items():
+            for step in job.get("steps", []):
+                if "ci/reclaim_runner_disk.py" in step.get("run", ""):
+                    assert step.get("if") == (
+                        "runner.os == 'Linux' && runner.environment == 'github-hosted'"
+                    ), (path.name, job_name)
+
+
 def test_archive_shards_reclaim_before_download_and_keep_disk_guards():
     import yaml
 
