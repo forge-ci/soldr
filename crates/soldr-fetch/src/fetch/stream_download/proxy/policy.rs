@@ -17,6 +17,7 @@ pub(super) const DEFAULT_TIER: &str = "default";
 pub struct Quotas {
     pub tiers: BTreeMap<String, u64>,
     pub interval_secs: u64,
+    pub tree_max_bytes: Option<u64>,
 }
 
 impl Default for Quotas {
@@ -24,6 +25,7 @@ impl Default for Quotas {
         Self {
             tiers: BTreeMap::new(),
             interval_secs: DEFAULT_GC_INTERVAL,
+            tree_max_bytes: None,
         }
     }
 }
@@ -40,6 +42,7 @@ struct UrlCache {
     listen: Option<std::net::SocketAddr>,
     storage: Option<Storage>,
     quota_gib: Option<u64>,
+    tree_max_bytes: Option<u64>,
     gc_interval_s: Option<u64>,
     #[serde(default)]
     tiers: BTreeMap<String, Tier>,
@@ -76,7 +79,9 @@ pub(super) fn parse(text: &str) -> Result<Routes, String> {
             "unsupported proxy policy version {version} (expected 1)"
         ));
     }
-    if url_cache.version.is_none() && !url_cache.tiers.is_empty() {
+    if url_cache.version.is_none()
+        && (!url_cache.tiers.is_empty() || url_cache.tree_max_bytes.is_some())
+    {
         return Err("tiers require proxy policy version 1".to_owned());
     }
     if url_cache.listen.is_some_and(|address| address.port() == 0) {
@@ -86,6 +91,9 @@ pub(super) fn parse(text: &str) -> Result<Routes, String> {
         if storage.path.as_os_str().is_empty() || storage.device != "nvme" {
             return Err("storage requires a path and device: nvme".to_owned());
         }
+    }
+    if url_cache.tree_max_bytes == Some(0) {
+        return Err("tree_max_bytes must be positive".to_owned());
     }
     let interval_secs = url_cache.gc_interval_s.unwrap_or(DEFAULT_GC_INTERVAL);
     if u32::try_from(interval_secs).is_err() || interval_secs == 0 {
@@ -160,6 +168,7 @@ pub(super) fn parse(text: &str) -> Result<Routes, String> {
         quotas: Quotas {
             tiers,
             interval_secs,
+            tree_max_bytes: url_cache.tree_max_bytes,
         },
     })
 }

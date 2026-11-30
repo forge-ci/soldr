@@ -15,7 +15,9 @@ use crate::platform::host::facts::{os, HostOs};
 use super::manifest_lookup::{materialize_catalogue_entry, sha256_file, ManifestEntry};
 use super::trust::sha256_of;
 
+mod maintenance;
 mod profiles;
+pub use maintenance::{gc, lease_tree, stats, TreeLease};
 pub(super) use profiles::profiles;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,8 +163,8 @@ pub(super) async fn materialize(
         Err(error) => {
             // A read-only mount can consume atomically published entries
             // without opening a writable lock or updating the stamp.
-            if read_valid_stamp(&entry, &key, Some(&profile), false).is_ok() {
-                copy_tree(&entry.join("tree"), dest)?;
+            if let Ok(lease) = lease_tree(root, &key) {
+                copy_tree(lease.path(), dest)?;
                 return Ok(Some(key));
             }
             eprintln!(
@@ -204,11 +206,18 @@ pub(super) fn populate(
     let _guard = acquire(&lock_path(root, &key))?;
     let entry = root.join("v1").join(&key);
     if existing(root, &entry, &key, &profile)?.is_some() {
+        update_stats(root, |stats| {
+            stats.extract_hits = stats.extract_hits.saturating_add(1)
+        });
         return Ok(false);
     }
+    let _staging_lease = super::proxy::quota::lease_blocking(root)?;
     let staging = stage(root)?;
     extract(&staging.path().join("tree"))?;
     finish_publish(&entry, profile, staging)?;
+    update_stats(root, |stats| {
+        stats.extract_misses = stats.extract_misses.saturating_add(1)
+    });
     Ok(true)
 }
 
@@ -242,13 +251,17 @@ fn prepare(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn acquire(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
+fn open_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(path)
+}
+
+fn acquire(path: &Path) -> io::Result<File> {
+    let file = open_lock(path)?;
     crate::platform::wait::lock_exclusive_announced(
         &file,
         crate::platform::wait::LONG_LOCK,
@@ -263,6 +276,7 @@ async fn publish(
     profile: Profile,
     extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
 ) -> Result<Stamp, SoldrError> {
+    let _staging_lease = super::proxy::quota::lease_blocking(root)?;
     let staging = stage(root)?;
     extract(&staging.path().join("tree")).await?;
     finish_publish(entry, profile, staging)
@@ -560,6 +574,90 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fs::read(dest.join("payload")).unwrap(), b"content");
+    }
+
+    #[test]
+    fn proxy_tree_quota_is_independent_and_skips_live_entries() {
+        use crate::fetch::proxy::{quota, routes::Routes, store};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("trees");
+        let add_tree = |name: &str, used| {
+            let profile = profile(name);
+            let key = profile.key();
+            populate(&root, profile, |tree| {
+                fs::write(tree.join("payload"), name)?;
+                Ok(())
+            })
+            .unwrap();
+            let path = root.join("v1").join(&key);
+            let mut stamp = read_valid_stamp(&path, &key, None, false).unwrap();
+            stamp.last_access = used;
+            write_json(&path.join("stamp.json"), &stamp).unwrap();
+            (key, path)
+        };
+        let (_, old) = add_tree("old", 1);
+        let (_, new) = add_tree("new", 2);
+        let (key, live) = add_tree("pin", 0);
+        let live_lease = lease_tree(&root, &key).unwrap();
+        assert_eq!(live_lease.path(), live.join("tree"));
+        let publishing_key = "b".repeat(64);
+        let publishing = root.join("v1").join(&publishing_key);
+        fs::create_dir(&publishing).unwrap();
+        let publisher = acquire(&lock_path(&root, &publishing_key)).unwrap();
+        let abandoned = root.join("tmp/tree-abandoned");
+        File::create(&abandoned)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        let staging_lease = crate::fetch::proxy::quota::lease_blocking(&root).unwrap();
+        let incomplete = root.join("v1").join("a".repeat(64));
+        fs::create_dir(&incomplete).unwrap();
+        let add_blob = |contents: &[u8], used| {
+            let path = store::blob_path(dir.path(), &sha256_of(contents));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(used)
+                .unwrap();
+            path
+        };
+        let old_blob = add_blob(b"old", UNIX_EPOCH);
+        let new_blob = add_blob(b"new", SystemTime::now());
+        let policy = dir.path().join("policy.yml");
+        fs::write(
+            &policy,
+            "url_cache:\n  version: 1\n  tree_max_bytes: 6\n  tiers:\n    default: {max_bytes: 3}\n  routes:\n    example: {prefix: example.org/, mode: immutable}\n",
+        )
+        .unwrap();
+        let routes = Routes::load(Some(&policy), dir.path()).unwrap();
+        quota::gc(dir.path(), &routes.quotas).unwrap();
+        assert!(!old_blob.exists());
+        assert!(new_blob.exists());
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert!(live.exists());
+        assert!(!incomplete.exists());
+        assert!(publishing.exists());
+        assert!(abandoned.exists());
+        assert_eq!(stats(&root), (2, 6));
+        let counters: Stats =
+            serde_json::from_reader(File::open(root.join("stats.json")).unwrap()).unwrap();
+        assert_eq!(counters.extract_misses, 3);
+
+        drop(publisher);
+        drop(staging_lease);
+        let report = gc(&root, 0).unwrap();
+        assert!(report.busy);
+        assert_eq!(report.kept_bytes, 3);
+        assert!(live.exists());
+        assert!(!new.exists());
+        assert!(!publishing.exists());
+        assert!(!abandoned.exists());
+        drop(live_lease);
     }
 
     async fn coexist(root: &Path, count: &AtomicUsize) {

@@ -44,6 +44,9 @@ pub(crate) enum ProxyCommand {
         /// Quota in bytes; `K`/`M`/`G`/`T` suffixes (powers of 1024) allowed.
         #[arg(long, value_parser = parse_size)]
         max_size: Option<u64>,
+        /// Independent extracted-tree quota in bytes.
+        #[arg(long, value_parser = parse_size, conflicts_with = "routes")]
+        tree_max_size: Option<u64>,
         /// Fleet or standalone YAML policy.
         #[arg(long, conflicts_with = "max_size")]
         routes: Option<PathBuf>,
@@ -90,8 +93,13 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
         ProxyCommand::Stats { store: dir, json } => {
             let report = store::stats(&dir);
             let counters = std::fs::read_to_string(dir.join("stats.json")).ok();
-            let tree_counters = extract_cache::root(dir.join("trees"))
-                .and_then(|root| std::fs::read_to_string(root.join("stats.json")).ok());
+            let tree_root = extract_cache::root(dir.join("trees"));
+            let (tree_entries, tree_bytes) = tree_root
+                .as_deref()
+                .map(extract_cache::stats)
+                .unwrap_or_default();
+            let tree_counters =
+                tree_root.and_then(|root| std::fs::read_to_string(root.join("stats.json")).ok());
             if json {
                 let parse = |data: Option<String>| -> serde_json::Value {
                     data.and_then(|data| serde_json::from_str(&data).ok())
@@ -105,6 +113,8 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                         "index_entries": report.index_entries,
                         "mutable_files": report.mutable_files,
                         "counters": parse(counters),
+                        "tree_entries": tree_entries,
+                        "tree_bytes": tree_bytes,
                         "tree_counters": parse(tree_counters),
                     })
                 );
@@ -114,6 +124,8 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             println!("blob_bytes: {}", report.blob_bytes);
             println!("index_entries: {}", report.index_entries);
             println!("mutable_files: {}", report.mutable_files);
+            println!("tree_entries: {tree_entries}");
+            println!("tree_bytes: {tree_bytes}");
             if let Some(counters) = counters {
                 println!("counters: {counters}");
             }
@@ -132,42 +144,62 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                 report.checked,
                 report.removed.len()
             );
-            let removed =
-                extract_cache::verify(&dir.join("trees")).map_err(std::io::Error::other)?;
-            for key in removed {
-                println!("removed corrupt extracted tree {key}");
+            if let Some(root) = extract_cache::root(dir.join("trees")) {
+                for key in extract_cache::verify(&root).map_err(std::io::Error::other)? {
+                    println!("removed corrupt extracted tree {key}");
+                }
             }
             Ok(0)
         }
         ProxyCommand::Gc {
             store: dir,
             max_size,
+            tree_max_size,
             routes,
         } => {
-            let report = if let Some(max_size) = max_size {
-                store::gc(&dir, max_size)?
-            } else {
-                let routes =
-                    Routes::load(routes.as_deref(), &dir).map_err(std::io::Error::other)?;
-                if routes.quotas.tiers.is_empty() {
-                    return Err(std::io::Error::other(
-                        "configure tier quotas or pass --max-size",
-                    ));
-                }
-                quota::gc(&dir, &routes.quotas)?
-            };
-            if report.busy {
-                eprintln!("soldr proxy WARN: GC deferred for tiers in use");
-            }
-            println!(
-                "evicted {} entries ({} bytes); {} bytes kept",
-                report.evicted.len(),
-                report.freed_bytes,
-                report.kept_bytes
-            );
+            run_gc(&dir, max_size, tree_max_size, routes.as_deref())?;
             Ok(0)
         }
     }
+}
+
+fn run_gc(
+    dir: &std::path::Path,
+    max_size: Option<u64>,
+    tree_max_size: Option<u64>,
+    routes: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let mut report = if max_size.is_some() || tree_max_size.is_some() {
+        max_size
+            .map(|quota| store::gc(dir, quota))
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        let routes = Routes::load(routes, dir).map_err(std::io::Error::other)?;
+        if routes.quotas.tiers.is_empty() {
+            return Err(std::io::Error::other(
+                "configure tier quotas or pass --max-size",
+            ));
+        }
+        quota::gc(dir, &routes.quotas)?
+    };
+    if let (Some(max_bytes), Some(root)) = (tree_max_size, extract_cache::root(dir.join("trees"))) {
+        let trees = extract_cache::gc(&root, max_bytes)?;
+        report.evicted.extend(trees.evicted);
+        report.freed_bytes += trees.freed_bytes;
+        report.kept_bytes += trees.kept_bytes;
+        report.busy |= trees.busy;
+    }
+    if report.busy {
+        eprintln!("soldr proxy WARN: GC deferred for tiers in use");
+    }
+    println!(
+        "evicted {} entries ({} bytes); {} bytes kept",
+        report.evicted.len(),
+        report.freed_bytes,
+        report.kept_bytes
+    );
+    Ok(())
 }
 
 #[cfg(test)]

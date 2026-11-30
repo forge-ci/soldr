@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
+use crate::fetch::extract_cache;
+
 use super::{policy, store};
 
 fn lock_file(dir: &Path) -> io::Result<File> {
@@ -28,12 +30,15 @@ fn lock_shared(file: File) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn lease_blocking(dir: &Path) -> io::Result<File> {
+pub(in crate::fetch) fn lease_blocking(dir: &Path) -> io::Result<File> {
     lock_shared(lock_file(dir)?)
 }
 
-pub(super) fn try_exclusive(dir: &Path) -> io::Result<Option<File>> {
-    let file = lock_file(dir)?;
+pub(in crate::fetch) fn try_exclusive(dir: &Path) -> io::Result<Option<File>> {
+    try_exclusive_file(lock_file(dir)?)
+}
+
+pub(in crate::fetch) fn try_exclusive_file(file: File) -> io::Result<Option<File>> {
     match kernal_api::fs_try_lock_exclusive(&file) {
         Ok(()) => Ok(Some(file)),
         Err(error)
@@ -60,6 +65,16 @@ pub fn gc(root: &Path, quotas: &policy::Quotas) -> io::Result<store::GcReport> {
             continue;
         }
         let report = store::gc_tier(&dir, tier, max_bytes, true)?;
+        total.evicted.extend(report.evicted);
+        total.freed_bytes += report.freed_bytes;
+        total.kept_bytes += report.kept_bytes;
+        total.busy |= report.busy;
+    }
+    if let (Some(max_bytes), Some(root)) = (
+        quotas.tree_max_bytes,
+        extract_cache::root(root.join("trees")),
+    ) {
+        let report = extract_cache::gc(&root, max_bytes)?;
         total.evicted.extend(report.evicted);
         total.freed_bytes += report.freed_bytes;
         total.kept_bytes += report.kept_bytes;
