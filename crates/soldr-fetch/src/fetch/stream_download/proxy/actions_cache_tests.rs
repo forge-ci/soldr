@@ -7,11 +7,61 @@ const PR_TWO: &str = "refs/pull/2/merge";
 const MAIN: &str = "refs/heads/main";
 const BASE: &str = "refs/heads/base";
 const VERSION: &str = "v1";
+const LARGE_ARCHIVE: usize = 129 << 20;
 
 struct Fixture {
     store: tempfile::TempDir,
     address: SocketAddr,
     upstream: Arc<AtomicU64>,
+    archive_gets: Arc<AtomicU64>,
+    stats: Arc<ProxyStats>,
+}
+
+async fn serve_fixture_archive(socket: &mut TcpStream, head: &Head, archive_reads: &AtomicU64) {
+    assert!(head.header("authorization").is_none());
+    if head.method == "GET" && head.target.contains("versionid=large-broken") {
+        archive_reads.fetch_add(1, Ordering::Relaxed);
+        respond_status(socket, 412).await.unwrap();
+        return;
+    }
+    let large = head.target.contains("versionid=large");
+    let length = if large { LARGE_ARCHIVE } else { 7 };
+
+    let (start, end, status) = match head.header("range") {
+        Some(range) => {
+            let (start, end) = blob::parse_range(range, length as u64).unwrap();
+            (start, end, "206 Partial Content")
+        }
+        None => (0, length as u64 - 1, "200 OK"),
+    };
+    let size = end - start + 1;
+    let range = if status.starts_with("206") {
+        format!("Content-Range: bytes {start}-{end}/{length}\r\n")
+    } else {
+        String::new()
+    };
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\n{range}ETag: \"v1\"\r\nConnection: close\r\n\r\n");
+    socket.write_all(response.as_bytes()).await.unwrap();
+    if head.method == "GET" {
+        assert_eq!(head.header("if-match"), Some("\"v1\""));
+        archive_reads.fetch_add(1, Ordering::Relaxed);
+        if large {
+            let block = vec![7u8; 1 << 20];
+            let mut remaining = size as usize;
+            while remaining > 0 {
+                let count = remaining.min(block.len());
+                socket.write_all(&block[..count]).await.unwrap();
+                remaining -= count;
+            }
+        } else if head.target.contains("versionid=broken") {
+            socket.write_all(b"bad").await.unwrap();
+        } else {
+            socket.write_all(b"archive").await.unwrap();
+        }
+    } else {
+        assert_eq!(head.method, "HEAD");
+    }
+    socket.shutdown().await.unwrap();
 }
 
 impl Fixture {
@@ -21,18 +71,57 @@ impl Fixture {
         let origin = listener.local_addr().unwrap();
         let upstream = Arc::new(AtomicU64::new(0));
         let hits = Arc::clone(&upstream);
+        let archive_gets = Arc::new(AtomicU64::new(0));
+        let archive_reads = Arc::clone(&archive_gets);
         tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let head = super::super::read_head(&mut socket).await.unwrap();
+                if head.target.starts_with("/archive?") {
+                    serve_fixture_archive(&mut socket, &head, &archive_reads).await;
+                    continue;
+                }
                 let body = blob::read_body(&mut socket, &head, 4096).await.unwrap();
                 hits.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(head.header("content-type"), Some("application/json"));
                 assert!(head.header("authorization").unwrap().starts_with("Bearer "));
                 assert!(!body.is_empty());
-                send_json(&mut socket, json!({"ok": false, "origin": true}))
-                    .await
-                    .unwrap();
+                let lookup: Value = serde_json::from_slice(&body).unwrap();
+                if lookup["key"] == "opaque" {
+                    let bytes = br#"{"ok":true,"matchedKey":"opaque","signedDownloadUrl":"https://fixture.blob.core.windows.net/archive?sig=fixture"}"#;
+                    socket.write_all(format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()
+                    ).as_bytes()).await.unwrap();
+                    socket.write_all(bytes).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    continue;
+                }
+                let reply = if lookup["key"] == "broken" {
+                    json!({
+                        "ok": true, "matchedKey": "broken",
+                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=broken&sig=fixture"
+                    })
+                } else if lookup["key"] == "large-broken" {
+                    json!({
+                        "ok": true, "matchedKey": "large-broken",
+                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=large-broken&sig=fixture"
+                    })
+                } else if lookup["key"] == "large" {
+                    json!({
+                        "ok": true, "matchedKey": "large",
+                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=large&sig=fixture"
+                    })
+                } else if lookup["key"] == "existing"
+                    && head.header("authorization") != Some("Bearer denied")
+                {
+                    json!({
+                        "ok": true, "matchedKey": "existing",
+                        "signedDownloadUrl": format!("https://fixture.blob.core.windows.net/archive?versionid=v1&sig={}", hits.load(Ordering::Relaxed))
+                    })
+                } else {
+                    json!({"ok": false, "origin": true})
+                };
+                send_json(&mut socket, reply).await.unwrap();
             }
         });
         fs::create_dir(store.path().join("actions-jobs")).unwrap();
@@ -49,11 +138,14 @@ impl Fixture {
         .await
         .unwrap();
         let address = proxy.local_addr().unwrap();
+        let stats = proxy.stats();
         tokio::spawn(proxy.serve());
         Self {
             store,
             address,
             upstream,
+            archive_gets,
+            stats,
         }
     }
 
@@ -319,20 +411,151 @@ async fn cache_v2_unavailable_store_and_non_cache_twirp_relay() {
 }
 
 #[tokio::test]
-async fn delegated_restore_uses_upstream_even_for_registered_jobs() {
+async fn cache_v2_readthrough_reuses_archive_but_rechecks_upstream_grant() {
     let fixture = Fixture::start().await;
-    fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
-    fixture.save("one", "cache", b"legacy bytes", false).await;
+    for token in ["first", "second", "denied"] {
+        fixture.job(token, "forge-ci/soldr", MAIN, &[]);
+    }
+    let (first, second) = tokio::join!(
+        fixture.restore("first", "existing", VERSION, &[]),
+        fixture.restore("second", "existing", VERSION, &[]),
+    );
+    let report = store::gc(fixture.store.path(), 0).unwrap();
+    assert_eq!(report.kept_bytes, 7);
+    for result in [first, second] {
+        let url = result["signedDownloadUrl"].as_str().unwrap();
+        assert!(url.starts_with(&format!("http://{}", fixture.address)));
+        let (status, body) = fixture.http("GET", url, "", b"").await;
+        assert_eq!((status, body.as_slice()), (200, b"archive".as_slice()));
+    }
+    assert_eq!(
+        fixture.restore("denied", "existing", VERSION, &[]).await["ok"],
+        false
+    );
+    assert_eq!(fixture.upstream.load(Ordering::Relaxed), 3);
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_upstream_gets
+            .load(Ordering::Relaxed),
+        1
+    );
+    let stats = fixture.stats.route_bytes(origin::ROUTE);
+    assert_eq!((stats.hits, stats.misses, stats.upstream), (1, 1, 7));
+}
+
+#[tokio::test]
+async fn cache_v2_truncated_readthrough_preserves_origin_and_never_publishes() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    let reply = fixture.restore("first", "broken", VERSION, &[]).await;
+    assert_eq!(
+        reply["signedDownloadUrl"],
+        "https://fixture.blob.core.windows.net/archive?versionid=broken&sig=fixture"
+    );
+    assert!(!fixture.store.path().join("actions-origin").exists());
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_upstream_gets
+            .load(Ordering::Relaxed),
+        1
+    );
+}
+
+#[tokio::test]
+async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    fixture.job("second", "forge-ci/soldr", MAIN, &[]);
+    let cold = fixture.restore("first", "large", VERSION, &[]).await;
+    let url = cold["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 0);
+
+    // Request the tail first. It must be delivered, but the full archive is not yet published.
+    let split = LARGE_ARCHIVE - (1 << 20);
+    let tail = format!("x-ms-range: bytes={split}-\r\n");
+    let (status, data) = fixture.http("GET", url, &tail, b"").await;
+    assert_eq!(status, 206);
+    assert_eq!(data.len(), 1 << 20);
+    assert!(data.iter().all(|byte| *byte == 7));
+    assert!(!fixture.store.path().join("actions-origin").exists());
+
+    let prefix = format!("Range: bytes=0-{}\r\n", split - 1);
+    let (status, data) = fixture.http("GET", url, &prefix, b"").await;
+    assert_eq!(status, 206);
+    assert_eq!(data.len(), split);
+    assert!(data.iter().all(|byte| *byte == 7));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 17);
+    assert_eq!(
+        fixture.stats.route_bytes(origin::ROUTE).upstream,
+        LARGE_ARCHIVE as u64
+    );
+
+    let warm = fixture.restore("second", "large", VERSION, &[]).await;
+    let url = warm["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/get/"));
+    let (status, bytes) = fixture.http("GET", url, "Range: bytes=0-3\r\n", b"").await;
+    assert_eq!((status, bytes.as_slice()), (206, &[7; 4][..]));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 17);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_upstream_gets
+            .load(Ordering::Relaxed),
+        17
+    );
+    fixture.stats.persist(fixture.store.path());
+    let snapshot: Value =
+        serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap()).unwrap();
+    assert_eq!(snapshot["actions_archive_upstream_gets"], 17);
+}
+
+#[tokio::test]
+async fn cache_v2_large_archive_falls_back_before_delivering_any_local_ranges() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    let reply = fixture.restore("first", "large-broken", VERSION, &[]).await;
+    let url = reply["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+    for range in ["Range: bytes=0-3\r\n", "Range: bytes=4-7\r\n"] {
+        let (status, bytes) = fixture.http("GET", url, range, b"").await;
+        assert_eq!((status, bytes.as_slice()), (307, b"".as_slice()));
+    }
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 1);
+    assert!(!fixture.store.path().join("actions-origin").exists());
+}
+
+#[tokio::test]
+async fn cache_v2_opaque_upstream_restore_is_relayed_without_rewriting_its_url() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    let reply = fixture.restore("first", "opaque", VERSION, &[]).await;
+    assert_eq!(
+        reply["signedDownloadUrl"],
+        "https://fixture.blob.core.windows.net/archive?sig=fixture"
+    );
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn registered_restore_keeps_streaming_when_delegated_mode_is_configured() {
+    let fixture = Fixture::start().await;
+    fixture.job("one", "forge-ci/soldr", MAIN, &[]);
     fs::write(
         fixture.store.path().join("actions-delegated.json"),
         json!({"results_origin": RESULTS, "public_origin": format!("http://{}", fixture.address)})
             .to_string(),
     )
     .unwrap();
-    assert_eq!(
-        fixture.restore("one", "cache", VERSION, &[]).await["origin"],
-        true
-    );
+    let response = fixture.restore("one", "large", VERSION, &[]).await;
+    let url = response["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+    let (status, data) = fixture.http("GET", url, "Range: bytes=0-3\r\n", b"").await;
+    assert_eq!((status, data.as_slice()), (206, &[7; 4][..]));
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 1);
 }
 
@@ -494,12 +717,15 @@ impl DelegatedFixture {
             .to_string(),
         )
         .unwrap();
+        let stats = proxy.inner.stats.clone();
         let proxy_task = tokio::spawn(proxy.serve());
         Self {
             proxy: Fixture {
                 store,
                 address,
                 upstream: lookups,
+                archive_gets: gets.clone(),
+                stats,
             },
             upstream,
             gets,

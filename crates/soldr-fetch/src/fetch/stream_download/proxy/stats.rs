@@ -16,6 +16,8 @@ pub struct ProxyStats {
     pub hits: AtomicU64,
     /// Upstream GETs issued by the proxy.
     pub upstream_fetches: AtomicU64,
+    /// Attempts to download an Actions cache archive from its origin.
+    pub actions_archive_upstream_gets: AtomicU64,
     /// Upstream bodies rejected because they did not match the digest.
     pub verify_failed: AtomicU64,
     /// Requests streamed without storing (no digest, or a range).
@@ -89,6 +91,12 @@ pub struct RouteBytes {
 }
 
 impl ProxyStats {
+    pub(super) fn actions_archive_get(&self) {
+        self.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+        self.actions_archive_upstream_gets
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(super) fn account(&self, label: &str, bytes: RouteBytes) {
         self.routes
             .lock()
@@ -168,6 +176,7 @@ impl ProxyStats {
             "jobs": jobs,
             "hits": load(&self.hits),
             "upstream_fetches": load(&self.upstream_fetches),
+            "actions_archive_upstream_gets": load(&self.actions_archive_upstream_gets),
             "verify_failed": load(&self.verify_failed),
             "passthrough": load(&self.passthrough),
             "index_hits": load(&self.index_hits),

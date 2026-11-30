@@ -361,7 +361,18 @@ pub(super) fn gc_tier(
         });
     };
     clean_old_files(store);
+    let grants = super::actions_cache::live_archive_grants(store);
     let report = evict_lru(entries, max_bytes, |blob| {
+        if blob
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|digest| {
+                grants.contains(digest) && blob.path == actions_blob_path(store, digest)
+            })
+        {
+            return Ok(false);
+        }
         fs::remove_file(&blob.path)?;
         let meta = blob.path.with_extension("meta");
         if meta.is_file() {

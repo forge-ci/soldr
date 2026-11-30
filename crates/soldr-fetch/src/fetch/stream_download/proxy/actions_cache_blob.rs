@@ -56,11 +56,12 @@ async fn copy_body(
 }
 
 pub(super) async fn handle(
-    store: &Path,
+    inner: &Inner,
     socket: &mut TcpStream,
     head: &Head,
     path: &str,
 ) -> io::Result<()> {
+    let store = &inner.store;
     if let Some(capability) = path.strip_prefix(DELEGATED) {
         return delegated_download(store, socket, head, capability).await;
     }
@@ -69,9 +70,15 @@ pub(super) async fn handle(
     let [id, secret, mode, value] = parts.as_slice() else {
         return respond_status(socket, 404).await;
     };
-    let authorized = Job::load(store, id).is_some_and(|job| job.blob_secret == *secret);
-    if !authorized || !is_sha256_hex(value) {
+    let Some(job) = Job::load(store, id) else {
+        origin::revoke_pending(store, id);
         return respond_status(socket, 404).await;
+    };
+    if job.blob_secret != *secret || !is_sha256_hex(value) {
+        return respond_status(socket, 404).await;
+    }
+    if *mode == "origin" && matches!(head.method.as_str(), "GET" | "HEAD") {
+        return origin::serve_pending(inner, socket, head, id, value).await;
     }
     let Ok(_lease) = quota::lease(store).await else {
         return respond_status(socket, 502).await;
@@ -205,11 +212,15 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
     output.sync_all().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    persist_blob(store, temp, &digest)?;
+    publish_verified(store, temp, &digest)?;
     Ok(Some(digest))
 }
 
-fn persist_blob(store: &Path, temp: tempfile::NamedTempFile, digest: &str) -> io::Result<()> {
+pub(super) fn publish_verified(
+    store: &Path,
+    temp: tempfile::NamedTempFile,
+    digest: &str,
+) -> io::Result<()> {
     let blob = store::actions_blob_path(store, digest);
     if let Some(parent) = blob.parent() {
         fs::create_dir_all(parent)?;
@@ -262,7 +273,7 @@ async fn download(
     socket.shutdown().await
 }
 
-fn parse_range(range: &str, size: u64) -> Option<(u64, u64)> {
+pub(super) fn parse_range(range: &str, size: u64) -> Option<(u64, u64)> {
     let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
     let last = size.checked_sub(1)?;
     let start: u64 = start.parse().ok()?;
@@ -502,6 +513,6 @@ async fn save_verified(
     output.sync_all().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    persist_blob(store, temp, &digest)?;
+    publish_verified(store, temp, &digest)?;
     Ok(digest)
 }
