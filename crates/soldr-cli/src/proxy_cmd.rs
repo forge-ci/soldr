@@ -28,6 +28,9 @@ pub(crate) enum ProxyCommand {
     Stats {
         #[arg(long)]
         store: PathBuf,
+        /// Emit one JSON report.
+        #[arg(long)]
+        json: bool,
     },
     /// Re-hash every stored blob and delete the corrupt ones.
     Verify {
@@ -81,16 +84,37 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             proxy.serve().await?;
             Ok(0)
         }
-        ProxyCommand::Stats { store: dir } => {
+        ProxyCommand::Stats { store: dir, json } => {
             let report = store::stats(&dir);
+            let counters = std::fs::read_to_string(dir.join("stats.json")).ok();
+            let tree_counters = extract_cache::root(dir.join("trees"))
+                .and_then(|root| std::fs::read_to_string(root.join("stats.json")).ok());
+            if json {
+                let parse = |data: Option<String>| -> serde_json::Value {
+                    data.and_then(|data| serde_json::from_str(&data).ok())
+                        .unwrap_or_default()
+                };
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "blobs": report.blobs,
+                        "blob_bytes": report.blob_bytes,
+                        "index_entries": report.index_entries,
+                        "mutable_files": report.mutable_files,
+                        "counters": parse(counters),
+                        "tree_counters": parse(tree_counters),
+                    })
+                );
+                return Ok(0);
+            }
             println!("blobs: {}", report.blobs);
             println!("blob_bytes: {}", report.blob_bytes);
             println!("index_entries: {}", report.index_entries);
             println!("mutable_files: {}", report.mutable_files);
-            if let Ok(counters) = std::fs::read_to_string(dir.join("stats.json")) {
+            if let Some(counters) = counters {
                 println!("counters: {counters}");
             }
-            if let Ok(counters) = std::fs::read_to_string(dir.join("trees/stats.json")) {
+            if let Some(counters) = tree_counters {
                 println!("tree_counters: {counters}");
             }
             Ok(0)

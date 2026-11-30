@@ -40,7 +40,7 @@ pub(crate) async fn materialize_catalogue_entry(
     }
     match &entry.transport {
         AssetTransport::Direct { urls } => {
-            let asset = download_from_mirrors(urls).await?;
+            let asset = download_from_mirrors(urls, &entry.sha256).await?;
             verify_catalogue_asset_sha256(entry, asset.sha256())?;
             if !expected_size_matches(entry.size_bytes, asset.bytes()) {
                 return Err(SoldrError::Other(format!(
@@ -624,10 +624,11 @@ impl Drop for CacheLock {
 /// be hidden by trying a different mirror.
 async fn download_from_mirrors(
     urls: &[String],
+    digest: &str,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let mut last = None;
     for url in urls {
-        match download_catalogue_asset(url).await {
+        match download_catalogue_asset(url, digest).await {
             Ok(asset) => return Ok(asset),
             Err(error) => last = Some(error),
         }
@@ -645,19 +646,23 @@ async fn download_from_mirrors(
 /// The retry lives inside this leaf rather than at the two call sites so both
 /// the first fetch and the cache-busted refresh below inherit it. sha256
 /// verification happens in the caller and therefore stays outside the retry.
-pub(crate) async fn download_catalogue_asset(
+async fn download_catalogue_asset(
     url: &str,
+    digest: &str,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let safe_url = super::stream_download::safe_asset_url(url);
-    super::retry::with_backoff(&safe_url, || download_catalogue_asset_once(url)).await
+    super::retry::with_backoff(&safe_url, || download_catalogue_asset_once(url, digest)).await
 }
 
-pub(crate) async fn download_catalogue_asset_once(
+async fn download_catalogue_asset_once(
     url: &str,
+    digest: &str,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let client = super::stream_download::asset_http_client("catalogue asset download")?;
     let response = super::stream_download::send_asset_request(
-        super::stream_download::get_request(&client, url).header("accept-encoding", "identity"),
+        super::stream_download::get_request(&client, url)
+            .header("accept-encoding", "identity")
+            .mirror_sha256(digest),
         url,
         MANIFEST_FETCH_TIMEOUT,
     )

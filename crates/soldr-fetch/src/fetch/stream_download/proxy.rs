@@ -32,7 +32,7 @@
 //! upstream is unreachable. `stats.json` carries per-route bytes served,
 //! fetched from upstream and saved (served from the store).
 //!
-//! Deferred: peer sharing (#4323) and extracted trees (#4322).
+//! Verified catalogue archives can populate the shared extracted-tree store.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -66,6 +66,8 @@ mod oci;
 pub mod routes;
 #[path = "proxy/store.rs"]
 pub mod store;
+#[path = "proxy/tree_worker.rs"]
+mod tree_worker;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// Largest mutable-route body (an index or manifest) held in memory.
@@ -93,6 +95,15 @@ pub struct ProxyStats {
     pub negative_hits: AtomicU64,
     /// Mutable bodies served past their TTL because the upstream failed.
     pub stale_served: AtomicU64,
+    /// Trees published by the background worker.
+    pub tree_extracted: AtomicU64,
+    /// Background extraction failures.
+    pub tree_extract_failed: AtomicU64,
+    /// Background notifications dropped when the worker could not accept them.
+    pub tree_extract_dropped: AtomicU64,
+    /// Read-only tree hits reported by consumers.
+    pub tree_hits: AtomicU64,
+    persist_lock: Mutex<()>,
     /// Bytes per route prefix (`-` for unrouted requests).
     pub routes: Mutex<BTreeMap<String, RouteBytes>>,
 }
@@ -120,6 +131,15 @@ impl ProxyStats {
     /// The counters of the route with `prefix`.
     pub fn route_bytes(&self, prefix: &str) -> RouteBytes {
         self.routes.lock().get(prefix).copied().unwrap_or_default()
+    }
+
+    fn persist(&self, store_dir: &Path) {
+        let _guard = self.persist_lock.lock();
+        let _ = store::write_atomic(
+            store_dir,
+            &store_dir.join("stats.json"),
+            self.to_json().as_bytes(),
+        );
     }
 
     fn to_json(&self) -> String {
@@ -150,6 +170,10 @@ impl ProxyStats {
             "index_hits": load(&self.index_hits),
             "mutable_hits": load(&self.mutable_hits),
             "revalidations": load(&self.revalidations),
+            "tree_extracted": load(&self.tree_extracted),
+            "tree_extract_failed": load(&self.tree_extract_failed),
+            "tree_extract_dropped": load(&self.tree_extract_dropped),
+            "tree_hits": load(&self.tree_hits),
         })
         .to_string()
     }
@@ -164,6 +188,8 @@ struct Inner {
     client: Client,
     inflight: Mutex<HashMap<String, Fetch>>,
     stats: Arc<ProxyStats>,
+    tree_root: Option<PathBuf>,
+    trees: Option<tree_worker::TreeWorker>,
 }
 
 /// A bound, not yet serving, proxy.
@@ -196,15 +222,30 @@ impl Proxy {
         let client = asset_http_client("soldr proxy upstream")
             .map_err(|error| io::Error::other(error.to_string()))?;
         let upstream = upstream.map(|base| base.trim_end_matches('/').to_owned());
+        let listener = TcpListener::bind(listen).await?;
+        let stats = Arc::new(ProxyStats::default());
+        let tree_root = crate::fetch::extract_cache::root(store.join("trees"));
+        let trees = tree_root.as_ref().and_then(|root| {
+            match tree_worker::TreeWorker::start(root.clone(), store.clone(), Arc::clone(&stats)) {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    eprintln!("soldr proxy: could not start background extraction: {error}");
+                    stats.tree_extract_failed.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            }
+        });
         Ok(Self {
-            listener: TcpListener::bind(listen).await?,
+            listener,
             inner: Arc::new(Inner {
                 store,
                 upstream,
                 routes,
                 client,
                 inflight: Mutex::new(HashMap::new()),
-                stats: Arc::default(),
+                stats,
+                tree_root,
+                trees,
             }),
         })
     }
@@ -224,11 +265,7 @@ impl Proxy {
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 let _ = handle(&inner, socket).await;
-                let _ = store::write_atomic(
-                    &inner.store,
-                    &inner.store.join("stats.json"),
-                    inner.stats.to_json().as_bytes(),
-                );
+                inner.stats.persist(&inner.store);
             });
         }
     }
@@ -238,6 +275,7 @@ struct Head {
     method: String,
     target: String,
     headers: Vec<(String, String)>,
+    buffered_body: bool,
 }
 
 impl Head {
@@ -263,7 +301,8 @@ async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
         buffer.extend_from_slice(&chunk[..read]);
     }
     let text = String::from_utf8_lossy(&buffer);
-    let mut lines = text.split("\r\n");
+    let (headers, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let mut lines = headers.split("\r\n");
     let mut request_line = lines.next().unwrap_or_default().split(' ');
     let method = request_line.next().unwrap_or_default().to_owned();
     let target = request_line.next().unwrap_or_default().to_owned();
@@ -275,6 +314,7 @@ async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
         method,
         target,
         headers,
+        buffered_body: !body.is_empty(),
     })
 }
 
@@ -290,6 +330,7 @@ async fn respond_status(socket: &mut TcpStream, status: u16) -> io::Result<()> {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        204 => "No Content",
         304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
@@ -373,11 +414,39 @@ fn origin_url(inner: &Inner, host: &str, path: &str) -> String {
     }
 }
 
+async fn tree_hit(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Result<()> {
+    let Some(key) = head.target.strip_prefix("/_soldr/tree-hit/") else {
+        return respond_status(socket, 400).await;
+    };
+    if !is_sha256_hex(key)
+        || key.bytes().any(|byte| byte.is_ascii_uppercase())
+        || head.buffered_body
+        || head.header("transfer-encoding").is_some()
+        || head
+            .headers
+            .iter()
+            .filter(|(name, _)| name == "content-length")
+            .any(|(_, value)| value != "0")
+    {
+        return respond_status(socket, 400).await;
+    }
+    if !inner
+        .tree_root
+        .as_ref()
+        .is_some_and(|root| root.join("v1").join(key).join("stamp.json").is_file())
+    {
+        return respond_status(socket, 404).await;
+    }
+    inner.stats.tree_hits.fetch_add(1, Ordering::Relaxed);
+    respond_status(socket, 204).await
+}
+
 async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
     let head = read_head(&mut socket).await?;
     let head_only = match head.method.as_str() {
         "GET" => false,
         "HEAD" => true,
+        "POST" if head.target.starts_with("/_soldr/tree-hit") => false,
         _ => return respond_status(&mut socket, 405).await,
     };
     if oci::is_target(&head.target) {
@@ -386,6 +455,9 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
     // Credentials are never relayed or cached on download routes.
     if head.header("authorization").is_some() || head.header("cookie").is_some() {
         return respond_status(&mut socket, 403).await;
+    }
+    if head.method == "POST" {
+        return tree_hit(inner, &mut socket, &head).await;
     }
     let Some((host, path, named)) = split_target(&head.target) else {
         return respond_status(&mut socket, 400).await;
@@ -757,6 +829,9 @@ async fn fetch_and_store(inner: &Inner, req: &Req<'_>, expect: &Expect) -> Resul
     let blob = blob_path(&inner.store, &digest);
     std::fs::create_dir_all(blob.parent().unwrap_or(&inner.store)).map_err(|_| 502u16)?;
     temp.persist(&blob).map_err(|_| 502u16)?;
+    if let Some(worker) = &inner.trees {
+        worker.enqueue(&digest);
+    }
     Ok(digest)
 }
 

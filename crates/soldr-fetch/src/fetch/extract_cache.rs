@@ -15,15 +15,26 @@ use crate::platform::host::facts::{os, HostOs};
 use super::manifest_lookup::{materialize_catalogue_entry, sha256_file, ManifestEntry};
 use super::trust::sha256_of;
 
+mod profiles;
+pub(super) use profiles::profiles;
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Profile {
+pub(super) struct Profile {
     archive_sha256: String,
     extractor: String,
     options: String,
 }
 
 impl Profile {
-    fn key(&self) -> String {
+    pub(super) fn new(digest: &str, extractor: &str, options: impl Into<String>) -> Self {
+        Self {
+            archive_sha256: digest.to_ascii_lowercase(),
+            extractor: extractor.into(),
+            options: options.into(),
+        }
+    }
+
+    pub(super) fn key(&self) -> String {
         sha256_of(
             format!(
                 "{}\n{}\n{}",
@@ -54,11 +65,12 @@ struct Stats {
     quarantined: u64,
 }
 
-fn root(paths: &SoldrPaths) -> Option<PathBuf> {
+/// Resolve the configured extraction root using the caller's default.
+pub fn root(default: PathBuf) -> Option<PathBuf> {
     match std::env::var_os("SOLDR_EXTRACT_CACHE_DIR").filter(|value| !value.is_empty()) {
         Some(value) if value == "off" || value == "0" => None,
         Some(value) => Some(value.into()),
-        None => Some(paths.unscoped_root().join("proxy/trees")),
+        None => Some(default),
     }
 }
 
@@ -81,15 +93,12 @@ pub(super) async fn catalogue(
     dest: &Path,
     extract: impl FnOnce(&Path, &Path) -> Result<(), SoldrError>,
 ) -> Result<(), SoldrError> {
-    let profile = Profile {
-        archive_sha256: entry.sha256.to_ascii_lowercase(),
-        extractor: extractor.into(),
-        options: options.into(),
-    };
+    let profile = Profile::new(&entry.sha256, extractor, options);
     if !is_digest(&profile.archive_sha256) {
         return Err(invalid("catalogue archive SHA-256 is malformed").into());
     }
-    materialize(root(paths).as_deref(), profile, dest, async |tree| {
+    let root = root(paths.unscoped_root().join("proxy/trees"));
+    let read_only_hit = materialize(root.as_deref(), profile, dest, async |tree| {
         let asset = materialize_catalogue_entry(paths, entry).await?;
         let result = extract(asset.path(), tree);
         if result.is_ok() && !crate::core::quiet::diagnostics_suppressed() {
@@ -101,44 +110,70 @@ pub(super) async fn catalogue(
         }
         result
     })
-    .await
+    .await?;
+    if let Some(key) = read_only_hit {
+        report_hit(&key).await;
+    }
+    Ok(())
 }
 
-async fn materialize(
+async fn report_hit(key: &str) {
+    use super::stream_download::{
+        asset_http_client_no_redirect, download_mirror, post_request, send_asset_request,
+    };
+    let Ok(Some(mirror)) = download_mirror::configured_mirror() else {
+        return;
+    };
+    let Ok(client) = asset_http_client_no_redirect("extracted-tree hit report") else {
+        return;
+    };
+    let url = format!("{mirror}/_soldr/tree-hit/{key}");
+    let _ = send_asset_request(
+        post_request(&client, &url),
+        &url,
+        std::time::Duration::from_secs(2),
+    )
+    .await;
+}
+
+pub(super) async fn materialize(
     root: Option<&Path>,
     profile: Profile,
     dest: &Path,
     extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
-) -> Result<(), SoldrError> {
+) -> Result<Option<String>, SoldrError> {
     let Some(root) = root else {
-        return extract(dest).await;
+        extract(dest).await?;
+        return Ok(None);
     };
-    if let Err(error) = prepare(root) {
-        eprintln!(
-            "soldr: extracted-tree cache unavailable at {}: {error}",
-            root.display()
-        );
-        return extract(dest).await;
-    }
-
     let key = profile.key();
-    let lock = root.join("locks").join(format!("{key}.lock"));
-    let _guard = tokio::task::spawn_blocking(move || acquire(&lock))
-        .await
-        .map_err(|error| io::Error::other(format!("extracted-tree lock task: {error}")))??;
     let entry = root.join("v1").join(&key);
-
-    let stamp = match fs::symlink_metadata(&entry) {
-        Ok(_) => match read_valid_stamp(&entry, &key, Some(&profile), false) {
-            Ok(stamp) => Some(stamp),
-            Err(error) => {
-                quarantine(root, &entry, &error)?;
-                None
-            }
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
+    let lock = lock_path(root, &key);
+    let access = match prepare(root) {
+        Ok(()) => tokio::task::spawn_blocking(move || acquire(&lock))
+            .await
+            .map_err(|error| io::Error::other(format!("extracted-tree lock task: {error}")))?,
+        Err(error) => Err(error),
     };
+    let _guard = match access {
+        Ok(guard) => guard,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error.into()),
+        Err(error) => {
+            // A read-only mount can consume atomically published entries
+            // without opening a writable lock or updating the stamp.
+            if read_valid_stamp(&entry, &key, Some(&profile), false).is_ok() {
+                copy_tree(&entry.join("tree"), dest)?;
+                return Ok(Some(key));
+            }
+            eprintln!(
+                "soldr: extracted-tree cache unavailable at {}: {error}",
+                root.display()
+            );
+            extract(dest).await?;
+            return Ok(None);
+        }
+    };
+    let stamp = existing(root, &entry, &key, &profile)?;
     let hit = stamp.is_some();
     let mut stamp = match stamp {
         Some(stamp) => stamp,
@@ -154,7 +189,50 @@ async fn materialize(
         stats.extract_misses = stats.extract_misses.saturating_add(u64::from(!hit));
         stats.bytes_materialized = stats.bytes_materialized.saturating_add(stamp.bytes);
     });
-    Ok(())
+    Ok(None)
+}
+
+/// Publish a verified archive without materializing a second copy of its tree.
+/// Runs on the proxy's dedicated worker thread.
+pub(super) fn populate(
+    root: &Path,
+    profile: Profile,
+    extract: impl FnOnce(&Path) -> Result<(), SoldrError>,
+) -> Result<bool, SoldrError> {
+    prepare(root)?;
+    let key = profile.key();
+    let _guard = acquire(&lock_path(root, &key))?;
+    let entry = root.join("v1").join(&key);
+    if existing(root, &entry, &key, &profile)?.is_some() {
+        return Ok(false);
+    }
+    let staging = stage(root)?;
+    extract(&staging.path().join("tree"))?;
+    finish_publish(&entry, profile, staging)?;
+    Ok(true)
+}
+
+fn lock_path(root: &Path, key: &str) -> PathBuf {
+    root.join("locks").join(format!("{key}.lock"))
+}
+
+fn existing(
+    root: &Path,
+    entry: &Path,
+    key: &str,
+    profile: &Profile,
+) -> Result<Option<Stamp>, SoldrError> {
+    match fs::symlink_metadata(entry) {
+        Ok(_) => match read_valid_stamp(entry, key, Some(profile), false) {
+            Ok(stamp) => Ok(Some(stamp)),
+            Err(error) => {
+                quarantine(root, entry, &error)?;
+                Ok(None)
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn prepare(root: &Path) -> io::Result<()> {
@@ -185,12 +263,25 @@ async fn publish(
     profile: Profile,
     extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
 ) -> Result<Stamp, SoldrError> {
+    let staging = stage(root)?;
+    extract(&staging.path().join("tree")).await?;
+    finish_publish(entry, profile, staging)
+}
+
+fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
     let staging = tempfile::Builder::new()
         .prefix("tree-")
         .tempdir_in(root.join("tmp"))?;
+    fs::create_dir(staging.path().join("tree"))?;
+    Ok(staging)
+}
+
+fn finish_publish(
+    entry: &Path,
+    profile: Profile,
+    staging: tempfile::TempDir,
+) -> Result<Stamp, SoldrError> {
     let tree = staging.path().join("tree");
-    fs::create_dir(&tree)?;
-    extract(&tree).await?;
     let mut manifest = Vec::new();
     walk(&tree, &tree, &mut |relative, path, metadata| {
         if links::is_link_or_reparse(metadata) || metadata.is_dir() {

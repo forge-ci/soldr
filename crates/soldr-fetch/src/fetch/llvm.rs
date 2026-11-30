@@ -311,7 +311,7 @@ fn llvm_stage_dir(install_dir: &Path) -> Result<tempfile::TempDir, SoldrError> {
         .map_err(io_at("create staging dir in", parent))
 }
 
-fn extract_llvm_tree(archive: &Path, dest: &Path) -> Result<(), SoldrError> {
+pub(super) fn extract_llvm_tree(archive: &Path, dest: &Path) -> Result<(), SoldrError> {
     let file = std::fs::File::open(archive).map_err(io_at("open", archive))?;
     extract_tar_zst_tree(file, dest)?;
     let bin_dir = dest.join("hardlinked").join("bin");
