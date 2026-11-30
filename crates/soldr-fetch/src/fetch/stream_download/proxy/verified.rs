@@ -3,14 +3,14 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use kernal_api::hash::Sha256Hasher;
+use kernal_api::{hash::Sha256Hasher, http::Response};
 use tokio::sync::OnceCell;
 
 use super::ecosystems::{Expect, Sha512};
 use super::store::blob_path;
 use super::{
-    go_sum, next_asset_chunk, note_status, quota, respond_status, safe_asset_url, store,
-    upstream_get, DownloadSocket, Inner, Req, RouteBytes,
+    go_sum, next_asset_chunk, note_status, quota, relay_response, respond_status, safe_asset_url,
+    store, upstream_get, DownloadSocket, Inner, Req, RouteBytes,
 };
 
 const MAX_BLOB_BYTES: u64 = 4 << 30;
@@ -18,6 +18,7 @@ const MAX_BLOB_BYTES: u64 = 4 << 30;
 #[derive(Clone)]
 pub(super) enum VerifiedBlob {
     Stored(String),
+    PrivateRedirect,
     Temporary(Arc<tempfile::NamedTempFile>),
 }
 
@@ -56,20 +57,30 @@ pub(super) async fn serve_digest(
         req.tier().to_owned(),
         go_key.clone().unwrap_or_else(|| expect.encode()),
     );
-    let cell = Arc::clone(inner.inflight.lock().entry(key.clone()).or_default());
-    let outcome = cell
-        .get_or_init(|| fetch_and_store(inner, req, expect))
-        .await
-        .clone();
-    {
-        let mut inflight = inner.inflight.lock();
-        if inflight
-            .get(&key)
-            .is_some_and(|entry| Arc::ptr_eq(entry, &cell))
+    let mut private_response = None;
+    let outcome = loop {
+        let cell = Arc::clone(inner.inflight.lock().entry(key.clone()).or_default());
+        let outcome = cell
+            .get_or_init(|| fetch_and_store(inner, req, expect, &mut private_response))
+            .await
+            .clone();
         {
-            inflight.remove(&key);
+            let mut inflight = inner.inflight.lock();
+            if inflight
+                .get(&key)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &cell))
+            {
+                inflight.remove(&key);
+            }
         }
-    }
+        // The caller that followed the redirect owns the private response.
+        if !matches!(outcome, Ok(VerifiedBlob::PrivateRedirect)) {
+            break outcome;
+        }
+        if let Some(response) = private_response.take() {
+            return serve_private_redirect(inner, socket, req, response).await;
+        }
+    };
     let reason = if outcome.is_ok() {
         "upstream"
     } else {
@@ -77,6 +88,7 @@ pub(super) async fn serve_digest(
     };
     inner.stats.request(req.label(), false, reason);
     match outcome {
+        Ok(VerifiedBlob::PrivateRedirect) => unreachable!(),
         Ok(VerifiedBlob::Stored(digest)) => {
             if let Some(file) = open_blob(&blob_path(&req.cache, &digest)) {
                 if index {
@@ -93,7 +105,11 @@ pub(super) async fn serve_digest(
                 cache_available: false,
                 ..req.clone()
             };
-            match fetch_and_store(inner, &req, expect).await {
+            match fetch_and_store(inner, &req, expect, &mut private_response).await {
+                Ok(VerifiedBlob::PrivateRedirect) => {
+                    let response = private_response.expect("private redirect response");
+                    serve_private_redirect(inner, socket, &req, response).await
+                }
                 Ok(VerifiedBlob::Temporary(temp)) => {
                     serve_temporary(inner, socket, &req, &temp).await
                 }
@@ -104,6 +120,18 @@ pub(super) async fn serve_digest(
         Ok(VerifiedBlob::Temporary(temp)) => serve_temporary(inner, socket, req, &temp).await,
         Err(status) => respond_status(socket, status).await,
     }
+}
+
+async fn serve_private_redirect(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    response: Response,
+) -> io::Result<()> {
+    req.private.store(true, Ordering::Relaxed);
+    inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
+    inner.stats.request(req.label(), false, "credentials");
+    relay_response(inner, socket, req, response).await
 }
 
 async fn serve_temporary(
@@ -123,11 +151,16 @@ async fn fetch_and_store(
     inner: &Inner,
     req: &Req<'_>,
     expect: &Expect,
+    private_response: &mut Option<Response>,
 ) -> Result<VerifiedBlob, u16> {
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let mut response = upstream_get(inner, &req.url, &[])
+    let (mut response, signed) = upstream_get(inner, &req.url, &[])
         .await
         .map_err(|_| 502u16)?;
+    if signed {
+        *private_response = Some(response);
+        return Ok(VerifiedBlob::PrivateRedirect);
+    }
     match response.status() {
         200 => {}
         status @ (404 | 410) => {
