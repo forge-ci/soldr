@@ -13,6 +13,7 @@ jobs:
     env:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
       SOLDR_CACHE_LIFECYCLE: command
+      SOLDR_VERDICTS: "off"
       SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
       TARGET: x86_64-unknown-linux-gnu
     steps:
