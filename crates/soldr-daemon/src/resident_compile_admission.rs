@@ -1,16 +1,12 @@
 //! Shared compiler capacity for cache misses and resident compiler processes.
-//!
-//! zccache calls [`HostAdmissionClassifier::acquire`] only after every cache
-//! lookup has missed and retains the returned permit until the real compiler
-//! exits. Resident processes reserve weighted permits from the same semaphore,
-//! so a reservation of `N` leaves exactly `max - N` cache-miss compiler slots.
-
+use crate::adaptive_admission::{
+    capacity::{Capacity, Permit},
+    compile_cost, metadata_only, Target,
+};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zccache::embedded::{
     HostAdmissionClassifier, HostAdmissionError, HostAdmissionPermit, HostCompilerRequest,
 };
@@ -18,10 +14,7 @@ use zccache::embedded::{
 /// The daemon-owned capacity shared by cache-miss compilers and resident work.
 #[derive(Debug)]
 pub(crate) struct ResidentCompileAdmission {
-    capacity: Arc<Semaphore>,
-    max: usize,
-    /// Slots currently held by resident leases (soldr#4331 caps weights by it).
-    resident_reserved: Arc<AtomicUsize>,
+    capacity: Arc<Capacity>,
     /// soldr#3152 shadow mode: where each admitted Rust compile's estimated
     /// peak memory is logged. `None` disables the log.
     estimate_log: Option<std::path::PathBuf>,
@@ -30,15 +23,28 @@ pub(crate) struct ResidentCompileAdmission {
 }
 
 impl ResidentCompileAdmission {
+    #[cfg(test)]
     pub(crate) fn new(max: usize) -> Self {
-        assert!(max > 0, "compiler capacity must have at least one slot");
+        Self::with_target(Target {
+            floor: max,
+            ceiling: max,
+        })
+    }
+
+    pub(crate) fn with_target(target: Target) -> Self {
+        let capacity = Arc::new(Capacity::new(target));
+        Capacity::start_sampling(&capacity);
         Self {
-            capacity: Arc::new(Semaphore::new(max)),
-            max,
-            resident_reserved: Arc::new(AtomicUsize::new(0)),
+            capacity,
             estimate_log: None,
             unit_history: None,
         }
+    }
+
+    pub(crate) fn adaptive_status(
+        &self,
+    ) -> Option<crate::core::wire::proto::WireAdaptiveAdmission> {
+        self.capacity.status()
     }
 
     /// Log a shadow-mode memory estimate for every compile this classifies
@@ -59,75 +65,54 @@ impl ResidentCompileAdmission {
         self
     }
 
-    pub(crate) async fn acquire_compiler(
-        &self,
-    ) -> Result<OwnedSemaphorePermit, HostAdmissionError> {
-        crate::admission_progress::phase(1);
-        let permit = Arc::clone(&self.capacity)
-            .acquire_owned()
-            .await
-            .map_err(|error| HostAdmissionError::new(error.to_string()))?;
-        crate::admission_progress::phase(2);
-        Ok(permit)
+    #[cfg(test)]
+    pub(crate) async fn acquire_compiler(&self) -> Result<Permit, HostAdmissionError> {
+        self.acquire_weighted(1, false).await
     }
 
-    /// Reserve weighted capacity while always leaving one slot for compilers.
+    /// Reserve whole slots while leaving at least one floor slot for compilers.
     pub(crate) async fn acquire_resident(
         &self,
         permits: u32,
     ) -> Result<ResidentPermit, ResidentCapacityError> {
-        let permits_usize = usize::try_from(permits).unwrap_or(usize::MAX);
+        let max = self.capacity.target.floor;
         if permits == 0 {
             return Err(ResidentCapacityError::Zero);
         }
-        if permits_usize >= self.max {
+        if permits as usize >= max {
             return Err(ResidentCapacityError::ExhaustsCompilerCapacity {
                 requested: permits,
-                max: self.max,
+                max,
             });
         }
-        let permit = Arc::clone(&self.capacity)
-            .acquire_many_owned(permits)
-            .await
-            .map_err(|error| ResidentCapacityError::Closed(error.to_string()))?;
-        self.resident_reserved
-            .fetch_add(permits_usize, Ordering::Relaxed);
         Ok(ResidentPermit {
-            _permit: permit,
-            slots: permits_usize,
-            reserved: Arc::clone(&self.resident_reserved),
+            _permit: self
+                .capacity
+                .acquire(permits as usize * self.capacity.units_per_slot(), true)
+                .await,
         })
     }
 
-    /// soldr#4331: how many compiler slots this request holds while it runs.
-    ///
-    /// A trusted measured history decides (see
-    /// [`crate::history_admission::history_weight`]); the cold-start name and
-    /// extern-size rules in `amalgamation.rs` only apply to a unit this machine
-    /// has not measured twice, and then weigh an assumed worst-case peak
-    /// against available memory ([`crate::history_admission::cold_start_weight`]). Everything else is weight 1. The weight never exceeds the
-    /// slots resident leases leave to compilers, so a heavy unit cannot queue
-    /// forever behind a long nextest reservation.
     fn weight_for(&self, request: &HostCompilerRequest<'_>) -> (u32, bool) {
-        self.weight_for_args(
-            request.family() == zccache::compiler::CompilerFamily::Rustc && !request.is_exclusive(),
-            request.args(),
-        )
+        let weighable =
+            request.family() == zccache::compiler::CompilerFamily::Rustc && !request.is_exclusive();
+        let metadata = weighable && metadata_only(request.args());
+        (self.weight_for_args(weighable, request.args()), metadata)
     }
 
-    /// [`Self::weight_for`] on plain inputs: `weighable` is a Rust compile
-    /// zccache did not already make exclusive.
-    fn weight_for_args(&self, weighable: bool, args: &[String]) -> (u32, bool) {
-        let max = u32::try_from(self.max).unwrap_or(u32::MAX);
-        let usable = max
-            .saturating_sub(
-                u32::try_from(self.resident_reserved.load(Ordering::Relaxed)).unwrap_or(0),
-            )
-            .max(1);
+    /// Estimate against a share of the ceiling. That keeps a slot's memory
+    /// budget stable as the CPU budget grows. Metadata is discounted only if
+    /// it fits within half a share.
+    fn weight_for_args(&self, weighable: bool, args: &[String]) -> u32 {
         if !weighable {
-            // zccache's own exclusive gate already isolates a built-in heavy unit.
-            return (1, false);
+            return 1;
         }
+        let ceiling = self
+            .capacity
+            .target
+            .ceiling
+            .saturating_mul(self.capacity.units_per_slot());
+        let memory_units = u32::try_from(ceiling).unwrap_or(u32::MAX);
         let unit_key = crate::memory_estimate::unit_key(args);
         let remembered = match (self.unit_history.as_ref(), unit_key.as_deref()) {
             // soldr#3686: right after a restart, wait (bounded) for the warm
@@ -136,11 +121,12 @@ impl ResidentCompileAdmission {
                 .lookup_after_load(key, crate::daemon::unit_memory_history::ADMISSION_LOAD_WAIT),
             _ => None,
         };
-        let weight = if crate::history_admission::is_trusted(remembered) {
+        if crate::history_admission::is_trusted(remembered) {
             if crate::history_admission::worth_probing(remembered) {
                 let snapshot = soldr_platform::host::resources::HostResourceSnapshot::capture();
                 let available = crate::history_admission::available_bytes(&snapshot);
-                crate::history_admission::history_weight(remembered, available, max).unwrap_or(max)
+                crate::history_admission::history_weight(remembered, available, memory_units)
+                    .unwrap_or(memory_units)
             } else {
                 1
             }
@@ -148,43 +134,26 @@ impl ResidentCompileAdmission {
             let snapshot = soldr_platform::host::resources::HostResourceSnapshot::capture();
             crate::history_admission::cold_start_weight(
                 crate::history_admission::available_bytes(&snapshot),
-                max,
+                memory_units,
             )
         } else {
             1
-        };
-        let weight = weight.min(usable);
-        if weight > 1 {
-            // Rare and decision-relevant: one line per weighted grant request.
-            eprintln!(
-                "soldr-daemon: compiler admission weighs {} at {weight} of {max} slots ({})",
-                unit_key.as_deref().unwrap_or("<unnamed>"),
-                remembered.map_or_else(
-                    || "cold start, no trusted history".to_string(),
-                    |unit| format!(
-                        "remembered tree peak {} MiB",
-                        unit.tree_peak_rss_bytes / (1024 * 1024)
-                    )
-                )
-            );
         }
-        (weight, weight >= usable && usable > 1)
     }
 
-    /// Acquire `weight` compiler slots. The host callback runs before zccache
-    /// takes its own compile slot, so waiting here holds no zccache slot.
-    pub(crate) async fn acquire_weighted(
+    async fn acquire_weighted(
         &self,
         weight: u32,
-        full_width: bool,
-    ) -> Result<OwnedSemaphorePermit, HostAdmissionError> {
-        crate::admission_progress::weigh(weight, full_width);
-        crate::admission_progress::phase(1);
-        let permit = Arc::clone(&self.capacity)
-            .acquire_many_owned(weight.max(1))
-            .await
-            .map_err(|error| HostAdmissionError::new(error.to_string()))?;
-        crate::admission_progress::phase(2);
+        metadata: bool,
+    ) -> Result<Permit, HostAdmissionError> {
+        let units = compile_cost(weight, metadata, self.capacity.target.adaptive());
+        crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
+        let mut permit = self.capacity.acquire(units, false).await;
+        permit.request = crate::admission_progress::acquired(
+            permit.units,
+            self.capacity.units_per_slot(),
+            permit.full_width,
+        );
         Ok(permit)
     }
 
@@ -220,9 +189,9 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
         request: HostCompilerRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<HostAdmissionPermit, HostAdmissionError>> + Send + 'a>>
     {
-        let (weight, full_width) = self.weight_for(&request);
+        let (weight, metadata) = self.weight_for(&request);
         Box::pin(async move {
-            self.acquire_weighted(weight, full_width)
+            self.acquire_weighted(weight, metadata)
                 .await
                 .map(HostAdmissionPermit::new)
         })
@@ -232,15 +201,7 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
 /// A resident lease's slots; releases them (and their accounting) on drop.
 #[derive(Debug)]
 pub struct ResidentPermit {
-    _permit: OwnedSemaphorePermit,
-    slots: usize,
-    reserved: Arc<AtomicUsize>,
-}
-
-impl Drop for ResidentPermit {
-    fn drop(&mut self) {
-        self.reserved.fetch_sub(self.slots, Ordering::Relaxed);
-    }
+    _permit: Permit,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -251,8 +212,6 @@ pub(crate) enum ResidentCapacityError {
         "resident capacity reservation of {requested} permits would leave no compiler slot (maximum capacity is {max})"
     )]
     ExhaustsCompilerCapacity { requested: u32, max: usize },
-    #[error("compiler capacity semaphore closed: {0}")]
-    Closed(String),
 }
 
 #[cfg(test)]
@@ -331,9 +290,9 @@ mod tests {
     async fn resident_leases_are_tracked_and_released() {
         let admission = ResidentCompileAdmission::new(10);
         let lease = admission.acquire_resident(4).await.expect("lease");
-        assert_eq!(admission.resident_reserved.load(Ordering::Relaxed), 4);
+        assert_eq!(admission.capacity.resident_slots(), 4);
         drop(lease);
-        assert_eq!(admission.resident_reserved.load(Ordering::Relaxed), 0);
+        assert_eq!(admission.capacity.resident_slots(), 0);
         assert_eq!(admission.available_permits(), 10);
     }
 
@@ -346,15 +305,22 @@ mod tests {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        let (weight, _) = admission.weight_for_args(true, &args);
+        let weight = admission.weight_for_args(true, &args);
         assert!((1..=10).contains(&weight));
         let _lease = admission.acquire_resident(8).await.expect("lease");
-        assert!(admission.weight_for_args(true, &args).0 <= 2);
-        assert_eq!(admission.weight_for_args(false, &args), (1, false));
+        assert!(
+            admission
+                .acquire_weighted(weight, false)
+                .await
+                .unwrap()
+                .units
+                <= 2
+        );
+        assert_eq!(admission.weight_for_args(false, &args), 1);
         let light: Vec<String> = ["--crate-name", "serde", "--crate-type", "lib"]
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        assert_eq!(admission.weight_for_args(true, &light), (1, false));
+        assert_eq!(admission.weight_for_args(true, &light), 1);
     }
 }

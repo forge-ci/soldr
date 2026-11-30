@@ -130,16 +130,6 @@ async fn test_pause_before_serving_control() {
 #[cfg(not(debug_assertions))]
 async fn test_pause_before_serving_control() {}
 
-/// `[jobs].max_parallel_compiles` from `config.toml`, or `None` when
-/// the config is absent or unreadable.
-///
-/// A malformed config must not stop the daemon from starting — it
-/// falls through to the next precedence tier, same as an unset value.
-pub(crate) fn config_compile_jobs() -> Option<usize> {
-    let paths = crate::core::SoldrPaths::new().ok()?;
-    paths.load_config().ok()?.jobs.max_parallel_compiles
-}
-
 #[cfg(test)]
 mod shutdown_backstop_tests {
     use super::*;
@@ -427,7 +417,9 @@ impl State {
             compile_jobs,
             compile_jobs_source,
             maintenance_active: Some(self.maintenance_activity.is_active()),
-            admission: Some(crate::admission_progress::snapshot()),
+            admission: Some(crate::admission_progress::snapshot_with_adaptive(
+                self.compile_service.adaptive_status(),
+            )),
             in_flight_compiles: Some(
                 u32::try_from(crate::daemon::inflight_compiles::count()).unwrap_or(u32::MAX),
             ),

@@ -195,7 +195,7 @@ same embedded service. To use an external cache wrapper, set\n\
         help = "Cap concurrent daemon compiles (soldr#1761)",
         long_help = "Cap the number of compiles the daemon runs concurrently.
 
-Equivalent to SOLDR_JOBS=N, and takes the same top precedence: above `[jobs].max_parallel_compiles` in config.toml, and above the legacy ZCCACHE_MAX_PARALLEL_COMPILES. Left unset, the default leaves one logical CPU free, and on an SMT machine additionally caps at (physical cores + 2) so a build cannot saturate every hardware thread — 10 on an 8-core/16-thread host. A machine without SMT keeps all its slots, and if the CPU topology cannot be read the limit falls back to one less than the logical CPU count.
+Equivalent to SOLDR_JOBS=N, with precedence over `[jobs].max_parallel_compiles` in config.toml and the legacy ZCCACHE_MAX_PARALLEL_COMPILES. These settings select a fixed cap. With none set, Linux adjusts the compile budget using host CPU utilization and pressure. The floor is the topology-based default (10 on an 8-core/16-thread host). Set `[jobs].adaptive = false` to use the floor as a fixed cap, or `[jobs].adaptive_ceiling` to override the default ceiling of four times the logical CPU count. Other operating systems use the fixed floor.
 
 This governs the daemon, not cargo. `--jobs` is soldr's own flag at every position, so `soldr build --jobs 1` caps the daemon and leaves cargo's parallelism at its default (soldr#2786).
 

@@ -20,11 +20,12 @@ struct Registry {
 }
 struct Entry {
     token: String,
+    unit: String,
+    held_units: u32,
     since: Instant,
     phase: u32,
     /// Compiler slots this request asks for (soldr#4331); 1 until weighed.
     weight: u32,
-    full_width: bool,
 }
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -39,9 +40,12 @@ pub(crate) fn register_request(req: &mut crate::daemon::protocol::CompileRequest
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     req.env.retain(|(k, _)| k != CLIENT_TOKEN);
-    register(token)
+    let unit = crate::amalgamation::rust_crate_name(&req.args)
+        .unwrap_or_default()
+        .to_string();
+    register(token, unit)
 }
-pub(crate) fn register(token: String) -> CompileGuard {
+fn register(token: String, unit: String) -> CompileGuard {
     let mut r = registry().lock();
     r.next += 1;
     let id = r.next;
@@ -49,10 +53,11 @@ pub(crate) fn register(token: String) -> CompileGuard {
         id,
         Entry {
             token,
+            unit,
+            held_units: 0,
             since: Instant::now(),
             phase: 0,
             weight: 1,
-            full_width: false,
         },
     );
     CompileGuard(id)
@@ -70,38 +75,42 @@ impl Drop for CompileGuard {
         registry().lock().entries.remove(&self.0);
     }
 }
-pub(crate) fn phase(phase: u32) {
+pub(crate) fn queued(weight: u32) {
     let _ = CURRENT.try_with(|id| {
-        let mut r = registry().lock();
-        if let Some(entry) = r.entries.get_mut(id) {
-            entry.phase = phase;
-            if phase == 2 {
-                entry.since = Instant::now();
-            }
-            let (weight, full_width) = (entry.weight, entry.full_width);
-            if phase == 2 {
-                r.admissions += 1;
-                if weight > 1 {
-                    r.weighted_grants += 1;
-                }
-                if full_width {
-                    r.full_width_grants += 1;
-                }
-            }
+        if let Some(entry) = registry().lock().entries.get_mut(id) {
+            entry.phase = 1;
+            entry.weight = weight;
         }
     });
 }
 
-/// Record how many compiler slots the current request asks for
-/// (soldr#4331). `full_width` marks a request for every slot.
-pub(crate) fn weigh(weight: u32, full_width: bool) {
-    let _ = CURRENT.try_with(|id| {
-        if let Some(entry) = registry().lock().entries.get_mut(id) {
-            entry.weight = weight.max(1);
-            entry.full_width = full_width;
-        }
-    });
+pub(crate) fn acquired(units: usize, units_per_slot: usize, full_width: bool) -> Option<u64> {
+    CURRENT
+        .try_with(|id| {
+            let mut registry = registry().lock();
+            if let Some(entry) = registry.entries.get_mut(id) {
+                entry.held_units = units as u32;
+                entry.weight = units.div_ceil(units_per_slot) as u32;
+                entry.phase = 2;
+                entry.since = Instant::now();
+                let weighted = entry.weight > 1;
+                registry.admissions += 1;
+                registry.weighted_grants += u64::from(weighted);
+                registry.full_width_grants += u64::from(full_width);
+            }
+            *id
+        })
+        .ok()
 }
+
+pub(crate) fn release(id: u64) {
+    if let Some(entry) = registry().lock().entries.get_mut(&id) {
+        entry.phase = 3;
+        entry.held_units = 0;
+        entry.since = Instant::now();
+    }
+}
+
 fn trim_recent(r: &mut Registry) {
     while r
         .recent
@@ -111,7 +120,14 @@ fn trim_recent(r: &mut Registry) {
         r.recent.pop_front();
     }
 }
+#[cfg(test)]
 pub(crate) fn snapshot() -> WireAdmissionProgress {
+    snapshot_with_adaptive(None)
+}
+
+pub(crate) fn snapshot_with_adaptive(
+    adaptive: Option<crate::core::wire::proto::WireAdaptiveAdmission>,
+) -> WireAdmissionProgress {
     let mut r = registry().lock();
     trim_recent(&mut r);
     let mut position = 0;
@@ -129,7 +145,7 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
                 if entry.weight > 1 {
                     weighted_running += 1;
                 }
-            } else {
+            } else if entry.phase < 2 {
                 if entry.phase == 1 && entry.weight > 1 {
                     weighted_waiting += 1;
                 }
@@ -139,8 +155,10 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
             WireCompileWait {
                 token: entry.token.clone(),
                 phase: entry.phase,
-                position: if entry.phase == 2 { 0 } else { position },
+                position: if entry.phase >= 2 { 0 } else { position },
                 waited_secs,
+                unit: entry.unit.clone(),
+                held_units: entry.held_units,
             }
         })
         .collect();
@@ -157,6 +175,7 @@ pub(crate) fn snapshot() -> WireAdmissionProgress {
         slots_held,
         weighted_grants: r.weighted_grants,
         full_width_grants: r.full_width_grants,
+        adaptive,
     }
 }
 
@@ -170,7 +189,7 @@ mod tests {
             let gate = crate::resident_compile_admission::ResidentCompileAdmission::new(1);
             let held = gate.acquire_compiler().await.unwrap();
             let mut guards: Vec<_> = (0..3)
-                .map(|n| register(format!("queue-test-{n}")))
+                .map(|n| register(format!("queue-test-{n}"), String::new()))
                 .collect();
             let mut waiters: Vec<_> = guards
                 .iter()

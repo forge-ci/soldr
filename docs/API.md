@@ -887,6 +887,43 @@ errors and warnings) is printed unfolded on stderr before the JSON line; only
 the output of steps that passed is folded into the log. The `deps`, `ci` and
 `all` suites are unchanged.
 
+### Compile admission
+
+With no explicit cap, a Linux Soldr daemon starts at the existing
+topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
+on SMT hosts. It can grow the budget when compiles are waiting and
+`/proc/stat` CPU utilization and CPU, memory, and I/O pressure (`avg10`)
+show headroom. It uses separate growth and shrink thresholds and waits at
+least five seconds between ordinary changes. If it cannot read pressure
+or CPU utilization, it uses the floor. Other operating systems use the
+floor as a fixed budget.
+
+```toml
+[jobs]
+adaptive = true
+# Defaults to four times the logical CPU count and is clamped to the floor.
+adaptive_ceiling = 64
+```
+
+`SOLDR_JOBS` (including `soldr --jobs`), `[jobs].max_parallel_compiles`,
+and `ZCCACHE_MAX_PARALLEL_COMPILES` each select a fixed budget, in that
+order of precedence. Set `adaptive = false` to use the fixed topology
+default. These settings are read when the daemon starts.
+
+Adaptive admission prices metadata-only Rust requests such as check,
+Clippy, and Dylint at half the CPU cost of codegen. The measured or
+cold-start memory estimate can increase either cost. Memory shares are
+based on the ceiling so growing the CPU budget does not over-allocate
+memory. The ceiling also bounds the number of concurrent compiler
+processes. Shrinking lets current compiles finish and delays new grants
+until the budget has room.
+
+`soldr status` shows the live adaptive budget and the reason it last
+changed. `soldr daemon status --json` includes the request token, crate
+name when available, admission phase, phase age, and held capacity units.
+Phase 2 means the host permit is held. Phase 3 means that permit has been
+released while the request may still be publishing its outputs.
+
 ### `soldr ci-test`
 
 Run Soldr's prescribed validation DAG with maximum artifact sharing inside
@@ -920,6 +957,8 @@ Those compiles and Dylint share Soldr's canonical shared/exclusive admission;
 their dynamic child-jobserver count is not converted into a global Cargo cap.
 Cgroup memory capacity remains diagnostic telemetry and is never applied as a
 global `CARGO_BUILD_JOBS` cap.
+
+
 
 The prescribed GitHub host lane also makes the Cargo front-door contract
 fail-closed during this command. `CARGO` names a shim that re-enters the

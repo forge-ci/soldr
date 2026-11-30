@@ -452,10 +452,22 @@ message WireAdmissionProgress {
   uint32 slots_held = 10;
   uint64 weighted_grants = 11;
   uint64 full_width_grants = 12;
+  WireAdaptiveAdmission adaptive = 13;
 }
 message WireCompileWait {
   string token = 1;
   uint32 phase = 2;
   uint32 position = 3;
   uint64 waited_secs = 4;
+  string unit = 5;
+  uint32 held_units = 6;
+}
+message WireAdaptiveAdmission {
+  uint32 limit = 1;
+  uint32 floor = 2;
+  uint32 ceiling = 3;
+  string reason = 4;
+  uint32 held_units = 5;
+  uint32 resident_units = 6;
+  uint32 units_per_slot = 7;
 }

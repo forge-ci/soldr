@@ -99,7 +99,9 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
                 if since.elapsed() < crate::session_transport::compile_liveness_deadline() {
                     continue;
                 }
-                let message = format!("soldr: daemon progress connection is unavailable: {error}; run `soldr daemon status`, `soldr logs paths`, then `soldr daemon stop` and `soldr daemon start`");
+                let message = format!(
+                    "soldr: daemon progress connection is unavailable: {error}; run `soldr daemon status`, `soldr logs paths`, then `soldr daemon stop` and `soldr daemon start`"
+                );
                 eprintln!("\x1b[31m{message}\x1b[0m");
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message));
             }
@@ -108,12 +110,14 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
         if let Some(wait) = status
             .admission
             .as_ref()
-            .and_then(|a| a.waits.iter().find(|w| w.token == token && w.phase != 2))
+            .and_then(|a| a.waits.iter().find(|w| w.token == token && w.phase < 2))
         {
             if !informed && wait.waited_secs >= 60 {
                 let a = status.admission.as_ref().expect("admission exists");
-                eprintln!("\x1b[2msoldr: queued for a compile slot (#{} of {}, {} running, waited {}s)\x1b[0m",
-                    wait.position, a.queued, a.running, wait.waited_secs);
+                eprintln!(
+                    "\x1b[2msoldr: queued for a compile slot (#{} of {}, {} running, waited {}s)\x1b[0m",
+                    wait.position, a.queued, a.running, wait.waited_secs
+                );
                 informed = true;
             }
         }
@@ -123,7 +127,9 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
                 crate::cook_watchdog_dump::write_stall_dump(&paths, "compile-reply")
             })
             .await;
-            let message = format!("soldr: {reason}; diagnostic dump: {dump:?}. Run `soldr daemon status`, `soldr logs paths`, then `soldr daemon stop` and `soldr daemon start` for recovery");
+            let message = format!(
+                "soldr: {reason}; diagnostic dump: {dump:?}. Run `soldr daemon status`, `soldr logs paths`, then `soldr daemon stop` and `soldr daemon start` for recovery"
+            );
             eprintln!("\x1b[31m{message}\x1b[0m");
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message));
         }
@@ -232,6 +238,7 @@ mod tests {
                     phase: 1,
                     position: 2,
                     waited_secs: 900,
+                    ..Default::default()
                 }],
                 ..Default::default()
             }),

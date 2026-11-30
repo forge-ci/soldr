@@ -70,22 +70,25 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             "  queued: {} (oldest waited {}s)",
             a.queued, a.oldest_wait_secs
         );
-        println!(
-            "  running: {} of {} slots (host admitted)",
-            a.running, info.compile_jobs
-        );
-        // soldr#4331: weighted admission. A heavy unit holds k slots instead
-        // of draining the daemon, so `slots held` can exceed `running`.
-        println!(
-            "  weighted: {} waiting, {} running, slots held {} of {} \
-             (grants: {} weighted, {} full-width)",
-            a.weighted_waiting,
-            a.weighted_running,
-            a.slots_held,
-            info.compile_jobs,
-            a.weighted_grants,
-            a.full_width_grants
-        );
+        if let Some(adaptive) = &a.adaptive {
+            println!("  running: {} compiler requests (host admitted)", a.running);
+            print_adaptive(adaptive);
+        } else {
+            println!(
+                "  running: {} of {} slots (host admitted)",
+                a.running, info.compile_jobs
+            );
+            println!(
+                "  weighted: {} waiting, {} running, slots held {} of {} \
+                 (grants: {} weighted, {} full-width)",
+                a.weighted_waiting,
+                a.weighted_running,
+                a.slots_held,
+                info.compile_jobs,
+                a.weighted_grants,
+                a.full_width_grants
+            );
+        }
         println!(
             "  completions in last minute: {}",
             a.completions_last_minute
@@ -114,6 +117,17 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
     println!(
         "  cook: entries={} total_bytes={} hits_this_session={}",
         cook.entries, cook.total_bytes, cook.hits_this_session
+    );
+}
+
+pub(crate) fn print_adaptive(a: &crate::core::wire::proto::WireAdaptiveAdmission) {
+    println!(
+        "  adaptive compile limit: {} slots (floor {}, ceiling {}, {})",
+        a.limit, a.floor, a.ceiling, a.reason
+    );
+    println!(
+        "  compile budget in use: {} units ({} resident, {} units per slot)",
+        a.held_units, a.resident_units, a.units_per_slot
     );
 }
 

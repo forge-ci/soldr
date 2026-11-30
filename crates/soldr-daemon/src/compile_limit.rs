@@ -3,9 +3,9 @@
 //!
 //! Called exactly once per daemon, from
 //! [`SoldrZccacheService::start`](crate::zccache_embedded::SoldrZccacheService::start).
-//! The result is stored on the service, which makes it the one number the
-//! zccache semaphore sizes itself from, and the value the daemon publishes
-//! over `Status` and `BuildSessionStart`.
+//! The result is stored on the service and reported over `Status` and
+//! `BuildSessionStart`. When adaptive admission is active it is the floor.
+//! The host gate owns the current budget and zccache enforces the ceiling.
 //!
 //! #1761 already had both layers evaluating the same *expression*; #2023
 //! made them share one *evaluation*. The difference is small but real: two
@@ -45,18 +45,32 @@ pub(crate) fn build_session_started(applied: ResolvedJobs) -> Response {
 /// dropped and reaches nobody — which would reproduce the very
 /// undiscoverability this exists to fix. The detached daemon redirects
 /// stderr into its log file, and `daemon start --foreground` shows it live.
-pub(crate) fn resolve_and_announce() -> ResolvedJobs {
+pub(crate) fn resolve_and_announce(
+    paths: &crate::core::SoldrPaths,
+) -> (ResolvedJobs, crate::adaptive_admission::Target) {
     if let Some(line) = affinity_reset_line("soldr-daemon") {
         eprintln!("{line}");
     }
-    let resolved =
-        crate::core::jobs::resolve_compile_jobs(crate::daemon::server::config_compile_jobs());
+    let config = paths
+        .load_config()
+        .map(|config| config.jobs)
+        .unwrap_or_default();
+    let resolved = crate::core::jobs::resolve_compile_jobs(config.max_parallel_compiles);
+    let logical = std::thread::available_parallelism().map_or(1, usize::from);
+    let target = crate::adaptive_admission::Target::new(
+        resolved,
+        config.adaptive.unwrap_or(true),
+        crate::platform::host::pressure::PressureSampler::supported(),
+        logical,
+        config.adaptive_ceiling,
+    );
     eprintln!(
-        "soldr-daemon: compile concurrency = {} (from {})",
+        "soldr-daemon: compile concurrency = {} (from {}), ceiling = {}",
         resolved.jobs,
         resolved.source.describe(),
+        target.ceiling,
     );
-    resolved
+    (resolved, target)
 }
 
 /// Drop a CPU pin inherited from whoever auto-started this shared process,
