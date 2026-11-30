@@ -164,7 +164,7 @@ impl Harness {
                 &fake_rustc_script(&self.log_path),
             );
         }
-        fs::write(bundle.join(".complete"), "test bundle").expect("write GNU bundle stamp");
+        soldr_cli::fetch::syslib_common::seal_gnu_linux_bundle(&bundle).expect("seal GNU bundle");
 
         let mut cmd = common::isolated_soldr_command();
         cmd.args(args)

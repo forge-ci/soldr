@@ -165,7 +165,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
             "#!/bin/sh\nexit 0\n",
         );
     }
-    std::fs::write(bundle.join(".complete"), "test bundle").expect("write bundle stamp");
+    crate::fetch::syslib_common::seal_gnu_linux_bundle(&bundle).expect("seal GNU bundle");
 
     let prep = tokio::runtime::Runtime::new()
         .expect("runtime")
@@ -614,7 +614,7 @@ fn seed_fake_gnu_bundle(paths: &crate::core::SoldrPaths, slug: &str, target_pref
             "#!/bin/sh\nexit 0\n",
         );
     }
-    std::fs::write(gnu.join(".complete"), "test bundle").expect("stamp gnu bundle");
+    crate::fetch::syslib_common::seal_gnu_linux_bundle(&gnu).expect("seal GNU bundle");
 }
 
 /// A stamped libuuid bundle; returns its `package` root.

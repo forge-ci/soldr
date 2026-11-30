@@ -28,6 +28,9 @@
 //! site.
 
 use kernal_api::archive::streaming;
+use kernal_api::hash::Sha256Hasher;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::manifest_lookup;
@@ -55,6 +58,68 @@ pub fn asset_url_for(lib: &str, version: &str, slug: &str) -> String {
     )
 }
 
+// Archive mtimes do not reflect use. Track the complete package layout,
+// including symlinks, so a surviving sentinel cannot hide a missing member.
+fn package_inventory(package: &Path) -> io::Result<String> {
+    fn add_field(hash: &mut Sha256Hasher, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+
+    fn visit(dir: &Path, hash: &mut Sha256Hasher) -> io::Result<()> {
+        let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_unstable_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let info = fs::symlink_metadata(&path)?;
+            let kind = info.file_type();
+            add_field(hash, entry.file_name().as_encoded_bytes());
+            if kind.is_symlink() {
+                hash.update(b"l");
+                add_field(hash, fs::read_link(&path)?.as_os_str().as_encoded_bytes());
+            } else if kind.is_dir() {
+                hash.update(b"d");
+                visit(&path, hash)?;
+            } else if kind.is_file() {
+                hash.update(b"f");
+                hash.update(info.len().to_le_bytes());
+            } else {
+                return Err(io::Error::other("unsupported syslib package entry"));
+            }
+        }
+        add_field(hash, b"");
+        Ok(())
+    }
+
+    if !fs::symlink_metadata(package)?.is_dir() {
+        return Err(io::Error::other("syslib package is not a directory"));
+    }
+    let mut hash = Sha256Hasher::new();
+    visit(package, &mut hash)?;
+    Ok(format!(
+        "syslib-inventory-v1 {}\n",
+        hash.finalize().to_hex()
+    ))
+}
+
+/// Record the inventory of a verified GNU/Linux package before publication.
+pub fn seal_gnu_linux_bundle(root: &Path) -> io::Result<()> {
+    fs::write(
+        root.join(".complete"),
+        package_inventory(&root.join("package"))?,
+    )
+}
+
+fn bundle_hit(lib: &str, package: &Path, stamp: &Path) -> bool {
+    if lib != "gnu-linux-toolchain" {
+        return stamp.is_file() && package.is_dir();
+    }
+    fs::read_to_string(stamp).is_ok_and(|manifest| {
+        manifest.starts_with("syslib-inventory-v1 ")
+            && package_inventory(package).is_ok_and(|actual| actual == manifest)
+    })
+}
+
 /// Materialize a syslib bundle on disk and return the sysroot root.
 ///
 /// The returned path is what `blessed_build::prepare`'s env injection
@@ -73,7 +138,7 @@ pub async fn ensure_syslib_bundle(
     let sysroot = install_root.join("package");
     let stamp = install_root.join(".complete");
 
-    if stamp.is_file() && sysroot.is_dir() {
+    if bundle_hit(lib, &sysroot, &stamp) {
         return Ok(sysroot);
     }
 
@@ -87,7 +152,7 @@ pub async fn ensure_syslib_bundle(
         &paths.bin.join("syslib"),
         &format!("{lib}-{version}-{slug}"),
     )?;
-    if stamp.is_file() && sysroot.is_dir() {
+    if bundle_hit(lib, &sysroot, &stamp) {
         return Ok(sysroot);
     }
 
@@ -140,10 +205,14 @@ pub async fn ensure_syslib_bundle(
         )));
     }
 
-    std::fs::write(
-        staging.path().join(".complete"),
-        format!("{lib} {version} {slug}"),
-    )?;
+    if lib == "gnu-linux-toolchain" {
+        seal_gnu_linux_bundle(staging.path())?;
+    } else {
+        fs::write(
+            staging.path().join(".complete"),
+            format!("{lib} {version} {slug}"),
+        )?;
+    }
     super::archive::promote_staged_tool_dir(staging.path(), &install_root)?;
     if !crate::core::quiet::diagnostics_suppressed() {
         eprintln!("soldr: extracted syslib to {}", sysroot.display());
@@ -242,6 +311,27 @@ fn extract_tar_zst<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), Soldr
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn partial_gnu_linux_bundle_misses_with_stamp_and_siblings_present() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("package");
+        let bin = package.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let linker = bin.join("x86_64-conda-linux-gnu-ld");
+        let compiler = bin.join("x86_64-conda-linux-gnu-gcc");
+        fs::write(&linker, b"linker").unwrap();
+        fs::write(&compiler, b"compiler").unwrap();
+        let stamp = root.path().join(".complete");
+        fs::write(&stamp, "legacy sentinel").unwrap();
+        assert!(!bundle_hit("gnu-linux-toolchain", &package, &stamp));
+
+        seal_gnu_linux_bundle(root.path()).unwrap();
+        assert!(bundle_hit("gnu-linux-toolchain", &package, &stamp));
+        fs::remove_file(&linker).unwrap();
+        assert!(compiler.is_file() && stamp.is_file());
+        assert!(!bundle_hit("gnu-linux-toolchain", &package, &stamp));
+    }
 
     #[test]
     fn asset_url_layout() {

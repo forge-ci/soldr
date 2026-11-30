@@ -227,6 +227,7 @@ def test_cold_slot_restores_then_marks_warm_on_success(tmp_path: Path) -> None:
     mod.release(rt)
     assert not (slot / ".warm").exists()
     assert mod.acquire(env, "x", rt, ws) == slot
+    mod.attach_dylint(rt, ws)
     mod.release(rt, success=True)
     assert (slot / ".warm").is_file()
 
@@ -338,6 +339,10 @@ def test_attach_failed_promotion_restores_old_slot_tree(
     assert (dest / "stale").is_file()
     assert not restored.is_symlink()
     assert list(dest.parent.iterdir()) == [dest]
+    # A successful fallback build in the workspace cannot bless an old slot.
+    mod = _load_script()
+    mod.release(restored_dylint.runner_temp, success=True)
+    assert not (dest.parent.parent / mod.WARM).exists()
 
 
 def test_warm_slot_skips_restore(tmp_path: Path) -> None:
@@ -351,11 +356,45 @@ def test_warm_slot_skips_restore(tmp_path: Path) -> None:
     }
     rt, ws = tmp_path / "rt", tmp_path / "ws"
     slot = mod.acquire(env, "x", rt, ws)
+    mod.attach_dylint(rt, ws)
     mod.release(rt, success=True)
 
     github_env.write_text("", encoding="utf-8")
     assert mod.acquire(env, "x", tmp_path / "next-rt", tmp_path / "next-ws") == slot
     _assert_cache_gates(github_env, restores=False, saves=False)
+
+
+def test_partial_dylint_tree_is_a_cold_miss(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "node"),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    slot = mod.acquire(env, "x", rt, ws)
+    mod.attach_dylint(rt, ws)
+    deps = slot / "dylint-trees" / "target" / "debug" / "deps"
+    deps.mkdir(parents=True)
+    dependency = deps / "libonce_cell.rmeta"
+    dependency.write_bytes(b"metadata")
+    sibling = deps / "libproc_macro2.rlib"
+    sibling.write_bytes(b"library")
+    mod.release(rt, success=True)
+    dependency.unlink()
+
+    github_env.write_text("", encoding="utf-8")
+    next_ws = tmp_path / "next-ws"
+    assert mod.acquire(env, "x", rt, next_ws) == slot
+    _assert_cache_gates(github_env, restores=True, saves=False)
+    assert not (slot / mod.WARM).exists()
+    assert not (next_ws / "target" / "dylint" / "target").is_symlink()
+
+    # If Actions also misses, the compiler must see an empty tree.
+    mod.attach_dylint(rt, next_ws)
+    assert not sibling.exists()
+    assert (next_ws / "target" / "dylint" / "target").is_dir()
 
 
 def test_daemon_domain_is_real_and_reexported_after_setup(tmp_path: Path) -> None:
