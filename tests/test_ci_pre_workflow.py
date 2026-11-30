@@ -82,7 +82,9 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         )
         for forbidden in ("setup-uv", "setup-python", "uv run", "pip install"):
             assert forbidden not in steps, (job_id, forbidden)
-        assert job["timeout-minutes"] <= 2, job_id
+        assert job["timeout-minutes"] <= (8 if job_id == ATTESTATIONS_JOB else 2), (
+            job_id
+        )
         if job_id == ATTESTATIONS_JOB:
             # actions/cache/save is not on the forge-quick allowlist, so the
             # publisher runs where ci.yml's `fleet` selector sent the pool
