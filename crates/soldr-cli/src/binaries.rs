@@ -26,6 +26,9 @@ pub(crate) use cargo_home::build_cargo_home;
 pub(crate) const TOOLCHAIN_BIN_CACHE_ENV_VAR: &str = "SOLDR_TOOLCHAIN_BIN_CACHE";
 
 pub(crate) fn resolve_toolchain_binary(tool: &str) -> Result<std::path::PathBuf, SoldrError> {
+    if let Some(dir) = crate::toolchain_dir_name::absolute_toolchain_path(None) {
+        return crate::toolchain_dir_name::path_toolchain_binary(&dir, tool);
+    }
     if let Some(path) = toolchain_binary_override(tool) {
         return Ok(path);
     }
@@ -56,6 +59,9 @@ pub(crate) fn resolve_toolchain_binary_for_channel(
     let Some(channel) = channel.map(str::trim).filter(|channel| !channel.is_empty()) else {
         return resolve_toolchain_binary(tool);
     };
+    if let Some(dir) = crate::toolchain_dir_name::absolute_toolchain_path(Some(channel)) {
+        return crate::toolchain_dir_name::path_toolchain_binary(&dir, tool);
+    }
 
     if let Some(path) = toolchain_binary_override(tool) {
         return Ok(path);

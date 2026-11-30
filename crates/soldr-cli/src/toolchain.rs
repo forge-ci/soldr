@@ -774,6 +774,15 @@ pub fn require_toolchain_pin(workspace_root: &Path) -> Result<(), SoldrError> {
 /// Prepare the channel needed by the cargo front door using the long
 /// toolchain-command timeout. Plugins remain exclusive to prepare/ensure.
 pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(), SoldrError> {
+    if let Some(dir) = crate::toolchain_dir_name::absolute_toolchain_path(explicit_channel) {
+        let rustc = crate::toolchain_dir_name::path_toolchain_binary(&dir, "rustc")?;
+        let mut probe = std::process::Command::new(&rustc);
+        probe.arg("-vV");
+        suppress_windows_console_window(&mut probe);
+        crate::core::tool_output::run_small_tool(&mut probe, &format!("{} -vV", rustc.display()))?;
+        return Ok(());
+    }
+
     crate::musl_host::warn_when_missing_prerequisites();
     let workspace_root = std::env::current_dir()?;
     let manifest = crate::core::read_rust_toolchain_manifest_from_ancestors(&workspace_root)?;

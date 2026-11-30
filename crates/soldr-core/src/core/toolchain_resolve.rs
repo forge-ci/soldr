@@ -362,6 +362,12 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
 }
 
 fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(toolchain) = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return find_executable_in_dir(&toolchain.join("bin"), "rustc");
+    }
     if let Some(rustc) = probe_toolchain_binary("rustc", start_dir) {
         return Some(rustc);
     }

@@ -139,6 +139,100 @@ fn a_caller_set_toolchain_is_honored_not_overwritten() {
     assert_eq!(seen.trim(), "caller-choice");
 }
 
+#[test]
+fn absolute_toolchain_uses_its_binaries_without_rustup() {
+    if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        return; // This fixture uses a shell script as bin/rustc.
+    }
+
+    let workspace = unique_temp_dir("cargo-path-toolchain");
+    let toolchain = workspace.join("preinstalled toolchain");
+    let bin = toolchain.join("bin");
+    let rustup_home = workspace.join("empty-rustup-home");
+    fs::create_dir_all(&bin).expect("create toolchain bin directory");
+    fs::create_dir(&rustup_home).expect("create empty rustup home");
+    seed_rust_toolchain_toml(&workspace, "[toolchain]\nchannel = \"1.94.1\"\n");
+
+    let rustup_log = workspace.join("rustup.log");
+    let rustup = install_logging_fake_rustup(&rustup_log);
+    let rustup_bin = rustup.parent().expect("fake rustup bin directory");
+    let path = std::env::join_paths(
+        std::iter::once(rustup_bin.to_path_buf())
+            .chain(std::env::split_paths(&isolated_test_path())),
+    )
+    .expect("prepend fake rustup to test PATH");
+    let recorded = workspace.join("recorded-toolchain.txt");
+    let cargo = install_env_recording_cargo(&recorded, &workspace);
+    fs::copy(cargo, bin.join("cargo")).expect("install path toolchain cargo");
+    let rustc_log = workspace.join("rustc.log");
+    write_fake_script(
+        &bin.join("rustc"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ \"$*\" = -vV ] || exit 1\n\
+             printf 'rustc 1.94.1\\nhost: {}\\n'\n",
+            rustc_log.display(),
+            soldr_cli::core::TargetTriple::host()
+                .expect("detect test host triple")
+                .triple(),
+        ),
+    );
+
+    let mut command = isolated_soldr_command();
+    command
+        .args(["--no-cache", "cargo", "test"])
+        .current_dir(&workspace)
+        .env("SOLDR_CACHE_DIR", workspace.join("soldr-root"))
+        .env("RUSTUP_HOME", &rustup_home)
+        .env("RUSTUP_TOOLCHAIN", &toolchain)
+        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
+        .env("CARGO_TARGET_DIR", workspace.join("target"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("SOLDR_AUTO_GC_DISABLED", "1")
+        .env("PATH", path)
+        .env("SOLDR_LINKER", "default");
+    let output = command
+        .output()
+        .expect("run soldr cargo with path toolchain");
+    assert!(
+        !rustup_log.exists(),
+        "unexpected rustup calls: {:?}",
+        fs::read_to_string(&rustup_log)
+    );
+    assert!(
+        output.status.success(),
+        "front door failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&recorded).expect("path toolchain cargo ran"),
+        toolchain.to_str().expect("UTF-8 test path")
+    );
+    assert!(fs::read_to_string(&rustc_log)
+        .expect("path toolchain rustc ran")
+        .lines()
+        .any(|line| line == "-vV"));
+
+    let missing = workspace.join("missing-toolchain");
+    let output = command
+        .env("RUSTUP_TOOLCHAIN", &missing)
+        .output()
+        .expect("run soldr cargo with a missing path toolchain");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing-toolchain") && stderr.contains("rustc"),
+        "{stderr}"
+    );
+    assert!(
+        !rustup_log.exists(),
+        "a missing path must fail without rustup: {:?}",
+        fs::read_to_string(&rustup_log)
+    );
+}
+
 /// soldr#3376: prepare once (memo written), confirm the warm run spawns no
 /// rustup, then delete a declared target's library files while `components`
 /// still claims them. Before the fix the memo still hit and the build failed
