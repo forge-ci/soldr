@@ -340,39 +340,62 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return 0
 
 
+def publish_plan(existing: Mapping[str, str] | None, digests: Mapping[str, str]) -> str:
+    """`create` the release with every asset at once, or `skip` an identical one.
+
+    The repository uses GitHub immutable releases: a published release can
+    never gain or replace assets, so a dev release is created exactly once,
+    carrying every archive and checksum, or not at all.
+    """
+    if existing is None:
+        return "create"
+    for name, digest in digests.items():
+        if republish_action(existing, name, digest) != "skip":
+            raise GateError(
+                f"dev release exists without {name}; immutable releases cannot "
+                "gain assets, so this commit cannot be published again"
+            )
+    return "skip"
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     sha, repo, dist = require_sha(args.candidate_sha), args.repository, Path(args.dist)
     tag = dev_tag(sha)
     archives = sorted(dist.glob("soldr-*.tar.zst"))
     if not archives:
         raise GateError(f"no soldr-<target>.tar.zst archives under {dist}")
-    if _gh("release", "view", tag, "--repo", repo, check=False).returncode:
-        _gh(
-            "release",
-            "create",
-            tag,
-            "--repo",
-            repo,
-            "--target",
-            sha,
-            "--prerelease",
-            "--latest=false",
-            "--title",
-            f"soldr dev build {sha[:12]}",
-            "--notes",
-            f"Dev-channel build of {sha} for commit pins. Not a release: "
-            "not on PyPI, npm or crates.io, never latest.\n\n"
-            f"built_by: {args.built_by}\n",
-        )
-    existing = _published_sha256s(tag, repo, dist / ".published")
+    digests = {archive.name: _sha256(archive) for archive in archives}
+    exists = _gh("release", "view", tag, "--repo", repo, check=False).returncode == 0
+    existing = _published_sha256s(tag, repo, dist / ".published") if exists else None
+    action = publish_plan(existing, digests)
+    for name, digest in digests.items():
+        print(f"{name} {digest} {action}")
+    if action == "skip":
+        return 0
+    files = []
     for archive in archives:
-        digest = _sha256(archive)
-        action = republish_action(existing, archive.name, digest)
-        print(f"{archive.name} {digest} {action}")
-        if action == "upload":
-            side = archive.with_name(archive.name + ".sha256")
-            side.write_text(f"{digest}  {archive.name}\n")
-            _gh("release", "upload", tag, str(archive), str(side), "--repo", repo)
+        side = archive.with_name(archive.name + ".sha256")
+        side.write_text(f"{digests[archive.name]}  {archive.name}\n", encoding="utf-8")
+        files += [str(archive), str(side)]
+    # One call: gh uploads every asset to a draft, then publishes it.
+    _gh(
+        "release",
+        "create",
+        tag,
+        *files,
+        "--repo",
+        repo,
+        "--target",
+        sha,
+        "--prerelease",
+        "--latest=false",
+        "--title",
+        f"soldr dev build {sha[:12]}",
+        "--notes",
+        f"Dev-channel build of {sha} for commit pins. Not a release: "
+        "not on PyPI, npm or crates.io, never latest.\n\n"
+        f"built_by: {args.built_by}\n",
+    )
     return 0
 
 

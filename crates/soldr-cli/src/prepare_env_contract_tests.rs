@@ -755,9 +755,17 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
                 format!("OPENSSL_{suffix}"),
             ]
         })
-        .chain([format!("PKG_CONFIG_PATH_{host}")])
+        .chain([
+            format!("PKG_CONFIG_PATH_{host}"),
+            format!("PKG_CONFIG_PATH_{}", host.replace('-', "_")),
+            "HOST_PKG_CONFIG_PATH".to_string(),
+            "PKG_CONFIG_LIBDIR".to_string(),
+        ])
         .map(DynamicEnvVarGuard::remove)
         .collect();
+    // soldr#4407: the caller's host search path (glib-2.0.pc on NixOS) must
+    // survive behind the managed OpenSSL dir.
+    let _caller_pkg_config = EnvVarGuard::set("PKG_CONFIG_PATH", "/a:/b");
     let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
     let _legacy_sys = EnvVarGuard::remove(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR);
 
@@ -821,5 +829,24 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
     assert!(
         std::env::var_os("OPENSSL_DIR").is_none(),
         "never an unscoped OPENSSL_DIR"
+    );
+    assert_caller_pkg_config_path_kept(host, &package);
+}
+
+/// soldr#4407: the managed dir is prepended to the caller's search path.
+fn assert_caller_pkg_config_path_kept(host: &str, package: &std::path::Path) {
+    let managed_pc = package.join("lib").join("pkgconfig");
+    assert_eq!(
+        std::env::var(format!("PKG_CONFIG_PATH_{host}")).ok(),
+        Some(format!(
+            "{}{}/a:/b",
+            managed_pc.display(),
+            crate::platform::host::facts::path_list_separator()
+        )),
+        "the managed dir is prepended to the caller's PKG_CONFIG_PATH, never replacing it"
+    );
+    assert!(
+        std::env::var_os("PKG_CONFIG_LIBDIR").is_none(),
+        "PKG_CONFIG_LIBDIR is left alone"
     );
 }

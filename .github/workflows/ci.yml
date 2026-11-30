@@ -228,7 +228,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: 07b8728bfadd10c18091cd874a7c1b6fb780c2ad
+          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
@@ -1520,7 +1520,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: 07b8728bfadd10c18091cd874a7c1b6fb780c2ad
+          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint

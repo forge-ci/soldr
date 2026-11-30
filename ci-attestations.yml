@@ -13,14 +13,16 @@
 # base and is itself a trust surface. Pushes to main always run every job,
 # and a release always ignores attestations.
 version: 1
-# The push lane proves the complete host Soldr lint command. The other
-# gates map legacy evidence while older topic branches finish rolling over.
+# The push lane proves host Soldr lint plus the three Python checks when
+# Python inputs change. The remaining gates map legacy evidence.
 lanes:
   ci-lint:
     stage: lint
     run: [python3, ci/push_lint.py]
 gates:
-  python/all/lint: {lane: py-static}
+  python/all/basedpyright: {lane: py-static}
+  python/all/ruff-check: {lane: py-static}
+  python/all/ruff-format: {lane: py-static}
   python/all/unchanged: {lane: py-static}
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
