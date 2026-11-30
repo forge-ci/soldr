@@ -152,6 +152,7 @@ fn pypi_wheel_is_verified_against_the_simple_index_fragment() {
         let len = WHEEL.len() as u64;
         assert_eq!((bytes.served, bytes.saved), (2 * len, len));
         assert_eq!(bytes.upstream, len + b"tampered wheel".len() as u64);
+        assert_eq!((bytes.hits, bytes.misses), (1, 2));
     });
 }
 
@@ -221,15 +222,18 @@ fn artifacts_fetch_their_own_index_on_a_miss() {
 fn go_modules_stream_without_being_stored() {
     runtime().block_on(async {
         let (upstream, counts) = spawn_upstream(ecosystem_origin()).await;
-        let (proxy, _stats, dir) = start(&upstream, Routes::builtin()).await;
-        let zip = "/goproxy/example.com/m/@v/v1.0.0.zip";
+        let (proxy, stats, dir) = start(&upstream, Routes::builtin()).await;
+        let zip = "/go/example.com/m/@v/v1.0.0.zip";
         assert_eq!(fetch(&proxy, zip).await, (200, b"go zip".to_vec()));
-        assert_eq!(fetch(&proxy, zip).await, (200, b"go zip".to_vec()));
+        let legacy = zip.replacen("/go/", "/goproxy/", 1);
+        assert_eq!(fetch(&proxy, &legacy).await, (200, b"go zip".to_vec()));
         assert_eq!(
             count(&counts, "/proxy.golang.org/example.com/m/@v/v1.0.0.zip"),
             2
         );
         assert_eq!(store::stats(dir.path()).blobs, 0);
+        let counters = stats.route_bytes("proxy.golang.org/");
+        assert_eq!((counters.hits, counters.misses), (0, 2));
     });
 }
 
@@ -296,7 +300,10 @@ fn stale_index_is_served_while_offline_up_to_max_stale() {
 fn accept_selects_and_keys_the_index_format() {
     runtime().block_on(async {
         const JSON_TYPE: &str = "application/vnd.pypi.simple.v1+json";
-        let handler: Handler = Arc::new(move |_, head| {
+        let handler: Handler = Arc::new(move |path, head| {
+            if path == "/files.pythonhosted.org/p/demo-1.whl" {
+                return (200, vec![], b"tampered wheel".to_vec());
+            }
             if head.contains(&format!("accept: {JSON_TYPE}")) {
                 let body = format!(
                     "{{\"files\":[{{\"url\":\"https://files.pythonhosted.org/p/demo-1.whl\",\"hashes\":{{\"sha256\":\"{}\"}}}}]}}",
@@ -317,6 +324,11 @@ fn accept_selects_and_keys_the_index_format() {
             let body = String::from_utf8(body).unwrap();
             assert!(body.contains(&format!("http://{proxy}/pypi-files/p/demo-1.whl")), "{body}");
         }
+        let forged_hint = format!("x-soldr-sha256: {}\r\n", sha256_hex(b"tampered wheel"));
+        assert_eq!(
+            fetch_with(&proxy, "/pypi-files/p/demo-1.whl", &forged_hint).await.0,
+            502
+        );
         let (_, head, body) = fetch_with(&proxy, "/pypi/simple/demo/", "").await;
         assert!(head.contains("content-type: text/html"), "{head}");
         assert_eq!(body, b"<html/>");
@@ -443,5 +455,121 @@ fn apt_debs_use_sha256_from_packages_index() {
         );
         assert_eq!(stats.verify_failed.load(Ordering::SeqCst), 1);
         assert_eq!(store::stats(dir.path()).blobs, 1);
+    });
+}
+
+#[test]
+fn pypi_cache_write_failure_preserves_verification_and_serves_good_wheel() {
+    runtime().block_on(async {
+        let (upstream, _) = spawn_upstream(ecosystem_origin()).await;
+        let (proxy, _, dir) = start(&upstream, Routes::builtin()).await;
+        assert_eq!(fetch(&proxy, "/pypi/simple/demo/").await.0, 200);
+
+        // Block blob publication even when the test runs as root.
+        let digest = sha256_hex(WHEEL);
+        std::fs::write(dir.path().join("blobs").join(&digest[..2]), b"blocked").unwrap();
+        assert_eq!(
+            fetch(&proxy, "/pypi-files/p/demo-1.whl").await,
+            (200, WHEEL.to_vec())
+        );
+        assert_eq!(fetch(&proxy, "/pypi-files/p/bad-1.whl").await.0, 502);
+        assert_eq!(store::stats(dir.path()).blobs, 0);
+    });
+}
+
+#[test]
+fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
+    let Some(go) = std::env::var_os("SOLDR_TEST_GO") else {
+        return;
+    };
+    use base64::Engine as _;
+    use std::{process::Command, time::Duration};
+
+    // A two-file example.com/m@v1.0.0 module ZIP and its trusted go.sum pins.
+    let zip = base64::engine::general_purpose::STANDARD
+        .decode(concat!(
+            "UEsDBBQAAAAIAAAAIQDTII8yIAAAAB4AAAAbAAAAZXhhbXBsZS5jb20vbUB2MS4wLjAvZ28ubW9k",
+            "y81PKc1JVUitSMwtyEnVS87P1c/l4krPVzDUMzLgAgBQSwMEFAAAAAgAAAAhAMkNh2UMAAAACgAA",
+            "ABkAAABleGFtcGxlLmNvbS9tQHYxLjAuMC9tLmdvK0hMzk5MT1XI5QIAUEsBAhQDFAAAAAgAAAAh",
+            "ANMgjzIgAAAAHgAAABsAAAAAAAAAAAAAAIABAAAAAGV4YW1wbGUuY29tL21AdjEuMC4wL2dvLm1v",
+            "ZFBLAQIUAxQAAAAIAAAAIQDJDYdlDAAAAAoAAAAZAAAAAAAAAAAAAACAAVkAAABleGFtcGxlLmNv",
+            "bS9tQHYxLjAuMC9tLmdvUEsFBgAAAAACAAIAkAAAAJwAAAAAAA==",
+        ))
+        .unwrap();
+    let sums = concat!(
+        "example.com/m v1.0.0 h1:/kqd+G8UY+4kXWKHJylHdbPzSt9MgI5kv8xO4Stm/6o=\n",
+        "example.com/m v1.0.0/go.mod h1:1PQX3PQCTSLmC0Te0lhrf6lEdhjhPdh+cAdXyv/CpD0=\n",
+    );
+    runtime().block_on(async {
+        let origin: Handler = Arc::new(move |path, _| {
+            let body = match path.strip_prefix("/proxy.golang.org").unwrap_or(path) {
+                "/example.com/m/@v/v1.0.0.zip" => &zip,
+                "/example.com/m/@v/v1.0.0.mod" => b"module example.com/m\n\ngo 1.20\n".as_slice(),
+                "/example.com/m/@v/v1.0.0.info" => br#"{"Version":"v1.0.0"}"#.as_slice(),
+                _ => return (404, vec![], vec![]),
+            };
+            (200, vec![], body.to_vec())
+        });
+        let (upstream, counts) = spawn_upstream(origin).await;
+        let (proxy, _, store) = start(&upstream, Routes::builtin()).await;
+        let (broken_origin, failures) =
+            spawn_upstream(Arc::new(|_, _| (502, vec![], vec![]))).await;
+        let (broken_proxy, _, _broken_store) = start(&broken_origin, Routes::builtin()).await;
+
+        for (mirror, sum) in [
+            (
+                format!("http://{broken_proxy}/go|{upstream}"),
+                sums.to_owned(),
+            ),
+            (
+                format!("http://{proxy}/go"),
+                sums.replace(
+                    "h1:/kqd+G8UY+4kXWKHJylHdbPzSt9MgI5kv8xO4Stm/6o=",
+                    "h1:f4SRa+po1bizVBRILq0xip08+JTWY84w/ec6c6hNMmY=",
+                ),
+            ),
+            (format!("http://{proxy}/go"), sums.to_owned()),
+        ] {
+            let success = sum == sums;
+            let go = go.clone();
+            let output = tokio::task::spawn_blocking(move || {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(
+                    dir.path().join("go.mod"),
+                    "module example.net/test\n\ngo 1.20\n\nrequire example.com/m v1.0.0\n",
+                )
+                .unwrap();
+                std::fs::write(dir.path().join("go.sum"), sum).unwrap();
+                let mut command = Command::new(go);
+                command
+                    .current_dir(dir.path())
+                    .args(["mod", "download", "-json", "example.com/m"])
+                    .env("GOENV", "off")
+                    .env("GOFLAGS", "")
+                    .env("GOTOOLCHAIN", "local")
+                    .env("GOWORK", "off")
+                    .env("GOPRIVATE", "")
+                    .env("GONOPROXY", "none")
+                    .env("GONOSUMDB", "example.com")
+                    .env("GOPROXY", mirror)
+                    .env("GOMODCACHE", dir.path().join("modcache"));
+                crate::platform::wait::output_for(&mut command, Duration::from_secs(30)).unwrap()
+            })
+            .await
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.success(), success, "{stdout}\n{stderr}");
+            if !success {
+                assert!(stderr.contains("checksum mismatch"), "{stdout}\n{stderr}");
+            }
+        }
+        assert!(count(&failures, "/proxy.golang.org/example.com/m/@v/v1.0.0.info") > 0);
+        assert_eq!(
+            count(&counts, "/proxy.golang.org/example.com/m/@v/v1.0.0.zip"),
+            2
+        );
+        assert_eq!(count(&counts, "/example.com/m/@v/v1.0.0.zip"), 1);
+        assert_eq!(store::stats(store.path()).blobs, 0);
     });
 }

@@ -62,6 +62,7 @@ const NAMED: &[(&str, &str, &str)] = &[
     ("/pypi/simple/", "pypi.org", "/simple/"),
     ("/pypi-files/", "files.pythonhosted.org", "/"),
     ("/npm/", "registry.npmjs.org", "/"),
+    ("/go/", "proxy.golang.org", "/"),
     ("/goproxy/", "proxy.golang.org", "/"),
     ("/rustup/", "static.rust-lang.org", "/"),
     ("/crates/index/", "index.crates.io", "/"),

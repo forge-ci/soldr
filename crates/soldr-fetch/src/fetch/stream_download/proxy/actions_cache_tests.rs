@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicU64;
+
 use super::*;
 
 const PR_ONE: &str = "refs/pull/1/merge";
