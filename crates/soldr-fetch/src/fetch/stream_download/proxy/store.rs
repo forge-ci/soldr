@@ -71,7 +71,7 @@ pub fn index_record(store: &Path, url: &str, digest: &str) -> io::Result<()> {
 pub fn index_lookup(store: &Path, url: &str) -> Option<String> {
     let digest = fs::read_to_string(sharded(store, "index", &url_key(url))).ok()?;
     let digest = digest.trim().to_owned();
-    (digest.len() == 64 && blob_path(store, &digest).is_file()).then_some(digest)
+    (super::is_sha256_hex(&digest) && blob_path(store, &digest).is_file()).then_some(digest)
 }
 
 /// Record the digest an index lists for `key` (`<host><path>`): `sha256 <hex>`
@@ -198,14 +198,22 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn blobs(store: &Path) -> Vec<Blob> {
+    entries(store, "blobs")
+}
+
+fn entries(store: &Path, kind: &str) -> Vec<Blob> {
     let mut paths = Vec::new();
-    files(&store.join("blobs"), &mut paths);
+    files(&store.join(kind), &mut paths);
     paths
         .into_iter()
         .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            if !super::is_sha256_hex(name) {
+                return None;
+            }
             let metadata = fs::metadata(&path).ok()?;
             Some(Blob {
-                name: path.file_name()?.to_string_lossy().into_owned(),
+                name: name.to_owned(),
                 bytes: metadata.len(),
                 used: metadata.modified().unwrap_or(UNIX_EPOCH),
                 path,
@@ -228,14 +236,27 @@ pub struct StoreReport {
     pub mutable_files: usize,
 }
 
+fn stores(root: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(root.to_path_buf()).chain(
+        fs::read_dir(root.join("tiers"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir()),
+    )
+}
+
 pub fn stats(store: &Path) -> StoreReport {
-    let blobs = blobs(store);
-    StoreReport {
-        blobs: blobs.len(),
-        blob_bytes: blobs.iter().map(|blob| blob.bytes).sum(),
-        index_entries: count(store, "index"),
-        mutable_files: count(store, "mutable"),
+    let mut report = StoreReport::default();
+    for dir in stores(store) {
+        let blobs = blobs(&dir);
+        report.blobs += blobs.len();
+        report.blob_bytes += blobs.iter().map(|blob| blob.bytes).sum::<u64>();
+        report.index_entries += count(&dir, "index");
+        report.mutable_files += count(&dir, "mutable");
     }
+    report
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -247,7 +268,21 @@ pub struct VerifyReport {
 /// Re-hash every blob; delete those whose bytes no longer match their name.
 pub fn verify(store: &Path) -> io::Result<VerifyReport> {
     let mut report = VerifyReport::default();
-    for blob in blobs(store) {
+    for dir in stores(store).filter(|dir| dir.is_dir()) {
+        let Some(_lease) = super::quota::try_exclusive(&dir)? else {
+            eprintln!(
+                "soldr proxy WARN: skipping verify while {} is in use",
+                dir.display()
+            );
+            continue;
+        };
+        verify_dir(&dir, &mut report)?;
+    }
+    Ok(report)
+}
+
+fn verify_dir(dir: &Path, report: &mut VerifyReport) -> io::Result<()> {
+    for blob in blobs(dir) {
         report.checked += 1;
         let mut file = fs::File::open(&blob.path)?;
         let mut hasher = Sha256Hasher::new();
@@ -264,7 +299,7 @@ pub fn verify(store: &Path) -> io::Result<VerifyReport> {
             report.removed.push(blob.name);
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -272,11 +307,75 @@ pub struct GcReport {
     pub evicted: Vec<String>,
     pub freed_bytes: u64,
     pub kept_bytes: u64,
+    pub busy: bool,
 }
 
 /// Evict least recently used blobs until they total at most `max_bytes`.
 /// Stale temp files and negative entries older than an hour are removed too.
 pub fn gc(store: &Path, max_bytes: u64) -> io::Result<GcReport> {
+    if !store.is_dir() {
+        return Ok(GcReport::default());
+    }
+    gc_tier(store, super::policy::DEFAULT_TIER, max_bytes, false)
+}
+
+pub(super) fn gc_tier(
+    store: &Path,
+    tier: &str,
+    max_bytes: u64,
+    include_mutable: bool,
+) -> io::Result<GcReport> {
+    let lease = super::quota::try_exclusive(store)?;
+    let mut entries = blobs(store);
+    if include_mutable {
+        entries.extend(self::entries(store, "mutable"));
+    }
+    let mut report = GcReport {
+        kept_bytes: entries.iter().map(|blob| blob.bytes).sum(),
+        busy: lease.is_none(),
+        ..GcReport::default()
+    };
+    super::quota::warn_overage(tier, report.kept_bytes, max_bytes);
+    if lease.is_none() {
+        return Ok(report);
+    }
+    clean_old_files(store);
+    entries.sort_by(|left, right| {
+        left.used
+            .cmp(&right.used)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    for blob in entries {
+        if report.kept_bytes <= max_bytes {
+            break;
+        }
+        fs::remove_file(&blob.path)?;
+        let meta = blob.path.with_extension("meta");
+        if meta.is_file() {
+            fs::remove_file(meta)?;
+        }
+        report.kept_bytes -= blob.bytes;
+        report.freed_bytes += blob.bytes;
+        report.evicted.push(blob.name);
+    }
+    clean_url_records(store);
+    Ok(report)
+}
+
+fn clean_url_records(store: &Path) {
+    let mut paths = Vec::new();
+    files(&store.join("index"), &mut paths);
+    for path in paths {
+        if let Ok(digest) = fs::read_to_string(&path) {
+            let digest = digest.trim();
+            if !super::is_sha256_hex(digest) || !blob_path(store, digest).is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn clean_old_files(store: &Path) {
     let mut temps = Vec::new();
     files(&store.join("tmp"), &mut temps);
     files(&store.join("negative"), &mut temps);
@@ -289,22 +388,6 @@ pub fn gc(store: &Path, max_bytes: u64) -> io::Result<GcReport> {
             let _ = fs::remove_file(temp);
         }
     }
-    let mut blobs = blobs(store);
-    blobs.sort_by_key(|blob| blob.used);
-    let mut report = GcReport {
-        kept_bytes: blobs.iter().map(|blob| blob.bytes).sum(),
-        ..GcReport::default()
-    };
-    for blob in blobs {
-        if report.kept_bytes <= max_bytes {
-            break;
-        }
-        fs::remove_file(&blob.path)?;
-        report.kept_bytes -= blob.bytes;
-        report.freed_bytes += blob.bytes;
-        report.evicted.push(blob.name);
-    }
-    Ok(report)
 }
 
 /// Test hook: make every negative and mutable entry `by_ms` older.

@@ -1,8 +1,7 @@
 //! forge-ci/soldr#4316: per-route cache policy for `soldr proxy`.
 //!
-//! gh-runner's `policy/fleet.yaml` has no `url_cache:` schema yet, so routes
-//! come from a local TOML file (`--routes <file>`, else `<store>/routes.toml`,
-//! else [`Routes::builtin`]). The file is a list of `[[route]]` tables:
+//! A fleet or standalone YAML policy can replace the legacy TOML file.
+//! The legacy format is a list of `[[route]]` tables:
 //!
 //! ```toml
 //! [[route]]
@@ -31,6 +30,8 @@
 use std::path::Path;
 
 use serde::Deserialize;
+
+use super::policy::{self, Quotas};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -71,8 +72,11 @@ pub enum IndexKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Route {
     pub prefix: String,
+    #[serde(default)]
+    pub tier: Option<String>,
     pub mode: Mode,
     #[serde(default)]
     pub verifier: Verifier,
@@ -92,6 +96,7 @@ impl Default for Route {
     fn default() -> Self {
         Self {
             prefix: String::new(),
+            tier: None,
             mode: Mode::Immutable,
             verifier: Verifier::None,
             ttl_secs: default_ttl(),
@@ -119,6 +124,8 @@ fn default_max_stale() -> u64 {
 pub struct Routes {
     #[serde(default, rename = "route")]
     pub routes: Vec<Route>,
+    #[serde(skip)]
+    pub quotas: Quotas,
 }
 
 impl Routes {
@@ -200,6 +207,7 @@ impl Routes {
                     0,
                 ),
             ],
+            quotas: Quotas::default(),
         };
         for &(host, root) in super::archive_indexes::APT_ARCHIVES {
             builtins.routes.push(index(
@@ -214,20 +222,31 @@ impl Routes {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|error| format!("invalid proxy routes: {error}"))
+        let routes: Self =
+            toml::from_str(text).map_err(|error| format!("invalid proxy routes: {error}"))?;
+        if routes.routes.iter().any(|route| route.tier.is_some()) {
+            return Err("route tiers require a versioned YAML proxy policy".to_owned());
+        }
+        Ok(routes)
     }
 
-    /// `explicit`, else `<store>/routes.toml`, else [`Routes::builtin`].
+    /// Explicit path, then local YAML policy, legacy TOML, or built-ins.
     pub fn load(explicit: Option<&Path>, store: &Path) -> Result<Self, String> {
+        let policy_file = store.join("policy.yaml");
         let default_file = store.join("routes.toml");
         let path = match explicit {
             Some(path) => path,
+            None if policy_file.is_file() => &policy_file,
             None if default_file.is_file() => &default_file,
             None => return Ok(Self::builtin()),
         };
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
-        Self::parse(&text)
+        let routes = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("yaml" | "yml") => policy::parse(&text),
+            _ => Self::parse(&text),
+        };
+        routes.map_err(|error| format!("{}: {error}", path.display()))
     }
 
     /// The first route whose prefix matches `<host><path>` (path starts `/`).
