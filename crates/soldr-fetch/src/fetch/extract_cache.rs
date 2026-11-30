@@ -55,6 +55,8 @@ struct Stamp {
     bytes: u64,
     files: u64,
     manifest: Vec<(String, u64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree_sha256: Option<String>,
     created_at: u64,
     last_access: u64,
 }
@@ -315,12 +317,14 @@ fn finish_publish(
         }
     })?;
     manifest.sort_unstable();
+    let digest = tree_sha256(&tree, &manifest)?;
     let timestamp = now();
     let stamp = Stamp {
         profile,
         bytes: manifest.iter().map(|row| row.1).sum(),
         files: manifest.len() as u64,
         manifest,
+        tree_sha256: Some(digest),
         created_at: timestamp,
         last_access: timestamp,
     };
@@ -371,6 +375,43 @@ fn manifest_path(path: &Path) -> io::Result<String> {
     path.to_str()
         .map(|text| text.replace(std::path::MAIN_SEPARATOR, "/"))
         .ok_or_else(|| invalid("non-UTF-8 archive member"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TreeMember {
+    Directory(Option<u32>),
+    File(Option<u32>, String),
+    Symlink(String),
+}
+
+/// Hash the sorted JSON list of (relative path, member) pairs. Ignore timestamps,
+/// inode numbers and the root directory, whose permissions come from staging.
+fn tree_sha256(tree: &Path, manifest: &[(String, u64, String)]) -> Result<String, SoldrError> {
+    let mut members = Vec::new();
+    walk(tree, tree, &mut |relative, path, metadata| {
+        let name = manifest_path(relative)?;
+        let member = if links::is_link_or_reparse(metadata) {
+            TreeMember::Symlink(manifest_path(&fs::read_link(path)?)?)
+        } else if metadata.is_dir() {
+            TreeMember::Directory(permissions::mode(path).map(|mode| mode & 0o7777))
+        } else if metadata.is_file() {
+            let index = manifest
+                .binary_search_by(|row| row.0.cmp(&name))
+                .map_err(|_| invalid("file missing from cache manifest"))?;
+            TreeMember::File(
+                permissions::mode(path).map(|mode| mode & 0o7777),
+                manifest[index].2.clone(),
+            )
+        } else {
+            return Err(invalid("unsupported archive member type").into());
+        };
+        members.push((name, member));
+        Ok(())
+    })?;
+    members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let bytes = serde_json::to_vec(&members).map_err(io::Error::from)?;
+    Ok(sha256_of(&bytes))
 }
 
 fn is_digest(value: &str) -> bool {
@@ -439,7 +480,12 @@ fn read_valid_stamp(
     {
         return Err(invalid("cache manifest does not match the extracted tree").into());
     }
-    Ok(stamp)
+    match &stamp.tree_sha256 {
+        Some(expected) if hash && tree_sha256(&tree, &actual)? != *expected => {
+            Err(invalid("cache tree digest does not match the extracted tree").into())
+        }
+        _ => Ok(stamp),
+    }
 }
 
 fn walk(

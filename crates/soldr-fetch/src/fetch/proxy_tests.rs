@@ -190,6 +190,66 @@ fn tree_archive() -> &'static [u8] {
     })
 }
 
+#[test]
+fn extracted_tree_digest_matches_on_tmpfs_and_btrfs() {
+    use crate::platform::host::facts::{os, HostOs};
+
+    if os() != HostOs::Linux {
+        eprintln!("skipped: btrfs/tmpfs comparison requires Linux");
+        return;
+    }
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
+    let mount_types: Vec<_> = mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            Some((std::path::Path::new(fields.next()?), fields.next()?))
+        })
+        .collect();
+    let filesystem = |path: &std::path::Path| {
+        mount_types
+            .iter()
+            .filter(|(mount, _)| path.starts_with(mount))
+            .max_by_key(|(mount, _)| mount.components().count())
+            .map(|(_, kind)| *kind)
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let btrfs = std::iter::once(cwd.as_path())
+        .chain(mount_types.iter().map(|(mount, _)| *mount))
+        .filter(|path| filesystem(path) == Some("btrfs"))
+        .find_map(|path| tempfile::tempdir_in(path).ok());
+    let Some(btrfs) = btrfs else {
+        eprintln!("skipped: no writable btrfs mount");
+        return;
+    };
+    let shm = std::path::Path::new("/dev/shm");
+    assert_eq!(filesystem(shm), Some("tmpfs"));
+    let tmpfs = tempfile::tempdir_in(shm).unwrap();
+    assert_eq!(
+        published_digest(tmpfs.path()),
+        published_digest(btrfs.path())
+    );
+}
+
+fn published_digest(root: &std::path::Path) -> String {
+    use crate::fetch::{extract_cache, syslib_common};
+
+    let archive = tree_archive();
+    let profile = extract_cache::Profile::new(
+        &sha256_hex(archive),
+        "syslib-tar-zst/1",
+        extract_cache::tar_options(),
+    );
+    let key = profile.key();
+    assert!(extract_cache::populate(root, profile, |tree| {
+        syslib_common::extract_tar_zst(archive, tree)
+    })
+    .unwrap());
+    let stamp = std::fs::read(root.join("v1").join(key).join("stamp.json")).unwrap();
+    let stamp: serde_json::Value = serde_json::from_slice(&stamp).unwrap();
+    stamp["tree_sha256"].as_str().unwrap().to_owned()
+}
+
 async fn tree_request(mirror: &str, digest: Option<&str>) -> Vec<u8> {
     let addr = mirror.strip_prefix("http://").unwrap();
     let target = TREE_URL.strip_prefix("https:/").unwrap();
@@ -273,6 +333,12 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     std::fs::create_dir(&lock).unwrap();
     let stamp_path = trees[0].join("stamp.json");
     let stamp = std::fs::read(&stamp_path).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&stamp).unwrap();
+    assert_eq!(
+        manifest["tree_sha256"].as_str().map(str::len),
+        Some(64),
+        "published tree must carry its canonical digest"
+    );
     let _root = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", &root);
     let _mirror = MirrorEnv::set(mirror, true);
     let index = super::get_or_fetch().await;
