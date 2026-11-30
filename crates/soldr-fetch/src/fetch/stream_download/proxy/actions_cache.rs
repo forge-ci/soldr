@@ -1,0 +1,404 @@
+//! House Actions cache v2. The runner provisions the job record outside the job.
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::fetch::stream_download::post_request;
+
+#[path = "actions_cache_blob.rs"]
+mod blob;
+
+const TWIRP: &str = "/twirp/";
+const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
+const BLOBS: &str = "/_soldr/actions/";
+const RESULTS: &str = "https://results-receiver.actions.githubusercontent.com";
+const MAX_RPC: usize = 64 << 20;
+
+#[derive(Deserialize)]
+struct Job {
+    repository: String,
+    write_ref: String,
+    #[serde(default)]
+    allow_write: bool,
+    read_refs: Vec<String>,
+    expires_at: u64,
+    public_url: String,
+    results_url: String,
+    blob_secret: String,
+}
+
+#[derive(Deserialize)]
+struct Fleet {
+    enabled: bool,
+    org_class: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheRequest {
+    key: String,
+    version: String,
+    #[serde(default, alias = "restore_keys")]
+    restore_keys: Vec<String>,
+    #[serde(default, alias = "size_bytes")]
+    size_bytes: Option<Size>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Size {
+    String(String),
+    Number(u64),
+}
+
+impl Size {
+    fn bytes(&self) -> Option<u64> {
+        match self {
+            Self::String(value) => value.parse().ok(),
+            Self::Number(value) => Some(*value),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Entry {
+    key: String,
+    digest: String,
+}
+
+pub(super) fn enabled(store: &Path) -> bool {
+    store.join("actions-policy.json").is_file()
+}
+
+pub(super) fn prune_entries(store: &Path) {
+    let mut paths = Vec::new();
+    store::files(&store.join("actions-entries"), &mut paths);
+    for path in paths {
+        if load_entry(store, &path).is_none() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub(super) fn is_target(target: &str) -> bool {
+    target.starts_with(TWIRP) || target.starts_with(BLOBS)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl Job {
+    fn load(store: &Path, id: &str) -> Option<Self> {
+        if !is_sha256_hex(id) {
+            return None;
+        }
+        let mut job: Self = read_json(&store.join("actions-jobs").join(id))?;
+        job.repository.make_ascii_lowercase();
+        let (owner, repo) = job.repository.split_once('/')?;
+        let policy: Fleet = read_json(&store.join("actions-policy.json"))?;
+        (policy.enabled
+            && policy
+                .org_class
+                .get(owner)
+                .is_some_and(|class| class == "house")
+            && !repo.is_empty()
+            && !job.write_ref.is_empty()
+            && job.expires_at > seconds()
+            && is_sha256_hex(&job.blob_secret)
+            && valid_origin(&job.public_url, cfg!(test))
+            && valid_origin(&job.results_url, false)
+            && url::Url::parse(&job.results_url).ok()?.host_str()
+                == Some("results-receiver.actions.githubusercontent.com"))
+        .then_some(job)
+    }
+
+    fn refs(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.write_ref.as_str()).chain(
+            self.read_refs
+                .iter()
+                .map(String::as_str)
+                .filter(|reference| reference.starts_with("refs/heads/")),
+        )
+    }
+
+    fn scope(&self, store: &Path, reference: &str, version: &str) -> PathBuf {
+        store
+            .join("actions-entries")
+            .join(hash_parts([&self.repository, reference, version]))
+    }
+
+    fn blob_url(&self, id: &str, mode: &str, value: &str) -> String {
+        format!(
+            "{}{BLOBS}{id}/{}/{mode}/{value}",
+            self.public_url.trim_end_matches('/'),
+            self.blob_secret
+        )
+    }
+}
+
+fn valid_origin(value: &str, allow_http: bool) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        (url.scheme() == "https" || (allow_http && url.scheme() == "http"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+fn hash_parts<const N: usize>(parts: [&str; N]) -> String {
+    store::sha256_hex(&serde_json::to_vec(&parts.as_slice()).expect("string array serializes"))
+}
+
+pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) -> io::Result<()> {
+    if let Some(path) = head.target.strip_prefix(BLOBS) {
+        return blob::handle(&inner.store, socket, &head, path).await;
+    }
+    if head.method != "POST" {
+        return respond_status(socket, 405).await;
+    }
+    let Some(token) = head
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return respond_status(socket, 403).await;
+    };
+    let id = store::sha256_hex(token.as_bytes());
+    let job = Job::load(&inner.store, &id);
+    let Ok(body) = blob::read_body(socket, &head, MAX_RPC).await else {
+        return respond_status(socket, 400).await;
+    };
+    if !head.target.strip_prefix(TWIRP).is_some_and(|path| {
+        path.split_once('/').is_some_and(|(service, method)| {
+            !service.is_empty()
+                && !method.is_empty()
+                && service
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_'))
+                && method
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+    }) {
+        return respond_status(socket, 400).await;
+    }
+    let method = head
+        .target
+        .strip_prefix(TWIRP)
+        .and_then(|path| path.strip_prefix(SERVICE));
+    if let (Some(job), Some(method), Ok(request)) = (
+        job.as_ref(),
+        method,
+        serde_json::from_slice::<CacheRequest>(&body),
+    ) {
+        if !request.version.is_empty() && !request.key.is_empty() && request.key.len() <= 512 {
+            if let Ok(_lease) = quota::lease(&inner.store).await {
+                if let Ok(Some(response)) = local(&inner.store, job, &id, method, &request).await {
+                    return send_json(socket, response).await;
+                }
+            }
+        }
+    }
+    relay(inner, socket, &head, &body, job.as_ref()).await
+}
+
+async fn local(
+    store: &Path,
+    job: &Job,
+    id: &str,
+    method: &str,
+    request: &CacheRequest,
+) -> io::Result<Option<Value>> {
+    if method == "GetCacheEntryDownloadURL" {
+        return restore(store, job, id, request);
+    }
+    let key_hash = store::sha256_hex(request.key.as_bytes());
+    let entry_path = job
+        .scope(store, &job.write_ref, &request.version)
+        .join(key_hash);
+    let upload = hash_parts([id, &request.key, &request.version]);
+    let staging = blob::staging(store, id, &upload);
+    match method {
+        "CreateCacheEntry" | "FinalizeCacheEntryUpload" if !job.allow_write => {
+            Ok(Some(json!({"ok": false})))
+        }
+        "CreateCacheEntry" => {
+            if load_entry(store, &entry_path).is_some() {
+                return Ok(Some(json!({"ok": false})));
+            }
+            fs::create_dir_all(store.join("actions-blobs"))?;
+            fs::create_dir_all(&staging)?;
+            store::write_atomic(store, &staging.join("reserved"), b"")?;
+            Ok(Some(
+                json!({"ok": true, "signedUploadUrl": job.blob_url(id, "put", &upload)}),
+            ))
+        }
+        "FinalizeCacheEntryUpload" if staging.join("reserved").is_file() => {
+            let Some(size) = request.size_bytes.as_ref().and_then(Size::bytes) else {
+                return Ok(Some(json!({"ok": false})));
+            };
+            let Some(digest) = blob::publish(store, &staging, size).await? else {
+                return Ok(Some(json!({"ok": false})));
+            };
+            if let Some(parent) = entry_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut entry = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
+            serde_json::to_writer(
+                &mut entry,
+                &Entry {
+                    key: request.key.clone(),
+                    digest,
+                },
+            )?;
+            entry.as_file().sync_all()?;
+            let saved = match entry.persist_noclobber(&entry_path) {
+                Ok(_) => true,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    load_entry(store, &entry_path).is_some()
+                }
+                Err(error) => return Err(error.error),
+            };
+            let _ = fs::remove_dir_all(staging);
+            Ok(Some(json!({"ok": saved, "entryId": "1"})))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn load_entry(store: &Path, path: &Path) -> Option<Entry> {
+    let entry: Entry = read_json(path)?;
+    (is_sha256_hex(&entry.digest) && store::actions_blob_path(store, &entry.digest).is_file())
+        .then_some(entry)
+}
+
+fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Result<Option<Value>> {
+    for reference in job.refs() {
+        let scope = job.scope(store, reference, &request.version);
+        let entry = load_entry(
+            store,
+            &scope.join(store::sha256_hex(request.key.as_bytes())),
+        )
+        .or_else(|| prefix_entry(store, &scope, request));
+        if let Some(entry) = entry {
+            let grants = store.join("tmp").join("actions-downloads").join(id);
+            store::write_atomic(store, &grants.join(&entry.digest), b"")?;
+            store::touch(&store::actions_blob_path(store, &entry.digest));
+            return Ok(Some(json!({
+                "ok": true,
+                "matchedKey": entry.key,
+                "signedDownloadUrl": job.blob_url(id, "get", &entry.digest)
+            })));
+        }
+    }
+    Ok(None)
+}
+
+fn prefix_entry(store: &Path, scope: &Path, request: &CacheRequest) -> Option<Entry> {
+    let mut entries = fs::read_dir(scope)
+        .ok()?
+        .flatten()
+        .filter_map(|file| {
+            Some((
+                file.metadata().ok()?.modified().ok()?,
+                load_entry(store, &file.path())?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    entries.sort_unstable_by(|(time_a, entry_a), (time_b, entry_b)| {
+        (time_b, &entry_b.key).cmp(&(time_a, &entry_a.key))
+    });
+    let prefixes = std::iter::once(&request.key).chain(&request.restore_keys);
+    for prefix in prefixes.filter(|prefix| !prefix.is_empty()) {
+        if let Some(index) = entries
+            .iter()
+            .position(|(_, entry)| entry.key == *prefix)
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|(_, entry)| entry.key.starts_with(prefix))
+            })
+        {
+            return Some(entries.swap_remove(index).1);
+        }
+    }
+    None
+}
+
+async fn send_json(socket: &mut TcpStream, response: Value) -> io::Result<()> {
+    let body = response.to_string();
+    socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ).as_bytes()).await?;
+    socket.write_all(body.as_bytes()).await?;
+    socket.shutdown().await
+}
+
+async fn relay(
+    inner: &Inner,
+    socket: &mut TcpStream,
+    head: &Head,
+    body: &[u8],
+    job: Option<&Job>,
+) -> io::Result<()> {
+    let origin = job.map_or(RESULTS, |job| &job.results_url);
+    let url = if let Some(upstream) = inner.upstream.as_ref().filter(|_| cfg!(test)) {
+        format!("{upstream}{}", head.target)
+    } else {
+        format!("{}{}", origin.trim_end_matches('/'), head.target)
+    };
+    let client = inner
+        .actions_client
+        .as_ref()
+        .expect("Actions route is configured");
+    let mut request = post_request(client, &url);
+    for name in [
+        "authorization",
+        "content-type",
+        "accept",
+        "content-encoding",
+        "twirp-version",
+    ] {
+        if let Some(value) = head.header(name) {
+            request = request.header(name, value);
+        }
+    }
+    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+    let Ok(mut response) = request.execute(&url, body).await else {
+        return respond_status(socket, 502).await;
+    };
+    let status = response.status();
+    let mut response_head = format!(
+        "HTTP/1.1 {status} {}\r\nConnection: close\r\n",
+        reason(status)
+    );
+    for name in ["content-type", "content-encoding", "location"] {
+        if let Some(value) = header_str(&response, name) {
+            use std::fmt::Write as _;
+            let _ = write!(response_head, "{name}: {value}\r\n");
+        }
+    }
+    response_head.push_str("\r\n");
+    socket.write_all(response_head.as_bytes()).await?;
+    while let Some(chunk) = next_asset_chunk(&mut response).await? {
+        socket.write_all(chunk.as_ref()).await?;
+    }
+    socket.shutdown().await
+}
+
+#[cfg(test)]
+#[path = "actions_cache_tests.rs"]
+mod actions_cache_tests;

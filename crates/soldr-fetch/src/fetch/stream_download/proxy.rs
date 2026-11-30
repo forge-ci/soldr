@@ -56,6 +56,8 @@ use ecosystems::{Expect, Sha512};
 use routes::{IndexKind, Mode, Route, Routes, Verifier};
 use store::blob_path;
 
+#[path = "proxy/actions_cache.rs"]
+mod actions_cache;
 #[path = "proxy/archive_indexes.rs"]
 mod archive_indexes;
 #[path = "proxy/ecosystems.rs"]
@@ -190,6 +192,7 @@ struct Inner {
     upstream: Option<String>,
     routes: Routes,
     client: Client,
+    actions_client: Option<Client>,
     inflight: Mutex<HashMap<(String, String), Fetch>>,
     stats: Arc<ProxyStats>,
     tree_root: Option<PathBuf>,
@@ -250,6 +253,14 @@ impl Proxy {
         Ok(Self {
             listener,
             inner: Arc::new(Inner {
+                actions_client: actions_cache::enabled(&store)
+                    .then(|| {
+                        crate::fetch::stream_download::asset_http_client_no_redirect(
+                            "Actions results",
+                        )
+                    })
+                    .transpose()
+                    .map_err(io::Error::other)?,
                 store,
                 upstream,
                 routes,
@@ -305,7 +316,7 @@ struct Head {
     method: String,
     target: String,
     headers: Vec<(String, String)>,
-    buffered_body: bool,
+    body: Vec<u8>,
 }
 
 impl Head {
@@ -330,8 +341,11 @@ async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
         }
         buffer.extend_from_slice(&chunk[..read]);
     }
-    let text = String::from_utf8_lossy(&buffer);
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let split = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let headers = String::from_utf8_lossy(&buffer[..split]);
     let mut lines = headers.split("\r\n");
     let mut request_line = lines.next().unwrap_or_default().split(' ');
     let method = request_line.next().unwrap_or_default().to_owned();
@@ -344,7 +358,7 @@ async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
         method,
         target,
         headers,
-        buffered_body: !body.is_empty(),
+        body: buffer[split + 4..].to_vec(),
     })
 }
 
@@ -358,18 +372,7 @@ async fn respond_status(socket: &mut TcpStream, status: u16) -> io::Result<()> {
 }
 
 fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        204 => "No Content",
-        304 => "Not Modified",
-        400 => "Bad Request",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        410 => "Gone",
-        502 => "Bad Gateway",
-        _ => "Status",
-    }
+    kernal_api::http::status_reason(status).unwrap_or("Status")
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -457,7 +460,7 @@ async fn tree_hit(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Res
     };
     if !is_sha256_hex(key)
         || key.bytes().any(|byte| byte.is_ascii_uppercase())
-        || head.buffered_body
+        || !head.body.is_empty()
         || head.header("transfer-encoding").is_some()
         || head
             .headers
@@ -480,6 +483,9 @@ async fn tree_hit(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Res
 
 async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
     let head = read_head(&mut socket).await?;
+    if inner.actions_client.is_some() && actions_cache::is_target(&head.target) {
+        return actions_cache::handle(inner, &mut socket, head).await;
+    }
     let head_only = match head.method.as_str() {
         "GET" => false,
         "HEAD" => true,
