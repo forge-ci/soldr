@@ -31,9 +31,12 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import stat
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from uuid import uuid4
 
 SLOTS = 4
 STALE_SECS = 6 * 3600
@@ -148,23 +151,88 @@ def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
         output.write(f"ZCCACHE_CACHE_DIR={domain / 'cache' / 'zccache'}\n")
 
 
+def _retry_read_only_cleanup(
+    remove: Callable[[str], object],
+    path: str,
+    error: BaseException,
+) -> None:
+    if not isinstance(error, PermissionError) or remove not in (os.unlink, os.rmdir):
+        raise error
+    entry = Path(path)
+    parent = entry.parent
+    # On Unix, unlink needs write access to the containing directory.
+    # Leave object file modes alone since they may have other hard links.
+    parent.chmod(parent.stat().st_mode | stat.S_IWUSR)
+    if os.name == "nt" and remove is os.unlink and not entry.is_symlink():
+        entry.chmod(entry.stat().st_mode | stat.S_IWUSR)
+    remove(path)
+
+
+def _discard_dylint_tree(path: Path) -> None:
+    try:
+        if path.is_symlink():
+            path.unlink()
+        else:
+            # onerror also works with the runner's older system Python.
+            # pylint: disable-next=deprecated-argument
+            shutil.rmtree(
+                path,
+                onerror=lambda remove, entry, error: _retry_read_only_cleanup(
+                    remove, entry, error[1]
+                ),
+            )
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"::warning::node cache: could not remove {path}: {exc}")
+
+
+def _replace_dylint_tree(source: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Same-parent renames also work when we cannot modify the old tree's "..".
+    suffix = uuid4().hex
+    incoming = dest.with_name(f".{dest.name}-{suffix}.incoming")
+    previous = dest.with_name(f".{dest.name}-{suffix}.previous")
+    keep_previous = False
+    try:
+        shutil.copytree(source, incoming, symlinks=True)
+        if dest.is_symlink() or dest.exists():
+            dest.rename(previous)
+            keep_previous = True
+        try:
+            incoming.rename(dest)
+        except (Exception, KeyboardInterrupt):
+            if keep_previous:
+                previous.rename(dest)
+                keep_previous = False
+            raise
+        keep_previous = False
+    finally:
+        _discard_dylint_tree(incoming)
+        if keep_previous:
+            print(f"::warning::node cache: previous Dylint tree retained at {previous}")
+        else:
+            _discard_dylint_tree(previous)
+
+
 def attach_dylint(runner_temp: Path, workspace: Path) -> None:
-    state = runner_temp / STATE_FILE
-    if not state.is_file():
-        return
-    slot = Path(state.read_text(encoding="utf-8").strip())
-    for tree in DYLINT_TREES:
-        path = workspace / "target" / "dylint" / tree
-        dest = slot / "dylint-trees" / tree
-        # Tar can replace a symlink at an archive root. Adopt the real
-        # directories after extraction, then link the job to the slot.
-        if path.is_dir() and not path.is_symlink():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists():
-                shutil.copytree(path, dest, dirs_exist_ok=True, symlinks=True)
-            else:
-                shutil.move(path, dest)
-        _link(path, dest)
+    try:
+        state = runner_temp / STATE_FILE
+        if not state.is_file():
+            return
+        slot = Path(state.read_text(encoding="utf-8").strip())
+        for tree in DYLINT_TREES:
+            path = workspace / "target" / "dylint" / tree
+            dest = slot / "dylint-trees" / tree
+            # Tar can replace a symlink at an archive root. Adopt the restored
+            # tree before linking the workspace back to the slot.
+            if path.is_dir() and not path.is_symlink():
+                _replace_dylint_tree(path, dest)
+            _link(path, dest)
+    # Cache population is optional, including on unexpected failures.
+    # pylint: disable-next=broad-exception-caught
+    except (Exception, KeyboardInterrupt) as exc:
+        print(f"::warning::node cache: could not attach Dylint trees: {exc}")
 
 
 def release(runner_temp: Path, *, success: bool = False) -> None:
