@@ -891,35 +891,47 @@ the output of steps that passed is folded into the log. The `deps`, `ci` and
 
 With no explicit cap, a Linux Soldr daemon starts at the existing
 topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
-on SMT hosts. It can grow the budget when compiles are waiting and
-`/proc/stat` CPU utilization and CPU, memory, and I/O pressure (`avg10`)
-show headroom. It uses separate growth and shrink thresholds and waits at
-least five seconds between ordinary changes. If it cannot read pressure
-or CPU utilization, it uses the floor. Other operating systems use the
-floor as a fixed budget.
+on SMT hosts. It can grow the budget when compiles are waiting and CPU,
+memory, and I/O telemetry show headroom. For each pressure stall average
+(`avg10`), it uses the higher of host and daemon cgroup v2 PSI when both
+are available. Available memory is the smaller of host `MemAvailable`
+and the remaining bytes under the tightest finite cgroup memory limit.
+Other operating systems use the floor as a fixed budget.
+
+Growth requires at least 2 GiB available and at least 15% of the limiting
+cgroup's memory cap when it has one. Every extra slot requires available
+memory beyond the reserve. Ordinary PSI-driven changes wait at least five
+seconds. Headroom caps take effect immediately, and a drop below 1 GiB
+or 5% of the limiting cgroup's cap returns the budget to the floor.
+Shrinking lets current compiles finish and delays new grants until the
+budget has room.
 
 ```toml
 [jobs]
 adaptive = true
 # Defaults to four times the logical CPU count and is clamped to the floor.
 adaptive_ceiling = 64
+adaptive_memory_reserve_bytes = 2147483648  # 2 GiB
+adaptive_memory_per_slot_bytes = 1610612736 # 1.5 GiB
 ```
 
 `SOLDR_JOBS` (including `soldr --jobs`), `[jobs].max_parallel_compiles`,
 and `ZCCACHE_MAX_PARALLEL_COMPILES` each select a fixed budget, in that
-order of precedence. Set `adaptive = false` to use the fixed topology
-default. These settings are read when the daemon starts.
+order of precedence. Set `SOLDR_ADAPTIVE_ADMISSION=0` or `[jobs].adaptive = false`
+to use the fixed topology default. `SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES` and
+`SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES` override the matching config values.
+The daemon reads these settings at startup.
 
-Adaptive admission prices metadata-only Rust requests such as check,
-Clippy, and Dylint at half the CPU cost of codegen. The measured or
-cold-start memory estimate can increase either cost. Memory shares are
-based on the ceiling so growing the CPU budget does not over-allocate
-memory. The ceiling also bounds the number of concurrent compiler
-processes. Shrinking lets current compiles finish and delays new grants
-until the budget has room.
+Metadata-only Rust requests such as check, Clippy, and Dylint start at
+half a slot. Codegen starts at one slot, plus half a slot per group of
+eight additional LLVM workers. The configured codegen units and CPU
+count bound the estimated worker count. The existing memory weight can
+increase either cost. The ceiling also bounds concurrent compiler
+processes.
 
-`soldr status` shows the live adaptive budget and the reason it last
-changed. `soldr daemon status --json` includes the request token, crate
+`soldr status` shows the live adaptive budget and its decision reason,
+including cgroup memory headroom or pressure when it constrains admission.
+`soldr daemon status --json` includes the request token, crate
 name when available, admission phase, phase age, and held capacity units.
 Phase 2 means the host permit is held. Phase 3 means that permit has been
 released while the request may still be publishing its outputs.

@@ -67,11 +67,6 @@ const EXTERN_MAX_WEIGHT: u64 = 4;
 /// (soldr#4014). Placeholder until fitted.
 const CODEGEN_THREAD_BYTES: u64 = 64 * MIB;
 
-/// rustc's codegen-unit count when `-C codegen-units` is absent (the
-/// non-incremental default; incremental builds use more units, but threads
-/// are capped by cores either way).
-const DEFAULT_CODEGEN_UNITS: u32 = 16;
-
 /// The unit's whole-program optimisation mode, read from `-C lto`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,6 +92,7 @@ pub(crate) struct UnitFeatures {
     pub(crate) max_extern_bytes: u64,
     pub(crate) lto: LtoMode,
     pub(crate) codegen_units: Option<u32>,
+    incremental: bool,
 }
 
 /// [`UnitFeatures`] for `args`, with the rlib size lookup injected so tests do
@@ -121,20 +117,11 @@ pub(crate) fn features_with(
         max_extern_bytes = max_extern_bytes.max(bytes);
     }
 
-    let mut lto = LtoMode::Off;
-    let mut codegen_units = None;
+    let codegen = codegen_options(args);
     let mut emit_metadata_only = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if let Some(value) = flag_value(arg, "-C", &mut iter) {
-            if value == "lto" {
-                lto = LtoMode::Fat;
-            } else if let Some(mode) = value.strip_prefix("lto=") {
-                lto = parse_lto(mode);
-            } else if let Some(units) = value.strip_prefix("codegen-units=") {
-                codegen_units = units.parse().ok();
-            }
-        } else if let Some(value) = long_flag_value(arg, "--emit", &mut iter) {
+        if let Some(value) = long_flag_value(arg, "--emit", &mut iter) {
             emit_metadata_only = emits_metadata_only(value);
         }
     }
@@ -146,9 +133,51 @@ pub(crate) fn features_with(
         extern_count,
         extern_bytes,
         max_extern_bytes,
-        lto,
-        codegen_units,
+        lto: codegen.lto,
+        codegen_units: codegen.units,
+        incremental: codegen.incremental,
     }
+}
+
+pub(crate) struct CodegenOptions {
+    lto: LtoMode,
+    units: Option<u32>,
+    incremental: bool,
+}
+
+impl CodegenOptions {
+    pub(crate) fn units(&self) -> u32 {
+        effective_codegen_units(self.units, self.incremental)
+    }
+}
+
+fn effective_codegen_units(units: Option<u32>, incremental: bool) -> u32 {
+    // rustc uses the incremental flag rather than the optimization level.
+    units.unwrap_or(if incremental { 256 } else { 16 })
+}
+
+pub(crate) fn codegen_options(args: &[String]) -> CodegenOptions {
+    let mut options = CodegenOptions {
+        lto: LtoMode::Off,
+        units: None,
+        incremental: false,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let Some(value) = flag_value(arg, "-C", &mut iter) else {
+            continue;
+        };
+        if value == "lto" {
+            options.lto = LtoMode::Fat;
+        } else if let Some(mode) = value.strip_prefix("lto=") {
+            options.lto = parse_lto(mode);
+        } else if let Some(units) = value.strip_prefix("codegen-units=") {
+            options.units = units.parse().ok();
+        } else if let Some(path) = value.strip_prefix("incremental=") {
+            options.incremental = !path.is_empty();
+        }
+    }
+    options
 }
 
 /// `-C value` or `-Cvalue`.
@@ -218,9 +247,7 @@ pub(crate) fn codegen_threads(features: &UnitFeatures, parallelism: u32) -> u32 
     if features.emit_metadata_only {
         return 0;
     }
-    features
-        .codegen_units
-        .unwrap_or(DEFAULT_CODEGEN_UNITS)
+    effective_codegen_units(features.codegen_units, features.incremental)
         .max(1)
         .min(parallelism.max(1))
 }

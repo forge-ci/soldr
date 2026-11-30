@@ -10,16 +10,20 @@ use std::sync::OnceLock;
 /// budget and OOM events that actually govern Soldr.
 pub fn cgroup_v2_dir() -> Option<std::path::PathBuf> {
     let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    cgroup_v2_dir_from(&membership, std::path::Path::new("/sys/fs/cgroup"))
+    cgroup_v2_dir_from(&membership, std::path::Path::new(crate::host::resources::CGROUP_V2_ROOT))
 }
 
-fn cgroup_v2_dir_from(
+pub(super) fn cgroup_v2_dir_from(
     membership: &str,
     mount: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     membership.lines().find_map(|line| {
         let relative = line.strip_prefix("0::")?.trim();
-        Some(mount.join(relative.trim_start_matches('/')))
+        let relative = std::path::Path::new(relative.trim_start_matches('/'));
+        if relative.components().any(|part| part == std::path::Component::ParentDir) {
+            return None;
+        }
+        Some(mount.join(relative))
     })
 }
 

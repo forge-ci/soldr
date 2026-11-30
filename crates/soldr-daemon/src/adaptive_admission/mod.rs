@@ -1,17 +1,37 @@
-//! Linux host-pressure policy for the daemon's weighted compiler budget.
+//! Linux pressure and memory headroom policy for the daemon's weighted compiler budget.
 
 use crate::platform::host::pressure::HostPressure;
 use soldr_core::core::jobs::{JobsSource, ResolvedJobs};
+use std::borrow::Cow;
 use std::time::Duration;
+
+const GIB: u64 = 1024 * 1024 * 1024;
 
 pub(crate) mod capacity;
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, Debug)]
+pub(super) struct MemoryBudget {
+    pub reserve_bytes: u64,
+    pub per_slot_bytes: u64,
+}
+
+impl Default for MemoryBudget {
+    fn default() -> Self {
+        Self {
+            reserve_bytes: 2 * GIB,
+            per_slot_bytes: 3 * GIB / 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Target {
     pub floor: usize,
     pub ceiling: usize,
+    pub(super) memory: MemoryBudget,
+    pub(super) logical_cpus: usize,
 }
 
 impl Target {
@@ -31,7 +51,12 @@ impl Target {
         } else {
             floor
         };
-        Self { floor, ceiling }
+        Self {
+            floor,
+            ceiling,
+            memory: MemoryBudget::default(),
+            logical_cpus: logical,
+        }
     }
 
     pub(crate) fn adaptive(self) -> bool {
@@ -47,12 +72,17 @@ struct History {
 
 struct Decision {
     slots: usize,
-    reason: &'static str,
+    reason: Cow<'static, str>,
+    report_constraint: bool,
 }
 
 /// Pure policy. Limits are in codegen-equivalent slots.
 fn admission(target: Target, signals: Option<HostPressure>, history: History) -> Decision {
-    let keep = |slots, reason| Decision { slots, reason };
+    let keep = |slots, reason| Decision {
+        slots,
+        reason: Cow::Borrowed(reason),
+        report_constraint: false,
+    };
     if !target.adaptive() {
         return keep(target.floor, "fixed compile budget");
     }
@@ -60,12 +90,50 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     let Some(signals) = signals else {
         return keep(target.floor, "host telemetry unavailable");
     };
+    let Some(available) = signals.available_bytes else {
+        return keep(target.floor, "memory headroom unavailable");
+    };
+    let memory_limit = signals.cgroup_limit_bytes.unwrap_or(0);
+    let critical = GIB.max(memory_limit / 20);
+    let growth_min = (2 * GIB).max(memory_limit.saturating_mul(15) / 100);
+    let extra_slots =
+        available.saturating_sub(target.memory.reserve_bytes) / target.memory.per_slot_bytes;
+    let slots_max = target.ceiling.min(
+        target
+            .floor
+            .saturating_add(usize::try_from(extra_slots).unwrap_or(usize::MAX)),
+    );
+    let memory_constrained = |slots| Decision {
+        slots,
+        reason: Cow::Owned(format!(
+            "{} memory headroom {:.1} GiB",
+            if signals.available_is_cgroup {
+                "cgroup"
+            } else {
+                "host"
+            },
+            available as f64 / GIB as f64,
+        )),
+        report_constraint: true,
+    };
+
+    if available < critical {
+        return memory_constrained(target.floor);
+    }
+    if slots > slots_max {
+        return memory_constrained(slots_max);
+    }
     if history.dwell < Duration::from_secs(5) {
         return keep(slots, "minimum dwell");
     }
 
-    let saturation = if signals.memory.at_least(4.0, 1.0) {
-        Some("memory pressure")
+    let cgroup_memory_pressure = signals
+        .cgroup_memory
+        .is_some_and(|psi| psi.at_least(4.0, 1.0));
+    let saturation = if cgroup_memory_pressure {
+        Some("cgroup memory PSI")
+    } else if signals.memory.at_least(4.0, 1.0) {
+        Some("host memory PSI")
     } else if signals.io.at_least(12.0, 3.0) {
         Some("I/O pressure")
     } else if signals.cpu.at_least(30.0, 3.0) || signals.cpu_busy >= 90.0 {
@@ -74,10 +142,12 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        return keep(
+        let mut decision = keep(
             slots.saturating_sub((slots / 4).max(1)).max(target.floor),
             reason,
         );
+        decision.report_constraint = signals.memory.at_least(4.0, 1.0);
+        return decision;
     }
 
     if signals.cpu_busy < 72.0
@@ -85,16 +155,36 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         && !signals.memory.at_least(1.0, 0.25)
         && !signals.io.at_least(5.0, 1.0)
     {
-        return keep(
-            (slots + (slots / 4).max(1)).min(target.ceiling),
-            "CPU headroom and low PSI",
-        );
+        if available < growth_min {
+            return memory_constrained(slots);
+        }
+        let next = (slots + (slots / 4).max(1)).min(target.ceiling);
+        if next > slots_max {
+            return memory_constrained(slots_max);
+        }
+        return keep(next, "CPU and memory headroom and low PSI");
     }
     keep(slots, "within hysteresis band")
 }
 
-pub(super) fn compile_cost(memory_weight: u32, metadata: bool, adaptive: bool) -> usize {
-    let cpu = if adaptive && !metadata { 2 } else { 1 };
+pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool {
+    env.map(str::trim) != Some("0") && config.unwrap_or(true)
+}
+
+pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
+    let workers = crate::memory_estimate::codegen_options(args).units().max(1) as usize;
+    // One extra half-slot per eight additional LLVM workers. The existing
+    // memory weight can still charge more for unusually large crates.
+    2 + workers.min(cores.max(1)).saturating_sub(1).div_ceil(8)
+}
+
+pub(super) fn compile_cost(
+    memory_weight: u32,
+    metadata: bool,
+    adaptive: bool,
+    codegen: usize,
+) -> usize {
+    let cpu = if adaptive && !metadata { codegen } else { 1 };
     (memory_weight as usize).max(cpu)
 }
 
