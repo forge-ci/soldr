@@ -5523,9 +5523,7 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d27fd8485828b0321bba0abda309d1784646e7fa5aa58d174256fdb4ca0e8e2"
+version = "1.15.26"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -5536,26 +5534,267 @@ dependencies = [
  "flate2",
  "kernal-api",
  "libc",
- "memchr",
  "mimalloc-pprof",
  "prost",
- "prost-build",
- "protoc-bin-vendored",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "typed-path",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zccache-artifact",
+ "zccache-audit",
+ "zccache-cli-core",
+ "zccache-compile-trace",
+ "zccache-compiler",
+ "zccache-core",
+ "zccache-daemon-core",
+ "zccache-depgraph",
+ "zccache-fingerprint",
+ "zccache-fscache",
+ "zccache-hash",
+ "zccache-ipc",
+ "zccache-protocol",
+ "zccache-watcher",
+]
+
+[[package]]
+name = "zccache-artifact"
+version = "1.15.26"
+dependencies = [
+ "bincode",
+ "dashmap",
+ "kernal-api",
+ "prost",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+ "zccache-core",
+ "zccache-hash",
+]
+
+[[package]]
+name = "zccache-audit"
+version = "1.15.26"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "zccache-core",
+]
+
+[[package]]
+name = "zccache-cli-core"
+version = "1.15.26"
+dependencies = [
+ "bincode",
+ "bytes",
+ "dashmap",
+ "flate2",
+ "kernal-api",
+ "prost",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "zccache-artifact",
+ "zccache-audit",
+ "zccache-compile-trace",
+ "zccache-compiler",
+ "zccache-core",
+ "zccache-daemon-core",
+ "zccache-depgraph",
+ "zccache-fingerprint",
+ "zccache-hash",
+ "zccache-ipc",
+ "zccache-protocol",
+]
+
+[[package]]
+name = "zccache-compile-trace"
+version = "1.15.26"
+dependencies = [
+ "zccache-audit",
+ "zccache-core",
+]
+
+[[package]]
+name = "zccache-compiler"
+version = "1.15.26"
+dependencies = [
+ "clang",
+ "kernal-api",
+ "serde_json",
+ "thiserror 2.0.20",
+ "typed-path",
+ "zccache-core",
+ "zccache-hash",
+]
+
+[[package]]
+name = "zccache-core"
+version = "1.15.26"
+dependencies = [
+ "kernal-api",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "zccache-daemon-core"
+version = "1.15.26"
+dependencies = [
+ "arc-swap",
+ "bincode",
+ "bytes",
+ "clang",
+ "console-subscriber",
+ "dashmap",
+ "kernal-api",
+ "memchr",
+ "prost",
  "rayon",
  "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "strum 0.27.2",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
- "twox-hash",
- "typed-path",
  "uuid",
- "windows-sys 0.61.2",
+ "zccache-artifact",
+ "zccache-audit",
+ "zccache-compile-trace",
+ "zccache-compiler",
+ "zccache-core",
+ "zccache-depgraph",
+ "zccache-fingerprint",
+ "zccache-fscache",
+ "zccache-hash",
+ "zccache-ipc",
+ "zccache-protocol",
+ "zccache-watcher",
+]
+
+[[package]]
+name = "zccache-depgraph"
+version = "1.15.26"
+dependencies = [
+ "bincode",
+ "dashmap",
+ "kernal-api",
+ "memchr",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
+ "uuid",
+ "zccache-artifact",
+ "zccache-compiler",
+ "zccache-core",
+ "zccache-hash",
+]
+
+[[package]]
+name = "zccache-fingerprint"
+version = "1.15.26"
+dependencies = [
+ "kernal-api",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
+ "twox-hash",
+ "zccache-core",
+ "zccache-hash",
+]
+
+[[package]]
+name = "zccache-fscache"
+version = "1.15.26"
+dependencies = [
+ "bincode",
+ "dashmap",
+ "kernal-api",
+ "rayon",
+ "serde",
+ "tracing",
+ "zccache-core",
+ "zccache-hash",
+ "zccache-ipc",
+]
+
+[[package]]
+name = "zccache-hash"
+version = "1.15.26"
+dependencies = [
+ "kernal-api",
+ "serde",
+]
+
+[[package]]
+name = "zccache-ipc"
+version = "1.15.26"
+dependencies = [
+ "bytes",
+ "dashmap",
+ "kernal-api",
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "zccache-core",
+ "zccache-protocol",
+]
+
+[[package]]
+name = "zccache-protocol"
+version = "1.15.26"
+dependencies = [
+ "bytes",
+ "kernal-api",
+ "prost",
+ "prost-build",
+ "protoc-bin-vendored",
+ "serde",
+ "thiserror 2.0.20",
+ "zccache-core",
+ "zccache-depgraph",
+]
+
+[[package]]
+name = "zccache-watcher"
+version = "1.15.26"
+dependencies = [
+ "kernal-api",
+ "rayon",
+ "tracing",
+ "zccache-core",
+ "zccache-fscache",
+ "zccache-hash",
 ]
 
 [[package]]

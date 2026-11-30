@@ -1,0 +1,615 @@
+name: Perf Guard
+
+on:
+  schedule:
+    - cron: "21 7 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "action.yml"
+      - "action/**"
+      - "ci/**"
+      - "crates/**"
+      - ".github/workflows/perf-guard.yml"
+  # pull_request deliberately absent: expensive lane deferred to main push,
+  # nightly schedule and workflow_dispatch (PR queue is Linux-only; CI summary gate).
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  pool-status:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+  cow-materialization-budget:
+    name: COW materialization hit budget
+    needs: [cache-pre-prune, pool-status]
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          cache: false
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          linker: fast
+
+      # Issue #1039: keep this independent from the main-only benchmark
+      # matrix so pull requests cannot merge before exercising the budget.
+      - name: Run COW materialization budget
+        shell: bash
+        env:
+          # The required gate compiles the daemon-core library test from a
+          # cold target tree on a constrained hosted runner.
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: |
+          set -euo pipefail
+          # #1500 renamed the timing test to this exact-count test; the old
+          # filter matched nothing and the step passed while running 0 tests.
+          # --exact pins the full path, and the grep fails the step unless
+          # libtest actually ran exactly that one test.
+          log="$RUNNER_TEMP/cow-materialization.log"
+          soldr cargo test -p zccache-daemon-core --features test-support --lib -- \
+            --exact daemon::server::persist::tests::cow_materialization_probes_the_volume_once_not_per_delivery \
+            2>&1 | tee "$log"
+          if ! grep -Eq 'test result: ok\. 1 passed' "$log"; then
+            echo "::error::COW materialization budget ran no test (filter matched nothing)"
+            exit 1
+          fi
+
+  build-perf-benchmark:
+    name: Build perf benchmark binary
+    needs: [cache-pre-prune, pool-status]
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          cache: false
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          linker: fast
+
+      - name: Build perf benchmark binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Time the optimized daemon users run, as the standalone campaign
+          # (ci/docker/standalone_perf_entrypoint.sh) does. A dev-profile
+          # bench roughly doubled zccache's measured overhead per C miss.
+          soldr cargo test -p zccache --test perf_bench_test --release --no-run
+          soldr cargo build -p zccache --features ci-bin --bin zccache-ci
+          bench_bin="$(
+            find target/release/deps \
+              -maxdepth 1 \
+              -type f \
+              -name 'perf_bench_test-*' \
+              -perm -111 \
+              | head -n 1
+          )"
+          if [[ -z "$bench_bin" ]]; then
+            echo "perf_bench_test binary was not found" >&2
+            exit 1
+          fi
+          mkdir -p perf-guard-bin
+          cp "$bench_bin" perf-guard-bin/perf_bench_test
+          cp target/debug/zccache-ci perf-guard-bin/zccache-ci
+          chmod +x perf-guard-bin/perf_bench_test
+          chmod +x perf-guard-bin/zccache-ci
+
+      - name: Upload perf benchmark binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-guard-binary
+          path: perf-guard-bin
+          if-no-files-found: error
+
+  perf-guard:
+    name: ${{ matrix.label }} speed floor
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: [build-perf-benchmark, cache-pre-prune]
+    # Kernel sysctls and perf events require a GitHub-hosted VM.
+    runs-on: ubuntu-24.04
+    # The watchdog terminates one command at 75 minutes. Leave room for job
+    # setup, earlier matrix tests, summaries, and always-run artifact uploads.
+    timeout-minutes: 120
+    env:
+      PERF_GUARD_CONSOLE_OUTPUT: lite
+      PERF_GUARD_DIAGNOSTIC_AFTER_SECONDS: "3600"
+      PERF_GUARD_TIMEOUT_SECONDS: "4500"
+      PERF_GUARD_HEARTBEAT_SECONDS: "300"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c
+            label: C
+            artifact: c
+          - language: c++
+            label: C++
+            artifact: cpp
+          - language: rust
+            label: Rust
+            artifact: rust
+
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          cache: false
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          linker: fast
+
+      - uses: mozilla-actions/sccache-action@v0.0.10
+        with:
+          version: "v0.10.0"
+
+      - name: Install benchmark tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang gdb
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+
+      - name: Download perf benchmark binary
+        uses: actions/download-artifact@v7
+        with:
+          name: perf-guard-binary
+          path: perf-guard-bin
+
+      - name: Prepare perf benchmark binary
+        shell: bash
+        run: |
+          chmod +x perf-guard-bin/perf_bench_test perf-guard-bin/zccache-ci
+          echo "ZCCACHE_CI_BIN=$PWD/perf-guard-bin/zccache-ci" >> "$GITHUB_ENV"
+
+      # Issue #596: the perf benchmark binary spawns rustc from worker
+      # tempdirs that have no rust-toolchain.toml — without a configured
+      # default in setup-soldr's managed RUSTUP_HOME, rustup's shim
+      # fails with "could not choose a version of rustc to run". Pin
+      # the default to the same toolchain the rest of CI builds with
+      # (sourced from rust-toolchain.toml at repo root) so every rustc
+      # subprocess resolves regardless of CWD.
+      - name: Pin rustup default toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Parse `channel = "1.95.0"` from rust-toolchain.toml.
+          # Previous awk-with-multi-char-FS extracted the space
+          # between `=` and the opening quote into $2 instead of the
+          # actual value into $3, so `rustup default ' '` errored
+          # with "toolchain ' ' is not installed". Use sed with a
+          # capture group for unambiguous extraction.
+          toolchain="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml | head -n1)"
+          if [[ -z "$toolchain" || "$toolchain" =~ ^[[:space:]]*$ ]]; then
+            echo "could not read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          rustup default "$toolchain"  # ci-lint: allow RUST-001 pins rustup's default for toolchain-less perf fixture tempdirs (#596)
+          rustc --version  # ci-lint: allow RUST-001 pins rustup's default for toolchain-less perf fixture tempdirs (#596)
+
+      # #1861/#1807: record runner hardware identity + contention baseline in
+      # its own step, outside every timed benchmark command.
+      - name: Record runner identity
+        shell: bash
+        env:
+          MATRIX_LABEL: ${{ matrix.label }}
+        run: bash ci/runner_identity.sh begin
+
+      # --- Per-test perf guard steps -----------------------------------
+      # Each benchmark test gets its own step so the GitHub Actions UI shows
+      # per-test timing and failure status. Each step writes its results to
+      # `perf-guard-output/<test_name>/`. The final aggregation step combines
+      # those into a single pass/fail outcome for the job.
+
+      - name: "C — perf_c_zccache_vs_bare"
+        if: matrix.language == 'c'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          # Hosted cold-start samples on the August 2026 image repeatedly
+          # settled at 0.806x-0.844x while warm hits stayed above 22x. The
+          # stable local Docker matrix remains the authoritative timing gate;
+          # retain a 0.75x hosted smoke floor for gross cold regressions.
+          # 0.80x (a 542 ms added-time budget) flaked on main by ~10 ms
+          # (#1824); 0.75x gives a 723 ms budget over the 2.17s reference.
+          # On a runner whose bare run beats the calibration runner's, the
+          # floor keeps its added-time budget (ci/perf_floor.py, #1445).
+          uv run --no-project python -m ci.perf_guard --run-benchmarks --language c --test perf_c_zccache_vs_bare \
+            --attempts 3 --cold-bare-threshold 0.75 \
+            --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_c_zccache_vs_bare || true
+
+      - name: "C — perf_c_archive_link"
+        if: matrix.language == 'c'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language c --test perf_c_archive_link \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_c_archive_link || true
+
+      - name: "C++ — perf_response_file"
+        if: matrix.language == 'c++'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language c++ --test perf_response_file \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_response_file || true
+
+      - name: "C++ — perf_cpp_sibling_remap_warm"
+        if: matrix.language == 'c++'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language c++ --test perf_cpp_sibling_remap_warm \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_cpp_sibling_remap_warm || true
+
+      - name: "C++ — perf_cpp_driver_link"
+        if: matrix.language == 'c++'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language c++ --test perf_cpp_driver_link \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_cpp_driver_link || true
+
+      # Keep the historically hanging multi-source benchmark last. A timeout
+      # marker skips every later benchmark in the job so summaries and the
+      # always-run artifact upload retain headroom.
+      - name: "C++ — perf_warm_cache_zccache_vs_sccache"
+        if: matrix.language == 'c++'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language c++ --test perf_warm_cache_zccache_vs_sccache \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_warm_cache_zccache_vs_sccache || true
+
+      - name: "Rust — perf_rustc_zccache_vs_sccache"
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          # Hosted cold-check samples repeatedly settle near 0.80x while warm
+          # cache checks remain strongly green. Keep enough headroom for
+          # runner variance without masking the 0.335x gross-regression case.
+          # Faster-than-calibration runners keep the added-time budget
+          # (ci/perf_floor.py, #1445).
+          uv run --no-project python -m ci.perf_guard --run-benchmarks --language rust --test perf_rustc_zccache_vs_sccache \
+            --attempts 3 --cold-bare-threshold 0.75 \
+            --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_rustc_zccache_vs_sccache || true
+
+      - name: "Rust — perf_rustc_sibling_remap_warm"
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language rust --test perf_rustc_sibling_remap_warm \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_rustc_sibling_remap_warm || true
+
+      - name: "Rust — perf_rust_workspace_link"
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          if [[ -f perf-guard-output/.watchdog-timeout ]]; then exit 0; fi
+          uv run python -m ci.perf_guard --run-benchmarks --language rust --test perf_rust_workspace_link \
+            --attempts 3 --benchmark-binary "$PWD/perf-guard-bin/perf_bench_test" \
+            --output-dir perf-guard-output/perf_rust_workspace_link || true
+
+      - name: Record runner contention delta
+        if: always()
+        shell: bash
+        env:
+          MATRIX_LABEL: ${{ matrix.label }}
+        run: bash ci/runner_identity.sh end
+
+      - name: Aggregate perf guard results
+        id: perf_guard
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          overall=0
+          # Highlight any line containing "FAIL" in red so the runner log
+          # surfaces regressions at a glance. Restored from commit 06424f7
+          # after the per-test split (46bbbee) inadvertently dropped it.
+          print_fail_colored() {
+            local line
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              if [[ "$line" == *FAIL* ]]; then
+                printf '\033[31m%s\033[0m\n' "$line"
+              else
+                printf '%s\n' "$line"
+              fi
+            done
+          }
+          case "${{ matrix.language }}" in
+            c)
+              expected=(perf_c_zccache_vs_bare perf_c_archive_link)
+              ;;
+            c++)
+              expected=(perf_response_file perf_cpp_sibling_remap_warm perf_cpp_driver_link perf_warm_cache_zccache_vs_sccache)
+              ;;
+            rust)
+              expected=(perf_rustc_zccache_vs_sccache perf_rustc_sibling_remap_warm perf_rust_workspace_link)
+              ;;
+          esac
+          for name in "${expected[@]}"; do
+            dir="perf-guard-output/$name"
+            result_file="$dir/perf-guard-result.txt"
+            summary_file="$dir/perf-guard-summary.md"
+            echo "::group::$name"
+            if [[ -f "$summary_file" ]]; then
+              print_fail_colored < "$summary_file"
+            fi
+            if [[ -f "$result_file" ]]; then
+              result="$(cat "$result_file")"
+              if [[ "$result" == *FAILED* ]]; then
+                overall=1
+                echo "::error title=Perf guard failed ($name)::$result"
+              else
+                echo "::notice title=Perf guard ok ($name)::$result"
+              fi
+              printf '%s\n' "$result" | print_fail_colored
+            else
+              overall=1
+              echo "::error title=Perf guard missing ($name)::no perf-guard-result.txt produced"
+            fi
+            echo "::endgroup::"
+          done
+          echo "status=$overall" >> "$GITHUB_OUTPUT"
+
+      - name: Upload perf guard artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-guard-${{ matrix.artifact }}-output
+          path: perf-guard-output
+          if-no-files-found: warn
+
+      # When any per-test step regressed, re-run only the failing tests under
+      # `perf record` and turn the captured stacks into a flamegraph + top-N
+      # report. The dev test binary is already built with
+      # debug = "line-tables-only" (see [profile.dev] in Cargo.toml), so the
+      # captured samples resolve to zccache_* function names + source lines.
+      - name: Profile failing perf guard run
+        id: profile_failure
+        if: steps.perf_guard.outputs.status != '0'
+        shell: bash
+        run: |
+          set +e
+
+          # This is diagnostic-only and follows an already-recorded guard
+          # failure. Bound every external profiler phase so a package mirror,
+          # stuck workload, or malformed perf stream cannot strand the job.
+          timeout 5m sudo apt-get update -qq
+          timeout 5m sudo apt-get install -y -qq \
+            linux-tools-common \
+            linux-tools-generic \
+            "linux-tools-$(uname -r)" \
+            || timeout 5m sudo apt-get install -y -qq linux-tools-common linux-tools-generic
+          # Profiling is diagnostic-only. Bound the first-time Inferno build
+          # so a registry/compiler stall cannot consume the entire Perf Guard
+          # job after the actual benchmark result has already been recorded.
+          timeout 10m soldr cargo install inferno --locked --quiet
+
+          # Allow `perf record` to capture without elevated privileges.
+          echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid >/dev/null
+          echo 0 | sudo tee /proc/sys/kernel/kptr_restrict >/dev/null
+
+          mkdir -p perf-profile-output
+          pushd perf-profile-output >/dev/null
+
+          # Profile only the per-test directories whose result.txt is FAILED.
+          FAILED_TESTS=""
+          for dir in ../perf-guard-output/*/; do
+            [[ -d "$dir" ]] || continue
+            result_file="$dir/perf-guard-result.txt"
+            name="$(basename "$dir")"
+            if [[ -f "$result_file" ]] && grep -q FAILED "$result_file"; then
+              FAILED_TESTS="$FAILED_TESTS $name"
+            fi
+          done
+
+          for test_name in $FAILED_TESTS; do
+            echo "::group::perf record: $test_name"
+            timeout --signal=TERM --kill-after=15s 5m perf record \
+              -F 999 \
+              -g --call-graph dwarf \
+              -o "$test_name.perf.data" \
+              -- ../perf-guard-bin/perf_bench_test "$test_name" \
+                --nocapture --ignored --test-threads=1
+            record_status=$?
+            echo "perf record exit: $record_status"
+
+            if [[ -f "$test_name.perf.data" ]]; then
+              timeout --signal=TERM --kill-after=15s 2m perf script \
+                -i "$test_name.perf.data" > "$test_name.script.txt" 2>/dev/null
+              if [[ -s "$test_name.script.txt" ]]; then
+                timeout --signal=TERM --kill-after=15s 2m inferno-collapse-perf \
+                  < "$test_name.script.txt" > "$test_name.collapsed.txt"
+                if [[ -s "$test_name.collapsed.txt" ]]; then
+                  timeout --signal=TERM --kill-after=15s 2m inferno-flamegraph \
+                    < "$test_name.collapsed.txt" > "$test_name.flamegraph.svg"
+
+                  # Top 20 hot stacks (inclusive sample count).
+                  sort -rn -k2 -t' ' "$test_name.collapsed.txt" \
+                    | head -20 > "$test_name.top20-stacks.txt"
+
+                  # Top 20 hot leaf functions (self-time).
+                  awk -F';' '{
+                    n = split($NF, parts, " ")
+                    leaf = parts[1]
+                    cnt = parts[2] + 0
+                    tot[leaf] += cnt
+                  }
+                  END {
+                    for (k in tot) print tot[k], k
+                  }' "$test_name.collapsed.txt" \
+                    | sort -rn | head -20 > "$test_name.top20-self.txt"
+
+                  grep -E '^[0-9]+ (zccache|_ZN.*zccache)' "$test_name.top20-self.txt" \
+                    > "$test_name.top20-zccache.txt" || true
+                fi
+              fi
+            fi
+            echo "::endgroup::"
+          done
+
+          popd >/dev/null
+
+          {
+            echo "## Profiler results: ${{ matrix.label }} speed floor"
+            echo ""
+            echo "Full data (perf.data, flamegraph SVGs, folded stacks, top-N tables) is in the"
+            echo "\`perf-profile-${{ matrix.artifact }}\` artifact."
+            echo ""
+            shopt -s nullglob
+            for top_self in perf-profile-output/*.top20-self.txt; do
+              [[ -f "$top_self" ]] || continue
+              base="$(basename "$top_self" .top20-self.txt)"
+              echo "### $base"
+              echo ""
+              echo "**Top leaf functions (self samples × function):**"
+              echo ""
+              echo '```'
+              head -20 "$top_self"
+              echo '```'
+              echo ""
+              top_zc="perf-profile-output/$base.top20-zccache.txt"
+              if [[ -s "$top_zc" ]]; then
+                echo "**zccache-only leaves (filtered):**"
+                echo ""
+                echo '```'
+                head -20 "$top_zc"
+                echo '```'
+                echo ""
+              fi
+              top_stacks="perf-profile-output/$base.top20-stacks.txt"
+              if [[ -s "$top_stacks" ]]; then
+                echo "**Top 20 hot stacks (inclusive samples × full stack):**"
+                echo ""
+                echo '```'
+                head -20 "$top_stacks"
+                echo '```'
+                echo ""
+              fi
+            done
+            shopt -u nullglob
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit 0
+
+      - name: Upload profile artifacts
+        if: steps.perf_guard.outputs.status != '0'
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-profile-${{ matrix.artifact }}
+          path: perf-profile-output
+          if-no-files-found: warn
+
+      - name: Fail job if any per-test guard failed
+        if: always()
+        shell: bash
+        run: |
+          status="${{ steps.perf_guard.outputs.status }}"
+          if [[ -z "$status" || "$status" != "0" ]]; then
+            echo "::error title=Perf guard failed::one or more per-test perf guards failed"
+            exit 1
+          fi
+          echo "All per-test perf guards passed."
+
+  # Push/schedule-only gate (too slow for the merge queue): report a red main
+  # to a `main-red` tracking issue instead of reddening it silently.
+  main-red-notify:
+    name: Main red notifier
+    needs: [cache-pre-prune, cow-materialization-budget, build-perf-benchmark, perf-guard, pool-status]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Report main status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 python -m ci.main_red_notify

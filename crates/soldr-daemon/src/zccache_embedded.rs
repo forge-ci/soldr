@@ -991,3 +991,7 @@ mod test_harness_tests;
 #[cfg(test)]
 #[path = "zccache_embedded_retired_store_tests.rs"]
 pub(crate) mod retired_store_tests;
+
+#[cfg(test)]
+#[path = "zccache_embedded_admission_tests.rs"]
+mod admission_tests;

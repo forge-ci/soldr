@@ -255,12 +255,13 @@
         "cli_toolchain_home_boundary",
         "doctor_standalone_zccache",
         "python_compat_sysroot",
+        "rustup_tree_reuse",
         "save_bench",
         "scope_isolation",
         "source_mtime_freshness"
       ],
       "disposition": "native-linux-once",
-      "reason": "These modules validate portable archive, compatibility-sysroot, and CLI contracts. Cargo-home selection uses fake Rustup executables to check the resolver and PATH order on the Linux host. Scope isolation runs fake-toolchain front-door commands under two SOLDR_SCOPE ids over a read-only lower. Source-mtime freshness launches a real Cargo fixture for the package fingerprint contract and requires the canonical host toolchain."
+      "reason": "These modules validate portable archive, compatibility-sysroot, and CLI contracts. Cargo-home selection uses fake Rustup executables to check the resolver and PATH order on the Linux host. Rustup tree reuse uses a counting mirror and an x86_64 Linux toolchain fixture. Scope isolation runs fake-toolchain front-door commands under two SOLDR_SCOPE ids over a read-only lower. Source-mtime freshness launches a real Cargo fixture for the package fingerprint contract and requires the canonical host toolchain."
     },
     {
       "id": "toolchain-target-replay",

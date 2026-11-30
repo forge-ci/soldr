@@ -1,0 +1,25 @@
+[package]
+name = "ban_std_pathbuf"
+# 2026-06-15: bumped to bust the dylint .so cache when allowlist.txt
+# changes. setup-soldr's dylint-cache key hashes the manifest but not
+# src/allowlist.txt, so a content-only change to the allowlist does
+# not invalidate the cached compiled plugin and the OLD allowlist
+# stays in effect.
+version = "0.4.3"
+description = "Ban std::path::PathBuf outside approved adapters and legacy allowlist"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = "=6.2.0"
+
+[dev-dependencies]
+dylint_testing = "=6.2.0"
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[workspace]

@@ -1,0 +1,135 @@
+name: Linux
+
+on:
+  # Manual full run (includes native arm64); see the `arm` job.
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  # run_id fallback on non-PR events: GitHub keeps at most ONE pending run
+  # per group, so a ref-only group silently cancels queued main-push SHAs.
+  group: ci-linux-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # GEN-021 verified reuse, SHADOW mode only (zackees/ci.yml#162). It records
+  # whether this main push's tree is byte-identical to a PR head whose Linux
+  # CI passed the jobs listed below, in the job summary. Observation only:
+  # nothing needs this job, `--mode shadow` always reports reuse=false, and
+  # continue-on-error keeps any failure here from turning the run red.
+  # Required jobs: green on both recent PR and main-push runs; the cache
+  # pre-prune barrier is main-push cache plumbing, not validation, so it is
+  # deliberately not a proof requirement.
+  reuse-shadow:
+    needs: pool
+    name: Verified reuse decision (shadow)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out ci-lint (zackees/ci.yml, pinned)
+        uses: actions/checkout@v6
+        with:
+          repository: zackees/ci.yml
+          ref: eebef02a4828467adde0ab97df15c7672683c45c
+          path: .ci-lint
+          persist-credentials: false
+      - name: Verified reuse decision (GEN-021, shadow)
+        working-directory: .ci-lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -m ci_lint reuse-check --workflow ci.yml --mode shadow
+          --max-age-hours 24
+          --required-job "Linux / x86 / Check"
+          --required-job "Linux / x86 / Test"
+          --required-job "Linux / x86-musl / Check (linux-x86-musl)"
+          --required-job "Linux / arm-musl / Check (linux-arm-musl)"
+
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+
+  pool:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+      runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && steps.signal.outputs.pool-unavailable != 'true' && vars.FORGE_POOL_LABELS || '"ubuntu-latest"' }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  x86:
+    needs: [cache-pre-prune, pool]
+    if: ${{ !cancelled() && needs.cache-pre-prune.result == 'success' }}
+    uses: ./.github/workflows/ci-check.yml
+    secrets: inherit # SOLDR_S3_CACHE_* for setup-soldr's S3 build cache
+    with:
+      os: ubuntu-latest
+      # The pool's runs-on JSON, or "ubuntu-latest"; `os` keeps naming the
+      # lane (cache keys and Linux-only steps read it).
+      runner: ${{ needs.pool.outputs.runs-on }}
+
+  arm:
+    needs: cache-pre-prune
+    # Native arm64 is off the PR and main-push paths: its cook/registry/build
+    # caches were ~1 GB of the repo's 10 GB on main. It runs only on a manual
+    # dispatch (ci-full equivalent), which never saves caches (save-cache is
+    # main-push-only). The arm64 musl cross check below still runs on every
+    # PR and push (cheap, compiles the aarch64 target from the x64 runner).
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci-check.yml
+    secrets: inherit # SOLDR_S3_CACHE_* for setup-soldr's S3 build cache
+    with:
+      os: ubuntu-24.04-arm
+
+  x86-musl:
+    needs: [cache-pre-prune, pool]
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    uses: ./.github/workflows/ci-check-cross.yml
+    secrets: inherit # SOLDR_S3_CACHE_* for setup-soldr's S3 build cache
+    with:
+      os: ubuntu-latest
+      runner: ${{ needs.pool.outputs.runs-on }}
+      target: x86_64-unknown-linux-musl
+      label: linux-x86-musl
+
+  arm-musl:
+    needs: cache-pre-prune
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    uses: ./.github/workflows/ci-check-cross.yml
+    secrets: inherit # SOLDR_S3_CACHE_* for setup-soldr's S3 build cache
+    with:
+      # setup-soldr's aarch64-musl cross compiler is an x86_64 host tool.
+      # Native ARM coverage remains in the separate arm job above.
+      os: ubuntu-latest
+      target: aarch64-unknown-linux-musl
+      label: linux-arm-musl

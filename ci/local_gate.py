@@ -411,6 +411,10 @@ def checks(base: str | None = None) -> list[Check]:
                 ".",
                 "--baseline",
                 "ci/py-lint-baseline.json",
+                # Apply Soldr's Python rules to Soldr code. The #4451
+                # snapshot carries zccache's independent CI and tooling.
+                "--exclude",
+                "_vender/zccache/**",
             ),
             "guards",
         ),

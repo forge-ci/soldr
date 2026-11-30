@@ -1,0 +1,209 @@
+name: Filesystem Matrix
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 0"
+  # push and pull_request deliberately absent (soldr#4395): hosted macOS and
+  # windows-11-arm capacity is shared org-wide, so this lane runs nightly,
+  # on dispatch, and (macOS) as the auto-release.yml macOS release gate.
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  # Nightly/dispatch only: a newer run supersedes an older one on the same ref.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    with:
+      check-pool: true
+    permissions:
+      actions: read
+      contents: read
+
+  matrix:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    needs: cache-pre-prune
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        if: matrix.os != 'windows-latest'
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          # The filesystem contract test had 245 compiler misses and no hits;
+          # don't persist a macOS archive that this lane cannot reuse (#1677).
+          build-cache: ${{ matrix.os != 'macos-15' }}
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          prebuild-deps: ${{ startsWith(matrix.os, 'ubuntu') && 'soldr-cook' || 'none' }}
+          linker: fast
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        if: matrix.os == 'windows-latest'
+        with:
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          # Windows Test/CI already maintains this reusable debug-profile base.
+          # The FS contract lane records no build-cache compiler hits.
+          build-cache: false
+          cargo-registry-cache: true
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          prebuild-deps: none
+          linker: fast
+      - name: Install Linux filesystem tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y btrfs-progs dosfstools e2fsprogs
+      - name: Report disk space (Windows diagnostic)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+      - name: Run capability and behavior matrix
+        shell: bash
+        env:
+          ZCCACHE_REQUIRE_FS_MATRIX: "1"
+          # GitHub-hosted Windows runners keep the checkout/build on the
+          # roomy D: drive (via RUNNER_TEMP / the workspace path) but
+          # tempfile::tempdir() defaults to C:\Users\...\AppData\Local\Temp
+          # when TEMP/TMP aren't set — a much smaller volume. The refs-vhdx
+          # row's `diskpart create vdisk` was intermittently failing there
+          # with "There is not enough space on the disk" even for a small
+          # dynamic VHDX. Point TEMP/TMP at RUNNER_TEMP (same drive as the
+          # workspace) so VHDX images land on the drive with real headroom.
+          # No-op on Linux/macOS, which use TMPDIR instead.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          # This compiles the daemon-core library test on each hosted OS.
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: >-
+          soldr cargo test -p zccache-daemon-core --features test-support --lib
+          filesystem_materialization_matrix_prints_loud_summary -- --nocapture --test-threads=1  # ci-lint: allow RUST-017 one named acceptance test, its printed summary is the evidence
+      - name: ReFS cluster-rounding acceptance
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ZCCACHE_REQUIRE_REFS: "1"
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: >-
+          soldr cargo test -p zccache-daemon-core --features test-support --lib
+          refs_non_cluster_multiple_round_trips -- --nocapture --test-threads=1  # ci-lint: allow RUST-017 one named acceptance test, its printed summary is the evidence
+
+  observe-macos-queue:
+    name: Observe macOS runner queue
+    # Start the queue budget only when the watched jobs become eligible.
+    needs: cache-pre-prune
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+      - name: Bound macOS queue starvation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          uv run --no-project --python 3.13 python ci/observe_runner_queue.py
+          --repository "${{ github.repository }}" --run-id "${{ github.run_id }}"
+          --runner macos-15 --job "matrix (macos-15)" --token "$GITHUB_TOKEN"
+
+  large-cow:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    needs: cache-pre-prune
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          prebuild-deps: ${{ startsWith(matrix.os, 'ubuntu') && 'soldr-cook' || 'none' }}
+          linker: fast
+      - name: Install btrfs fixture tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y btrfs-progs
+      - name: Run required >4 GiB COW acceptance
+        shell: bash
+        env:
+          ZCCACHE_REQUIRE_LARGE_COW: "1"
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: >-
+          soldr cargo test -p zccache-daemon-core --features test-support --lib
+          reflink_larger_than_four_gib_uses_chunked_clone -- --nocapture --test-threads=1  # ci-lint: allow RUST-017 one named acceptance test, its printed summary is the evidence
+
+  # Push/schedule-only gate (too slow for the merge queue): report a red main
+  # to a `main-red` tracking issue instead of reddening it silently.
+  main-red-notify:
+    name: Main red notifier
+    needs: [cache-pre-prune, matrix, observe-macos-queue, large-cow]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Report main status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 python -m ci.main_red_notify

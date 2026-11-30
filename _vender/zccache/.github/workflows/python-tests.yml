@@ -1,0 +1,239 @@
+name: Python Tests
+
+# Runs two Python test shapes:
+#   * the fast `ci/tests/` repo-hygiene suite, which needs no native build;
+#   * all source Python suites with the three real PyO3 modules staged in place.
+#
+# The native job is Linux-only by design.  Release wheel smoke tests cover the
+# other native platform families; a matrix here would rebuild the same PyO3
+# contracts without adding a distinct source-level test surface.
+#
+# Called by CI on pull_request and merge_group, including docs-only changes.
+# Main pushes run through the same CI aggregate.
+#
+# Runs on `ubuntu-latest` for `git` and `jq`, both preinstalled -- `jq` is
+# required by the `perf/lib/common.sh` helpers that test_perf_infrastructure_guard
+# drives (without it 15 tests fail).
+#
+# Python floor is 3.11: `ci/tests` imports `tomllib` directly, which is stdlib
+# only from 3.11, so 3.10 fails at collection with 7 import errors. 3.13 is
+# pinned rather than run as a matrix because these are repo-hygiene tests --
+# nothing here ships across multiple interpreters, so a matrix would buy
+# nothing. The pin is passed to `uv run` explicitly: `uv` selects its own
+# interpreter and prefers its managed builds, so an `actions/setup-python`
+# step alone would NOT determine the version actually used.
+#
+# Re-run locally with the same command the job uses:
+#   PYTHONPATH=. uv run --no-project --python 3.13 --with pytest --with pillow \
+#     --with pyyaml python -m pytest ci/tests
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+# Auto-cancel superseded PR runs: pushing again to a feature branch
+# supersedes the in-flight run instead of queueing behind it. Non-PR events
+# key on run_id so each gets its own group -- GitHub keeps only ONE pending
+# run per group, so a shared group silently drops queued main-push SHAs.
+concurrency:
+  # Literal prefix, not github.workflow: when ci.yml calls this workflow,
+  # github.workflow is the caller's "CI" and would collide with its group.
+  group: Python Tests-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pool-status:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+  pytest:
+    name: ci/tests
+    needs: [cache-pre-prune, pool-status]
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    # Observed wall time is ~90s; this only has to catch a genuine hang.
+    # test_perf_watchdog spawns real child processes and one test shells out
+    # to `docker info`, so an unbounded default of 6h is the wrong backstop.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          # `uv.lock` is gitignored, so the default glob has no key input and
+          # the cache key would never vary. Key on this file instead, so
+          # editing the `--with` list below rolls the cache.
+          cache-dependency-glob: ".github/workflows/python-tests.yml"
+
+      # --no-project: the suite is pure Python and reads the repo from source,
+      # so there is nothing to build, and `uv.lock` is gitignored (no --frozen).
+      # PYTHONPATH makes `ci` importable without installing the project.
+      - name: Run ci/tests
+        env:
+          PYTHONPATH: .
+        run: |
+          uv run --no-project --python 3.13 \
+            --with pytest \
+            --with pillow \
+            --with pyyaml \
+            python -m pytest ci/tests -q -rs --durations=10
+
+  native-pytest:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    name: native Python suites (Linux)
+    needs: cache-pre-prune
+    # The native Python workflow tests pin this job and its release cook profile to hosted Ubuntu.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      # Run 41507829214 hit soldr's 5 GiB build-volume block; free unused SDKs first.
+      - name: Reclaim hosted runner disk
+        run: python3 ci/reclaim_runner_disk.py
+
+      # The PyO3 modules use abi3-py310, and 3.13 is the canonical workflow
+      # interpreter. setup-python also supplies the interpreter PYO3 probes.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: ".github/workflows/python-tests.yml"
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          linker: fast
+          prebuild-deps: soldr-cook
+          prebuild-deps-flags: "--release"
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+
+      - name: Build native Python test artifacts
+        shell: bash
+        run: |
+          export PYO3_PYTHON="$(uv python find 3.13)"
+          # Keep each package in a separate Cargo invocation. Combining the
+          # three cdylibs makes Windows link the same PyO3 symbols twice.
+          soldr cargo build --release -p zccache --features zccache-bin --bin zccache
+          soldr cargo build --release -p zccache-cli --features python --lib
+          # #1497 split these featureless PyO3 hosts from their rlib engines;
+          # `python` is intentionally only a feature of zccache-cli.
+          soldr cargo build --release -p zccache-watcher-py --lib
+          soldr cargo build --release -p zccache-fingerprint-py --lib
+
+      - name: Stage native Python extensions
+        shell: bash
+        run: |
+          EXT_SUFFIX="$(uv run --no-project --python 3.13 python -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
+          test -n "$EXT_SUFFIX"
+          cp target/release/libzccache_cli.so "python/zccache/_native$EXT_SUFFIX"
+          cp target/release/libzccache_watcher.so "python/zccache/watcher/_native$EXT_SUFFIX"
+          cp target/release/libzccache_fingerprint.so "python/zccache/fingerprint/_native$EXT_SUFFIX"
+          cp target/release/libzccache_watcher.so "crates/zccache-watcher/python/zccache/watcher/_native$EXT_SUFFIX"
+          cp target/release/libzccache_fingerprint.so "crates/zccache-fingerprint/python/zccache/fingerprint/_native$EXT_SUFFIX"
+          # NativeClient must see a daemon started from the real multi-call
+          # binary, not attempt to deploy the Python interpreter as a daemon.
+          echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+
+      - name: Start isolated native Python daemon
+        shell: bash
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/zccache-python-tests/cache
+          ZCCACHE_DAEMON_NAMESPACE: native-python-tests
+        run: |
+          target/release/zccache start
+          for attempt in $(seq 1 30); do
+            if target/release/zccache status; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "zccache daemon did not become ready" >&2
+          exit 1
+
+      - name: Run native Python suites
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/zccache-python-tests/cache
+          ZCCACHE_DAEMON_NAMESPACE: native-python-tests
+        run: |
+          PYTHONPATH=python uv run --no-project --python 3.13 \
+            --with pytest \
+            --with clang-tool-chain-bins \
+            python -m pytest \
+            python/tests \
+            -q -rs --durations=10
+          # The watcher and fingerprint roots both expose a top-level `tests`
+          # package. Keep their collection processes separate so neither can
+          # shadow the other's module names or use an installed distribution.
+          PYTHONPATH=crates/zccache-watcher/python uv run --no-project --python 3.13 \
+            --with pytest \
+            python -m pytest \
+            crates/zccache-watcher/python/tests \
+            -q -rs --durations=10
+          PYTHONPATH=crates/zccache-fingerprint/python uv run --no-project --python 3.13 \
+            --with pytest \
+            python -m pytest \
+            crates/zccache-fingerprint/python/tests \
+            -q -rs --durations=10
+
+      - name: Build and install source distribution in a clean venv
+        run: uv run --no-project --python 3.13 python -m ci.source_dist --verify
+
+      - name: Stop isolated native Python daemon
+        if: always()
+        shell: bash
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/zccache-python-tests/cache
+          ZCCACHE_DAEMON_NAMESPACE: native-python-tests
+        run: |
+          target/release/zccache stop || true
+          rm -rf "$ZCCACHE_CACHE_DIR"

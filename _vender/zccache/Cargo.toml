@@ -1,0 +1,182 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zccache",
+    "crates/zccache-artifact",
+    "crates/zccache-audit",
+    "crates/zccache-compile-trace",
+    "crates/zccache-compiler",
+    "crates/zccache-core",
+    "crates/zccache-daemon-core",
+    "crates/zccache-depgraph",
+    "crates/zccache-download",
+    "crates/zccache-download-protocol",
+    "crates/zccache-fscache",
+    "crates/zccache-gha",
+    "crates/zccache-hash",
+    "crates/zccache-ipc",
+    "crates/zccache-protocol",
+    "crates/zccache-symbols",
+    "crates/zccache-test-support",
+    "crates/zccache-watcher",
+    "crates/zccache-watcher-py",
+    "crates/zccache-cli",
+    "crates/zccache-cli-core",
+    "crates/zccache-fingerprint",
+    "crates/zccache-fingerprint-py",
+]
+exclude = [
+    "dylints/ban_sweep_under_exclusion",
+    "dylints/ban_std_pathbuf",
+    "dylints/ban_unrooted_tempdir",
+    "dylints/ban_raw_subprocess_in_daemon",
+    "dylints/ban_tmp_literal",
+    "dylints/ban_legacy_artifact_path",
+    "dylints/ban_normalized_path_deref_containment",
+    "dylints/ban_dashmap_guard_across_blocking",
+    "dylints/ban_discarded_write_result",
+    "dylints/ban_client_refusal_in_scan",
+    "dylints/enforce_platform_boundary",
+    "dylints/ban_registered_env_read",
+    "dylints/ban_unbounded_sync",
+    "dylints/ban_swallowed_child_stdio",
+    "dylints/ban_raw_env_flag",
+    "dylints/ban_raw_network_access",
+    "dylints/ban_resident_artifact_publication",
+]
+
+[workspace.package]
+version = "1.15.26"
+edition = "2021"
+rust-version = "1.95.0"
+license = "AGPL-3.0-only"
+repository = "https://github.com/zackees/zccache"
+homepage = "https://github.com/zackees/zccache"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+console-subscriber = "0.5"
+serde = { version = "1", features = ["derive", "rc"] }
+bincode = "1"
+thiserror = "2"
+strum = { version = "0.27.2", features = ["derive"] }
+tracing = "0.1"
+twox-hash = { version = "2.1", default-features = false, features = ["xxhash3_64", "std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4", features = ["derive", "env"] }
+dashmap = "6"
+arc-swap = "1"
+clang = { version = "2", features = ["runtime"] }
+tempfile = "3"
+rayon = "1"
+memchr = "2"
+bytes = "1"
+prost = "0.14"
+prost-build = "0.14"
+protoc-bin-vendored = "3"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+regex = "1"
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+ruzstd = "0.7"
+lzma-rs = "0.3"
+# RUSTSEC-2026-0245: the abandoned predecessor permits archive path
+# traversal. Keep the dependency key stable for the amalgamated crate while
+# sourcing the maintained successor recommended by RustSec.
+sevenz-rust = { package = "sevenz-rust2", version = "0.22.2" }
+# The shared systems facade (kernal-api#69). Capabilities are enabled one
+# migration slice at a time, so this stays `default-features = false` and each
+# slice adds only the feature it needs.
+#
+# Exact pin: kernal-api is below 1.0, so every consumer pins the same published
+# release (kernal-api COMPATIBILITY.md). 0.1.26 adds automatic APE loading
+# for compiler spawns; no local path or patch override remains.
+kernal-api = { version = "=0.1.42", default-features = false }
+zccache = { path = "crates/zccache" }
+zccache-artifact = { path = "crates/zccache-artifact" }
+zccache-audit = { path = "crates/zccache-audit" }
+zccache-compile-trace = { path = "crates/zccache-compile-trace" }
+zccache-compiler = { path = "crates/zccache-compiler" }
+zccache-cli-core = { path = "crates/zccache-cli-core" }
+zccache-core = { path = "crates/zccache-core" }
+zccache-daemon-core = { path = "crates/zccache-daemon-core" }
+zccache-depgraph = { path = "crates/zccache-depgraph" }
+zccache-download = { path = "crates/zccache-download" }
+zccache-download-protocol = { path = "crates/zccache-download-protocol" }
+zccache-fscache = { path = "crates/zccache-fscache" }
+zccache-gha = { path = "crates/zccache-gha" }
+zccache-hash = { path = "crates/zccache-hash" }
+zccache-ipc = { path = "crates/zccache-ipc" }
+zccache-protocol = { path = "crates/zccache-protocol" }
+zccache-symbols = { path = "crates/zccache-symbols" }
+zccache-test-support = { path = "crates/zccache-test-support" }
+zccache-watcher = { path = "crates/zccache-watcher" }
+zccache-cli = { path = "crates/zccache-cli" }
+zccache-fingerprint = { path = "crates/zccache-fingerprint" }
+
+[workspace.metadata.dylint]
+libraries = [{ path = "dylints/*" }]
+
+# `soldr lint` is the one local linter, and it runs on the host: lint never
+# runs under bosn (local-gate.toml lane `rust-lint`). The built-in steps run
+# fmt, workspace Clippy and the host Dylint pass over `dylints/*` (above);
+# the extras cover the rest of ci.yml's `dylint`/`dylint-product` jobs and
+# clippy.yml's `clippy` job. ci/check_dylint_wiring.py keeps this in step.
+[workspace.metadata.soldr.lint]
+steps = ["fmt", "clippy", "dylint"]
+extra = [
+    ["uv", "run", "--no-project", "python", "ci/check_dylint_wiring.py"],
+    ["uv", "run", "--no-project", "python", "-m", "ci.lint", "--clippy-hosted"],
+    ["uv", "run", "--no-project", "python", "-m", "ci.lint", "--dylint-only", "--pass", "cross"],
+    ["uv", "run", "--no-project", "python", "-m", "ci.lint", "--dylint-only", "--pass", "product"],
+    ["uv", "run", "--no-project", "python", "-m", "ci.lint", "--dylint-fixture"],
+]
+
+# The workspace MSRV tracks rust-toolchain.toml. Lint configuration is also
+# enforced via CI clippy flags.
+#
+# Test ergonomics live in workspace-root `clippy.toml`
+# (`allow-{unwrap,expect,panic}-in-tests = true`), so the deny lints below
+# apply only to non-test code paths. See #944.
+
+[workspace.lints.clippy]
+unwrap_used        = "deny"
+unwrap_in_result   = "deny"
+panic_in_result_fn = "deny"
+expect_used        = "deny"
+
+# Keep just enough debug info for readable stack traces (function names +
+# source-line numbers) while dropping the DWARF variable/type tables that
+# dominate `target/` size. Trade-off: in-process debuggers like rust-gdb lose
+# variable inspection. Override locally with `CARGO_PROFILE_DEV_DEBUG=full
+# cargo …` when you need full debug info for a single build.
+#
+# `profile.test` inherits from `profile.dev`, so CI test compiles pick this up
+# too. Why this matters here: `target/` ships through setup-soldr's post-job
+# cache tar on every Windows runner, and DWARF bytes are pure dead weight in
+# that pipeline.
+[profile.dev]
+debug = "line-tables-only"
+
+# Release builds keep only `file:line` debug info — enough for a panic
+# backtrace or a profiler to attribute a sample to source, and nothing
+# else (no DWARF variable/type tables). The info is split into a
+# per-binary sidecar so the shipped binary stays slim:
+#   - Linux:        `<binary>.debug` (REL-009: the release build overrides
+#                   split-debuginfo to "off" and ci/release_symbols.py carves
+#                   the DWARF out post-link; see docs/DEBUG_SIDECARS.md)
+#   - macOS:        `<binary>.dSYM/` (dsymutil bundle)
+#   - Windows MSVC: `<binary>.pdb`  (always emitted by msvc, kept explicit)
+# The release workflow stages each sidecar alongside its binary
+# (`.github/workflows/release.yml` — "Stage debug sidecars" step), and
+# `zccache symbols install` lazily downloads the matching sidecar at
+# runtime when a backtrace needs symbolicating.
+# Override with `CARGO_PROFILE_RELEASE_DEBUG=none cargo build --release`
+# for a smallest-possible binary when even line info isn't needed.
+[profile.release]
+debug = "line-tables-only"
+split-debuginfo = "packed"

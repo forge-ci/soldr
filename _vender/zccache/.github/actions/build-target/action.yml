@@ -1,0 +1,823 @@
+name: Build target artifacts
+description: Build zccache binaries for a single target and stage release artifacts.
+
+inputs:
+  target:
+    description: Rust target triple to build.
+    required: true
+  binary_ext:
+    description: Executable suffix for the target, for example .exe.
+    required: false
+    default: ""
+  cache_key:
+    description: Cache key suffix passed to setup-soldr.
+    required: true
+  use_soldr:
+    description: Use setup-soldr for setup and caching.
+    required: false
+    default: "true"
+  save_cache:
+    description: Global setup-soldr save policy; false remains read-only everywhere.
+    required: false
+    default: "false"
+  cross_compile:
+    description: Build from a Linux x86 host with a soldr-managed cross driver.
+    required: false
+    default: "false"
+  prebuild_deps:
+    description: setup-soldr prebuild dependency mode.
+    required: false
+    default: soldr-cook
+  clear_target_after_setup:
+    description: Clear restored target artifacts after setup-soldr; use for cross-target builds.
+    required: false
+    default: "false"
+  require_debug_sidecars:
+    description: Fail when per-binary debug sidecars are missing.
+    required: false
+    default: "true"
+  include_python:
+    description: Build and stage Python extension artifacts.
+    required: false
+    default: "false"
+  python_version:
+    description: Python version to install for packaging and optional Python extension builds.
+    required: false
+    default: "3.13"
+  linker:
+    description: Optional linker executable for cross-compilation.
+    required: false
+    default: ""
+  strip:
+    description: Optional strip executable for the target.
+    required: false
+    default: ""
+  version:
+    description: Optional version string for standalone archive naming.
+    required: false
+    default: ""
+
+  authenticode_sign:
+    description: Authenticode-sign staged Windows PE files via Azure Artifact Signing before packaging (release only; the job needs id-token write).
+    required: false
+    default: "false"
+  azure_client_id:
+    description: Entra app client ID for the OIDC azure/login used by authenticode_sign.
+    required: false
+    default: ""
+  azure_tenant_id:
+    description: Entra tenant ID for the OIDC azure/login used by authenticode_sign.
+    required: false
+    default: ""
+  azure_signing_endpoint:
+    description: Azure Artifact Signing endpoint URL.
+    required: false
+    default: ""
+  azure_signing_account:
+    description: Azure Artifact Signing account name.
+    required: false
+    default: ""
+  azure_signing_profile:
+    description: Azure Artifact Signing certificate profile name.
+    required: false
+    default: ""
+  azure_sign_publisher:
+    description: Expected certificate subject (CN) checked after signing.
+    required: false
+    default: ""
+
+outputs:
+  staging_dir:
+    description: Directory containing staged binaries and optional Python artifacts.
+    value: ${{ steps.paths.outputs.staging_dir }}
+  standalone_dir:
+    description: Directory containing packaged standalone archives.
+    value: ${{ steps.paths.outputs.standalone_dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set output paths
+      id: paths
+      shell: bash
+      run: |
+        echo "staging_dir=${{ github.workspace }}/staging" >> "$GITHUB_OUTPUT"
+        echo "standalone_dir=${{ github.workspace }}/standalone" >> "$GITHUB_OUTPUT"
+
+    - name: Build Linux release binaries with split-debuginfo off
+      if: contains(inputs.target, 'unknown-linux')
+      shell: bash
+      run: |
+        # REL-009 (forge-ci/zccache#2266): rustc's "packed" split only
+        # splits crates rustc compiles here; std and cc-built C deps keep
+        # their DWARF in the binary. Link everything in, then carve it out
+        # post-link in "Stage artifacts" (ci/release_symbols.py split).
+        # macOS (packed .dSYM) and Windows MSVC (.pdb) keep Cargo.toml's
+        # "packed"; MSVC accepts no other value on stable.
+        echo "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off" >> "$GITHUB_ENV"
+
+    - name: Setup Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python_version }}
+
+    - name: Select Rust toolchain
+      shell: bash
+      run: |
+        echo "RELEASE_RUST_TOOLCHAIN=${{ inputs.cross_compile == 'true' && '1.95.0' || (contains(inputs.target, 'pc-windows-msvc') && '1.95.0-x86_64-pc-windows-msvc' || '1.95.0') }}" >> "$GITHUB_ENV"
+
+    - name: Install musl tools
+      if: inputs.cross_compile != 'true' && inputs.target == 'x86_64-unknown-linux-musl'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y musl-tools
+
+    - name: Install musl cross-compilation tools
+      if: inputs.cross_compile != 'true' && inputs.target == 'aarch64-unknown-linux-musl'
+      shell: bash
+      run: |
+        curl -fsSL -o aarch64-unknown-linux-musl.tar.xz \
+          https://github.com/cross-tools/musl-cross/releases/download/20250929/aarch64-unknown-linux-musl.tar.xz
+        tar xJf aarch64-unknown-linux-musl.tar.xz
+        echo "$PWD/aarch64-unknown-linux-musl/bin" >> "$GITHUB_PATH"
+
+    - name: Install GNU cross-compilation tools
+      if: inputs.cross_compile != 'true' && inputs.target == 'aarch64-unknown-linux-gnu'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gcc-aarch64-linux-gnu
+
+    - name: Configure cross-compilation linker
+      if: inputs.cross_compile != 'true' && inputs.linker != ''
+      shell: bash
+      run: |
+        TARGET_UPPER=$(echo "${{ inputs.target }}" | tr '[:lower:]-' '[:upper:]_')
+        TARGET_CC=$(echo "${{ inputs.target }}" | tr '-' '_')
+        echo "CARGO_TARGET_${TARGET_UPPER}_LINKER=${{ inputs.linker }}" >> "$GITHUB_ENV"
+        echo "CC_${TARGET_CC}=${{ inputs.linker }}" >> "$GITHUB_ENV"
+
+    - name: Configure cross C compatibility
+      if: inputs.cross_compile == 'true'
+      shell: bash
+      run: |
+        # Zig cross targets promote __DATE__/__TIME__ to an error, and soldr
+        # still materializes zig for the Linux/Darwin cross lanes. The
+        # mimalloc-pprof amalgamation reports its build timestamp, so retain
+        # the diagnostic without making that vendored C source unbuildable.
+        #
+        # Unlike the C++ language-mode override removed in #1439, this is a warning
+        # flag: it is safe to apply graph-wide because it does not change how
+        # any source is interpreted.
+        printf 'CFLAGS=%s\n' "${CFLAGS:+$CFLAGS }-Wno-error=date-time" >> "$GITHUB_ENV"
+        printf 'CXXFLAGS=%s\n' "${CXXFLAGS:+$CXXFLAGS }-Wno-error=date-time" >> "$GITHUB_ENV"
+
+    - name: Install LLVM dSYM tools
+      if: contains(inputs.target, 'apple-darwin')
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v dsymutil >/dev/null 2>&1; then
+          dsymutil --version
+          exit 0
+        fi
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends -y llvm
+        if command -v dsymutil >/dev/null 2>&1; then
+          dsymutil --version
+          exit 0
+        fi
+        llvm_dsymutil="$(command -v llvm-dsymutil || true)"
+        if [ -z "$llvm_dsymutil" ]; then
+          llvm_dsymutil="$(find -L /usr/bin -maxdepth 1 -type f -executable -name 'llvm-dsymutil*' -print | sort -V | tail -n 1)"
+        fi
+        test -n "$llvm_dsymutil" && test -x "$llvm_dsymutil"
+        sudo ln -s "$llvm_dsymutil" /usr/local/bin/dsymutil
+        test -x /usr/local/bin/dsymutil
+        dsymutil --version
+
+
+    - name: Request a static CRT before soldr prepares the target
+      if: contains(inputs.target, 'pc-windows-msvc')
+      shell: bash
+      run: |
+        # Must land in $GITHUB_ENV *before* setup-soldr runs. `soldr prepare`
+        # decides the CRT halves once, at setup time, and bakes them into
+        # CARGO_ENCODED_RUSTFLAGS; exporting +crt-static later in the build
+        # step is too late for that decision. Doing exactly that produced a
+        # link carrying soldr's dynamic set on 11 invocations and the static
+        # set on 1 -- `undefined symbol: strlen / abort / calloc`, i.e. no
+        # usable CRT at all.
+        #
+        # See zackees/soldr#2798 for the detection soldr does here, and
+        # zccache#269 for why the shipped .exe needs the static CRT.
+        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static" >> "$GITHUB_ENV"
+
+    - name: Wait for current-main cache pre-prune
+      if: inputs.use_soldr == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: ./.github/actions/wait-cache-pre-prune
+
+    - name: Setup soldr build cache
+      if: inputs.use_soldr == 'true'
+      uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+      with:
+        job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+        cook-delta: false # per-commit delta layer off (setup-soldr#528)
+        # Forward the caller's explicit global policy unchanged. Release
+        # callers remain read-only on every runner; auto is action-owned.
+        save-cache: ${{ inputs.save_cache }}
+        toolchain: 1.95.0
+        cross-targets: ${{ inputs.cross_compile == 'true' && inputs.target || '' }}
+        cache: true
+        solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+        cache-key-suffix: build-${{ inputs.cache_key }}
+        linker: ${{ inputs.cross_compile == 'true' && 'platform-default' || 'fast' }}
+        prebuild-deps: ${{ inputs.prebuild_deps }}
+        prebuild-deps-flags: "--release --target ${{ inputs.target }}"
+        compile-cache-stats: detailed
+        verify-compile-cache: ${{ inputs.cross_compile == 'true' && 'error' || 'off' }}
+
+    - name: Verify Rust host toolchain
+      shell: bash
+      run: |
+        info="$(soldr rustc -vV)"
+        printf '%s\n' "$info"
+        host="$(printf '%s\n' "$info" | awk '/^host: / { print $2 }')"
+        if [ "${{ inputs.cross_compile }}" = "true" ] && [ "$host" != "x86_64-unknown-linux-gnu" ]; then
+          echo "::error::Cross release builds require the Linux x86 host toolchain, got: ${host:-<missing>}" >&2
+          exit 1
+        fi
+        if [ "${{ inputs.cross_compile }}" != "true" ] && [[ "${{ inputs.target }}" == *pc-windows-msvc ]] && [ "$host" != "x86_64-pc-windows-msvc" ]; then
+          echo "::error::Windows release builds must use the MSVC host toolchain, got: ${host:-<missing>}" >&2
+          exit 1
+        fi
+
+    - name: Verify bootstrap zccache selection
+      if: inputs.cross_compile == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -n "${SOLDR_RUSTC_WRAPPER:-}"
+        test -x "$SOLDR_RUSTC_WRAPPER"
+        resolved="$(command -v zccache)"
+        if [ "$resolved" != "$SOLDR_RUSTC_WRAPPER" ]; then
+          echo "::error::Bootstrap zccache is not first on PATH: $resolved" >&2
+          exit 1
+        fi
+        "$SOLDR_RUSTC_WRAPPER" --version
+
+    - name: Clear restored target artifacts
+      if: inputs.clear_target_after_setup == 'true'
+      shell: bash
+      run: |
+        TARGET_DIR="target/${{ inputs.target }}"
+        if [ -e "$TARGET_DIR" ] || [ -L "$TARGET_DIR" ]; then
+          echo "Removing restored target artifacts from $TARGET_DIR"
+          rm -rf "$TARGET_DIR"
+        fi
+
+    - name: Remove stale release binaries
+      shell: bash
+      run: |
+        TARGET_DIR="target/${{ inputs.target }}/release"
+        rm -f \
+          "$TARGET_DIR/zccache${{ inputs.binary_ext }}" \
+          "$TARGET_DIR/zccache-fp${{ inputs.binary_ext }}"
+
+    # Static-link the MSVC C runtime (vcruntime + UCRT) for Windows release
+    # binaries. Without `+crt-static` the published `zccache.exe` declares
+    # imports against `VCRUNTIME140.dll` and the `api-ms-win-crt-*` UCRT
+    # API-set forwarders, and then fails to start wherever those are not
+    # resolvable.
+    #
+    # The load-bearing case is the PyPI install path. CPython on Windows
+    # ships `vcruntime140.dll` *app-locally*, next to `python.exe` -- see
+    # cpython's `PC/layout/support/python.props`. A wheel-installed
+    # `zccache.exe` lands in `<env>/Scripts/`, and the loader searches the
+    # directory of the *executable*, so it never sees Python's copy. It then
+    # depends on a system-wide VC++ redist that may simply not be there.
+    # This is astral-sh/ruff#11503 exactly; their fix was +crt-static too.
+    # The raw-binary paths (this action's curl install, install.ps1) have no
+    # Python process involved at all.
+    #
+    # NB: zccache#269 attributed this to `STATUS_DLL_INIT_FAILED`
+    # (`0xC0000142`). That code means the DLL was found and its DllMain
+    # returned FALSE; a *missing* DLL is `STATUS_DLL_NOT_FOUND`
+    # (`0xC0000135`). The hosted runner images do ship the VC++ redist, so
+    # whatever produced 0xC0000142 there is still unexplained -- the flag is
+    # kept for the `Scripts/` argument above, which is independently sound.
+    #
+    # Self-contained CRT linkage is the norm for distributable Rust binaries
+    # on Windows: ripgrep, fd, bat, uv, ruff, and rustup all set this, and
+    # rustc/cargo hard-code it in bootstrap (`crt_static()`).
+    #
+    # We DO NOT apply +crt-static to the Python extension (.pyd) builds
+    # below — those load into the host Python process and must share its
+    # below — those load into the host Python process and must share its
+    # C runtime. Static CRT linkage is appended to RUSTFLAGS only for the
+    # standalone binary build step.
+    - name: Build release binaries
+      shell: bash
+      env:
+        PYO3_PYTHON: python
+      run: |
+        # Native distribution builds keep the historical no-cache path. Linux
+        # cross lanes deliberately use the current-worktree bootstrap zccache;
+        # setup-soldr's post gate rejects a silently bypassed compiler cache.
+        # Zig cross builds are especially memory-heavy on the two-core hosted
+        # Linux runners. Keep one rustc child alive at a time; exit 255 means a
+        # signaled compiler child and persisted with two concurrent children.
+        # The Windows MSVC lanes showed the same signaled rustc-child exit (255) once
+        # the Zig lanes were serialized. Keep every hosted cross lane to one
+        # rustc child at a time.
+        if [ "${{ inputs.cross_compile }}" = "true" ]; then
+          cargo_build=(soldr build --jobs 1 -j 1)
+        elif [ "${{ inputs.use_soldr }}" = "true" ]; then
+          cargo_build=(soldr --no-cache cargo build)
+        else
+          cargo_build=(rustup run "$RELEASE_RUST_TOOLCHAIN" cargo build)
+        fi
+        # #1017 Lever 1: build all three shipped binaries in ONE cargo
+        # invocation with unified features. Building them separately (one
+        # invocation per feature set) re-resolved features and recompiled the
+        # whole `zccache` lib THREE times per platform. One invocation compiles
+        # the lib once and links the three bins — matching perf-rust-cluster.yml.
+        # zccache-fp is a bin shipped *inside* the umbrella `zccache` crate (the
+        # sibling `zccache-fingerprint` crate is a pyo3 cdylib and produces no
+        # native executable); the staging step below `cp`s `target/.../zccache-fp`
+        # into `staging/`.
+        "${cargo_build[@]}" --release --target ${{ inputs.target }} -p zccache \
+          --features zccache-bin,fingerprint-bin \
+          --bin zccache --bin zccache-fp
+
+    # Windows DLL load smoke gate (see zccache#269). If the just-built
+    # `zccache.exe` cannot complete loader init on this host, `--version`
+    # exits non-zero before any Rust code runs and the release stops here
+    # rather than shipping a binary that will fail in CI consumers. Other
+    # platforms run the same check for symmetry but the Windows leg is
+    # the one that actually catches the regression. ARM64 Windows builds
+    # are cross-compiled on x64 runners and so cannot exec the binary on
+    # this leg — skip the smoke for that target only.
+    - name: Assert Windows binaries link the CRT statically
+      if: contains(inputs.target, 'pc-windows-msvc')
+      shell: bash
+      run: |
+        set -euo pipefail
+        # zccache#269 regression gate. The shipped .exe must not import the
+        # dynamic CRT: a wheel-installed zccache.exe lives in <env>/Scripts/,
+        # while CPython keeps its own vcruntime140.dll app-local next to
+        # python.exe, so the loader does not find it from Scripts/. Same story
+        # for the raw-binary install paths (action.yml curl, install.ps1),
+        # which involve no Python process at all. See astral-sh/ruff#11503.
+        #
+        # This runs on the cross host and needs no execution, which is the
+        # point: "Smoke test built binary" skips every cross target, so
+        # nothing verified CRT linkage. The soldr migration (#1497) silently
+        # produced a dynamic-CRT aarch64 binary that a green matrix would
+        # have shipped -- x64 only failed loudly because lld-link hit a
+        # duplicate symbol first.
+        #
+        # .pyd extensions are deliberately excluded: a PyO3 module MUST share
+        # the host interpreter's dynamic CRT.
+        fail=0
+        for bin in zccache zccache-fp; do
+          path="target/${{ inputs.target }}/release/${bin}${{ inputs.binary_ext }}"
+          [ -e "$path" ] || { echo "::error::$path was not built"; fail=1; continue; }
+          found="$(strings -a "$path" \
+            | grep -iE '^(vcruntime[0-9]*\.dll|ucrtbase\.dll|api-ms-win-crt-[a-z]+-l[0-9]-[0-9]-[0-9]\.dll)$' \
+            | sort -u || true)"
+          if [ -n "$found" ]; then
+            echo "::error::$path imports the dynamic CRT; +crt-static did not take effect (zccache#269)"
+            printf '  %s\n' $found
+            fail=1
+          else
+            echo "OK: $path links the CRT statically"
+          fi
+        done
+        exit "$fail"
+
+    - name: Smoke test built binary
+      shell: bash
+      run: |
+        case "${{ inputs.target }}" in
+          *apple-darwin|*pc-windows-msvc|aarch64-unknown-linux-musl|aarch64-unknown-linux-gnu)
+            # Cross-compiled; skip exec on host. TODO: when matrix gains
+            # an arm64 runner, gate aarch64-pc-windows-msvc through it.
+            echo "Skipping smoke test for cross-compiled target ${{ inputs.target }}"
+            exit 0
+            ;;
+        esac
+        BIN="target/${{ inputs.target }}/release/zccache${{ inputs.binary_ext }}"
+        echo "Smoke test: $BIN --version"
+        version="$("$BIN" --version)"
+        printf '%s\n' "$version"
+        if ! printf '%s\n' "$version" | grep -Eq '^zccache [0-9]'; then
+          echo "::error::Built zccache binary did not report a valid version: ${version:-<empty>}" >&2
+          exit 1
+        fi
+
+    - name: Build Python extension artifacts
+      if: inputs.include_python == 'true'
+      shell: bash
+      env:
+        PYO3_PYTHON: python
+      run: |
+        HOST_TARGET=$(soldr rustc -vV | awk '/^host: / { print $2 }')
+        if [ "$HOST_TARGET" != "${{ inputs.target }}" ]; then
+          export PYO3_CROSS=1
+          export PYO3_CROSS_PYTHON_VERSION="${{ inputs.python_version }}"
+          export PYO3_CROSS_PYTHON_IMPLEMENTATION=CPython
+        fi
+
+        # The Python extension cdylibs live in their own thin pyo3 crates
+        # (zccache-cli / zccache-watcher / zccache-fingerprint) per the Wave 7
+        # monocrate split. The umbrella `zccache` rlib intentionally does NOT
+        # carry the `python` feature, so `-p zccache --features python` is a
+        # workflow-only build-target bug that latently broke the release path.
+        # Surfaced when 1.9.1 became the first version bump after that split.
+        if [ "${{ inputs.cross_compile }}" = "true" ]; then
+          cargo_build=(soldr build --jobs 1 -j 1)
+        elif [ "${{ inputs.use_soldr }}" = "true" ]; then
+          cargo_build=(soldr --no-cache cargo build)
+        else
+          cargo_build=(rustup run "$RELEASE_RUST_TOOLCHAIN" cargo build)
+        fi
+        "${cargo_build[@]}" --release --target ${{ inputs.target }} -p zccache-cli --features python --lib
+        "${cargo_build[@]}" --release --target ${{ inputs.target }} -p zccache-watcher-py --lib
+        "${cargo_build[@]}" --release --target ${{ inputs.target }} -p zccache-fingerprint-py --lib
+
+    - name: Stage artifacts
+      shell: bash
+      run: |
+        rm -rf staging standalone
+        mkdir -p staging
+        cp target/${{ inputs.target }}/release/zccache${{ inputs.binary_ext }} staging/
+        cp target/${{ inputs.target }}/release/zccache-fp${{ inputs.binary_ext }} staging/
+
+        if [ "${{ inputs.include_python }}" = "true" ]; then
+          mkdir -p staging/python/zccache/fingerprint
+          mkdir -p staging/python/zccache/watcher
+          if [[ "${{ inputs.target }}" == *pc-windows-msvc ]]; then
+            cp target/${{ inputs.target }}/release/zccache_cli.dll staging/python/zccache/_native.pyd
+            cp target/${{ inputs.target }}/release/zccache_fingerprint.dll staging/python/zccache/fingerprint/_native.pyd
+            cp target/${{ inputs.target }}/release/zccache_watcher.dll staging/python/zccache/watcher/_native.pyd
+          elif [[ "${{ inputs.target }}" == *apple-darwin ]]; then
+            cp target/${{ inputs.target }}/release/libzccache_cli.dylib staging/python/zccache/_native.so
+            cp target/${{ inputs.target }}/release/libzccache_fingerprint.dylib staging/python/zccache/fingerprint/_native.so
+            cp target/${{ inputs.target }}/release/libzccache_watcher.dylib staging/python/zccache/watcher/_native.so
+          else
+            cp target/${{ inputs.target }}/release/libzccache_cli.so staging/python/zccache/_native.so
+            cp target/${{ inputs.target }}/release/libzccache_fingerprint.so staging/python/zccache/fingerprint/_native.so
+            cp target/${{ inputs.target }}/release/libzccache_watcher.so staging/python/zccache/watcher/_native.so
+          fi
+        fi
+
+        # Use --strip-debug to drop DWARF sections without removing the
+        # function-name symbol table that profilers read. Debug info ships
+        # separately as packed sidecars (see "Stage debug-symbol sidecars").
+        #
+        # The strip tool must match the target architecture: a host x86_64
+        # `strip` cannot read aarch64 ELF, and the old silent `|| true`
+        # fallback shipped ~55 MB of DWARF in every aarch64-linux binary and
+        # wheel from 1.13.x on, until PyPI's 10 GB project cap refused 1.14.2.
+        # Resolve a matching strip and fail loudly instead.
+        case "${{ inputs.target }}" in
+          *pc-windows-msvc)
+            echo "Skipping strip for Windows MSVC artifacts"
+            ;;
+          *)
+            TARGET="${{ inputs.target }}"
+            TARGET_ARCH="${TARGET%%-*}"
+            resolve_strip() {
+              if [ -n "${{ inputs.strip }}" ]; then
+                echo "${{ inputs.strip }}"
+                return 0
+              fi
+              case "$TARGET" in
+                *-linux-*)
+                  if [ "$TARGET_ARCH" = "$(uname -m)" ]; then
+                    command -v strip
+                    return
+                  fi
+                  local candidate
+                  for candidate in \
+                    $(command -v "$TARGET_ARCH-linux-gnu-strip" 2>/dev/null) \
+                    ${SOLDR_CACHE_DIR:+$(ls "$SOLDR_CACHE_DIR"/bin/syslib/*/*/*/package/bin/"$TARGET_ARCH"-*-strip 2>/dev/null)} \
+                    $(command -v llvm-strip 2>/dev/null) \
+                    $(ls /usr/bin/llvm-strip-* 2>/dev/null | sort -V | tail -n 1); do
+                    if [ -x "$candidate" ]; then
+                      echo "$candidate"
+                      return 0
+                    fi
+                  done
+                  return 1
+                  ;;
+                *)
+                  command -v strip
+                  ;;
+              esac
+            }
+            if ! STRIP="$(resolve_strip)"; then
+              echo "::error::No strip tool for $TARGET on $(uname -m); refusing to ship unstripped binaries"
+              exit 1
+            fi
+            echo "Using strip: $STRIP"
+            do_strip() {
+              case "$TARGET" in
+                *-linux-*)
+                  "$STRIP" --strip-debug "$1" || {
+                    echo "::error::$STRIP --strip-debug failed on $1"
+                    exit 1
+                  }
+                  # .debug_gdb_scripts is rustc's few-byte GDB pretty-printer
+                  # loader, not DWARF; --strip-debug keeps it by design (the
+                  # same exemption as ci/wheel_check.py). grep without -q reads
+                  # all input, so pipefail cannot see a SIGPIPE'd readelf.
+                  leftover="$(readelf -SW "$1" | grep -oE ' \.z?debug_[a-z_]+' | grep -v 'debug_gdb_scripts' || true)"
+                  if [ -n "$leftover" ]; then
+                    echo "::error::$1 still contains debug sections after stripping:" $leftover
+                    exit 1
+                  fi
+                  ;;
+                *)
+                  # Apple strip has no --strip-debug; keep the prior fallback.
+                  if ! "$STRIP" --strip-debug "$1" 2>/dev/null; then
+                    "$STRIP" "$1" 2>/dev/null || true
+                  fi
+                  ;;
+              esac
+              ls -l "$1"
+            }
+            case "$TARGET" in
+              *-linux-*)
+                # REL-009: keep the DWARF as <bin>.debug, strip it from the
+                # binary and add a .gnu_debuglink. objcopy is derived beside
+                # the target-matching strip resolved above.
+                rm -rf staging-split-debug
+                python ci/release_symbols.py split --strip-tool "$STRIP" \
+                  --debug-dir staging-split-debug \
+                  staging/zccache staging/zccache-fp
+                ls -l staging/zccache staging/zccache-fp staging-split-debug
+                ;;
+              *)
+                do_strip staging/zccache${{ inputs.binary_ext }}
+                do_strip staging/zccache-fp${{ inputs.binary_ext }}
+                ;;
+            esac
+            if [ "${{ inputs.include_python }}" = "true" ]; then
+              for native in staging/python/zccache/_native.* \
+                            staging/python/zccache/fingerprint/_native.* \
+                            staging/python/zccache/watcher/_native.*; do
+                if [ -e "$native" ]; then
+                  do_strip "$native"
+                fi
+              done
+            fi
+            ;;
+        esac
+
+    - name: Stage debug-symbol sidecars
+      shell: bash
+      run: |
+        # Collect per-binary debug files into staging-debug/ for packaging as
+        # per-binary -symbols.tar.zst archives (REL-009). Files come from the
+        # release profile (REL-009, docs/DEBUG_SIDECARS.md):
+        #   Linux:        <bin>.debug   (post-link objcopy carve-out above)
+        #   macOS:        <bin>.dSYM/   (directory)
+        #   Windows MSVC: <bin>.pdb
+        #
+        # Windows PDB naming: rustc's MSVC linker writes the hyphenated
+        # `zccache-fp` target's PDB with an underscored crate name:
+        #   zccache-fp.exe      ->  zccache_fp.pdb
+        # `zccache.exe` is the exception because its [[bin]] name has no
+        # hyphens. Windbg/cdb find a PDB by GUID via the codeview record
+        # embedded in the PE, so the underscored filename on disk still
+        # resolves for `zccache-fp.exe`. See zccache#276 for the missing-PDB
+        # regression that motivated this naming fix.
+        rm -rf staging-debug
+        mkdir -p staging-debug
+        copy_debug() {
+          local src="$1"
+          if [ -e "$src" ] || [ -L "$src" ]; then
+            if [ -d "$src" ]; then
+              cp -RL "$src" staging-debug/
+            else
+              cp -L "$src" staging-debug/
+            fi
+          fi
+        }
+        copy_or_create_dsym() {
+          local bin="$1"
+          local dsym="$2"
+          copy_debug "$TARGET_DIR/$dsym"
+          if [ ! -e "staging-debug/$dsym" ] && [ ! -L "staging-debug/$dsym" ]; then
+            if command -v dsymutil >/dev/null 2>&1 && [ -e "$TARGET_DIR/$bin" ]; then
+              dsymutil "$TARGET_DIR/$bin" -o "staging-debug/$dsym"
+            elif command -v llvm-dsymutil >/dev/null 2>&1 && [ -e "$TARGET_DIR/$bin" ]; then
+              llvm-dsymutil "$TARGET_DIR/$bin" -o "staging-debug/$dsym"
+            fi
+          fi
+        }
+        TARGET_DIR="target/${{ inputs.target }}/release"
+        TARGET="${{ inputs.target }}"
+        case "$TARGET" in
+          *pc-windows-msvc)
+            copy_debug "$TARGET_DIR/zccache.pdb"
+            copy_debug "$TARGET_DIR/zccache_daemon.pdb"
+            copy_debug "$TARGET_DIR/zccache_fp.pdb"
+            ;;
+          *apple-darwin)
+            copy_or_create_dsym "zccache" "zccache.dSYM"
+            copy_or_create_dsym "zccache-fp" "zccache-fp.dSYM"
+            ;;
+          *)
+            copy_debug "staging-split-debug/zccache.debug"
+            copy_debug "staging-split-debug/zccache-fp.debug"
+            ;;
+        esac
+        echo "Staged debug sidecars:"
+        ls -la staging-debug || true
+        REQUIRE_DEBUG_SIDECARS="${{ inputs.require_debug_sidecars }}"
+        # Fail the build if a target's debug sidecars are missing entirely.
+        # On Windows in particular, silent misses regressed zccache#276 where
+        # only zccache.pdb shipped while the daemon/fp PDBs were skipped.
+        if [ -z "$(ls -A staging-debug 2>/dev/null)" ]; then
+          if [ "$REQUIRE_DEBUG_SIDECARS" = "true" ]; then
+            echo "::error::No debug sidecars staged for target $TARGET" >&2
+            exit 1
+          fi
+          echo "::warning::No debug sidecars staged for target $TARGET" >&2
+          exit 0
+        fi
+        # Per-binary completeness check: each of the three bins must have a
+        # matching sidecar present. Failing here surfaces naming drift (e.g.
+        # the rustc PDB-name convention change that caused zccache#276)
+        # before it ships to a release.
+        case "$TARGET" in
+          *pc-windows-msvc) require=("zccache.pdb" "zccache_fp.pdb") ;;
+          *apple-darwin)    require=("zccache.dSYM" "zccache-fp.dSYM") ;;
+          *)                require=("zccache.debug" "zccache-fp.debug") ;;
+        esac
+        missing=()
+        for entry in "${require[@]}"; do
+          if [ ! -e "staging-debug/$entry" ]; then
+            missing+=("$entry")
+          fi
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+          if [ "$REQUIRE_DEBUG_SIDECARS" = "true" ]; then
+            echo "::error::Missing debug sidecars for $TARGET: ${missing[*]}" >&2
+            exit 1
+          fi
+          echo "::warning::Missing debug sidecars for $TARGET: ${missing[*]}" >&2
+        fi
+
+    - name: Stamp release binaries with release marker
+      shell: bash
+      run: |
+        # We stamp the *target* binaries after stripping (so the stamp
+        # isn't clipped) and before archiving (so the archive carries
+        # the stamped bytes). Build timestamp captured once for all
+        # three binaries so they share the same provenance footer.
+        NOW="$(date -u +%s)"
+        VERSION="${{ inputs.version }}"
+        if [ -z "$VERSION" ]; then
+          VERSION=$(python -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version'])")
+        fi
+        for bin in zccache zccache-fp; do
+          BIN_PATH="staging/${bin}${{ inputs.binary_ext }}"
+          if [ ! -e "$BIN_PATH" ]; then
+            echo "::error::binary missing for stamping: $BIN_PATH" >&2
+            exit 1
+          fi
+          python ci/stamp_release.py \
+            --binary "$BIN_PATH" \
+            --sha "$GITHUB_SHA" \
+            --version "$VERSION" \
+            --triple "${{ inputs.target }}" \
+            --timestamp "$NOW"
+        done
+
+    - name: Validate staged release binaries
+      shell: bash
+      run: |
+        case "${{ inputs.target }}" in
+          *pc-windows-msvc)
+            min_size=1048576
+            ;;
+          *)
+            min_size=262144
+            ;;
+        esac
+        for bin in zccache zccache-fp; do
+          path="staging/${bin}${{ inputs.binary_ext }}"
+          if [ ! -f "$path" ]; then
+            echo "::error::Missing staged binary: $path" >&2
+            exit 1
+          fi
+          size=$(wc -c < "$path" | tr -d '[:space:]')
+          if [ "$size" -lt "$min_size" ]; then
+            echo "::error::Staged binary is suspiciously small for ${{ inputs.target }}: $path ($size bytes, minimum $min_size)" >&2
+            exit 1
+          fi
+        done
+
+        case "${{ inputs.target }}" in
+          *apple-darwin|*pc-windows-msvc|aarch64-unknown-linux-musl|aarch64-unknown-linux-gnu)
+            echo "Skipping staged binary execution check for cross-compiled target ${{ inputs.target }}"
+            exit 0
+            ;;
+        esac
+
+        for bin in zccache zccache-fp; do
+          path="staging/${bin}${{ inputs.binary_ext }}"
+          version="$("$path" --version)"
+          printf '%s\n' "$version"
+          if ! printf '%s\n' "$version" | grep -Eq "^${bin} [0-9]"; then
+            echo "::error::Staged binary did not report a valid version: $path" >&2
+            exit 1
+          fi
+        done
+
+        smoke_root="${RUNNER_TEMP:-/tmp}/zccache-release-smoke-${{ inputs.target }}"
+        rm -rf "$smoke_root"
+        mkdir -p "$smoke_root"
+        export ZCCACHE_CACHE_DIR="$smoke_root/cache"
+        cleanup() {
+          staging/zccache${{ inputs.binary_ext }} stop >/dev/null 2>&1 || true
+          rm -rf "$smoke_root"
+        }
+        trap cleanup EXIT
+
+        # Keep the staged wrapper under test while soldr owns compiler dispatch.
+        # Pass an absolute shim path; putting it on PATH would recurse in soldr.
+        rustc_bin="$smoke_root/rustc"
+        cat > "$rustc_bin" <<'SH'
+        #!/usr/bin/env sh
+        exec env ZCCACHE_DISABLE=1 soldr rustc "$@"
+        SH
+        chmod +x "$rustc_bin"
+        probe="$(staging/zccache${{ inputs.binary_ext }} "$rustc_bin" -vV)"
+        printf '%s\n' "$probe"
+        if ! printf '%s\n' "$probe" | grep -q '^host: '; then
+          echo "::error::zccache RUSTC_WRAPPER smoke did not print rustc host metadata" >&2
+          exit 1
+        fi
+
+        staging/zccache${{ inputs.binary_ext }} start
+        staging/zccache${{ inputs.binary_ext }} status
+
+    # Azure Artifact Signing (Authenticode). Windows lanes cross-build on
+    # Linux, so the signer is a SHA-256-pinned jsign jar driven by the OIDC
+    # azure/login session (no client secret). This runs after the release
+    # stamp (which rewrites the bytes) and BEFORE the archive is packaged;
+    # the PyPI wheels are assembled from these same staged bytes, so the
+    # archive, SHA256SUMS, manifest.json and wheel RECORDs all describe the
+    # signed files. The script fails the step if any staged PE is unsigned.
+    # Logging in immediately before signing keeps the OIDC assertion fresh.
+    - name: Azure login for Authenticode signing
+      if: inputs.authenticode_sign == 'true'
+      uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+      with:
+        client-id: ${{ inputs.azure_client_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        allow-no-subscriptions: true
+
+    - name: Authenticode-sign staged Windows binaries
+      if: inputs.authenticode_sign == 'true'
+      shell: bash
+      env:
+        AZURE_SIGNING_ENDPOINT: ${{ inputs.azure_signing_endpoint }}
+        AZURE_SIGNING_ACCOUNT: ${{ inputs.azure_signing_account }}
+        AZURE_SIGNING_PROFILE: ${{ inputs.azure_signing_profile }}
+        AZURE_SIGN_PUBLISHER: ${{ inputs.azure_sign_publisher }}
+      run: python ci/sign_windows_release.py sign --staging-dir staging
+
+    - name: Package standalone archive
+      shell: bash
+      run: |
+        VERSION="${{ inputs.version }}"
+        if [ -z "$VERSION" ]; then
+          VERSION=$(python -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version'])")
+        fi
+        python ci/package_release.py \
+          --version "$VERSION" \
+          --target "${{ inputs.target }}" \
+          --binary-ext "${{ inputs.binary_ext }}" \
+          --input-dir staging \
+          --output-dir standalone
+        # REL-009: one <bin>-v<version>-<triple>-symbols.tar.zst per
+        # shipped binary, uploaded beside the binary archive and listed in
+        # SHA256SUMS. It replaces the per-target "-debug" archive; a
+        # missing sidecar fails the release. Every auto-release target
+        # requires sidecars (#2266); only build.yml's aarch64 Windows PR
+        # leg still sets require_debug_sidecars=false and skips this.
+        if [ "${{ inputs.require_debug_sidecars }}" = "true" ]; then
+          python ci/release_symbols.py package \
+            --version "$VERSION" \
+            --target "${{ inputs.target }}" \
+            --debug-dir staging-debug \
+            --output-dir standalone \
+            --binary zccache --binary zccache-fp
+        fi

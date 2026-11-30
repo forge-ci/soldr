@@ -1,0 +1,401 @@
+name: Integration
+
+# Linux-only full `cargo test --workspace --no-fail-fast`, including the
+# integration test binaries under `crates/*/tests/`. Most of those tests
+# are #[ignore]'d, but the binaries themselves are still compiled — which
+# costs ~4 minutes on Windows MSVC per run (see issue #106). The platform
+# Check / Test workflows in `ci-check.yml` therefore only run `--lib --bins`;
+# this workflow restores the cross-binary integration coverage on the
+# fastest platform (Linux).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 5 * * 0"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "LICENSE*"
+      - "NOTICE*"
+      - "AUTHORS*"
+      - "CODEOWNERS"
+      - "CONTRIBUTING*"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
+      - "tasks/**"
+  # pull_request deliberately absent: expensive lane deferred to main push,
+  # nightly schedule and workflow_dispatch (PR queue is Linux-only; CI summary gate).
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  # Keep scheduled/manual discovery runs together while separating them from
+  # normal push/PR gates on the same ref.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  ZCCACHE_INTEGRATION_FEATURES: "zccache/zccache-bin,zccache/daemon-bin,zccache/download-bin,zccache/download-daemon-bin,zccache/fingerprint-bin,zccache/stamp-bin,zccache/ci-bin,zccache/crash-tools,zccache/tokio-console,zccache/test-support,zccache/heap-profile"
+
+jobs:
+  pool-status:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+  integration:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    needs: [cache-pre-prune, pool-status]
+    name: Integration (Linux)
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      - uses: astral-sh/setup-uv@v6
+        with:
+          # Avoid the anonymous latest-release API lookup in isolated replay.
+          version: "0.12.13"
+      - id: soldr
+        uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cache-key-suffix: integration # isolated full-workspace profile (#1885/#1867)
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          linker: fast
+          # #1885: the isolated unit store reuses dependencies and workspace
+          # units. A setup cook here runs under a different cache root and
+          # saved a 3.53 GB post-build archive in the measured cold replay.
+          # Keep that duplicate target archive out of the cook family.
+          prebuild-deps: none
+          cargo-registry-cache: true
+          ci-tests: true # linked test products stay outside every cache layer
+          # #240: seed the isolated integration SOLDR_CACHE_DIR from the
+          # restored build-cache so the daemon-isolated test phase starts warm.
+          seed-isolated-build-cache: ${{ runner.temp }}/zccache-self-tests/integration
+          verify-compile-cache: warn
+          # #1677: install the pinned toolchain normally; the standalone
+          # cache's measured saving did not justify its footprint.
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+      - name: Build integration test binaries
+        shell: bash
+        env:
+          # Build through the same isolated cache and zccache wrapper as the
+          # test step. Cargo fingerprints the rustc wrapper, so a prebuild with
+          # ZCCACHE_DISABLE=1 was invalidated wholesale: the test step then
+          # recompiled all ~355 crates on one core (~4 min).
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          SOLDR_TARGET_BLOCK_FREE_GB: "2"
+          # Full-parallel compile on a loaded hosted runner can take >2 s to
+          # get the broker's first response (zackees/soldr#3449).
+          SOLDR_BROKER_FIRST_RESPONSE_MS: "30000"
+          # Compile-only (`--no-run`): no test executes here, so the #1532
+          # serialization that protects timing-sensitive tests does not apply.
+          # CARGO_BUILD_JOBS/SOLDR_JOBS stay unset so the build uses every core.
+        run: |
+          # The build cache can contain zccache COW materializations, whose
+          # artifacts are intentionally read-only while shared with the cache.
+          # Setup-soldr restored them outside this isolated cache, so rustc cannot detach them before
+          # overwriting a stale output. The restored target tree is private to
+          # this runner; make those files writable before invoking rustc.
+          if [[ -d target ]]; then
+            find target -type f ! -perm -u+w -exec chmod u+w {} +
+          fi
+          unset ZCCACHE_CACHE_DIR
+          soldr cargo test --workspace --features "$ZCCACHE_INTEGRATION_FEATURES" --no-fail-fast --no-run
+          soldr cargo build -p zccache --features ci-bin --bin zccache-ci
+      - name: Stop setup-soldr builder cache before tests
+        uses: zackees/setup-soldr/cleanup@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+      - name: Remove seeded runtime journals before tests
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: |
+          # The isolated cache is seeded with build artifacts, but runtime
+          # journals describe a prior job. Keep the artifacts warm while
+          # ensuring the audit below evaluates only this job's behavior.
+          uv run --no-project python ci/clear_runtime_telemetry.py \
+            --cache-root "$SOLDR_CACHE_DIR/cache/zccache"
+      - name: Install PCH regression toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Content-verified PCH replay requires clang >=19. Keep this toolchain
+          # private to the focused step instead of changing unrelated test tools.
+          pch_archive="$RUNNER_TEMP/pch-clang-21.1.5.tar.zst"
+          pch_toolchain="$RUNNER_TEMP/pch-clang-21.1.5"
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://media.githubusercontent.com/media/zackees/clang-tool-chain-bins/main/assets/clang/linux/x86_64/llvm-21.1.5-linux-x86_64.tar.zst \
+            --output "$pch_archive"
+          printf '%s  %s\n' 4021cc49d70472122761709e7376835dfc857b5ec77183fa969b5f61d0f13a2f "$pch_archive" | sha256sum --check -
+          mkdir -p "$pch_toolchain"
+          tar --zstd -xf "$pch_archive" -C "$pch_toolchain" --strip-components=1
+          chmod u+x "$pch_toolchain"/bin/*
+          "$pch_toolchain/bin/clang++" --version
+          UV_TOOL_DIR="$RUNNER_TEMP/pch-uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/pch-bin" uv tool install ninja==1.13.0
+          echo "PCH_TEST_TOOLS=$pch_toolchain/bin:$RUNNER_TEMP/pch-bin" >> "$GITHUB_ENV"
+      - name: Strict PCH regressions (Clang 21)
+        shell: bash
+        env:
+          ZCCACHE_PCH_TESTS_REQUIRED: "1"
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          SOLDR_TARGET_BLOCK_FREE_GB: "2"
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: |
+          set -euo pipefail
+          export NEXTEST_TEST_THREADS="${ZCCACHE_LOCAL_TEST_THREADS:-num-cpus}"
+          unset ZCCACHE_CACHE_DIR
+          export PATH="$PCH_TEST_TOOLS:$PATH"
+          clang++ --version
+          ninja --version
+          soldr cargo nextest run --workspace --features "$ZCCACHE_INTEGRATION_FEATURES" --no-fail-fast -E 'test(/daemon_pch_strict_replay_test|pch_inputs::|pch_provenance::/)'  # ci-lint: allow RUST-015 the --no-run prebuild above already compiled every workspace test target
+      - name: Test (full workspace)
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          SOLDR_TARGET_BLOCK_FREE_GB: "2"
+          # Cargo schedules compiler processes separately from the test
+          # harness's --test-threads setting. Bound both admission layers for
+          # the daemon-core lib test on the hosted runner.
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: |
+          set +e
+          # The local Bosn run caps concurrency using host load. On GitHub,
+          # use the whole runner. Timing-sensitive cases still reserve every slot.
+          export NEXTEST_TEST_THREADS="${ZCCACHE_LOCAL_TEST_THREADS:-num-cpus}"
+          unset ZCCACHE_CACHE_DIR
+          echo "Using isolated test SOLDR_CACHE_DIR=$SOLDR_CACHE_DIR"
+          start=$SECONDS
+          # nextest runs each test in its own process, so tests execute in
+          # parallel without sharing in-process state. It does not run
+          # doctests; the second command covers them.
+          soldr cargo nextest run --workspace --features "$ZCCACHE_INTEGRATION_FEATURES" --no-fail-fast 2>&1 | tee test-output.txt
+          status=${PIPESTATUS[0]}
+          soldr cargo test --workspace --features "$ZCCACHE_INTEGRATION_FEATURES" --no-fail-fast --doc 2>&1 | tee -a test-output.txt
+          doc_status=${PIPESTATUS[0]}
+          [ $status -eq 0 ] && status=$doc_status
+          dur=$((SECONDS - start))
+          echo "- **Integration (Linux)**: ${dur}s" >> "$GITHUB_STEP_SUMMARY"
+          if [ $status -ne 0 ]; then
+            {
+              echo '## Integration Test Failures'
+              echo '```'
+              # nextest emits ANSI color even when tee captures its output.
+              sed -E 's/\x1B\[[0-?]*[ -/]*[@-~]//g' test-output.txt > test-output-plain.txt
+              grep -E '^\s+(FAIL|SIGSEGV|SIGABRT|TIMEOUT|ABORT) \[' test-output-plain.txt || echo "unknown failure (exit $status); see Test (full workspace) log"
+              awk '/^failures:$/,/^test result:/' test-output.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $status
+      - name: Remove build-harness journals before strict audit
+        if: always()
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: |
+          # The full-suite command above can invoke the seeded build wrapper
+          # while compiling test harnesses. Those journals describe build
+          # orchestration, whereas the strict fixture below owns and audits
+          # its own runtime cache. Preserve artifacts but exclude harness
+          # telemetry from the integration runtime audit.
+          uv run --no-project python ci/clear_runtime_telemetry.py \
+            --cache-root "$SOLDR_CACHE_DIR/cache/zccache"
+      - name: Nextest per-test termination proof (#1971)
+        shell: bash
+        env:
+          # Reuse the preceding build's wrapper/cache identity. Switching back
+          # to the setup cache rebuilds the workspace inside the listing budget.
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          SOLDR_TARGET_BLOCK_FREE_GB: "2"
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          uv run --no-project python ci/check_nextest_termination.py --features "$ZCCACHE_INTEGRATION_FEATURES"
+      - name: Wrapper daemon-unavailable contract (exit 125)
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          # Deliberately NO `ZCCACHE_DISABLE` here. The adjacent
+          # artifact-layout step sets it for journal hygiene, and copying that
+          # across is what made the first version of this step fail: the
+          # wrapper honours the bypass before any endpoint resolution, so both
+          # tests ran the tool and mirrored its exit code (7) instead of
+          # refusing with 125. A step that verifies "no silent bypass exists"
+          # must not set the bypass. The tests now also strip it themselves.
+        run: |
+          # #1317: these are #[ignore]d (they launch the wrapper binary), and
+          # the main run above does not pass --ignored, so the exit-125
+          # daemon-unavailable contract documented in CLAUDE.md was verified
+          # nowhere. They are the only end-to-end coverage of it: real binary,
+          # real exit code, the `zccache[err][D]:` stderr, exactly one durable
+          # `wrapper-daemon-unavailable` event, and no local-fallback event.
+          #
+          # Kept as its own step rather than folded into the main run so a
+          # failure here is legible on sight instead of buried in a
+          # workspace-wide log.
+          unset ZCCACHE_CACHE_DIR
+          soldr cargo test -p zccache --features "$ZCCACHE_INTEGRATION_FEATURES" --test cli -- cli_wrapper_failure_boundaries:: cli_daemon_start::stop_ --ignored --test-threads=1
+      - name: Remove wrapper-contract telemetry before strict audit
+        if: always()
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: >
+          uv run --no-project python ci/clear_runtime_telemetry.py
+          --cache-root "$SOLDR_CACHE_DIR/cache/zccache"
+      - name: Strict artifact-layout validation
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          # This command recompiles its test harness with a feature set that
+          # differs from the no-run prebuild. Its Rust wrapper telemetry is
+          # build orchestration, not the daemon runtime exercised by the
+          # fixture (which owns an independent tempfile cache and audits it
+          # directly). Keep those rows out of the integration runtime audit.
+          ZCCACHE_DISABLE: "1"
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          soldr cargo test -p zccache-daemon-core --test legacy_path_validation -- --ignored
+      - name: Test ignored integration and stress suite
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          SOLDR_TARGET_BLOCK_FREE_GB: "2"
+          # This repeats the full-workspace compilation shape above.
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+          # zccache#1670's `matches_legacy_on_corpus_dir` checks the
+          # single-pass include lexer against the legacy scanner over a real
+          # header tree; the runner's system headers are that tree (#1648).
+          ZCCACHE_SCAN_CORPUS_DIR: /usr/include
+        run: |
+          set +e
+          unset ZCCACHE_CACHE_DIR
+          start=$SECONDS
+          timeout 90m soldr cargo test --workspace --features "$ZCCACHE_INTEGRATION_FEATURES" --no-fail-fast -- \
+            --ignored --test-threads=1 \
+            --skip bench_ --skip perf_ --skip profile_ \
+            --skip cold_path_stress_profile --skip cold_path_concurrent_stress \
+            --skip cold_path_first_file_penalty --skip persist_pool_bench 2>&1 | tee ignored-test-output.txt
+          status=${PIPESTATUS[0]}
+          dur=$((SECONDS - start))
+          echo "- **Ignored integration/stress (Linux)**: ${dur}s" >> "$GITHUB_STEP_SUMMARY"
+          if [ $status -ne 0 ]; then
+            {
+              echo '## Ignored Integration Test Failures'
+              echo '```'
+              awk '/^failures:$/,/^test result:/' ignored-test-output.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $status
+      - name: Remove ignored-suite harness journals before strict audit
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: |
+          uv run --no-project python ci/clear_runtime_telemetry.py \
+            --cache-root "$SOLDR_CACHE_DIR/cache/zccache"
+      - name: Stop isolated test cache
+        if: always()
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          soldr cache shutdown --archive-logs "$SOLDR_CACHE_DIR/cache/zccache/logs/archive" || true
+      - name: Audit isolated integration cache
+        if: always()
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/integration
+        run: |
+          target/debug/zccache-ci audit-logs "$SOLDR_CACHE_DIR/cache/zccache" --context integration
+      - name: Publish isolated integration build cache
+        if: always()
+        uses: ./.github/actions/publish-isolated-build-cache
+        with:
+          isolated-soldr-cache-dir: ${{ runner.temp }}/zccache-self-tests/integration
+          build-cache-path: ${{ steps.soldr.outputs.build-cache-path }}
+
+  # Push/schedule-only gate (too slow for the merge queue): report a red main
+  # to a `main-red` tracking issue instead of reddening it silently.
+  main-red-notify:
+    name: Main red notifier
+    needs: [cache-pre-prune, integration, pool-status]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Report main status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 python -m ci.main_red_notify

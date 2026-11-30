@@ -1,35 +1,4 @@
-"""zccache and running-process must stay registry dependencies (soldr#2835).
-
-soldr#2837 replaced the `_vender/zccache` and `_vender/running-process`
-submodules with exact crates.io dependencies. The measured effect on the
-lockfile:
-
-    before (48ca69f7)   22 packages, every one a LOCAL PATH unit
-    after  (f95833af)    3 packages, every one registry-sourced
-
-Nineteen packages left the graph entirely. That is the whole point of the
-change: a local path unit is owned by the checkout that contains it, so every
-fresh Soldr checkout recompiles it, while a registry package can be shared
-across checkouts as an external dependency artifact.
-
-None of that was guarded. A `path = ` dep, a `[patch]` redirect, or a
-resubmitted gitlink would put the 19 packages back, and the only symptom would
-be a build that got slower -- which no test fails on, and which reads as
-ordinary CI noise. (The old `verify_vendor_state.py` gate did not cover it
-either -- it only enforced discipline while vendoring was active, so it was
-inert after soldr#2837 and was deleted as such in soldr#3324.)
-
-zccache#1955 later brought zccache back as a `[patch.crates-io]` path to its
-vendored amalgamation. That was retired when soldr ingested the published
-zccache 1.15.12: cargo strips `[patch]` from a published package, so the patch
-meant soldr built and tested code its consumers never received. zccache is
-therefore held to the same registry-only rule as running-process, and
-`test_no_vendored_zccache_tree_remains` keeps the vendored tree from returning.
-
-The checks are deliberately specific to these two dependency families.
-`[patch.crates-io]` is still used for `notify`, `filetime_creation`, `winx`
-and the cap-std family (soldr#2406), and `_vender/` still holds them, so a blanket "no path deps" rule would be wrong.
-"""
+"""Guard registry sources and the temporary zccache snapshot for soldr#4451."""
 
 from __future__ import annotations
 
@@ -39,10 +8,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# The dependency families this issue externalized. Matched as a substring of
-# the package name so the internal crates (`zccache-core`,
-# `running-process-platform-internal`, ...) are covered without listing all 22.
-EXTERNALIZED = ("zccache", "running-process")
+# soldr#4451 temporarily uses a pinned upstream zccache snapshot. Keep
+# running-process registry-sourced and guard the zccache snapshot below.
+EXTERNALIZED = ("running-process",)
 
 
 def is_externalized(name: str) -> bool:
@@ -100,7 +68,7 @@ def test_the_scan_reaches_the_manifests_and_the_lockfile() -> None:
 
     externalized = [pkg.name for pkg in packages if is_externalized(pkg.name)]
     assert externalized, (
-        "no zccache/running-process package in Cargo.lock at all -- either the "
+        "no running-process package in Cargo.lock at all -- either the "
         "dependency was dropped or the name match has stopped working, and "
         "every check below would pass without looking at anything"
     )
@@ -240,18 +208,14 @@ def test_no_submodule_is_declared_for_them() -> None:
 # ------------------------------ retired vendor -------------------------------
 
 
-def test_no_vendored_zccache_tree_remains() -> None:
-    """The published zccache is the only zccache soldr builds.
-
-    A `_vender/zccache` tree is how a local-only fix gets carried again: it
-    compiles, every soldr test passes against it, and the published soldr
-    ships the registry crate without it. Fixes go to zccache and are
-    published; soldr bumps the pin.
-    """
-    assert not (REPO_ROOT / "_vender" / "zccache").exists()
-    zccache = [pkg for pkg in locked_packages() if pkg.name == "zccache"]
-    assert len(zccache) == 1, f"expected exactly one zccache package: {zccache}"
-    internal = sorted(
-        pkg.name for pkg in locked_packages() if pkg.name.startswith("zccache-")
-    )
-    assert not internal, f"zccache's internal workspace crates are back: {internal}"
+def test_zccache_vendor_is_the_only_zccache_source() -> None:
+    """The #4451 snapshot must be the source Soldr actually builds."""
+    state = REPO_ROOT / "_vender" / "zccache" / ".vendor-state"
+    assert state.is_file()
+    zccache = [
+        pkg
+        for pkg in locked_packages()
+        if pkg.name == "zccache" or pkg.name.startswith("zccache-")
+    ]
+    assert sum(pkg.name == "zccache" for pkg in zccache) == 1
+    assert all(pkg.source is None for pkg in zccache), zccache
