@@ -344,12 +344,8 @@ fn probe_direct_toolchain_binary(
 
     explicit_rustup_toolchain_binary(tool)
         .or_else(|| repo_local_rustup_toolchain_binary(tool, start_dir))
-        .or_else(|| explicit_cargo_home_binary(tool))
+        .or_else(|| cargo_home::explicit_cargo_home_binary(tool))
         .or_else(|| repo_local_cargo_home_binary(tool, start_dir))
-}
-
-fn explicit_cargo_home_binary(tool: &str) -> Option<std::path::PathBuf> {
-    non_empty_env_path("CARGO_HOME").and_then(|path| executable_in_dir(&path.join("bin"), tool))
 }
 
 fn repo_local_cargo_home_binary(
@@ -542,9 +538,7 @@ pub(crate) fn apply_resolved_toolchain_homes(
             || (crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
                 && key.eq_ignore_ascii_case(cargo_home))
     }) {
-        if let Some((home, _source)) = build_cargo_home(start_dir.as_deref()) {
-            command.env(cargo_home, home);
-        }
+        cargo_home::apply_build_cargo_home(command, start_dir.as_deref());
     }
 
     let Ok(paths) = SoldrPaths::new() else {
