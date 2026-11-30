@@ -52,7 +52,7 @@ jobs:
           soldr status --json | python3 .github/scripts/check_bootstrap_zccache.py Cargo.toml
           soldr rustup component add clippy
           df -h "$RUNNER_TEMP"
-      - name: Replay the driver and source Clippy with a relocated Tier-2 archive
+      - name: Replay the driver and source Clippy from a staged Tier-2 archive
         shell: bash
         run: |
           set -euo pipefail
@@ -94,8 +94,20 @@ jobs:
           tar -cf "$archive" --exclude=staging --exclude='*.lock' --exclude='*.sock' \
             --exclude='*.socket' --exclude='*.pid' target/.soldr-tier2/daemon-state
           mv "$CARGO_TARGET_DIR" "$RUNNER_TEMP/soldr-4443-cold-target"
-          select_domain warm
+          mv "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" "$RUNNER_TEMP/soldr-4443-cold-store"
           tar -xf "$archive"
           python3 .github/scripts/node_cache_domain.py import-tier-two \
             --target "$TARGET" --runner-temp "$RUNNER_TEMP"
           compile Warm
+          python3 .github/scripts/analyze_compile_journal.py "$SOLDR_CACHE_DIR/cache/zccache"
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["SOLDR_CACHE_DIR"])
+          log = root / "daemon-spawn.log"
+          if log.is_file():
+              for line in log.read_text(errors="replace").splitlines():
+                  if "store adoption" in line or "checkpoint" in line:
+                      print(line)
+          PYTHON
