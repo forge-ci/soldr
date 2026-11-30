@@ -66,6 +66,8 @@ pub enum IndexKind {
     NpmPackument,
     CratesIndex,
     GithubRelease,
+    AptPackages,
+    SoldrSha256Sums,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -142,7 +144,7 @@ impl Routes {
             contains: contains.map(str::to_owned),
             ..Route::default()
         };
-        Self {
+        let mut builtins = Self {
             routes: vec![
                 index("pypi.org/simple/", IndexKind::PypiSimple),
                 digest("files.pythonhosted.org/", None),
@@ -153,6 +155,13 @@ impl Routes {
                 Route {
                     contains: Some("/releases".to_owned()),
                     ..index("api.github.com/repos/", IndexKind::GithubRelease)
+                },
+                Route {
+                    contains: Some("-SHA256SUMS.txt".to_owned()),
+                    ..index(
+                        "github.com/forge-ci/soldr/releases/download/",
+                        IndexKind::SoldrSha256Sums,
+                    )
                 },
                 digest("github.com/", Some("/releases/download/")),
                 // Go: the sumdb `h1:` hash covers the extracted module tree,
@@ -191,7 +200,17 @@ impl Routes {
                     0,
                 ),
             ],
+        };
+        for &(host, root) in super::archive_indexes::APT_ARCHIVES {
+            builtins.routes.push(index(
+                &format!("{host}{root}/dists/"),
+                IndexKind::AptPackages,
+            ));
+            builtins
+                .routes
+                .push(digest(&format!("{host}{root}/pool/"), None));
         }
+        builtins
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {

@@ -110,3 +110,213 @@ fn rustup_installs_through_the_proxy() {
         "second install refetched {refetched} objects"
     );
 }
+
+mod offline {
+    use super::super::proxy_ops_tests::spawn_upstream;
+    use super::*;
+    use crate::fetch::proxy::store::sha256_hex;
+    use kernal_api::archive::streaming;
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const HOST: &str = "x86_64-unknown-linux-gnu";
+    const MSVC: &str = "x86_64-pc-windows-msvc";
+    const VERSION: &str = "1.98.1";
+    const DATE: &str = "2026-09-03";
+    const XWIN: &str =
+        "/github.com/forge-ci/soldr-toolchain/releases/download/fixture/xwin-cache.tar.zst";
+    const RUSTC: &[u8] = b"#!/bin/sh\necho 'rustc 1.98.1 (fixture)'\n";
+
+    fn tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = streaming::TarBuilder::new(Vec::new());
+        for (path, bytes) in entries {
+            let mut header = streaming::TarHeader::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            archive.append_data(&mut header, path, *bytes).unwrap();
+        }
+        archive.into_inner().unwrap()
+    }
+
+    fn component(name: &str, file: &str) -> Vec<u8> {
+        let bytes = tar(&[
+            ("fixture/rust-installer-version", b"3\n"),
+            ("fixture/components", format!("{name}\n").as_bytes()),
+            (
+                &format!("fixture/{name}/manifest.in"),
+                format!("file:{file}\n").as_bytes(),
+            ),
+            (&format!("fixture/{name}/{file}"), RUSTC),
+        ]);
+        let mut gz = streaming::GzEncoder::new(Vec::new(), streaming::GzipCompression::fast());
+        gz.write_all(&bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn insert_with_sidecar(origin: &mut HashMap<String, Vec<u8>>, path: &str, bytes: Vec<u8>) {
+        origin.insert(format!("{path}.sha256"), sha256_hex(&bytes).into_bytes());
+        origin.insert(path.to_owned(), bytes);
+    }
+
+    fn rustup_origin() -> HashMap<String, Vec<u8>> {
+        let mut origin = HashMap::new();
+        let mut manifest = format!(
+            "manifest-version = '2'\ndate = '{DATE}'\n\
+             [profiles]\nminimal = ['rustc', 'cargo', 'rust-std']\n\
+             [pkg.rust]\nversion = '{VERSION}'\n\
+             [pkg.rust.target.{HOST}]\navailable = true\nurl = ''\nhash = ''\n\
+             components = [{{pkg = 'rustc', target = '{HOST}'}}, \
+             {{pkg = 'cargo', target = '{HOST}'}}, {{pkg = 'rust-std', target = '{HOST}'}}]\n\
+             extensions = [{{pkg = 'rust-std', target = '{MSVC}'}}]\n"
+        );
+        for package in ["rustc", "cargo", "rust-std"] {
+            manifest.push_str(&format!("[pkg.{package}]\nversion = '{VERSION}'\n"));
+            let targets = if package == "rust-std" {
+                &[HOST, MSVC][..]
+            } else {
+                &[HOST][..]
+            };
+            for target in targets {
+                let name = if package == "rust-std" {
+                    format!("{package}-{target}")
+                } else {
+                    package.to_owned()
+                };
+                let file = match package {
+                    "rustc" => "bin/rustc".to_owned(),
+                    "cargo" => "bin/cargo".to_owned(),
+                    _ => format!("lib/rustlib/{target}/lib/libstd.rlib"),
+                };
+                let bytes = component(&name, &file);
+                let path = format!("/dist/{DATE}/{package}-{VERSION}-{target}.tar.gz");
+                manifest.push_str(&format!(
+                    "[pkg.{package}.target.{target}]\navailable = true\n\
+                     url = 'https://static.rust-lang.org{path}'\nhash = '{}'\n",
+                    sha256_hex(&bytes)
+                ));
+                insert_with_sidecar(&mut origin, &format!("/static.rust-lang.org{path}"), bytes);
+            }
+        }
+        insert_with_sidecar(
+            &mut origin,
+            &format!("/static.rust-lang.org/dist/channel-rust-{VERSION}.toml"),
+            manifest.into_bytes(),
+        );
+        origin
+    }
+
+    fn install_fixture(rustup: &Path, base: &str, home: &Path) {
+        for args in [
+            &[
+                "toolchain",
+                "install",
+                VERSION,
+                "--profile",
+                "minimal",
+                "--no-self-update",
+            ][..],
+            &["target", "add", MSVC, "--toolchain", VERSION],
+        ] {
+            let mut command = Command::new(rustup);
+            command
+                .args(args)
+                .current_dir(home)
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .env("RUSTUP_HOME", home.join("rustup"))
+                .env("CARGO_HOME", home.join("cargo"))
+                .env("RUSTUP_DIST_SERVER", format!("{base}/rustup"))
+                .env("RUSTUP_UPDATE_ROOT", format!("{base}/rustup/rustup"));
+            let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(30))
+                .expect("run the rustup fixture install");
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let toolchain = home.join(format!("rustup/toolchains/{VERSION}-{HOST}"));
+        assert!(toolchain.join("bin/rustc").is_file());
+        assert!(toolchain.join("bin/cargo").is_file());
+        for target in [HOST, MSVC] {
+            assert!(toolchain
+                .join(format!("lib/rustlib/{target}/lib/libstd.rlib"))
+                .is_file());
+        }
+    }
+
+    #[test]
+    fn warm_rustup_1_98_1_and_msvc_install_uses_no_origin_requests() {
+        if !crate::fetch::rustup_init::rustup_init_host_triple().is_ok_and(|triple| triple == HOST)
+        {
+            return;
+        }
+        let rustup =
+            crate::fetch::rustup_init::discover_rustup(&crate::core::SoldrPaths::new().unwrap())
+                .expect("the Rust test toolchain needs rustup");
+        let mut archive = streaming::ZstdEncoder::new(Vec::new(), 1).unwrap();
+        archive
+            .write_all(&tar(&[("xwin/sdk/include/fixture.h", b"fixture")]))
+            .unwrap();
+        let xwin = archive.finish().unwrap();
+        let checksum = sha256_hex(&xwin);
+        let mut origin = rustup_origin();
+        origin.insert(XWIN.to_owned(), xwin);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (proxy, counts) = runtime.block_on(async {
+            let (upstream, counts) = spawn_upstream(Arc::new(move |path, _| {
+                origin
+                    .get(path)
+                    .map_or_else(|| (404, vec![], vec![]), |body| (200, vec![], body.clone()))
+            }))
+            .await;
+            let proxy = Proxy::bind_with_routes(
+                "127.0.0.1:0".parse().unwrap(),
+                dir.path().to_path_buf(),
+                Some(upstream),
+                Routes::builtin(),
+            )
+            .await
+            .unwrap();
+            let addr = proxy.local_addr().unwrap();
+            tokio::spawn(proxy.serve());
+            (addr.to_string(), counts)
+        });
+        let install_both = || {
+            let home = tempfile::tempdir().unwrap();
+            install_fixture(&rustup, &format!("http://{proxy}"), home.path());
+            // Catalogue downloads supply their pinned digest to the mirror.
+            let (status, _, body) = runtime.block_on(super::super::proxy_eco_tests::fetch_with(
+                &proxy,
+                XWIN,
+                &format!("x-soldr-sha256: {checksum}\r\n"),
+            ));
+            assert_eq!(status, 200);
+            let decoded = streaming::ZstdDecoder::new(body.as_slice()).unwrap();
+            streaming::TarArchive::new(decoded)
+                .unpack(home.path())
+                .unwrap();
+            assert_eq!(
+                std::fs::read(home.path().join("xwin/sdk/include/fixture.h")).unwrap(),
+                b"fixture"
+            );
+        };
+        install_both();
+        let cold = counts.lock().unwrap().clone();
+        assert_eq!(cold.get(XWIN), Some(&1));
+        assert_eq!(
+            cold.keys().filter(|path| path.ends_with(".tar.gz")).count(),
+            4
+        );
+        install_both();
+        assert_eq!(
+            *counts.lock().unwrap(),
+            cold,
+            "warm install reached the origin"
+        );
+    }
+}

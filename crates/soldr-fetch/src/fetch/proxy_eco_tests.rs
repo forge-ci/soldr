@@ -44,7 +44,7 @@ async fn fetch(proxy: &str, target: &str) -> (u16, Vec<u8>) {
 }
 
 /// GET with extra raw header lines; `(status, lowercased head, body)`.
-async fn fetch_with(proxy: &str, target: &str, extra: &str) -> (u16, String, Vec<u8>) {
+pub(super) async fn fetch_with(proxy: &str, target: &str, extra: &str) -> (u16, String, Vec<u8>) {
     let mut socket = TcpStream::connect(proxy).await.unwrap();
     let request = format!("GET {target} HTTP/1.1\r\nHost: {proxy}\r\n{extra}\r\n");
     socket.write_all(request.as_bytes()).await.unwrap();
@@ -320,5 +320,127 @@ fn accept_selects_and_keys_the_index_format() {
         assert!(head.contains("content-type: text/html"), "{head}");
         assert_eq!(body, b"<html/>");
         assert_eq!(count(&counts, "/pypi.org/simple/demo/"), 2, "one fetch per format");
+    });
+}
+
+#[test]
+fn soldr_release_assets_use_published_checksums() {
+    runtime().block_on(async {
+        let release = "/github.com/forge-ci/soldr/releases/download/v0.9.63";
+        let sums = format!(
+            "{}  soldr-good.tar.zst\r\n{} *soldr-bad.tar.zst\r\n",
+            sha256_hex(TARBALL),
+            sha256_hex(b"original")
+        );
+        let handler: Handler = Arc::new(move |path, _| {
+            let body = match path.strip_prefix(release) {
+                Some("/soldr-v0.9.63-SHA256SUMS.txt") => sums.as_bytes(),
+                Some("/soldr-good.tar.zst" | "/soldr-bad.tar.zst" | "/soldr-unlisted.tar.zst") => {
+                    TARBALL
+                }
+                _ => return (404, vec![], vec![]),
+            };
+            (200, vec![], body.to_vec())
+        });
+        let (upstream, counts) = spawn_upstream(handler).await;
+        let (proxy, stats, dir) = start(&upstream, Routes::builtin()).await;
+        let base = "/gh/forge-ci/soldr/releases/download/v0.9.63";
+        for _ in 0..2 {
+            assert_eq!(
+                fetch(&proxy, &format!("{base}/soldr-good.tar.zst")).await,
+                (200, TARBALL.to_vec())
+            );
+        }
+        assert_eq!(count(&counts, &format!("{release}/soldr-good.tar.zst")), 1);
+        assert_eq!(
+            fetch(&proxy, &format!("{base}/soldr-bad.tar.zst")).await.0,
+            502
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                fetch(&proxy, &format!("{base}/soldr-unlisted.tar.zst")).await,
+                (200, TARBALL.to_vec())
+            );
+        }
+        assert_eq!(
+            count(&counts, &format!("{release}/soldr-unlisted.tar.zst")),
+            2
+        );
+        assert_eq!(stats.verify_failed.load(Ordering::SeqCst), 1);
+        assert_eq!(store::stats(dir.path()).blobs, 1);
+    });
+}
+
+#[test]
+fn apt_debs_use_sha256_from_packages_index() {
+    use std::io::Write;
+
+    let index = format!(
+        "Package: demo\nFilename: pool/main/d/demo/demo_1_amd64.deb\nSHA256: {}\n\n\
+         Package: bad\nSHA256: {}\nFilename: pool/main/b/bad/bad_1_amd64.deb\n",
+        sha256_hex(CRATE),
+        sha256_hex(b"original")
+    );
+    let mut gzip = kernal_api::archive::streaming::GzEncoder::new(
+        Vec::new(),
+        kernal_api::archive::streaming::GzipCompression::fast(),
+    );
+    gzip.write_all(index.as_bytes()).unwrap();
+    let compressed = gzip.finish().unwrap();
+    runtime().block_on(async {
+        let packages = format!(
+            "/ubuntu/dists/noble/main/binary-amd64/by-hash/SHA256/{}",
+            sha256_hex(&compressed)
+        );
+        let origin_packages = format!("/archive.ubuntu.com{packages}");
+        let deb = "/apt/ubuntu/pool/main/d/demo/demo_1_amd64.deb";
+        let handler: Handler = Arc::new(move |path, _| match path {
+            path if path == origin_packages => (200, vec![], compressed.clone()),
+            path if path.ends_with(".deb") => (200, vec![], CRATE.to_vec()),
+            _ => (404, vec![], vec![]),
+        });
+        let (upstream, counts) = spawn_upstream(handler).await;
+        let (proxy, stats, dir) = start(&upstream, Routes::builtin()).await;
+        let packages = packages.strip_prefix("/ubuntu").unwrap();
+        assert_eq!(
+            fetch(&proxy, &format!("/apt/ubuntu{packages}")).await.0,
+            200
+        );
+        for _ in 0..2 {
+            assert_eq!(fetch(&proxy, deb).await, (200, CRATE.to_vec()));
+        }
+        assert_eq!(
+            count(
+                &counts,
+                "/archive.ubuntu.com/ubuntu/pool/main/d/demo/demo_1_amd64.deb"
+            ),
+            1
+        );
+        assert_eq!(
+            fetch(&proxy, "/apt/ubuntu/pool/main/b/bad/bad_1_amd64.deb")
+                .await
+                .0,
+            502
+        );
+        // The same pool path on a different origin has no expectation yet.
+        for _ in 0..2 {
+            assert_eq!(
+                fetch(
+                    &proxy,
+                    &deb.replace("/apt/ubuntu/", "/apt/ubuntu-security/")
+                )
+                .await,
+                (200, CRATE.to_vec())
+            );
+        }
+        assert_eq!(
+            count(
+                &counts,
+                "/security.ubuntu.com/ubuntu/pool/main/d/demo/demo_1_amd64.deb"
+            ),
+            2
+        );
+        assert_eq!(stats.verify_failed.load(Ordering::SeqCst), 1);
+        assert_eq!(store::stats(dir.path()).blobs, 1);
     });
 }

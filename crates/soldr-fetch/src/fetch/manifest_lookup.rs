@@ -58,8 +58,8 @@ mod proxy_ops_tests;
 #[path = "proxy_eco_tests.rs"]
 mod proxy_eco_tests;
 
-/// forge-ci/soldr#4316 acceptance 1 — rustup through the proxy (network,
-/// opt-in with `SOLDR_PROXY_NETWORK_TESTS=1`).
+/// forge-ci/soldr#4316 acceptance 1 — rustup through the proxy with loopback
+/// fixtures and an optional network smoke test.
 #[cfg(test)]
 #[path = "proxy_rustup_tests.rs"]
 mod proxy_rustup_tests;
