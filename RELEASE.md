@@ -79,6 +79,30 @@ The smokes then run again against those exact artifacts before anything is
 published. A promotion combined with `dry_run=true` exercises the whole
 promotion path without publishing.
 
+## Dev builds for commit pins (`channel: dev`)
+
+A dev build is not a release. It lets gh-runner pin soldr to one merged main
+commit without waiting for a version bump and the full hosted matrix:
+
+```bash
+gh workflow run auto-release.yml --ref main -f channel=dev -f candidate_sha=<40-hex main sha>
+# emergencies only, when the main-push CI proof is not green yet:
+gh workflow run auto-release.yml --ref main -f channel=dev -f candidate_sha=<sha> -f force=true
+```
+
+- Gate (`.github/scripts/dev_build_gate.py gate`): the commit is the merge
+  commit of a merged PR, is reachable from main, and has a green main-push
+  `ci.yml` run. `force` skips only the CI proof. Full CI is not required.
+- Build: the Linux gnu targets (x86_64, aarch64) only, on forge-pool through the
+  same selector as ci.yml (hosted fallback). The builder is setup-soldr's pinned
+  **release** soldr, and the binary is stamped with `SOLDR_BUILD_COMMIT`, so
+  `soldr version --json` reports `build_commit`.
+- Publish: the prerelease `dev-<sha>` with `soldr-<target>.tar.zst` and
+  `.sha256`, in the release archive layout. It is never marked latest and goes
+  to neither PyPI nor npm. setup-soldr's `releases/latest` never resolves it.
+  Re-publishing identical bytes is a no-op, and different bytes fail.
+- Retention: each dev publish keeps the newest 20 `dev-*` prereleases.
+
 ## Current Release Model
 
 Since soldr#3346 (2026-09-24) a release is a deliberate two-dispatch act on

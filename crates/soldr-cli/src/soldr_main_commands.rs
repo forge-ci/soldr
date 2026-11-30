@@ -204,6 +204,9 @@ fn run_version_command(json: bool) -> Result<(), SoldrError> {
         cache::print_json(&output)?;
     } else {
         println!("soldr {}", output.soldr_version);
+        if let Some(commit) = output.build_commit {
+            println!("commit {commit}");
+        }
     }
     Ok(())
 }

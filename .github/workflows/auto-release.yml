@@ -37,6 +37,19 @@ on:
         description: Promote the exact artifacts of this earlier release-auto run for candidate_sha instead of rebuilding (soldr#2469 4.1).
         type: string
         default: ""
+      # Dev channel: build the Linux gnu archives of one merged main commit
+      # with the pinned RELEASE soldr and publish the immutable prerelease
+      # `dev-<sha>` for gh-runner commit pins. Never latest, never PyPI/npm,
+      # no hosted macOS/Windows; gate and retention in dev_build_gate.py.
+      channel:
+        description: "release (default) or dev: a dev-<sha> prerelease of candidate_sha for commit pins."
+        type: choice
+        options: [release, dev]
+        default: release
+      force:
+        description: "channel=dev only: skip the green main-push CI proof (emergencies). The commit must still be merged on main."
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: write
@@ -52,13 +65,13 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 concurrency:
-  group: release-auto-${{ github.ref_name }}
+  group: release-auto-${{ inputs.channel == 'dev' && format('dev-{0}', inputs.candidate_sha) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Detect explicit release candidate
-    if: inputs.npm_release_ref == ''
+    if: inputs.npm_release_ref == '' && inputs.channel != 'dev'
     runs-on: ubuntu-24.04
     # Version/tag lookups only; observed max 0.2 min over 10 runs.
     timeout-minutes: 15
@@ -1370,3 +1383,152 @@ jobs:
         run: >-
           uv run --no-project --python 3.13 .github/scripts/release_completeness.py
           --version "${{ needs.prepare.outputs.version }}"
+
+  # ---------- Dev channel (inputs.channel == 'dev') ----------
+  # Bootstrap chain: the RELEASE soldr pinned by setup-soldr below builds
+  # candidate_sha; gh-runner then pins that archive by commit + sha256.
+  # Logic lives in .github/scripts/dev_build_gate.py (tests/test_dev_build_gate.py).
+  dev_gate:
+    name: Dev build gate and runner fleet
+    if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runs-on: ${{ steps.route.outputs.runs-on }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Setup uv for pinned release scripts
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: false
+      - name: Require a merged main commit with green main-push CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
+      # The same forge-pool selector as ci.yml's `fleet` job (soldr#4410).
+      - name: Ask signal whether forge-pool has room
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_MODE != 'pool' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          source: signal
+          count-room: "true"
+      - name: Route
+        id: route
+        continue-on-error: true
+        env:
+          FLEET_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FLEET_SELECTED: ${{ steps.select.outputs.runs-on }}
+          FLEET_SAME_REPO: "true"
+        run: uv run --no-project --python 3.13 .github/scripts/fleet_route.py
+
+  dev_build:
+    name: Dev build ${{ matrix.target }}
+    needs: dev_gate
+    if: inputs.channel == 'dev' && needs.dev_gate.result == 'success'
+    runs-on: ${{ needs.dev_gate.outputs.runs-on != '' && fromJSON(needs.dev_gate.outputs.runs-on) || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+    outputs:
+      built-by: ${{ steps.builder.outputs.built-by }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          submodules: recursive
+          ref: ${{ inputs.candidate_sha }}
+      - name: Enlarge swap (OOM headroom)
+        shell: bash
+        run: bash .github/scripts/setup_ci_swap.sh
+      - name: Setup uv for pinned release scripts
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: false
+      # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
+      - name: Install pinned release Soldr (the builder)
+        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        with:
+          cook-delta: false
+          enable: true
+          toolchain: 1.98.1
+          cross-targets: ${{ matrix.target }}
+          linker: platform-default
+          cache: false
+          build-cache: false
+          target-cache: false
+          cargo-registry-cache: false
+          soldr-mini-cache: false
+          solo-toolchain-cache: false
+          prebuild-deps: none
+          zccache-seed-strict: false
+      - name: Record the builder and make it the release driver
+        id: builder
+        shell: bash
+        run: install -Dm0755 "$(command -v soldr)" target/release/soldr && soldr rustup target add '${{ matrix.target }}' && echo "built-by=$(target/release/soldr --version)" >> "$GITHUB_OUTPUT"
+      - name: Build release binary (soldr-driven, commit-stamped)
+        env:
+          SOLDR_RELEASE_CI: "1"
+          SOLDR_BUILD_COMMIT: ${{ inputs.candidate_sha }}
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
+        run: uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
+      - name: Check glibc baseline of gnu binary (soldr#1060 gate)
+        run: uv run --no-project --python 3.13 .github/scripts/verify_glibc_baseline.py --max-glibc 2.17 'target/${{ matrix.target }}/release/soldr'
+      - name: Provision cross-capable binutils for symbol staging (soldr#3085)
+        continue-on-error: true
+        run: soldr rustup component add llvm-tools-preview
+      - name: Stage, package and smoke the release-layout archive
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py package --target '${{ matrix.target }}' --commit '${{ inputs.candidate_sha }}' --out dev-dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: dev-soldr-${{ matrix.target }}
+          path: dev-dist/soldr-*.tar.zst
+          if-no-files-found: error
+          retention-days: 3
+
+  dev_publish:
+    name: Publish dev-<sha> prerelease
+    needs: [dev_gate, dev_build]
+    if: inputs.channel == 'dev' && needs.dev_build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Setup uv for pinned release scripts
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: dev-soldr-*
+          merge-multiple: true
+          path: dev-dist
+      - name: Publish (prerelease, never latest; identical bytes skip, different bytes fail)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_BY: ${{ needs.dev_build.outputs.built-by }}
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py publish --candidate-sha '${{ inputs.candidate_sha }}' --dist dev-dist --built-by "$BUILT_BY"
+      - name: Retention (keep the newest 20 dev prereleases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py prune --keep 20
