@@ -37,7 +37,7 @@ class JsonDocument:
         return self.fields.get(key, default)
 
 
-def required_jobs(contract: JsonDocument) -> set[str]:  # noqa: C901
+def required_jobs(contract: JsonDocument, *, skip_lint: bool = False) -> set[str]:  # noqa: C901
     declared = contract.get("required_jobs", list(EXTRA_REQUIRED))
     if "required_jobs" in contract.fields and (
         not isinstance(contract.get("schema_version"), int)
@@ -87,6 +87,9 @@ def required_jobs(contract: JsonDocument) -> set[str]:  # noqa: C901
         jobs.add(ci["build_job"])
         if ci.get("run_job"):
             jobs.add(ci["run_job"])
+    if skip_lint and "lint" in jobs:
+        jobs.remove("lint")
+        jobs.add("lint-docs")
     return jobs
 
 
@@ -96,6 +99,7 @@ def coverage_failures(
     *,
     expected_sha: str | None = None,
     selected_sha: str | None = None,
+    skip_lint: bool = False,
 ) -> list[str]:
     failures = []
     if expected_sha is not None or selected_sha is not None:
@@ -108,7 +112,7 @@ def coverage_failures(
             failures.append(
                 "candidate SHA is missing, invalid, or does not match selection"
             )
-    for job in sorted(required_jobs(contract)):
+    for job in sorted(required_jobs(contract, skip_lint=skip_lint)):
         result = needs.get(job)
         state = result.get("result") if isinstance(result, dict) else "missing"
         if state in {"cancelled", "abandoned"}:
@@ -148,11 +152,16 @@ def main() -> int:
         not args.expected_sha or not args.selected_sha
     ):
         raise ValueError("portable coverage and reports require both candidate SHAs")
+    skip_lint = os.environ.get("CI_SKIP_LINT") == "true"
     failures = coverage_failures(
-        contract, needs, expected_sha=args.expected_sha, selected_sha=args.selected_sha
+        contract,
+        needs,
+        expected_sha=args.expected_sha,
+        selected_sha=args.selected_sha,
+        skip_lint=skip_lint,
     )
     if args.report:
-        jobs = sorted(required_jobs(contract))
+        jobs = sorted(required_jobs(contract, skip_lint=skip_lint))
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(
             json.dumps(

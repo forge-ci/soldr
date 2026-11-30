@@ -9,30 +9,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from local_gate import PY, PY_DIRS, RUFF, run_captured
+import local_gate
 from push_rust_lint import run_rust_lint
-
-BASEDPYRIGHT = (
-    *PY,
-    "--with",
-    "basedpyright==1.40.2",
-    "--with",
-    "pytest>=8.0",
-    "--with",
-    "types-PyYAML",
-    "basedpyright",
-    "--baselinemode",
-    "discard",
-)
-PYTHON_CHECKS = (
-    (*RUFF, "ruff", "check", "--no-fix", "--extend-select", "I", *PY_DIRS),
-    (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
-    BASEDPYRIGHT,
-)
 
 
 def run_python_lint() -> int:
-    for command in PYTHON_CHECKS:
+    for _, command in local_gate.PYTHON_LINT_CHECKS:
         status = subprocess.run(command, check=False).returncode
         if status:
             return status
@@ -40,27 +22,31 @@ def run_python_lint() -> int:
 
 
 def fetch_base(remote: str, branch: str) -> str:
-    result = run_captured(
+    result = local_gate.run_captured(
         ["git", "fetch", "--no-tags", "--", remote, f"refs/heads/{branch}"]
     )
     if result.returncode:
         raise ValueError(result.output.strip())
-    head = run_captured(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    head = local_gate.run_captured(
+        ["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"]
+    )
     if head.returncode:
         raise ValueError(head.output.strip())
     return head.output.strip()
 
 
-def run_lint(python_changed: bool) -> int:
+def run_lint(base: str, python_changed: bool) -> int:
     with ThreadPoolExecutor(max_workers=2) as pool:
         rust = pool.submit(run_rust_lint)
+        policy = pool.submit(local_gate.main, ["--lane", "guards"], base_ref=base)
         python_status = 0
         if python_changed:
             python_status = run_python_lint()
         else:
             print("Python lint skipped: no Python inputs changed", flush=True)
         rust_status = rust.result()
-    return rust_status or python_status
+        policy_status = policy.result()
+    return rust_status or python_status or policy_status
 
 
 def main() -> int:
@@ -76,7 +62,7 @@ def main() -> int:
     base = fetch_base(remote, branch)
     changed = rule.python_changed(Path.cwd(), base, head.sha)
     start = time.monotonic()
-    status = run_lint(changed)
+    status = run_lint(base, changed)
     if status:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():

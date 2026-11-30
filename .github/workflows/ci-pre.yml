@@ -4,9 +4,9 @@
 # section 2, row 9 "Cache (live)") under the owner's name, `ci-pre.yml`.
 #
 # Contract: stdlib `python3` from the runner image only (nothing installed),
-# one sparse checkout per job, 2-minute timeouts, and nothing in ci.yml
-# `needs:` this workflow, so a janitor queued behind another sweep never
-# delays a build. Concurrency is job-level on the janitor only: no
+# sparse checkouts and 2-minute timeouts. The owner attestation uses a
+# separate call so a queued cache janitor never delays CI admission.
+# Concurrency is job-level on the janitor only: no
 # workflow-level group (which would cancel sweeps mid-delete), and the verdict
 # never waits for the janitor.
 #
@@ -19,6 +19,13 @@ name: CI Pre
 
 on:
   workflow_call:
+    inputs:
+      check-owner-attestation:
+        type: boolean
+        default: false
+    outputs:
+      verified:
+        value: ${{ jobs.owner-attestation.outputs.verified }}
 
 permissions:
   contents: read
@@ -30,6 +37,39 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
+  owner-attestation:
+    name: Verify owner lint attestation
+    if: ${{ inputs.check-owner-attestation && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: /.github/scripts/verify_owner_attestation.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          repository: zackees/ci.yml
+          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
+          path: .ci-lint
+          sparse-checkout: ci_lint
+          persist-credentials: false
+      - name: Verify required lint receipts on the exact PR head
+        id: verify
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: .ci-lint
+        run: python3 .github/scripts/verify_owner_attestation.py
+
   cache-janitor:
     name: Cache janitor
     # Deleting needs a writable token. A fork PR's token is read-only, so the
@@ -41,7 +81,7 @@ jobs:
     # 42312793051). cache-budget.yml's `queue-cache-sweep` sweeps after each
     # queue run completes, and the push to main that follows each merge runs
     # this sweep plus ci.yml's end-of-run one, so nothing goes unswept.
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.check-owner-attestation && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
@@ -87,7 +127,7 @@ jobs:
     # from before its deletions land, so on that event it could only ever report
     # the very overage the sweep is removing. The next main push, schedule or PR
     # judges the converged state.
-    if: ${{ github.event_name != 'workflow_run' }}
+    if: ${{ !inputs.check-owner-attestation && github.event_name != 'workflow_run' }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}

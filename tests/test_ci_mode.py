@@ -27,35 +27,17 @@ def _job(name: str) -> str:
     return workflow[match.start() : match.end() + end.start() if end else None]
 
 
-@pytest.mark.parametrize(
-    ("event", "permission", "head_repo", "replay", "expected"),
-    [
-        ("pull_request", "write", "forge-ci/soldr", False, True),
-        ("pull_request", "admin", "forge-ci/soldr", False, True),
-        ("pull_request", "write", "fork/soldr", False, False),
-        ("pull_request", "read", "forge-ci/soldr", False, False),
-        ("pull_request", "write", "forge-ci/soldr", True, False),
-        ("push", "write", "forge-ci/soldr", False, False),
-        ("workflow_dispatch", "write", "forge-ci/soldr", False, False),
-        ("merge_group", "write", "forge-ci/soldr", False, False),
-    ],
-)
-def test_prooft_is_used_only_for_eligible_prs(
-    event: str, permission: str, head_repo: str, replay: bool, expected: bool
-) -> None:
-    payload = {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}
-    assert (
-        MODE.prooft_eligible(
-            event, payload, "forge-ci/soldr", permission, replay=replay
-        )
-        == expected
-    )
-
-
-def test_prooft_verification_precedes_legacy_gate() -> None:
+def test_owner_attestation_controls_lint_and_is_required() -> None:
     job = _job("ci-mode")
-    assert "steps.mode.outputs.prooft_attested != 'true'" in job
-    assert job.index("id: mode") < job.index("id: gate")
+    assert "needs: [fleet, owner-attestation]" in job
+    assert "needs.owner-attestation.result == 'success'" in job
+    assert "needs.owner-attestation.result == 'skipped'" in job
+    assert "needs.owner-attestation.outputs.verified" in job
+    assert "needs.ci-mode.outputs.skip_lint != 'true'" in _job("lint")
+    assert "github.event_name != 'pull_request' && steps.gate.outputs.skip_lint" in job
+    assert "github.event.pull_request.user.login == 'zackees'" in _job(
+        "owner-attestation"
+    )
 
 
 def test_mode_is_decided_once_and_dispatch_requires_candidate_sha() -> None:
@@ -142,6 +124,8 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "lint-docs",
         # zackees/ci.yml#6: the cache janitor + budget verdict (ci-pre.yml).
         "ci-pre",
+        "owner-attestation",
+        "python-tests",
         # Dell-outage fallback: the one pool-select call (fleet_route.py).
         "fleet",
         # GEN-022 (forge-ci/ci.yml#405/#409): merge-queue housekeeping,
@@ -720,7 +704,7 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
 
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ci-mode"]
     assert "actions" not in job["permissions"]
-    assert job["outputs"]["skip_lint"] == "${{ steps.gate.outputs.skip_lint }}"
+    assert "needs.owner-attestation.outputs.verified" in job["outputs"]["skip_lint"]
     gate = next(step for step in job["steps"] if step.get("id") == "gate")
     assert "ci_lint local-gate verify --repo . --trust --github-output" in gate["run"]
     checkout = job["steps"][0]

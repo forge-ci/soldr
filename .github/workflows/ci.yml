@@ -79,9 +79,7 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
-  # CI Pre (zackees/ci.yml#6): the cache janitor and the Actions-cache
-  # budget verdict. Deliberately first and deliberately NOT in any job's
-  # `needs:`, so a janitor queued behind another sweep never delays a build.
+  # CI Pre (zackees/ci.yml#6) runs cache maintenance independently of CI admission.
   ci-pre:
     name: CI Pre
     uses: ./.github/workflows/ci-pre.yml
@@ -89,6 +87,17 @@ jobs:
       contents: read
       actions: write
       pull-requests: read
+
+  # Separate from cache maintenance so admission does not wait for a sweep.
+  owner-attestation:
+    name: CI Pre (owner lint)
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+    uses: ./.github/workflows/ci-pre.yml
+    with:
+      check-owner-attestation: true
+    permissions:
+      contents: read
+      actions: write
 
   # Query Signal once for the x64 Linux jobs in this workflow.
   fleet:
@@ -127,7 +136,8 @@ jobs:
 
   ci-mode:
     name: CI mode
-    needs: fleet
+    needs: [fleet, owner-attestation]
+    if: ${{ !cancelled() && needs.fleet.result == 'success' && (needs.owner-attestation.result == 'success' || needs.owner-attestation.result == 'skipped') }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
@@ -143,10 +153,9 @@ jobs:
       # inside local-gate.toml's [gate.trust] policy. Never 'true' on
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
-      # zackees/ci.yml#198 (GATE-010): per job, 'true' only when the head is
-      # trusted AND every gate ci-attestations.yml maps to the job carries a
-      # stamp-valid `Ci-Attestation:` trailer. Omitted gates run remotely.
-      skip_lint: ${{ steps.gate.outputs.skip_lint }}
+      # PR credit comes from CI Pre's exact-head verification. Keep the
+      # local-gate decision for non-PR events such as merge_group.
+      skip_lint: ${{ needs.owner-attestation.outputs.verified == 'true' || (github.event_name != 'pull_request' && steps.gate.outputs.skip_lint == 'true') }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -169,21 +178,9 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
+      # Keep the legacy verifier for non-PR runs, including merge groups.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-        with:
-          repository: forge-ci/prooft
-          ref: ffd3decbbac1bba85d7349040ade48acdae4130f
-          path: .prooft
-          persist-credentials: false
-          sparse-checkout: src
-      # zackees/ci.yml#166 (GATE-002/003): every other job needs this one, so
-      # a PR head that never passed the local gate (`ci-lint local-gate run`,
-      # which stamps a tree-bound `Local-Gate:` trailer) fails here in
-      # seconds instead of spending the platform fan-out to learn what a
-      # local run would have said. The ref is ci/local_gate.py's CI_LINT_REF
-      # (tests/test_local_gate_wiring.py keeps the two in step).
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        if: ${{ github.event_name != 'pull_request' }}
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
@@ -193,14 +190,12 @@ jobs:
       - name: Select mode and verify checkout
         id: mode
         env:
-          PROOFT_SOURCE: .prooft/src
-          PYTHONPATH: .ci-lint
           CANDIDATE_SHA: ${{ inputs.candidate_sha || (github.event_name == 'schedule' && github.sha) || '' }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
       - name: Local gate attestation
         id: gate
-        if: ${{ steps.mode.outputs.prooft_attested != 'true' }}
+        if: ${{ github.event_name != 'pull_request' }}
         # Without a token ci-lint sends an empty bearer, every merge_group
         # API read returns 401, and queue trust fails closed
         # (`queue-unreadable`): each queue entry reran Lint + Linux x64
@@ -256,7 +251,7 @@ jobs:
   lint-docs:
     name: Lint (docs no-op)
     needs: [ci-mode, path-selection]
-    if: ${{ needs.ci-mode.outputs.mode != 'full' && (needs.path-selection.outputs.docs_only == 'true' || needs.ci-mode.outputs.skip_lint == 'true') }}
+    if: ${{ needs.ci-mode.outputs.skip_lint == 'true' || (needs.ci-mode.outputs.mode != 'full' && needs.path-selection.outputs.docs_only == 'true') }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
@@ -354,6 +349,27 @@ jobs:
       # Rustfmt, Clippy, doctests, dependency policy, and all Dylint
       # domains run once in build-linux-x64 through `soldr ci-test`
       # (soldr#2868), preventing duplicate parallel compiler domains.
+
+  python-tests:
+    name: Python tests
+    needs: [fleet, ci-mode]
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.ci-mode.outputs.checkout_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Install uv
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          cache-suffix: ${{ env.PR_CACHE_TAG }}
+      - name: Run Python suites
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
 
   # Per-platform `build workspace + run unit/smoke tests` jobs.
   # Each is a thin caller of the `_build-and-test.yml` template so
@@ -1348,12 +1364,13 @@ jobs:
 
   full-coverage:
     name: Full coverage
-    needs: [fleet, ci-mode, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
+    needs: [fleet, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
+      CI_SKIP_LINT: ${{ needs.ci-mode.outputs.skip_lint }}
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
       SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
     steps:
@@ -1378,7 +1395,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [fleet, ci-mode, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [fleet, ci-mode, owner-attestation, python-tests, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -1472,7 +1489,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [fleet, cancel-superseded, ci-pre, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [fleet, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5

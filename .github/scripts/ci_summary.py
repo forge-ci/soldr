@@ -75,16 +75,21 @@ def required_jobs(
     if not groups["test_jobs"] - groups["minimal_jobs"]:
         raise ValueError("test tier must add jobs beyond minimal")
     jobs = {"ci-mode", "path-selection"}
+    lint_and_build = groups["minimal_jobs"]
+    if skip_lint:
+        lint_and_build = (lint_and_build - {"lint"}) | groups["docs_jobs"]
     if mode == "minimal":
-        return jobs | groups["docs_jobs" if docs_only or skip_lint else "minimal_jobs"]
+        return jobs | (groups["docs_jobs"] if docs_only else lint_and_build)
     if mode == "test":
-        return jobs | groups["minimal_jobs"] | groups["test_jobs"]
+        return jobs | lint_and_build | groups["test_jobs"]
     if mode == "full":
         return (
             jobs
-            | groups["minimal_jobs"]
+            | lint_and_build
             | groups["test_jobs"]
-            | COVERAGE["required_jobs"](COVERAGE["JsonDocument"](full.fields))
+            | COVERAGE["required_jobs"](
+                COVERAGE["JsonDocument"](full.fields), skip_lint=skip_lint
+            )
             | {"full-coverage"}
         )
     raise ValueError("missing or unknown CI mode")
@@ -143,6 +148,8 @@ def summary_failures(
     # This bit comes from reviewed ci-mode's attestation verifier. It is not
     # evidence furnished by a PR artifact, and never replaces test/full cells.
     jobs = required_jobs(adapter, full, mode, docs_only, skip_lint)
+    if "python-tests" in needs.fields:
+        jobs.add("python-tests")
     failures += COVERAGE["coverage_failures"](
         COVERAGE["JsonDocument"](
             {"schema_version": 1, "required_jobs": sorted(jobs), "targets": []}
@@ -158,6 +165,7 @@ def summary_failures(
             COVERAGE["JsonDocument"](needs.fields),
             expected_sha=expected_sha,
             selected_sha=selected_sha,
+            skip_lint=skip_lint,
         )
     return sorted(set(failures))
 

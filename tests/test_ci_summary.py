@@ -134,20 +134,19 @@ def test_trusted_without_skip_lint_requires_the_minimal_gate():
     ) == ["docs-lint: missing"]
 
 
-def test_skip_lint_requires_the_docs_stand_in():
+def test_skip_lint_requires_the_stand_in_and_the_host_suite():
     needs = {
         job: {"result": "success"} for job in ["ci-mode", "path-selection", "docs-lint"]
     }
-    assert (
-        check(
-            needs,
-            mode="minimal",
-            author_permission="admin",
-            trusted=True,
-            skip_lint=True,
-        )
-        == []
-    )
+    policy = {
+        "mode": "minimal",
+        "author_permission": "admin",
+        "trusted": True,
+        "skip_lint": True,
+    }
+    assert check(needs, **policy) == ["host: missing"]
+    needs["host"] = {"result": "success"}
+    assert check(needs, **policy) == []
 
 
 def test_docs_gate_requires_successful_path_selection_and_docs_lint():

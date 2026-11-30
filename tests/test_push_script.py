@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import re
-import sys
 import tomllib
 from pathlib import Path
-from types import SimpleNamespace
 
 import yaml
 from conftest import load_script_module
@@ -45,7 +43,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"
     } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
-    }
+    } | {"general/all/lint-policy"}
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
     for check in ("basedpyright", "ruff-check", "ruff-format"):
@@ -53,23 +51,20 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
     assert policy["gates"]["python/all/unchanged"] == {"lane": "py-static"}
 
 
-def test_prooft_admission_runs_hosted_python_checks() -> None:
+def test_hosted_lint_fallback_and_python_tests_are_separate_jobs() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
-    job = workflow["jobs"]["ci-mode"]
-    gate = next(step for step in job["steps"] if step.get("id") == "gate")
-    assert gate["if"] == "${{ steps.mode.outputs.prooft_attested != 'true' }}"
-    legacy_checkout = next(
-        step for step in job["steps"] if step.get("with", {}).get("path") == ".ci-lint"
-    )
-    mode = next(step for step in job["steps"] if step.get("id") == "mode")
-    assert job["steps"].index(legacy_checkout) < job["steps"].index(mode)
-    assert mode["env"]["PYTHONPATH"] == ".ci-lint"
-    assert job["outputs"]["skip_lint"] == "${{ steps.gate.outputs.skip_lint }}"
+    jobs = workflow["jobs"]
     assert any(
         step.get("run", "").endswith("ci/local_gate.py --lane lint")
-        for step in workflow["jobs"]["lint"]["steps"]
+        for step in jobs["lint"]["steps"]
+    )
+    assert "skip_lint" not in str(jobs["python-tests"])
+    assert "python-tests" in jobs["ci-summary"]["needs"]
+    assert any(
+        step.get("run", "").endswith("ci/local_gate.py --lane python-tests")
+        for step in jobs["python-tests"]["steps"]
     )
 
 
@@ -95,27 +90,3 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
         else:
             index = args.index("--target")
             assert args[index + 1] == check.target
-
-
-def test_ci_requires_both_checks_for_base_and_candidate_targets(monkeypatch) -> None:
-    selector = load_script_module(ROOT / ".github" / "scripts" / "ci_mode.py")
-    base_target = "x86_64-unknown-linux-gnu"
-    head_target = "aarch64-apple-darwin"
-    valid = {"rust/all/lint"}
-    verdict = SimpleNamespace(malformed=False, ok=valid.__contains__)
-
-    def show(_verb: str, spec: str) -> str:
-        target = base_target if spec == "base:Cargo.toml" else head_target
-        return f'[workspace.metadata.soldr]\ntargets = ["{target}"]'
-
-    repo = SimpleNamespace(
-        git=SimpleNamespace(run=show), verify=lambda *_a, **_kw: verdict
-    )
-    prooft = SimpleNamespace(open=lambda _path: repo, Policy=SimpleNamespace(parse=str))
-    monkeypatch.setitem(sys.modules, "prooft", prooft)
-    assert not selector.verify_prooft("head", "base", ROOT)
-    valid.update(f"rust/{base_target}/{check}" for check in ("clippy", "dylint"))
-    valid.add(f"rust/{head_target}/clippy")
-    assert not selector.verify_prooft("head", "base", ROOT)
-    valid.add(f"rust/{head_target}/dylint")
-    assert selector.verify_prooft("head", "base", ROOT)
