@@ -478,7 +478,11 @@ def checks(base: str | None = None) -> list[Check]:
             (*script("audit_policy.py"), "--base-ref", base),
             "ci-lint",
         ),
-        Check("cargo machete", ("soldr", "cargo", "machete"), "ci-lint"),
+        Check(
+            "cargo machete",
+            ("soldr", "cargo", "machete", "--skip", "./_vender/zccache"),
+            "ci-lint",
+        ),
         Check(
             "Clippy and Dylint for all declared targets",
             (*PY, "python", "ci/push_rust_lint.py"),

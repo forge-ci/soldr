@@ -320,7 +320,11 @@ pub(crate) async fn freeze(
     for (name, args) in [
         ("cargo-deny-bans", vec!["deny", "check", "bans"]),
         ("cargo-audit", vec!["audit"]),
-        ("cargo-machete", vec!["machete"]),
+        // The vendored zccache workspace runs its own dependency checks upstream.
+        (
+            "cargo-machete",
+            vec!["machete", "--skip", "./_vender/zccache"],
+        ),
     ] {
         let dependencies: &[&str] = if invocation.no_run {
             &["nextest-archive"]
