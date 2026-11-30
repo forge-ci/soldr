@@ -38,7 +38,9 @@ def test_push_declares_parallel_host_and_conditional_python_lint() -> None:
     assert [
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "ci-lint"
     ] == ["rust/all/lint"]
-    assert policy["gates"]["python/all/lint"] == {"lane": "py-static"}
+    assert "python/all/lint" not in policy["gates"]
+    for check in ("basedpyright", "ruff-check", "ruff-format"):
+        assert policy["gates"][f"python/all/{check}"] == {"lane": "py-static"}
     assert policy["gates"]["python/all/unchanged"] == {"lane": "py-static"}
 
 
