@@ -3,6 +3,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::store;
+
+tokio::task_local! {
+    pub(super) static JOB: (String, String);
+}
 use crate::platform::sync::Mutex;
 
 /// Counters for one running proxy.
@@ -36,37 +40,86 @@ pub struct ProxyStats {
     /// Read-only tree hits reported by consumers.
     pub tree_hits: AtomicU64,
     persist_lock: Mutex<()>,
+    jobs: Mutex<BTreeMap<String, JobCounters>>,
     /// Bytes per route prefix (`-` for unrouted requests).
     pub routes: Mutex<BTreeMap<String, RouteBytes>>,
 }
 
+#[derive(Debug, Default)]
+struct JobCounters {
+    routes: BTreeMap<String, RouteBytes>,
+    requests: BTreeMap<(String, String, bool, &'static str), u64>,
+}
+
+impl JobCounters {
+    fn json(&self) -> serde_json::Value {
+        let requests: Vec<_> = self
+            .requests
+            .iter()
+            .map(|((host, route, hit, reason), total)| {
+                serde_json::json!({
+                    "host": host,
+                    "route": route,
+                    "result": if *hit { "hit" } else { "miss" },
+                    "reason": reason,
+                    "total": total,
+                })
+            })
+            .collect();
+        serde_json::json!({ "routes": self.routes, "requests": requests })
+    }
+}
+
 /// Byte counters for one route.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct RouteBytes {
     /// Requests served from the cache.
     pub hits: u64,
     /// Requests that needed an origin response.
     pub misses: u64,
     /// Body bytes sent to clients.
+    #[serde(rename = "bytes_served")]
     pub served: u64,
     /// Body bytes read from the upstream.
+    #[serde(rename = "bytes_upstream")]
     pub upstream: u64,
     /// Body bytes sent to clients from the store, without an upstream body.
+    #[serde(rename = "bytes_saved")]
     pub saved: u64,
 }
 
 impl ProxyStats {
     pub(super) fn account(&self, label: &str, bytes: RouteBytes) {
-        let mut routes = self.routes.lock();
-        let entry = routes.entry(label.to_owned()).or_default();
-        entry.hits += bytes.hits;
-        entry.misses += bytes.misses;
-        entry.served += bytes.served;
-        entry.upstream += bytes.upstream;
-        entry.saved += bytes.saved;
+        self.routes
+            .lock()
+            .entry(label.to_owned())
+            .or_default()
+            .add(bytes);
+        let _ = JOB.try_with(|(job, host)| {
+            let mut jobs = self.jobs.lock();
+            jobs.entry(job.clone())
+                .or_default()
+                .routes
+                .entry(if label == "-" {
+                    host.clone()
+                } else {
+                    label.to_owned()
+                })
+                .or_default()
+                .add(bytes);
+        });
     }
 
-    pub(super) fn request(&self, label: &str, hit: bool) {
+    pub fn job_route_bytes(&self, job: &str, route: &str) -> RouteBytes {
+        self.jobs
+            .lock()
+            .get(job)
+            .and_then(|job| job.routes.get(route))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn request(&self, label: &str, hit: bool, reason: &'static str) {
         self.account(
             label,
             RouteBytes {
@@ -75,6 +128,15 @@ impl ProxyStats {
                 ..RouteBytes::default()
             },
         );
+        let _ = JOB.try_with(|(job, host)| {
+            let mut jobs = self.jobs.lock();
+            *jobs
+                .entry(job.clone())
+                .or_default()
+                .requests
+                .entry((host.clone(), label.to_owned(), hit, reason))
+                .or_default() += 1;
+        });
     }
 
     /// The counters of the route with `prefix`.
@@ -93,27 +155,17 @@ impl ProxyStats {
 
     fn to_json(&self) -> String {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let routes: serde_json::Map<String, serde_json::Value> = self
-            .routes
+        let jobs: serde_json::Map<_, _> = self
+            .jobs
             .lock()
             .iter()
-            .map(|(prefix, bytes)| {
-                (
-                    prefix.clone(),
-                    serde_json::json!({
-                        "hits": bytes.hits,
-                        "misses": bytes.misses,
-                        "bytes_served": bytes.served,
-                        "bytes_upstream": bytes.upstream,
-                        "bytes_saved": bytes.saved,
-                    }),
-                )
-            })
+            .map(|(job, counters)| (job.clone(), counters.json()))
             .collect();
         serde_json::json!({
             "negative_hits": load(&self.negative_hits),
             "stale_served": load(&self.stale_served),
-            "routes": routes,
+            "routes": &*self.routes.lock(),
+            "jobs": jobs,
             "hits": load(&self.hits),
             "upstream_fetches": load(&self.upstream_fetches),
             "verify_failed": load(&self.verify_failed),
@@ -127,5 +179,15 @@ impl ProxyStats {
             "tree_hits": load(&self.tree_hits),
         })
         .to_string()
+    }
+}
+
+impl RouteBytes {
+    fn add(&mut self, bytes: Self) {
+        self.hits += bytes.hits;
+        self.misses += bytes.misses;
+        self.served += bytes.served;
+        self.upstream += bytes.upstream;
+        self.saved += bytes.saved;
     }
 }

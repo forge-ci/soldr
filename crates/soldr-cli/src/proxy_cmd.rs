@@ -5,15 +5,15 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use crate::fetch::extract_cache;
-use crate::fetch::proxy::{quota, routes::Routes, store, Proxy};
+use crate::fetch::proxy::{quota, routes::Routes, store, HostOptions, Proxy};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ProxyCommand {
     /// Serve `<base>/<host>/<path>` mirror requests, caching verified objects.
     Serve {
         /// Address to listen on.
-        #[arg(long, default_value = "127.0.0.1:3128")]
-        listen: SocketAddr,
+        #[arg(long)]
+        listen: Option<SocketAddr>,
         /// Content-addressed blob store directory.
         #[arg(long)]
         store: PathBuf,
@@ -23,6 +23,24 @@ pub(crate) enum ProxyCommand {
         /// Fleet or standalone YAML policy, or legacy routes TOML.
         #[arg(long)]
         routes: Option<PathBuf>,
+        /// Terminate TLS only for origins listed in the policy.
+        #[arg(long, requires_all = ["ca_cert", "ca_key_fd"])]
+        host_mode: bool,
+        /// Node CA certificate (PEM).
+        #[arg(long, requires = "host_mode")]
+        ca_cert: Option<PathBuf>,
+        /// Node CA private key as an inherited descriptor number or PEM path.
+        #[arg(long, requires = "host_mode")]
+        ca_key_fd: Option<PathBuf>,
+        /// Source IP to job ID JSON map, updated by the node.
+        #[arg(long, requires = "host_mode")]
+        job_map: Option<PathBuf>,
+        /// Plain HTTP listener for configured apt origins.
+        #[arg(long, requires = "host_mode")]
+        apt_listen: Option<SocketAddr>,
+        /// DNS server IP and port for origin lookups (defaults to the host resolver).
+        #[arg(long, requires = "host_mode")]
+        upstream_resolver: Option<SocketAddr>,
     },
     /// Print store size, entry counts and the last server's counters.
     Stats {
@@ -31,6 +49,9 @@ pub(crate) enum ProxyCommand {
         /// Emit one JSON report.
         #[arg(long)]
         json: bool,
+        /// Select counters for this job ID.
+        #[arg(long, requires = "json")]
+        job: Option<String>,
     },
     /// Re-hash every stored blob and delete the corrupt ones.
     Verify {
@@ -83,57 +104,53 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             store,
             upstream,
             routes,
+            host_mode,
+            ca_cert,
+            ca_key_fd,
+            job_map,
+            apt_listen,
+            upstream_resolver,
         } => {
             let routes = Routes::load(routes.as_deref(), &store).map_err(std::io::Error::other)?;
-            let proxy = Proxy::bind_with_routes(listen, store, upstream, routes).await?;
-            eprintln!("soldr proxy listening at http://{}", proxy.local_addr()?);
+            let proxy = if host_mode {
+                let invalid =
+                    || std::io::Error::other("host mode requires --ca-cert and --ca-key-fd");
+                Proxy::bind_host(
+                    listen.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 443))),
+                    store,
+                    upstream,
+                    routes,
+                    HostOptions {
+                        ca_cert: ca_cert.ok_or_else(invalid)?,
+                        ca_key: ca_key_fd.ok_or_else(invalid)?,
+                        job_map,
+                        upstream_resolver,
+                        apt_listen: apt_listen.or_else(|| {
+                            listen
+                                .is_none()
+                                .then(|| SocketAddr::from(([127, 0, 0, 1], 80)))
+                        }),
+                    },
+                )
+                .await?
+            } else {
+                Proxy::bind_with_routes(
+                    listen.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3128))),
+                    store,
+                    upstream,
+                    routes,
+                )
+                .await?
+            };
+            let scheme = if host_mode { "https" } else { "http" };
+            eprintln!(
+                "soldr proxy listening at {scheme}://{}",
+                proxy.local_addr()?
+            );
             proxy.serve().await?;
             Ok(0)
         }
-        ProxyCommand::Stats { store: dir, json } => {
-            let report = store::stats(&dir);
-            let counters = std::fs::read_to_string(dir.join("stats.json")).ok();
-            let tree_root = extract_cache::root(dir.join("trees"));
-            let (tree_entries, tree_bytes) = tree_root
-                .as_deref()
-                .map(extract_cache::stats)
-                .unwrap_or_default();
-            let tree_counters =
-                tree_root.and_then(|root| std::fs::read_to_string(root.join("stats.json")).ok());
-            if json {
-                let parse = |data: Option<String>| -> serde_json::Value {
-                    data.and_then(|data| serde_json::from_str(&data).ok())
-                        .unwrap_or_default()
-                };
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "blobs": report.blobs,
-                        "blob_bytes": report.blob_bytes,
-                        "index_entries": report.index_entries,
-                        "mutable_files": report.mutable_files,
-                        "counters": parse(counters),
-                        "tree_entries": tree_entries,
-                        "tree_bytes": tree_bytes,
-                        "tree_counters": parse(tree_counters),
-                    })
-                );
-                return Ok(0);
-            }
-            println!("blobs: {}", report.blobs);
-            println!("blob_bytes: {}", report.blob_bytes);
-            println!("index_entries: {}", report.index_entries);
-            println!("mutable_files: {}", report.mutable_files);
-            println!("tree_entries: {tree_entries}");
-            println!("tree_bytes: {tree_bytes}");
-            if let Some(counters) = counters {
-                println!("counters: {counters}");
-            }
-            if let Some(counters) = tree_counters {
-                println!("tree_counters: {counters}");
-            }
-            Ok(0)
-        }
+        ProxyCommand::Stats { store, json, job } => run_stats(store, json, job),
         ProxyCommand::Verify { store: dir } => {
             let report = store::verify(&dir)?;
             for digest in &report.removed {
@@ -161,6 +178,71 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             Ok(0)
         }
     }
+}
+
+fn run_stats(dir: PathBuf, json: bool, job: Option<String>) -> std::io::Result<i32> {
+    let report = store::stats(&dir);
+    let counters = std::fs::read_to_string(dir.join("stats.json")).ok();
+    if let Some(job) = job {
+        let stats: serde_json::Value = counters
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        let counters = &stats["jobs"][&job];
+        let routes = counters
+            .get("routes")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let requests = counters
+            .get("requests")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        println!(
+            "{}",
+            serde_json::json!({ "job": job, "routes": routes, "requests": requests })
+        );
+        return Ok(0);
+    }
+    let tree_root = extract_cache::root(dir.join("trees"));
+    let (tree_entries, tree_bytes) = tree_root
+        .as_deref()
+        .map(extract_cache::stats)
+        .unwrap_or_default();
+    let tree_counters =
+        tree_root.and_then(|root| std::fs::read_to_string(root.join("stats.json")).ok());
+    if json {
+        let parse = |data: Option<String>| -> serde_json::Value {
+            data.and_then(|data| serde_json::from_str(&data).ok())
+                .unwrap_or_default()
+        };
+        println!(
+            "{}",
+            serde_json::json!({
+                "blobs": report.blobs,
+                "blob_bytes": report.blob_bytes,
+                "index_entries": report.index_entries,
+                "mutable_files": report.mutable_files,
+                "counters": parse(counters),
+                "tree_entries": tree_entries,
+                "tree_bytes": tree_bytes,
+                "tree_counters": parse(tree_counters),
+            })
+        );
+        return Ok(0);
+    }
+    println!("blobs: {}", report.blobs);
+    println!("blob_bytes: {}", report.blob_bytes);
+    println!("index_entries: {}", report.index_entries);
+    println!("mutable_files: {}", report.mutable_files);
+    println!("tree_entries: {tree_entries}");
+    println!("tree_bytes: {tree_bytes}");
+    if let Some(counters) = counters {
+        println!("counters: {counters}");
+    }
+    if let Some(counters) = tree_counters {
+        println!("tree_counters: {counters}");
+    }
+    Ok(0)
 }
 
 fn run_gc(

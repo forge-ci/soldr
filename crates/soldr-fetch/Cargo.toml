@@ -28,6 +28,10 @@ url = { workspace = true }
 # through kernal-api, so no new crate is compiled.
 sha2 = "=0.10.9"
 base64 = "=0.22.1"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "=0.14.6", default-features = false, features = ["pem", "ring", "x509-parser"] }
+time = "=0.3.55"
+n0-dns-resolver = { version = "=0.1.1", default-features = false }
 
 [build-dependencies]
 kernal-api = { workspace = true, features = ["archive"] }
@@ -35,7 +39,6 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 kernal-api = { workspace = true, features = ["http-test-root"] }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 
 [lints]
 workspace = true

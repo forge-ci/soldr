@@ -1,0 +1,286 @@
+use std::io;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use kernal_api::hash::Sha256Hasher;
+use tokio::sync::OnceCell;
+
+use super::ecosystems::{Expect, Sha512};
+use super::store::blob_path;
+use super::{
+    go_sum, next_asset_chunk, note_status, quota, respond_status, safe_asset_url, store,
+    upstream_get, DownloadSocket, Inner, Req, RouteBytes,
+};
+
+const MAX_BLOB_BYTES: u64 = 4 << 30;
+
+#[derive(Clone)]
+pub(super) enum VerifiedBlob {
+    Stored(String),
+    Temporary(Arc<tempfile::NamedTempFile>),
+}
+
+pub(super) type Fetch = Arc<OnceCell<Result<VerifiedBlob, u16>>>;
+
+pub(super) async fn serve_digest(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    expect: &Expect,
+    index: bool,
+) -> io::Result<()> {
+    let go_key = matches!(expect, Expect::GoH1 { .. })
+        .then(|| format!("go-sum|{}|{}", req.url, expect.encode()));
+    let stored_digest = match expect {
+        Expect::Sha256(digest) => Some(digest.clone()),
+        Expect::GoH1 { .. } => go_key
+            .as_deref()
+            .filter(|_| req.cache_available)
+            .and_then(|key| store::index_lookup(&req.cache, key)),
+        Expect::Sha512(_) => None,
+    };
+    if let Some(digest) = stored_digest {
+        let blob = blob_path(&req.cache, &digest);
+        if let Some(file) = req.cache_available.then(|| open_blob(&blob)).flatten() {
+            inner.stats.hits.fetch_add(1, Ordering::Relaxed);
+            store::touch(&blob);
+            if index {
+                let _ = store::index_record(&req.cache, &req.url, &digest);
+            }
+            inner.stats.request(req.label(), true, "blob");
+            return serve_file(inner, socket, req, file, true).await;
+        }
+    }
+    let key = (
+        req.tier().to_owned(),
+        go_key.clone().unwrap_or_else(|| expect.encode()),
+    );
+    let cell = Arc::clone(inner.inflight.lock().entry(key.clone()).or_default());
+    let outcome = cell
+        .get_or_init(|| fetch_and_store(inner, req, expect))
+        .await
+        .clone();
+    {
+        let mut inflight = inner.inflight.lock();
+        if inflight
+            .get(&key)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &cell))
+        {
+            inflight.remove(&key);
+        }
+    }
+    let reason = if outcome.is_ok() {
+        "upstream"
+    } else {
+        "verification_or_upstream_error"
+    };
+    inner.stats.request(req.label(), false, reason);
+    match outcome {
+        Ok(VerifiedBlob::Stored(digest)) => {
+            if let Some(file) = open_blob(&blob_path(&req.cache, &digest)) {
+                if index {
+                    let _ = store::index_record(&req.cache, &req.url, &digest);
+                }
+                if let Some(key) = go_key {
+                    let _ = store::index_record(&req.cache, &key, &digest);
+                }
+                return serve_file(inner, socket, req, file, false).await;
+            }
+            // The blob may disappear on a broken store after persistence.
+            // Re-verify from the origin into a system spool in that case.
+            let req = Req {
+                cache_available: false,
+                ..req.clone()
+            };
+            match fetch_and_store(inner, &req, expect).await {
+                Ok(VerifiedBlob::Temporary(temp)) => {
+                    serve_temporary(inner, socket, &req, &temp).await
+                }
+                Ok(VerifiedBlob::Stored(_)) => unreachable!("cache disabled"),
+                Err(status) => respond_status(socket, status).await,
+            }
+        }
+        Ok(VerifiedBlob::Temporary(temp)) => serve_temporary(inner, socket, req, &temp).await,
+        Err(status) => respond_status(socket, status).await,
+    }
+}
+
+async fn serve_temporary(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    temp: &tempfile::NamedTempFile,
+) -> io::Result<()> {
+    let file = temp.reopen()?;
+    let length = file.metadata()?.len();
+    serve_file(inner, socket, req, (file, length), false).await
+}
+
+/// One upstream GET into a temp file, renamed to its sha256 blob only when
+/// it matches `expect`. Returns the blob's sha256.
+async fn fetch_and_store(
+    inner: &Inner,
+    req: &Req<'_>,
+    expect: &Expect,
+) -> Result<VerifiedBlob, u16> {
+    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+    let mut response = upstream_get(inner, &req.url, &[])
+        .await
+        .map_err(|_| 502u16)?;
+    match response.status() {
+        200 => {}
+        status @ (404 | 410) => {
+            note_status(req, status);
+            return Err(status);
+        }
+        _ => return Err(502),
+    }
+    let max_bytes = match expect {
+        Expect::GoH1 {
+            module_file: true, ..
+        } => go_sum::MAX_MOD_BYTES,
+        Expect::GoH1 { .. } => go_sum::MAX_ZIP_BYTES,
+        _ => MAX_BLOB_BYTES,
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(502);
+    }
+    let cache_temp = req
+        .cache_available
+        .then(|| tempfile::NamedTempFile::new_in(req.cache.join("tmp")).ok())
+        .flatten();
+    let mut publish = cache_temp.is_some();
+    let mut temp = cache_temp
+        .map_or_else(tempfile::NamedTempFile::new, Ok)
+        .map_err(|_| 502u16)?;
+    let mut hasher = Sha256Hasher::new();
+    let mut sha512 = Sha512::default();
+    let mut upstream = 0u64;
+    while let Some(chunk) = next_asset_chunk(&mut response).await.map_err(|_| 502u16)? {
+        let chunk_size = chunk.as_ref().len() as u64;
+        if chunk_size > max_bytes - upstream {
+            return Err(502);
+        }
+        hasher.update(chunk.as_ref());
+        if matches!(expect, Expect::Sha512(_)) {
+            sha512.update(chunk.as_ref());
+        }
+        if let Err(error) = io::Write::write_all(&mut temp, chunk.as_ref()) {
+            if !publish {
+                eprintln!("soldr proxy: verified download spool failed: {error}");
+                return Err(502);
+            }
+            temp = store::move_spool(&temp, upstream, chunk.as_ref()).map_err(|_| 502u16)?;
+            publish = false;
+        }
+        upstream += chunk_size;
+    }
+    inner.stats.account(
+        req.label(),
+        RouteBytes {
+            upstream,
+            ..RouteBytes::default()
+        },
+    );
+    let digest = hasher.finalize().to_hex();
+    let verified = matches_expectation(expect, &digest, sha512, &temp).await?;
+    if !verified {
+        inner.stats.verify_failed.fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "soldr proxy: {} failed {} verification; not stored",
+            safe_asset_url(&req.url),
+            expect.encode().split(' ').next().unwrap_or_default()
+        );
+        return Err(502);
+    }
+    let blob = blob_path(&req.cache, &digest);
+    if !publish
+        || temp.as_file().sync_all().is_err()
+        || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err()
+    {
+        return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
+    }
+    if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
+        quota::warn_overage(req.tier(), upstream, max_bytes);
+    }
+    if let Err(error) = temp.persist(&blob) {
+        return Ok(VerifiedBlob::Temporary(Arc::new(error.file)));
+    }
+    if let Some(worker) = &inner.trees {
+        worker.enqueue(&req.cache, &digest);
+    }
+    Ok(VerifiedBlob::Stored(digest))
+}
+
+async fn matches_expectation(
+    expect: &Expect,
+    digest: &str,
+    sha512: Sha512,
+    temp: &tempfile::NamedTempFile,
+) -> Result<bool, u16> {
+    Ok(match expect {
+        Expect::Sha256(expected) => expected == digest,
+        Expect::Sha512(expected) => *expected == sha512.finalize_base64(),
+        Expect::GoH1 {
+            digest,
+            module_file,
+        } => {
+            let file = temp.reopen().map_err(|_| 502u16)?;
+            let module_file = *module_file;
+            tokio::task::spawn_blocking(move || go_sum::hash(file, module_file))
+                .await
+                .is_ok_and(|hash| hash.is_ok_and(|hash| hash == *digest))
+        }
+    })
+}
+
+fn open_blob(path: &Path) -> Option<(std::fs::File, u64)> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    meta.is_file().then_some((file, meta.len()))
+}
+
+async fn serve_file(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    (file, length): (std::fs::File, u64),
+    from_store: bool,
+) -> io::Result<()> {
+    let result = if from_store { "HIT" } else { "MISS" };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\nContent-Length: {length}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await?;
+    if !req.head_only {
+        send_body(socket, file, length).await?;
+        inner.stats.account(
+            req.label(),
+            RouteBytes {
+                served: length,
+                saved: if from_store { length } else { 0 },
+                ..RouteBytes::default()
+            },
+        );
+    }
+    socket.shutdown().await
+}
+
+/// `sendfile(2)` where the host has it, a buffered copy elsewhere.
+pub(super) async fn send_body(
+    socket: &mut impl DownloadSocket,
+    file: std::fs::File,
+    length: u64,
+) -> io::Result<()> {
+    if let Some(plain) = socket.plain() {
+        if crate::platform::fs::sendfile::send_file(plain, &file, length).await? {
+            return Ok(());
+        }
+    }
+    let mut file = tokio::fs::File::from_std(file);
+    tokio::io::copy(&mut file, socket).await.map(|_| ())
+}

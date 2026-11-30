@@ -2,14 +2,11 @@
 
 use std::io;
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
-
-use super::{ecosystems, store, IndexKind, Inner, Req, Route, RouteBytes};
+use super::{ecosystems, store, DownloadSocket, IndexKind, Inner, Req, Route, RouteBytes};
 
 pub(super) async fn serve_cached_index(
     inner: &Inner,
-    socket: &mut TcpStream,
+    socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     route: &Route,
     entry: store::MutableEntry,
@@ -30,7 +27,7 @@ pub(super) async fn serve_cached_index(
 /// Serve a mutable body, rewritten for named endpoints.
 pub(super) async fn serve_index(
     inner: &Inner,
-    socket: &mut TcpStream,
+    socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     rewrite: Option<IndexKind>,
     body: Vec<u8>,
@@ -42,8 +39,9 @@ pub(super) async fn serve_index(
         Some(kind) => ecosystems::rewrite(kind, &body, &req.proxy_host),
         _ => body,
     };
+    let result = if from_store { "HIT" } else { "MISS" };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     socket.write_all(head.as_bytes()).await?;

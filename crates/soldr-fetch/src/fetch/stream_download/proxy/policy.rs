@@ -47,6 +47,8 @@ struct UrlCache {
     #[serde(default)]
     tiers: BTreeMap<String, Tier>,
     routes: Mapping,
+    #[serde(default)]
+    hosts: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -123,8 +125,27 @@ pub(super) fn parse(text: &str) -> Result<Routes, String> {
             return Err("quota_gib conflicts with tiers.default".to_owned());
         }
     }
+    parse_routes(
+        url_cache.routes,
+        url_cache.hosts,
+        url_cache.version.is_some(),
+        Quotas {
+            tiers,
+            interval_secs,
+            tree_max_bytes: url_cache.tree_max_bytes,
+        },
+    )
+}
+
+fn parse_routes(
+    route_table: Mapping,
+    host_table: BTreeMap<String, String>,
+    versioned: bool,
+    mut quotas: Quotas,
+) -> Result<Routes, String> {
     let mut routes = Vec::new();
-    for (name, value) in url_cache.routes {
+    let mut hosts = std::collections::BTreeSet::new();
+    for (name, value) in route_table {
         let name = name
             .as_str()
             .filter(|name| !name.is_empty())
@@ -144,31 +165,42 @@ pub(super) fn parse(text: &str) -> Result<Routes, String> {
             ));
         }
         if let Some(tier) = &route.tier {
-            if url_cache.version.is_none() || !tiers.contains_key(tier) {
+            if !versioned || !quotas.tiers.contains_key(tier) {
                 return Err(format!("route {name:?} references unknown tier {tier:?}"));
             }
-        } else if url_cache.version.is_some() && !tiers.contains_key(DEFAULT_TIER) {
+        } else if versioned && !quotas.tiers.contains_key(DEFAULT_TIER) {
             return Err(format!(
                 "route {name:?} must name a tier or define tiers.default"
             ));
         }
+        let (host, _) = route
+            .prefix
+            .split_once('/')
+            .expect("validated route prefix");
+        if host_table
+            .get(host)
+            .is_some_and(|route_name| route_name == name)
+        {
+            hosts.insert(host.to_owned());
+        }
         routes.push(route);
+    }
+    if hosts.len() != host_table.len() {
+        return Err("hosts must map an origin hostname to a route for that origin".to_owned());
     }
     if routes.is_empty() {
         return Err("routes must contain at least one entry".to_owned());
     }
-    if url_cache.version.is_some() {
+    if versioned {
         // Unmatched requests that carry an explicit digest use the root store.
-        tiers
+        quotas
+            .tiers
             .entry(DEFAULT_TIER.to_owned())
             .or_insert(DEFAULT_MAX_BYTES);
     }
     Ok(Routes {
         routes,
-        quotas: Quotas {
-            tiers,
-            interval_secs,
-            tree_max_bytes: url_cache.tree_max_bytes,
-        },
+        hosts,
+        quotas,
     })
 }

@@ -91,6 +91,8 @@
     "soldr-fetch": [
       "base64",
       "kernal-api",
+      "n0-dns-resolver",
+      "rcgen",
       "semver",
       "serde",
       "serde_json",
@@ -98,7 +100,9 @@
       "sha2",
       "tempfile",
       "thiserror",
+      "time",
       "tokio",
+      "tokio-rustls",
       "toml",
       "url"
     ],

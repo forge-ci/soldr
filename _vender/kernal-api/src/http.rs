@@ -31,7 +31,33 @@ use url::Target;
 type RequestBody = http_body_util::Full<bytes::Bytes>;
 type Transport = hyper_util::client::legacy::Client<TimedConnector, RequestBody>;
 
-type HttpConnector = hyper_util::client::legacy::connect::HttpConnector;
+type HttpConnector = hyper_util::client::legacy::connect::HttpConnector<Dns>;
+type Resolve = dyn Fn(String) -> ResolveFuture + Send + Sync;
+type ResolveFuture = Pin<Box<dyn Future<Output = io::Result<Vec<std::net::SocketAddr>>> + Send>>;
+
+#[derive(Clone)]
+struct Dns(Option<std::sync::Arc<Resolve>>);
+
+impl Service<hyper_util::client::legacy::connect::dns::Name> for Dns {
+    type Response = std::vec::IntoIter<std::net::SocketAddr>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: hyper_util::client::legacy::connect::dns::Name) -> Self::Future {
+        let host = name.as_str().to_owned();
+        let resolve = self.0.clone();
+        Box::pin(async move {
+            match resolve {
+                Some(resolve) => Ok(resolve(host).await?.into_iter()),
+                None => Ok(tokio::net::lookup_host((host, 0)).await?.collect::<Vec<_>>().into_iter()),
+            }
+        })
+    }
+}
 
 // Native TLS wins when both features are enabled.
 #[cfg(feature = "http-client")]
@@ -68,8 +94,8 @@ impl Service<hyper::Uri> for TimedConnector {
 }
 
 /// TCP only; the connector never consults proxy settings.
-fn tcp_connector() -> HttpConnector {
-    let mut http = HttpConnector::new();
+fn tcp_connector(dns: Dns) -> HttpConnector {
+    let mut http = HttpConnector::new_with_resolver(dns);
     http.enforce_http(false);
     http.set_nodelay(true);
     http
@@ -78,7 +104,7 @@ fn tcp_connector() -> HttpConnector {
 /// Platform TLS verified against the operating system's trust store.
 /// `extra_root` is a test-only PEM root added to one client.
 #[cfg(feature = "http-client")]
-fn connector(extra_root: Option<&[u8]>, protocol: Protocol) -> io::Result<Connector> {
+fn connector(extra_root: Option<&[u8]>, protocol: Protocol, dns: Dns) -> io::Result<Connector> {
     let mut builder = native_tls::TlsConnector::builder();
     builder.request_alpns(match protocol {
         Protocol::Auto => &["h2", "http/1.1"],
@@ -92,7 +118,7 @@ fn connector(extra_root: Option<&[u8]>, protocol: Protocol) -> io::Result<Connec
     }
     let tls = builder.build().map_err(io::Error::other)?;
     Ok(hyper_tls::HttpsConnector::from((
-        tcp_connector(),
+        tcp_connector(dns),
         tls.into(),
     )))
 }
@@ -101,7 +127,7 @@ fn connector(extra_root: Option<&[u8]>, protocol: Protocol) -> io::Result<Connec
 /// OpenSSL, no platform verifier, no system trust store (#427).
 /// `extra_root` is a test-only PEM root added to one client.
 #[cfg(all(feature = "http-client-rustls", not(feature = "http-client")))]
-fn connector(extra_root: Option<&[u8]>, protocol: Protocol) -> io::Result<Connector> {
+fn connector(extra_root: Option<&[u8]>, protocol: Protocol, dns: Dns) -> io::Result<Connector> {
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -127,9 +153,9 @@ fn connector(extra_root: Option<&[u8]>, protocol: Protocol) -> io::Result<Connec
         Protocol::Auto => builder
             .enable_http1()
             .enable_http2()
-            .wrap_connector(tcp_connector()),
-        Protocol::Http1Only => builder.enable_http1().wrap_connector(tcp_connector()),
-        Protocol::Http2Only => builder.enable_http2().wrap_connector(tcp_connector()),
+            .wrap_connector(tcp_connector(dns)),
+        Protocol::Http1Only => builder.enable_http1().wrap_connector(tcp_connector(dns)),
+        Protocol::Http2Only => builder.enable_http2().wrap_connector(tcp_connector(dns)),
     })
 }
 
@@ -362,7 +388,19 @@ impl Client {
 
     /// Build a transport with an explicit HTTP protocol policy.
     pub fn with_protocol(limits: Limits, protocol: Protocol) -> io::Result<Self> {
-        Self::with_connector(limits, protocol, connector(None, protocol)?)
+        Self::with_connector(limits, protocol, connector(None, protocol, Dns(None))?)
+    }
+
+    /// Build a verified transport using an application-supplied DNS resolver.
+    /// DNS changes the dial address only; HTTP authority and TLS verification
+    /// still use the hostname from the request URL.
+    pub fn with_resolver<F, Fut>(limits: Limits, resolve: F) -> io::Result<Self>
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = io::Result<Vec<std::net::SocketAddr>>> + Send + 'static,
+    {
+        let dns = Dns(Some(std::sync::Arc::new(move |host| Box::pin(resolve(host)))));
+        Self::with_connector(limits, Protocol::Auto, connector(None, Protocol::Auto, dns)?)
     }
 
     /// Trust a fixture CA in this client only.
@@ -371,7 +409,7 @@ impl Client {
         Self::with_connector(
             limits,
             Protocol::Auto,
-            connector(Some(pem), Protocol::Auto)?,
+            connector(Some(pem), Protocol::Auto, Dns(None))?,
         )
     }
 

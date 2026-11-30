@@ -482,20 +482,9 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
     let Some(go) = std::env::var_os("SOLDR_TEST_GO") else {
         return;
     };
-    use base64::Engine as _;
     use std::{process::Command, time::Duration};
 
-    // A two-file example.com/m@v1.0.0 module ZIP and its trusted go.sum pins.
-    let zip = base64::engine::general_purpose::STANDARD
-        .decode(concat!(
-            "UEsDBBQAAAAIAAAAIQDTII8yIAAAAB4AAAAbAAAAZXhhbXBsZS5jb20vbUB2MS4wLjAvZ28ubW9k",
-            "y81PKc1JVUitSMwtyEnVS87P1c/l4krPVzDUMzLgAgBQSwMEFAAAAAgAAAAhAMkNh2UMAAAACgAA",
-            "ABkAAABleGFtcGxlLmNvbS9tQHYxLjAuMC9tLmdvK0hMzk5MT1XI5QIAUEsBAhQDFAAAAAgAAAAh",
-            "ANMgjzIgAAAAHgAAABsAAAAAAAAAAAAAAIABAAAAAGV4YW1wbGUuY29tL21AdjEuMC4wL2dvLm1v",
-            "ZFBLAQIUAxQAAAAIAAAAIQDJDYdlDAAAAAoAAAAZAAAAAAAAAAAAAACAAVkAAABleGFtcGxlLmNv",
-            "bS9tQHYxLjAuMC9tLmdvUEsFBgAAAAACAAIAkAAAAJwAAAAAAA==",
-        ))
-        .unwrap();
+    let zip = go_fixture_zip();
     let sums = concat!(
         "example.com/m v1.0.0 h1:/kqd+G8UY+4kXWKHJylHdbPzSt9MgI5kv8xO4Stm/6o=\n",
         "example.com/m v1.0.0/go.mod h1:1PQX3PQCTSLmC0Te0lhrf6lEdhjhPdh+cAdXyv/CpD0=\n",
@@ -511,7 +500,18 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
             (200, vec![], body.to_vec())
         });
         let (upstream, counts) = spawn_upstream(origin).await;
-        let (proxy, _, store) = start(&upstream, Routes::builtin()).await;
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(store.path().join("go.sum"), sums).unwrap();
+        let proxy = Proxy::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            store.path().to_path_buf(),
+            Some(upstream.clone()),
+        )
+        .await
+        .unwrap();
+        let addr = proxy.local_addr().unwrap();
+        tokio::spawn(proxy.serve());
+        let proxy = addr.to_string();
         let (broken_origin, failures) =
             spawn_upstream(Arc::new(|_, _| (502, vec![], vec![]))).await;
         let (broken_proxy, _, _broken_store) = start(&broken_origin, Routes::builtin()).await;
@@ -521,6 +521,8 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
                 format!("http://{broken_proxy}/go|{upstream}"),
                 sums.to_owned(),
             ),
+            (format!("http://{proxy}/go"), sums.to_owned()),
+            (format!("http://{proxy}/go"), sums.to_owned()),
             (
                 format!("http://{proxy}/go"),
                 sums.replace(
@@ -528,7 +530,6 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
                     "h1:f4SRa+po1bizVBRILq0xip08+JTWY84w/ec6c6hNMmY=",
                 ),
             ),
-            (format!("http://{proxy}/go"), sums.to_owned()),
         ] {
             let success = sum == sums;
             let go = go.clone();
@@ -567,9 +568,75 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
         assert!(count(&failures, "/proxy.golang.org/example.com/m/@v/v1.0.0.info") > 0);
         assert_eq!(
             count(&counts, "/proxy.golang.org/example.com/m/@v/v1.0.0.zip"),
-            2
+            1
         );
         assert_eq!(count(&counts, "/example.com/m/@v/v1.0.0.zip"), 1);
-        assert_eq!(store::stats(store.path()).blobs, 0);
+        assert_eq!(store::stats(store.path()).blobs, 2);
+    });
+}
+
+fn go_fixture_zip() -> Vec<u8> {
+    use base64::Engine as _;
+    // A two-file example.com/m@v1.0.0 module ZIP and its trusted go.sum pins.
+    base64::engine::general_purpose::STANDARD
+        .decode(concat!(
+            "UEsDBBQAAAAIAAAAIQDTII8yIAAAAB4AAAAbAAAAZXhhbXBsZS5jb20vbUB2MS4wLjAvZ28ubW9k",
+            "y81PKc1JVUitSMwtyEnVS87P1c/l4krPVzDUMzLgAgBQSwMEFAAAAAgAAAAhAMkNh2UMAAAACgAA",
+            "ABkAAABleGFtcGxlLmNvbS9tQHYxLjAuMC9tLmdvK0hMzk5MT1XI5QIAUEsBAhQDFAAAAAgAAAAh",
+            "ANMgjzIgAAAAHgAAABsAAAAAAAAAAAAAAIABAAAAAGV4YW1wbGUuY29tL21AdjEuMC4wL2dvLm1v",
+            "ZFBLAQIUAxQAAAAIAAAAIQDJDYdlDAAAAAoAAAAZAAAAAAAAAAAAAACAAVkAAABleGFtcGxlLmNv",
+            "bS9tQHYxLjAuMC9tLmdvUEsFBgAAAAACAAIAkAAAAJwAAAAAAA==",
+        ))
+        .unwrap()
+}
+
+#[test]
+fn go_sum_verifies_before_caching() {
+    runtime().block_on(async {
+        let zip = go_fixture_zip();
+        let upstream: Handler = Arc::new(move |path, _| {
+            let body = if path.ends_with(".zip") {
+                zip.as_slice()
+            } else if path.contains("v1.0.1") {
+                b"tampered".as_slice()
+            } else {
+                b"module example.com/m\n\ngo 1.20\n".as_slice()
+            };
+            (200, vec![], body.to_vec())
+        });
+        let (upstream, counts) = spawn_upstream(upstream).await;
+        let dir = tempfile::tempdir().unwrap();
+        let sum = "h1:1PQX3PQCTSLmC0Te0lhrf6lEdhjhPdh+cAdXyv/CpD0=";
+        let zip_sum = "h1:/kqd+G8UY+4kXWKHJylHdbPzSt9MgI5kv8xO4Stm/6o=";
+        std::fs::write(
+            dir.path().join("go.sum"),
+            format!("example.com/m v1.0.0/go.mod {sum}\nexample.com/m v1.0.1/go.mod {sum}\nexample.com/m v1.0.0 {zip_sum}\nexample.com/m v1.0.1 {sum}\n"),
+        )
+        .unwrap();
+        let proxy = Proxy::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path().to_path_buf(),
+            Some(upstream),
+        )
+        .await
+        .unwrap();
+        let addr = proxy.local_addr().unwrap().to_string();
+        tokio::spawn(proxy.serve());
+
+        for suffix in ["mod", "zip"] {
+            let invalid = format!("/go/example.com/m/@v/v1.0.1.{suffix}");
+            assert_eq!(fetch(&addr, &invalid).await.0, 502);
+        }
+        assert_eq!(store::stats(dir.path()).blobs, 0);
+        for suffix in ["mod", "zip"] {
+            let valid = format!("/go/example.com/m/@v/v1.0.0.{suffix}");
+            for result in ["miss", "hit"] {
+                let (status, head, _) = fetch_with(&addr, &valid, "").await;
+                assert_eq!(status, 200);
+                assert!(head.contains(&format!("x-soldr-cache: {result}")), "{head}");
+            }
+            assert_eq!(count(&counts, &format!("/proxy.golang.org/example.com/m/@v/v1.0.0.{suffix}")), 1);
+        }
+        assert_eq!(store::stats(dir.path()).blobs, 2);
     });
 }
