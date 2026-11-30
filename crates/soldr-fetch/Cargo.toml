@@ -16,6 +16,7 @@ soldr-platform = { path = "../soldr-platform" }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml_ng = "=0.10.0"
 kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-client-rustls", "json"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }

@@ -62,6 +62,10 @@ mod archive_indexes;
 pub mod ecosystems;
 #[path = "proxy/oci.rs"]
 mod oci;
+#[path = "proxy/policy.rs"]
+pub mod policy;
+#[path = "proxy/quota.rs"]
+pub mod quota;
 #[path = "proxy/routes.rs"]
 pub mod routes;
 #[path = "proxy/store.rs"]
@@ -186,7 +190,7 @@ struct Inner {
     upstream: Option<String>,
     routes: Routes,
     client: Client,
-    inflight: Mutex<HashMap<String, Fetch>>,
+    inflight: Mutex<HashMap<(String, String), Fetch>>,
     stats: Arc<ProxyStats>,
     tree_root: Option<PathBuf>,
     trees: Option<tree_worker::TreeWorker>,
@@ -217,8 +221,16 @@ impl Proxy {
         upstream: Option<String>,
         routes: Routes,
     ) -> io::Result<Self> {
-        std::fs::create_dir_all(store.join("blobs"))?;
-        std::fs::create_dir_all(store.join("tmp"))?;
+        for dir in std::iter::once(std::borrow::Cow::Borrowed(store.as_path())).chain(
+            routes
+                .quotas
+                .tiers
+                .keys()
+                .map(|tier| policy::tier_store(&store, Some(tier))),
+        ) {
+            std::fs::create_dir_all(dir.join("blobs"))?;
+            std::fs::create_dir_all(dir.join("tmp"))?;
+        }
         let client = asset_http_client("soldr proxy upstream")
             .map_err(|error| io::Error::other(error.to_string()))?;
         let upstream = upstream.map(|base| base.trim_end_matches('/').to_owned());
@@ -260,8 +272,26 @@ impl Proxy {
 
     /// Serve forever; one request per connection.
     pub async fn serve(self) -> io::Result<()> {
+        let mut gc = tokio::time::interval(std::time::Duration::from_secs(
+            self.inner.routes.quotas.interval_secs,
+        ));
+        gc.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
         loop {
-            let (socket, _) = self.listener.accept().await?;
+            let (socket, _) = tokio::select! {
+                result = self.listener.accept() => result?,
+                _ = gc.tick(), if !self.inner.routes.quotas.tiers.is_empty() => {
+                    if sweep.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                        let inner = Arc::clone(&self.inner);
+                        sweep = Some(tokio::task::spawn_blocking(move || {
+                            if let Err(error) = quota::gc(&inner.store, &inner.routes.quotas) {
+                                eprintln!("soldr proxy WARN: quota GC failed: {error}");
+                            }
+                        }));
+                    }
+                    continue;
+                }
+            };
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 let _ = handle(&inner, socket).await;
@@ -374,6 +404,7 @@ struct Req<'a> {
     host: String,
     path: String,
     route: Option<&'a Route>,
+    cache: std::borrow::Cow<'a, Path>,
     /// Reached through a named endpoint: index bodies are rewritten.
     named: bool,
     /// The client's `Host`, the base rewritten index URLs point at.
@@ -400,6 +431,12 @@ impl Req<'_> {
             .map(|accept| ("accept", accept))
             .into_iter()
             .collect()
+    }
+
+    fn tier(&self) -> &str {
+        self.route
+            .and_then(|route| route.tier.as_deref())
+            .unwrap_or(policy::DEFAULT_TIER)
     }
 
     fn label(&self) -> &str {
@@ -450,6 +487,7 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         _ => return respond_status(&mut socket, 405).await,
     };
     if oci::is_target(&head.target) {
+        let _lease = quota::lease(&inner.store).await?;
         return oci::handle(inner, &mut socket, &head).await;
     }
     // Credentials are never relayed or cached on download routes.
@@ -462,9 +500,11 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
     let Some((host, path, named)) = split_target(&head.target) else {
         return respond_status(&mut socket, 400).await;
     };
+    let route = inner.routes.matching(&host, &path);
     let req = Req {
         url: origin_url(inner, &host, &path),
-        route: inner.routes.matching(&host, &path),
+        route,
+        cache: policy::tier_store(&inner.store, route.and_then(|route| route.tier.as_deref())),
         proxy_host: head.header("host").unwrap_or("localhost").to_owned(),
         accept: head.header("accept").map(str::to_owned),
         host,
@@ -477,9 +517,11 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         .map(str::to_ascii_lowercase)
         .filter(|digest| is_sha256_hex(digest));
     let range = head.header("range");
+    // The lease protects all cache files used by this request, including a
+    // stale mutable body during revalidation and a blob being streamed.
+    let _lease = quota::lease(&req.cache).await?;
     if let Some(route) = req.route.filter(|route| route.negative_ttl_secs > 0) {
-        if let Some(status) =
-            store::negative_lookup(&inner.store, &req.url, route.negative_ttl_secs)
+        if let Some(status) = store::negative_lookup(&req.cache, &req.url, route.negative_ttl_secs)
         {
             inner.stats.negative_hits.fetch_add(1, Ordering::Relaxed);
             return respond_status(&mut socket, status).await;
@@ -495,7 +537,7 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
             serve_mutable(inner, &mut socket, &req, route).await
         }
         (None, None, Some(route)) => {
-            if let Some(digest) = store::index_lookup(&inner.store, &req.url) {
+            if let Some(digest) = store::index_lookup(&req.cache, &req.url) {
                 inner.stats.index_hits.fetch_add(1, Ordering::Relaxed);
                 let expect = Expect::Sha256(digest);
                 return serve_digest(inner, &mut socket, &req, &expect, true).await;
@@ -599,9 +641,9 @@ fn header_str<'a>(response: &'a kernal_api::http::Response, name: &str) -> Optio
 }
 
 /// Remember a 404/410 so the route's `negative_ttl_secs` answers it.
-fn note_status(inner: &Inner, req: &Req<'_>, status: u16) {
+fn note_status(req: &Req<'_>, status: u16) {
     if matches!(status, 404 | 410) && req.route.is_some_and(|r| r.negative_ttl_secs > 0) {
-        let _ = store::negative_record(&inner.store, &req.url, status);
+        let _ = store::negative_record(&req.cache, &req.url, status);
     }
 }
 
@@ -614,7 +656,7 @@ async fn serve_mutable(
     route: &Route,
 ) -> io::Result<()> {
     let key = req.mutable_key();
-    let cached = store::mutable_load(&inner.store, &key);
+    let cached = store::mutable_load(&req.cache, &key);
     let ttl_ms = u128::from(route.ttl_secs) * 1000;
     let age = |entry: &store::MutableEntry| store::now_ms().saturating_sub(entry.fetched_ms);
     if let Some(entry) = cached.as_ref().filter(|entry| age(entry) < ttl_ms) {
@@ -654,7 +696,7 @@ async fn serve_mutable(
                 last_modified: modified.as_deref().or(entry.last_modified.as_deref()),
                 content_type: entry.content_type.as_deref(),
             };
-            store::mutable_store(&inner.store, &key, None, &meta)?;
+            store::mutable_store(&req.cache, &key, None, &meta)?;
             inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
             serve_entry(inner, socket, req, route, entry, true).await
         }
@@ -677,13 +719,16 @@ async fn serve_mutable(
                 last_modified: modified.as_deref(),
                 content_type: content_type.as_deref(),
             };
-            store::mutable_store(&inner.store, &key, Some(&body), &meta)?;
-            let entry = store::mutable_load(&inner.store, &key)
+            if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
+                quota::warn_overage(req.tier(), body.len() as u64, max_bytes);
+            }
+            store::mutable_store(&req.cache, &key, Some(&body), &meta)?;
+            let entry = store::mutable_load(&req.cache, &key)
                 .ok_or_else(|| io::Error::other("mutable entry vanished"))?;
             serve_entry(inner, socket, req, route, &entry, false).await
         }
         (404 | 410, _) => {
-            note_status(inner, req, status);
+            note_status(req, status);
             respond_status(socket, status).await
         }
         _ => respond_status(socket, 502).await,
@@ -703,6 +748,7 @@ async fn serve_entry(
         .content_type
         .as_deref()
         .unwrap_or("application/octet-stream");
+    store::touch(&entry.body);
     let body = std::fs::read(&entry.body)?;
     let body = match route.index.filter(|_| req.named) {
         Some(kind) => ecosystems::rewrite(kind, &body, &req.proxy_host),
@@ -736,17 +782,17 @@ async fn serve_digest(
     index: bool,
 ) -> io::Result<()> {
     if let Expect::Sha256(digest) = expect {
-        let blob = blob_path(&inner.store, digest);
+        let blob = blob_path(&req.cache, digest);
         if blob.is_file() {
             inner.stats.hits.fetch_add(1, Ordering::Relaxed);
             store::touch(&blob);
             if index {
-                let _ = store::index_record(&inner.store, &req.url, digest);
+                let _ = store::index_record(&req.cache, &req.url, digest);
             }
             return serve_file(inner, socket, req, &blob, true).await;
         }
     }
-    let key = expect.encode();
+    let key = (req.tier().to_owned(), expect.encode());
     let cell = Arc::clone(inner.inflight.lock().entry(key.clone()).or_default());
     let outcome = cell
         .get_or_init(|| fetch_and_store(inner, req, expect))
@@ -764,9 +810,9 @@ async fn serve_digest(
     match outcome {
         Ok(digest) => {
             if index {
-                let _ = store::index_record(&inner.store, &req.url, &digest);
+                let _ = store::index_record(&req.cache, &req.url, &digest);
             }
-            serve_file(inner, socket, req, &blob_path(&inner.store, &digest), false).await
+            serve_file(inner, socket, req, &blob_path(&req.cache, &digest), false).await
         }
         Err(status) => respond_status(socket, status).await,
     }
@@ -776,7 +822,7 @@ async fn serve_digest(
 /// it matches `expect`. Returns the blob's sha256.
 async fn fetch_and_store(inner: &Inner, req: &Req<'_>, expect: &Expect) -> Result<String, u16> {
     if let Expect::Sha256(digest) = expect {
-        if blob_path(&inner.store, digest).is_file() {
+        if blob_path(&req.cache, digest).is_file() {
             return Ok(digest.clone());
         }
     }
@@ -787,12 +833,12 @@ async fn fetch_and_store(inner: &Inner, req: &Req<'_>, expect: &Expect) -> Resul
     match response.status() {
         200 => {}
         status @ (404 | 410) => {
-            note_status(inner, req, status);
+            note_status(req, status);
             return Err(status);
         }
         _ => return Err(502),
     }
-    let mut temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp")).map_err(|_| 502u16)?;
+    let mut temp = tempfile::NamedTempFile::new_in(req.cache.join("tmp")).map_err(|_| 502u16)?;
     let mut hasher = Sha256Hasher::new();
     let mut sha512 = Sha512::default();
     let mut upstream = 0u64;
@@ -826,11 +872,14 @@ async fn fetch_and_store(inner: &Inner, req: &Req<'_>, expect: &Expect) -> Resul
         return Err(502);
     }
     temp.as_file().sync_all().map_err(|_| 502u16)?;
-    let blob = blob_path(&inner.store, &digest);
-    std::fs::create_dir_all(blob.parent().unwrap_or(&inner.store)).map_err(|_| 502u16)?;
+    if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
+        quota::warn_overage(req.tier(), upstream, max_bytes);
+    }
+    let blob = blob_path(&req.cache, &digest);
+    std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).map_err(|_| 502u16)?;
     temp.persist(&blob).map_err(|_| 502u16)?;
     if let Some(worker) = &inner.trees {
-        worker.enqueue(&digest);
+        worker.enqueue(&req.cache, &digest);
     }
     Ok(digest)
 }
@@ -863,7 +912,7 @@ async fn passthrough(
         return respond_status(socket, 502).await;
     };
     let status = response.status();
-    note_status(inner, req, status);
+    note_status(req, status);
     let mut head = format!(
         "HTTP/1.1 {status} {}\r\nConnection: close\r\n",
         reason(status)

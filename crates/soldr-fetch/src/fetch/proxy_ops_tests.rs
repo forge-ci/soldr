@@ -74,6 +74,7 @@ fn route(mode: Mode, verifier: Verifier, ttl_secs: u64) -> Routes {
             ttl_secs,
             ..Route::default()
         }],
+        ..Routes::default()
     }
 }
 
@@ -286,6 +287,75 @@ fn mutable_index_revalidates_with_etag() {
             stats.mutable_hits.load(Ordering::SeqCst),
             1,
             "304 served from store"
+        );
+    });
+}
+
+#[test]
+fn proxy_quota_evicts_lru_in_affected_tier_and_warns_without_failing_requests() {
+    runtime().block_on(async {
+        use crate::fetch::proxy::{policy, quota};
+
+        let config = tempfile::tempdir().unwrap();
+        let file = config.path().join("policy.yaml");
+        std::fs::write(
+            &file,
+            r"
+url_cache:
+  version: 1
+  tiers:
+    downloads: {max_bytes: 8}
+    index: {max_bytes: 100}
+  routes:
+    index: {prefix: github.com/forge-ci/proxy-fixture/index, mode: mutable, tier: index}
+    downloads: {prefix: github.com/forge-ci/proxy-fixture/, mode: immutable, tier: downloads}
+",
+        )
+        .unwrap();
+        let routes = Routes::load(Some(&file), config.path()).unwrap();
+        let quotas = routes.quotas.clone();
+        let (upstream, _) = spawn_upstream(Arc::new(|path, _| {
+            (
+                200,
+                vec![],
+                path.rsplit('/').next().unwrap().as_bytes().to_vec(),
+            )
+        }))
+        .await;
+        let (proxy, _, dir) = start(&upstream, routes).await;
+        let downloads = policy::tier_store(dir.path(), Some("downloads"));
+        let index = policy::tier_store(dir.path(), Some("index"));
+        assert_eq!(get(&proxy, "index", None).await, (200, b"index".to_vec()));
+        for name in ["aaaa", "bbbb", "cccc"] {
+            assert_eq!(
+                get(&proxy, name, Some(&sha256_hex(name.as_bytes()))).await,
+                (200, name.as_bytes().to_vec())
+            );
+        }
+        let oldest = sha256_hex(b"bbbb");
+        std::fs::File::options()
+            .write(true)
+            .open(store::blob_path(&downloads, &oldest))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+
+        let lease = quota::lease(&downloads).await.unwrap();
+        let report = quota::gc(dir.path(), &quotas).unwrap();
+        assert!(report.busy);
+        assert!(report.evicted.is_empty());
+        assert!(store::blob_path(&downloads, &oldest).is_file());
+        drop(lease);
+
+        let report = quota::gc(dir.path(), &quotas).unwrap();
+        assert_eq!(report.evicted, [oldest]);
+        assert_eq!(report.kept_bytes, 13);
+        assert_eq!(store::stats(&index).mutable_files, 2);
+
+        let oversized = b"too-large";
+        assert_eq!(
+            get(&proxy, "too-large", Some(&sha256_hex(oversized))).await,
+            (200, oversized.to_vec())
         );
     });
 }

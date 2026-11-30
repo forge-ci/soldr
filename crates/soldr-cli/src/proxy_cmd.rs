@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use crate::fetch::extract_cache;
-use crate::fetch::proxy::{routes::Routes, store, Proxy};
+use crate::fetch::proxy::{quota, routes::Routes, store, Proxy};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ProxyCommand {
@@ -20,7 +20,7 @@ pub(crate) enum ProxyCommand {
         /// Origin base replacing `https://` (fetches `<upstream>/<host>/<path>`).
         #[arg(long)]
         upstream: Option<String>,
-        /// Route policy TOML (default `<store>/routes.toml`, else built-ins).
+        /// Fleet or standalone YAML policy, or legacy routes TOML.
         #[arg(long)]
         routes: Option<PathBuf>,
     },
@@ -37,13 +37,16 @@ pub(crate) enum ProxyCommand {
         #[arg(long)]
         store: PathBuf,
     },
-    /// Evict least recently used blobs until the store fits `--max-size`.
+    /// Evict least recently used entries within each configured tier.
     Gc {
         #[arg(long)]
         store: PathBuf,
         /// Quota in bytes; `K`/`M`/`G`/`T` suffixes (powers of 1024) allowed.
         #[arg(long, value_parser = parse_size)]
-        max_size: u64,
+        max_size: Option<u64>,
+        /// Fleet or standalone YAML policy.
+        #[arg(long, conflicts_with = "max_size")]
+        routes: Option<PathBuf>,
     },
 }
 
@@ -139,10 +142,25 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
         ProxyCommand::Gc {
             store: dir,
             max_size,
+            routes,
         } => {
-            let report = store::gc(&dir, max_size)?;
+            let report = if let Some(max_size) = max_size {
+                store::gc(&dir, max_size)?
+            } else {
+                let routes =
+                    Routes::load(routes.as_deref(), &dir).map_err(std::io::Error::other)?;
+                if routes.quotas.tiers.is_empty() {
+                    return Err(std::io::Error::other(
+                        "configure tier quotas or pass --max-size",
+                    ));
+                }
+                quota::gc(&dir, &routes.quotas)?
+            };
+            if report.busy {
+                eprintln!("soldr proxy WARN: GC deferred for tiers in use");
+            }
             println!(
-                "evicted {} blobs ({} bytes); {} bytes kept",
+                "evicted {} entries ({} bytes); {} bytes kept",
                 report.evicted.len(),
                 report.freed_bytes,
                 report.kept_bytes

@@ -64,3 +64,51 @@ fn index_needs_the_blob() {
     fs::remove_file(blob_path(dir.path(), &digest)).unwrap();
     assert_eq!(index_lookup(dir.path(), "https://h/x"), None);
 }
+
+#[test]
+fn proxy_gc_cleans_url_records_and_preserves_expectations() {
+    let dir = store();
+    let digest = put(dir.path(), b"cached", 100);
+    index_record(dir.path(), "https://h/x", &digest).unwrap();
+    expect_record(dir.path(), "h/x", &format!("sha256 {digest}")).unwrap();
+    gc(dir.path(), 0).unwrap();
+    assert_eq!(stats(dir.path()).index_entries, 0);
+    assert!(expect_lookup(dir.path(), "h/x").is_some());
+}
+
+#[test]
+fn proxy_loads_versioned_fleet_policy() {
+    let dir = store();
+    let policy = dir.path().join("fleet.yaml");
+    let yaml = "url_cache:\n  version: 1\n  tiers:\n    downloads: {max_bytes: 42}\n  routes:\n    release: {prefix: github.com/, mode: immutable, tier: downloads}\n";
+    fs::write(&policy, yaml).unwrap();
+    assert!(super::super::routes::Routes::load(Some(&policy), dir.path()).is_ok());
+    for (invalid, expected) in [
+        (
+            yaml.replace("tier: downloads", "tier: missing"),
+            "unknown tier",
+        ),
+        (
+            yaml.replace("max_bytes: 42", "max_bytes: 0"),
+            "positive max_bytes",
+        ),
+        (
+            yaml.replace("tier: downloads", "tier: downloads, ttl_secs: -1"),
+            "expected u64",
+        ),
+        (
+            yaml.replace("tier: downloads", "tier: downloads, typo: 1"),
+            "unknown field",
+        ),
+    ] {
+        fs::write(&policy, invalid).unwrap();
+        let error = super::super::routes::Routes::load(Some(&policy), dir.path()).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    fs::write(&policy, yaml.replace("version: 1", "version: 2")).unwrap();
+    let error = super::super::routes::Routes::load(Some(&policy), dir.path()).unwrap_err();
+    assert!(
+        error.contains("unsupported proxy policy version"),
+        "{error}"
+    );
+}

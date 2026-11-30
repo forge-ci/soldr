@@ -272,6 +272,7 @@ fn stale_index_is_served_while_offline_up_to_max_stale() {
                 max_stale_secs: 100,
                 ..Route::default()
             }],
+            ..Routes::default()
         };
         let (proxy, stats, dir) = start(&upstream, routes).await;
         assert_eq!(

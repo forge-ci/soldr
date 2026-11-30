@@ -18,18 +18,18 @@ use crate::fetch::manifest_lookup::{
 use crate::platform::wait::{block_on_handle_for, LONG_CHILD};
 
 use super::super::DIRECT_ONLY;
-use super::{store, ProxyStats};
+use super::{quota, store, ProxyStats};
 
 const QUEUE_DEPTH: usize = 64;
 
 pub(super) struct TreeWorker {
-    sender: mpsc::SyncSender<String>,
+    sender: mpsc::SyncSender<(PathBuf, String)>,
     stats: Arc<ProxyStats>,
 }
 
 impl TreeWorker {
     pub(super) fn start(root: PathBuf, store: PathBuf, stats: Arc<ProxyStats>) -> io::Result<Self> {
-        let (sender, jobs) = mpsc::sync_channel::<String>(QUEUE_DEPTH);
+        let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
         let runtime = Handle::current();
         let counters = Arc::clone(&stats);
         std::thread::Builder::new()
@@ -38,7 +38,7 @@ impl TreeWorker {
                 crate::platform::process::lower_current_thread_priority();
                 let mut catalogue = None;
                 let mut attempted = HashSet::new();
-                for digest in jobs {
+                for (cache, digest) in jobs {
                     let archives = catalogue.get_or_insert_with(|| {
                         block_on_handle_for(
                             &runtime,
@@ -49,8 +49,11 @@ impl TreeWorker {
                         .unwrap_or_default()
                     });
                     if let Some(entries) = archives.get(&digest) {
+                        let Ok(_lease) = quota::lease_blocking(&cache) else {
+                            continue;
+                        };
                         for entry in entries {
-                            populate(&root, &store, entry, &counters, &mut attempted);
+                            populate(&root, &store, &cache, entry, &counters, &mut attempted);
                         }
                     }
                 }
@@ -58,8 +61,12 @@ impl TreeWorker {
         Ok(Self { sender, stats })
     }
 
-    pub(super) fn enqueue(&self, digest: &str) {
-        if self.sender.try_send(digest.to_owned()).is_err() {
+    pub(super) fn enqueue(&self, cache: &Path, digest: &str) {
+        if self
+            .sender
+            .try_send((cache.to_path_buf(), digest.to_owned()))
+            .is_err()
+        {
             self.stats
                 .tree_extract_dropped
                 .fetch_add(1, Ordering::Relaxed);
@@ -98,18 +105,20 @@ fn index_archives(index: &ManifestIndex) -> ArchiveIndex {
 
 fn populate(
     root: &Path,
+    stats_dir: &Path,
     store_dir: &Path,
     entry: &ManifestEntry,
     stats: &ProxyStats,
     attempted: &mut HashSet<String>,
 ) {
-    if let AssetTransport::Multipart { parts } = &entry.transport {
-        if !parts
+    let ready = match &entry.transport {
+        AssetTransport::Direct { .. } => store::blob_path(store_dir, &entry.sha256).is_file(),
+        AssetTransport::Multipart { parts } => parts
             .iter()
-            .all(|part| store::blob_path(store_dir, &part.sha256).is_file())
-        {
-            return;
-        }
+            .all(|part| store::blob_path(store_dir, &part.sha256).is_file()),
+    };
+    if !ready {
+        return;
     }
     for (profile, extractor) in extract_cache::profiles(entry) {
         let key = profile.key();
@@ -128,7 +137,7 @@ fn populate(
                 stats.tree_extract_failed.fetch_add(1, Ordering::Relaxed);
             }
         }
-        stats.persist(store_dir);
+        stats.persist(stats_dir);
     }
 }
 
