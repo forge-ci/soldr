@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 PROOFT = (
-    "git+https://github.com/forge-ci/prooft@ffd3decbbac1bba85d7349040ade48acdae4130f"
+    "git+https://github.com/forge-ci/prooft@bfac97a5d4b6e7c096375b3ffaf703c1d041e68e"
 )
 pin = re.search(
     r'^linter\s*=\s*"([^"]+)"',
