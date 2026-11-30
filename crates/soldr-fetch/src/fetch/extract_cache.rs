@@ -1,0 +1,552 @@
+//! The v1 extracted-tree store shared by verified public catalogue assets.
+
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io;
+use std::ops::AsyncFnOnce;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::{SoldrError, SoldrPaths};
+use crate::platform::fs::{links, permissions};
+use crate::platform::host::facts::{os, HostOs};
+
+use super::manifest_lookup::{materialize_catalogue_entry, sha256_file, ManifestEntry};
+use super::trust::sha256_of;
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Profile {
+    archive_sha256: String,
+    extractor: String,
+    options: String,
+}
+
+impl Profile {
+    fn key(&self) -> String {
+        sha256_of(
+            format!(
+                "{}\n{}\n{}",
+                self.archive_sha256, self.extractor, self.options
+            )
+            .as_bytes(),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stamp {
+    #[serde(flatten)]
+    profile: Profile,
+    bytes: u64,
+    files: u64,
+    manifest: Vec<(String, u64, String)>,
+    created_at: u64,
+    last_access: u64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Stats {
+    extract_hits: u64,
+    extract_misses: u64,
+    bytes_materialized: u64,
+    quarantined: u64,
+}
+
+fn root(paths: &SoldrPaths) -> Option<PathBuf> {
+    match std::env::var_os("SOLDR_EXTRACT_CACHE_DIR").filter(|value| !value.is_empty()) {
+        Some(value) if value == "off" || value == "0" => None,
+        Some(value) => Some(value.into()),
+        None => Some(paths.unscoped_root().join("proxy/trees")),
+    }
+}
+
+/// Windows tar extraction can materialize archive symlinks as copies.
+pub(super) fn tar_options() -> &'static str {
+    if os() == HostOs::Windows {
+        "windows-links"
+    } else {
+        ""
+    }
+}
+
+/// The catalogue supplies the public content identity. The archive transport
+/// verifies the bytes on a miss before the extractor gets to open them.
+pub(super) async fn catalogue(
+    paths: &SoldrPaths,
+    entry: &ManifestEntry,
+    extractor: &str,
+    options: &str,
+    dest: &Path,
+    extract: impl FnOnce(&Path, &Path) -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
+    let profile = Profile {
+        archive_sha256: entry.sha256.to_ascii_lowercase(),
+        extractor: extractor.into(),
+        options: options.into(),
+    };
+    if !is_digest(&profile.archive_sha256) {
+        return Err(invalid("catalogue archive SHA-256 is malformed").into());
+    }
+    materialize(root(paths).as_deref(), profile, dest, async |tree| {
+        let asset = materialize_catalogue_entry(paths, entry).await?;
+        let result = extract(asset.path(), tree);
+        if result.is_ok() && !crate::core::quiet::diagnostics_suppressed() {
+            eprintln!(
+                "soldr: trust: verified {} sha256={}",
+                entry.asset,
+                asset.sha256()
+            );
+        }
+        result
+    })
+    .await
+}
+
+async fn materialize(
+    root: Option<&Path>,
+    profile: Profile,
+    dest: &Path,
+    extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
+    let Some(root) = root else {
+        return extract(dest).await;
+    };
+    if let Err(error) = prepare(root) {
+        eprintln!(
+            "soldr: extracted-tree cache unavailable at {}: {error}",
+            root.display()
+        );
+        return extract(dest).await;
+    }
+
+    let key = profile.key();
+    let lock = root.join("locks").join(format!("{key}.lock"));
+    let _guard = tokio::task::spawn_blocking(move || acquire(&lock))
+        .await
+        .map_err(|error| io::Error::other(format!("extracted-tree lock task: {error}")))??;
+    let entry = root.join("v1").join(&key);
+
+    let stamp = match fs::symlink_metadata(&entry) {
+        Ok(_) => match read_valid_stamp(&entry, &key, Some(&profile), false) {
+            Ok(stamp) => Some(stamp),
+            Err(error) => {
+                quarantine(root, &entry, &error)?;
+                None
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let hit = stamp.is_some();
+    let mut stamp = match stamp {
+        Some(stamp) => stamp,
+        None => publish(root, &entry, profile, extract).await?,
+    };
+    copy_tree(&entry.join("tree"), dest)?;
+    if hit {
+        stamp.last_access = stamp.last_access.max(now());
+        write_json(&entry.join("stamp.json"), &stamp)?;
+    }
+    update_stats(root, |stats| {
+        stats.extract_hits = stats.extract_hits.saturating_add(u64::from(hit));
+        stats.extract_misses = stats.extract_misses.saturating_add(u64::from(!hit));
+        stats.bytes_materialized = stats.bytes_materialized.saturating_add(stamp.bytes);
+    });
+    Ok(())
+}
+
+fn prepare(root: &Path) -> io::Result<()> {
+    for name in ["v1", "tmp", "locks"] {
+        fs::create_dir_all(root.join(name))?;
+    }
+    Ok(())
+}
+
+fn acquire(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    crate::platform::wait::lock_exclusive_announced(
+        &file,
+        crate::platform::wait::LONG_LOCK,
+        &format!("the extracted-tree cache lock {}", path.display()),
+    )?;
+    Ok(file)
+}
+
+async fn publish(
+    root: &Path,
+    entry: &Path,
+    profile: Profile,
+    extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
+) -> Result<Stamp, SoldrError> {
+    let staging = tempfile::Builder::new()
+        .prefix("tree-")
+        .tempdir_in(root.join("tmp"))?;
+    let tree = staging.path().join("tree");
+    fs::create_dir(&tree)?;
+    extract(&tree).await?;
+    let mut manifest = Vec::new();
+    walk(&tree, &tree, &mut |relative, path, metadata| {
+        if links::is_link_or_reparse(metadata) || metadata.is_dir() {
+            return Ok(());
+        }
+        if metadata.is_file() {
+            let (digest, size) = sha256_file(path)?;
+            let mut mode = metadata.permissions();
+            mode.set_readonly(true);
+            fs::set_permissions(path, mode)?;
+            manifest.push((manifest_path(relative)?, size, digest));
+            Ok(())
+        } else {
+            Err(invalid("unsupported archive member type").into())
+        }
+    })?;
+    manifest.sort_unstable();
+    let timestamp = now();
+    let stamp = Stamp {
+        profile,
+        bytes: manifest.iter().map(|row| row.1).sum(),
+        files: manifest.len() as u64,
+        manifest,
+        created_at: timestamp,
+        last_access: timestamp,
+    };
+    write_json(&staging.path().join("stamp.json"), &stamp)?;
+    permissions::restore_mode(staging.path(), Some(0o755))?;
+    fs::rename(staging.path(), entry)?;
+    Ok(stamp)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing cache entry parent"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(staged.as_file_mut(), value)?;
+    permissions::restore_mode(staged.path(), Some(0o644))?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+fn update_stats(root: &Path, update: impl FnOnce(&mut Stats)) {
+    let result = (|| -> io::Result<()> {
+        let _guard = acquire(&root.join("locks/stats.lock"))?;
+        let path = root.join("stats.json");
+        let mut stats = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        update(&mut stats);
+        write_json(&path, &stats)
+    })();
+    if let Err(error) = result {
+        eprintln!(
+            "soldr: could not update extracted-tree stats at {}: {error}",
+            root.display()
+        );
+    }
+}
+
+fn manifest_path(path: &Path) -> io::Result<String> {
+    path.to_str()
+        .map(|text| text.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok_or_else(|| invalid("non-UTF-8 archive member"))
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn invalid(detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, detail)
+}
+
+fn read_valid_stamp(
+    entry: &Path,
+    key: &str,
+    expected: Option<&Profile>,
+    hash: bool,
+) -> Result<Stamp, SoldrError> {
+    let stamp_path = entry.join("stamp.json");
+    let tree = entry.join("tree");
+    for (path, is_dir) in [
+        (entry, true),
+        (stamp_path.as_path(), false),
+        (tree.as_path(), true),
+    ] {
+        let metadata = fs::symlink_metadata(path)?;
+        if links::is_link_or_reparse(&metadata)
+            || if is_dir {
+                !metadata.is_dir()
+            } else {
+                !metadata.is_file()
+            }
+        {
+            return Err(invalid("cache entry has an invalid tree or stamp type").into());
+        }
+    }
+    let mut stamp: Stamp =
+        serde_json::from_reader(File::open(stamp_path)?).map_err(io::Error::from)?;
+    if stamp.profile.key() != key || expected.is_some_and(|profile| *profile != stamp.profile) {
+        return Err(invalid("cache stamp does not match the key").into());
+    }
+    let mut actual = Vec::new();
+    walk(&tree, &tree, &mut |relative, path, metadata| {
+        if metadata.is_file() && !links::is_link_or_reparse(metadata) {
+            if !metadata.permissions().readonly() {
+                return Err(invalid("cache file is writable").into());
+            }
+            let digest = if hash {
+                sha256_file(path)?.0
+            } else {
+                String::new()
+            };
+            actual.push((manifest_path(relative)?, metadata.len(), digest));
+        }
+        Ok(())
+    })?;
+    actual.sort_unstable();
+    stamp.manifest.sort_unstable();
+    if stamp.files != actual.len() as u64
+        || stamp.bytes != actual.iter().map(|row| row.1).sum::<u64>()
+        || actual.len() != stamp.manifest.len()
+        || actual.iter().zip(&stamp.manifest).any(|(found, row)| {
+            found.0 != row.0 || found.1 != row.1 || !is_digest(&row.2) || (hash && found.2 != row.2)
+        })
+    {
+        return Err(invalid("cache manifest does not match the extracted tree").into());
+    }
+    Ok(stamp)
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    visit: &mut impl FnMut(&Path, &Path, &Metadata) -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
+    for child in fs::read_dir(dir)? {
+        let child = child?;
+        let path = child.path();
+        let metadata = child.metadata()?;
+        visit(
+            path.strip_prefix(root).expect("read_dir child below root"),
+            &path,
+            &metadata,
+        )?;
+        if metadata.is_dir() && !links::is_link_or_reparse(&metadata) {
+            walk(root, &path, visit)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_tree(tree: &Path, dest: &Path) -> Result<(), SoldrError> {
+    let mut copied = false;
+    walk(tree, tree, &mut |relative, source, metadata| {
+        let target = dest.join(relative);
+        let source_link = links::is_link_or_reparse(metadata);
+        if metadata.is_dir() && !source_link {
+            match fs::symlink_metadata(&target) {
+                Ok(existing) if existing.is_dir() && !links::is_link_or_reparse(&existing) => {
+                    return Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(fs::create_dir(&target)?)
+                }
+                Ok(_) => return Err(invalid("cache directory overlaps a non-directory").into()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // An overlay may replace an existing file, including a hardlinked
+        // one. Remove the directory entry before creating its replacement.
+        match fs::symlink_metadata(&target) {
+            Ok(existing) if links::is_link_or_reparse(&existing) => links::remove(&target)?,
+            Ok(_) => fs::remove_file(&target)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if source_link {
+            let link = fs::read_link(source)?;
+            let link = link
+                .to_str()
+                .ok_or_else(|| invalid("non-UTF-8 symlink target"))?;
+            links::create(
+                link,
+                &target,
+                fs::metadata(source).is_ok_and(|meta| meta.is_dir()),
+            )?;
+        } else if !metadata.is_file() {
+            return Err(invalid("unsupported archive member type").into());
+        } else if os() == HostOs::Windows || fs::hard_link(source, &target).is_err() {
+            fs::copy(source, target)?;
+            copied = true;
+        }
+        Ok(())
+    })?;
+    if copied && !crate::core::quiet::diagnostics_suppressed() {
+        eprintln!("soldr: copied extracted-tree files into {}", dest.display());
+    }
+    Ok(())
+}
+
+fn quarantine(root: &Path, entry: &Path, error: &SoldrError) -> Result<(), SoldrError> {
+    let staging = tempfile::Builder::new()
+        .prefix("quarantine-")
+        .tempdir_in(root.join("tmp"))?;
+    fs::rename(entry, staging.path().join("entry"))?;
+    eprintln!(
+        "soldr: quarantined corrupt extracted tree {}: {error}",
+        entry.display()
+    );
+    update_stats(root, |stats| {
+        stats.quarantined = stats.quarantined.saturating_add(1)
+    });
+    Ok(())
+}
+
+/// Re-hash and quarantine corrupt entries in a proxy store's tree tier.
+pub fn verify(root: &Path) -> Result<Vec<String>, SoldrError> {
+    let entries = match fs::read_dir(root.join("v1")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    prepare(root)?;
+    let mut removed = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if !is_digest(&key) {
+            continue;
+        }
+        let _guard = acquire(&root.join("locks").join(format!("{key}.lock")))?;
+        let path = entry.path();
+        if fs::symlink_metadata(&path).is_ok() {
+            if let Err(error) = read_valid_stamp(&path, &key, None, true) {
+                quarantine(root, &path, &error)?;
+                removed.push(key);
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn profile(options: &str) -> Profile {
+        Profile {
+            archive_sha256: sha256_of(b"test archive"),
+            extractor: "fixture/1".into(),
+            options: options.into(),
+        }
+    }
+
+    async fn install(root: Option<&Path>, dest: &Path, count: &AtomicUsize) {
+        materialize(root, profile(""), dest, async |dir| {
+            count.fetch_add(1, Ordering::Relaxed);
+            fs::write(dir.join("payload"), b"content")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(dest.join("payload")).unwrap(), b"content");
+    }
+
+    async fn coexist(root: &Path, count: &AtomicUsize) {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let third = tempfile::tempdir().unwrap();
+        tokio::join!(
+            install(Some(root), first.path(), count),
+            install(Some(root), second.path(), count),
+            install(Some(root), third.path(), count),
+        );
+        assert_eq!(fs::read_dir(root.join("v1")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn concurrent_publishers_extract_once_and_corrupt_tree_is_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let count = AtomicUsize::new(0);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(coexist(root.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+
+        let entry = root.path().join("v1").join(profile("").key());
+        fs::remove_file(entry.join("stamp.json")).unwrap();
+        runtime.block_on(coexist(root.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+
+        let payload = entry.join("tree/payload");
+        let file = File::open(&payload).unwrap();
+        permissions::make_writable_like(&file, &file.metadata().unwrap().permissions()).unwrap();
+        fs::write(&payload, b"short").unwrap();
+        runtime.block_on(coexist(root.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+
+        let file = File::open(&payload).unwrap();
+        let mode = file.metadata().unwrap().permissions();
+        permissions::make_writable_like(&file, &mode).unwrap();
+        fs::write(&payload, b"altered").unwrap();
+        fs::set_permissions(&payload, mode).unwrap();
+        assert_eq!(verify(root.path()).unwrap(), [profile("").key()]);
+        runtime.block_on(coexist(root.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 4);
+
+        let stats: Stats =
+            serde_json::from_reader(File::open(root.path().join("stats.json")).unwrap()).unwrap();
+        assert_eq!(
+            (stats.extract_misses, stats.extract_hits, stats.quarantined),
+            (4, 8, 3)
+        );
+    }
+
+    #[test]
+    fn failed_extraction_is_retryable_and_disabled_cache_extracts_directly() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let count = AtomicUsize::new(0);
+        let result = runtime.block_on(materialize(
+            Some(root.path()),
+            profile(""),
+            dest.path(),
+            async |dir| {
+                fs::write(dir.join("partial"), b"incomplete")?;
+                Err(invalid("interrupted extraction").into())
+            },
+        ));
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(root.path().join("v1")).unwrap().count(), 0);
+        runtime.block_on(install(None, dest.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::read_dir(root.path().join("v1")).unwrap().count(), 0);
+        let fresh = tempfile::tempdir().unwrap();
+        runtime.block_on(install(Some(root.path()), fresh.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert_ne!(profile("").key(), profile("filtered").key());
+    }
+}

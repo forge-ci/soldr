@@ -337,14 +337,6 @@ async fn fetch_managed_sdk(
         selection.shape.catalogue_slug()
     );
 
-    let downloaded = manifest_lookup::materialize_catalogue_entry(paths, &entry).await?;
-    let digest = downloaded.sha256();
-    eprintln!(
-        "soldr: trust: verified Apple SDK {}/{} sha256={digest}",
-        selection.version,
-        selection.shape.catalogue_slug()
-    );
-
     // Extract into a unique sibling first.  In particular, never delete a
     // previously-good SDK before the new archive has been completely
     // validated: a failed download/extraction must not leave a partial
@@ -362,8 +354,16 @@ async fn fetch_managed_sdk(
         std::fs::remove_dir_all(&staging)?;
     }
     std::fs::create_dir_all(&staging)?;
-    let result = (|| -> Result<PathBuf, SoldrError> {
-        extract_tar_zst_tree(std::fs::File::open(downloaded.path())?, &staging)?;
+    let result: Result<PathBuf, SoldrError> = async {
+        super::extract_cache::catalogue(
+            paths,
+            &entry,
+            "apple-sdk-tar-zst/1",
+            super::extract_cache::tar_options(),
+            &staging,
+            |archive, tree| extract_tar_zst_tree(std::fs::File::open(archive)?, tree),
+        )
+        .await?;
         let sdk_dir = find_extracted_sdk_dir(
             &staging,
             &staging.join(expected_sdk_dir.file_name().unwrap_or_default()),
@@ -391,7 +391,8 @@ async fn fetch_managed_sdk(
             std::fs::rename(&staging, &install_dir)?;
         }
         Ok(install_dir.join(sdk_relative))
-    })();
+    }
+    .await;
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }

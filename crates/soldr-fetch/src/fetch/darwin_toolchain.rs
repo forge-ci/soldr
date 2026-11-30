@@ -240,19 +240,31 @@ async fn ensure_from_index(
         .prefix(".staging-")
         .tempdir_in(&parent)?;
     for (unit, dest) in units.iter().zip(["llvm", "runtime", "swift", "apple"]) {
-        let downloaded = manifest_lookup::materialize_catalogue_entry(paths, unit).await?;
-        eprintln!(
-            "soldr: trust: verified {} sha256={}",
-            unit.asset,
-            downloaded.sha256()
-        );
         let dir = staging.path().join(dest);
         std::fs::create_dir_all(&dir)?;
-        extract_unit(downloaded.path(), &dir, false)?;
+        let options = super::extract_cache::tar_options();
+        super::extract_cache::catalogue(
+            paths,
+            unit,
+            "darwin-unit-tar-zst/1",
+            options,
+            &dir,
+            |archive, tree| extract_unit(archive, tree, false),
+        )
+        .await?;
         if dest == "runtime" {
-            // Preserve each producer's manifest/licenses in its input tree;
-            // overlay only Clang resources into the newly staged LLVM tree.
-            extract_unit(downloaded.path(), &staging.path().join("llvm"), true)?;
+            // Only Clang resources join the LLVM tree. The filtered result
+            // has its own cache identity.
+            let options = format!("resources-only/{options}");
+            super::extract_cache::catalogue(
+                paths,
+                unit,
+                "darwin-unit-tar-zst/1",
+                &options,
+                &staging.path().join("llvm"),
+                |archive, tree| extract_unit(archive, tree, true),
+            )
+            .await?;
         }
     }
     compose_resources(staging.path())?;

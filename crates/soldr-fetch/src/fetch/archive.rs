@@ -3,8 +3,6 @@
 //! Extracted from `fetch/mod.rs` during the >1k-LOC refactor.
 
 use kernal_api::archive::streaming;
-use kernal_api::hash::Sha256Hasher;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
@@ -14,11 +12,6 @@ use super::stream_download::{
     send_asset_request, stream_response_to_temp_file, ASSET_HEADER_TIMEOUT, ASSET_IDLE_TIMEOUT,
 };
 use super::trust;
-
-enum ArchiveSource<'a> {
-    Url(&'a str),
-    VerifiedFile { asset_name: &'a str, path: &'a Path },
-}
 
 // soldr#2132: deliberately NOT wrapped in `super::retry::with_backoff`.
 //
@@ -60,7 +53,7 @@ pub(super) async fn download_and_extract_with_pin(
         paths,
         cache_name,
         version,
-        ArchiveSource::Url(url),
+        url,
         target,
         binary_names,
         manifest_pin,
@@ -87,7 +80,7 @@ pub(super) async fn download_and_extract_with_policy(
         paths,
         cache_name,
         version,
-        ArchiveSource::Url(url),
+        url,
         target,
         binary_names,
         None,
@@ -131,7 +124,7 @@ pub(super) async fn download_and_extract_with_policy_as(
         paths,
         cache_name,
         version,
-        ArchiveSource::Url(url),
+        url,
         target,
         binary_names,
         None,
@@ -149,28 +142,48 @@ pub(super) async fn extract_catalogue_asset_with_pin(
     cache_name: &str,
     version: &str,
     entry: &super::manifest_lookup::ManifestEntry,
-    source: &Path,
     target: &TargetTriple,
     binary_names: &[&str],
 ) -> Result<PathBuf, SoldrError> {
-    download_and_extract_with_pin_inner(
-        paths,
-        cache_name,
-        version,
-        ArchiveSource::VerifiedFile {
-            asset_name: &entry.asset,
-            path: source,
-        },
-        target,
-        binary_names,
-        Some((&entry.asset, &entry.sha256)),
-        None,
-        None,
-    )
+    let tool_dir = paths.bin.join(format!("{cache_name}-{version}"));
+    let binaries = desired_binary_names(binary_names, target);
+    let main = binaries
+        .first()
+        .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
+    let lock_dir = paths.bin.clone();
+    let lock_key = format!("{cache_name}-{version}");
+    let _install_lock = tokio::task::spawn_blocking(move || {
+        super::syslib_common::acquire_install_lock(&lock_dir, &lock_key)
+    })
     .await
+    .map_err(std::io::Error::other)??;
+    if binaries.iter().all(|name| tool_dir.join(name).is_file()) {
+        return Ok(tool_dir.join(main));
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(&format!(".{cache_name}-{version}.staging-"))
+        .tempdir_in(&paths.bin)?;
+    let format = ArchiveFormat::detect(&entry.asset);
+    // The order matters when multiple requested names match the same member.
+    let options =
+        serde_json::to_string(&(format.name(), &binaries)).map_err(std::io::Error::from)?;
+    super::extract_cache::catalogue(
+        paths,
+        entry,
+        "catalogue-tool/1",
+        &options,
+        staging.path(),
+        |archive, dest| extract_tool_asset(archive, dest, format, cache_name, &binaries),
+    )
+    .await?;
+    eprintln!(
+        "soldr: trust: manifest-verified {cache_name} v{version} {} sha256={}",
+        entry.asset, entry.sha256
+    );
+    promote_staged_tool_dir(staging.path(), &tool_dir)?;
+    Ok(tool_dir.join(main))
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 #[expect(
     clippy::too_many_arguments,
     reason = "manifest pin and explicit trust policy are distinct trust inputs"
@@ -179,7 +192,7 @@ async fn download_and_extract_with_pin_inner(
     paths: &SoldrPaths,
     cache_name: &str,
     version: &str,
-    source: ArchiveSource<'_>,
+    source_name: &str,
     target: &TargetTriple,
     binary_names: &[&str],
     manifest_pin: Option<(&str, &str)>,
@@ -202,42 +215,22 @@ async fn download_and_extract_with_pin_inner(
             return Ok(tool_dir.join(main_binary));
         }
     }
-    let (source_name, downloaded) = match source {
-        ArchiveSource::VerifiedFile { asset_name, path } => {
-            let mut file = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
-            let mut input = std::fs::File::open(path)?;
-            let mut hasher = Sha256Hasher::new();
-            let bytes = copy_and_hash(&mut input, &mut file, &mut hasher)?;
-            file.flush()?;
-            let digest = hasher.finalize().to_hex();
-            (
-                asset_name,
-                super::stream_download::DownloadedAsset {
-                    file,
-                    sha256: digest,
-                    bytes,
-                },
-            )
-        }
-        ArchiveSource::Url(url) => {
-            let client = asset_http_client("release asset download")?;
-            let resp =
-                send_asset_request(get_request(&client, url), url, ASSET_HEADER_TIMEOUT).await?;
-            // A missing asset is permanent, unlike a transient 5xx or timeout.
-            // Preserve that distinction for the caller's retry classifier.
-            if resp.status() == 404 {
-                return Err(SoldrError::ReleaseNotFound(format!(
-                    "asset download {} failed: HTTP {}",
-                    super::stream_download::safe_asset_url(url),
-                    resp.status()
-                )));
-            }
-            (
-                url,
-                stream_response_to_temp_file(resp, url, ASSET_IDLE_TIMEOUT).await?,
-            )
-        }
-    };
+    let client = asset_http_client("release asset download")?;
+    let resp = send_asset_request(
+        get_request(&client, source_name),
+        source_name,
+        ASSET_HEADER_TIMEOUT,
+    )
+    .await?;
+    // A missing asset is permanent, unlike a transient 5xx or timeout.
+    if resp.status() == 404 {
+        return Err(SoldrError::ReleaseNotFound(format!(
+            "asset download {} failed: HTTP {}",
+            super::stream_download::safe_asset_url(source_name),
+            resp.status()
+        )));
+    }
+    let downloaded = stream_response_to_temp_file(resp, source_name, ASSET_IDLE_TIMEOUT).await?;
 
     // Integrity + trust enforcement (issue #42). Compute sha256 and consult
     // the pinned-checksum store before writing anything to disk.
@@ -297,68 +290,93 @@ async fn download_and_extract_with_pin_inner(
         .first()
         .cloned()
         .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
-    let staged_binary_path = staging_dir.join(&main_binary_name);
-
     let dispatch_name = asset_as.map_or(source_name, |opts| opts.format_hint);
-    if dispatch_name.ends_with(".zip") {
-        extract_zip(
-            std::fs::File::open(downloaded.path())?,
-            staging_dir,
-            &desired_binaries,
-        )?;
-    } else if dispatch_name.ends_with(".tar.gz") || dispatch_name.ends_with(".tgz") {
-        extract_tar_gz(
-            std::fs::File::open(downloaded.path())?,
-            staging_dir,
-            &desired_binaries,
-        )?;
-    } else if dispatch_name.ends_with(".tar.zst") || dispatch_name.ends_with(".tzst") {
-        let zst = streaming::ZstdDecoder::new(std::fs::File::open(downloaded.path())?)?;
-        extract_tar(zst, staging_dir, &desired_binaries)?;
-    } else if dispatch_name.ends_with(".tar.bz2") || dispatch_name.ends_with(".tbz2") {
-        // soldr#3735: binstall `pkg-fmt = "tbz2"` (pure-Rust bzip2 backend).
-        let bz = streaming::bzip2_decoder(std::fs::File::open(downloaded.path())?);
-        extract_tar(bz, staging_dir, &desired_binaries)?;
-    } else if dispatch_name.ends_with(".tar") {
-        extract_tar(
-            std::fs::File::open(downloaded.path())?,
-            staging_dir,
-            &desired_binaries,
-        )?;
-    } else if dispatch_name.ends_with(".tar.xz") || dispatch_name.ends_with(".txz") {
-        // cargo-zigbuild and other rust-cross prebuilts ship their
-        // per-triple binary tarballs in xz. Without this branch the
-        // fall-through "raw binary" path below wrote the compressed
-        // tarball bytes to disk as the binary, producing the shell
-        // syntax error described in #809.
-        extract_tar_xz(
-            std::fs::File::open(downloaded.path())?,
-            staging_dir,
-            &desired_binaries,
-        )?;
-    } else {
-        // Assume raw binary.
-        if desired_binaries.len() != 1 {
-            return Err(SoldrError::Archive(format!(
-                "cannot extract multiple binaries from raw asset for {cache_name}"
-            )));
-        }
-        std::fs::copy(downloaded.path(), &staged_binary_path)?;
-    }
-
-    // Make executable (no-op where the filesystem has no exec bits).
-    for binary_name in &desired_binaries {
-        let binary_path = staging_dir.join(binary_name);
-        if !binary_path.is_file() {
-            return Err(SoldrError::Archive(format!(
-                "archive for {cache_name} did not produce required binary {binary_name}"
-            )));
-        }
-        crate::platform::fs::permissions::make_executable(&binary_path)?;
-    }
-
+    extract_tool_asset(
+        downloaded.path(),
+        staging_dir,
+        ArchiveFormat::detect(dispatch_name),
+        cache_name,
+        &desired_binaries,
+    )?;
     promote_staged_tool_dir(staging_dir, &tool_dir)?;
     Ok(tool_dir.join(main_binary_name))
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveFormat {
+    Zip,
+    Gzip,
+    Zstd,
+    Bzip2,
+    Tar,
+    Xz,
+    Raw,
+}
+
+impl ArchiveFormat {
+    fn detect(name: &str) -> Self {
+        for (format, suffixes) in [
+            (Self::Zip, &[".zip"][..]),
+            (Self::Gzip, &[".tar.gz", ".tgz"]),
+            (Self::Zstd, &[".tar.zst", ".tzst"]),
+            (Self::Bzip2, &[".tar.bz2", ".tbz2"]),
+            (Self::Tar, &[".tar"]),
+            (Self::Xz, &[".tar.xz", ".txz"]),
+        ] {
+            if suffixes.iter().any(|suffix| name.ends_with(suffix)) {
+                return format;
+            }
+        }
+        Self::Raw
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Gzip => "tar.gz",
+            Self::Zstd => "tar.zst",
+            Self::Bzip2 => "tar.bz2",
+            Self::Tar => "tar",
+            Self::Xz => "tar.xz",
+            Self::Raw => "raw",
+        }
+    }
+}
+
+fn extract_tool_asset(
+    archive: &Path,
+    dest: &Path,
+    format: ArchiveFormat,
+    cache_name: &str,
+    binaries: &[String],
+) -> Result<(), SoldrError> {
+    let input = std::fs::File::open(archive)?;
+    match format {
+        ArchiveFormat::Zip => extract_zip(input, dest, binaries)?,
+        ArchiveFormat::Gzip => extract_tar_gz(input, dest, binaries)?,
+        ArchiveFormat::Zstd => extract_tar(streaming::ZstdDecoder::new(input)?, dest, binaries)?,
+        ArchiveFormat::Bzip2 => extract_tar(streaming::bzip2_decoder(input), dest, binaries)?,
+        ArchiveFormat::Tar => extract_tar(input, dest, binaries)?,
+        ArchiveFormat::Xz => extract_tar_xz(input, dest, binaries)?,
+        ArchiveFormat::Raw => {
+            let [binary] = binaries else {
+                return Err(SoldrError::Archive(format!(
+                    "cannot extract multiple binaries from raw asset for {cache_name}"
+                )));
+            };
+            std::fs::copy(archive, dest.join(binary))?;
+        }
+    }
+    for name in binaries {
+        let binary = dest.join(name);
+        if !binary.is_file() {
+            return Err(SoldrError::Archive(format!(
+                "archive for {cache_name} did not produce required binary {name}"
+            )));
+        }
+        crate::platform::fs::permissions::make_executable(&binary)?;
+    }
+    Ok(())
 }
 
 /// Promote a completely verified sibling directory while preserving an
@@ -387,26 +405,6 @@ pub(super) fn promote_staged_tool_dir(
     }
     let _ = std::fs::remove_dir_all(backup);
     Ok(())
-}
-
-fn copy_and_hash<W: Write>(
-    input: &mut std::fs::File,
-    output: &mut W,
-    hasher: &mut Sha256Hasher,
-) -> Result<u64, SoldrError> {
-    use std::io::Read;
-    let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        output.write_all(&buffer[..count])?;
-        hasher.update(&buffer[..count]);
-        total = total.saturating_add(count as u64);
-    }
-    Ok(total)
 }
 
 pub(crate) fn desired_binary_names(binary_names: &[&str], target: &TargetTriple) -> Vec<String> {
@@ -572,6 +570,66 @@ mod tests {
         compressor.finish().expect("finish")
     }
 
+    fn catalogue_fixture(
+        paths: &SoldrPaths,
+        name: &str,
+        bytes: &[u8],
+    ) -> super::super::manifest_lookup::ManifestEntry {
+        use super::super::manifest_lookup::{AssetTransport, ManifestEntry};
+        let digest = trust::sha256_of(bytes);
+        let assets = paths.cache.join("catalogue-v2/assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join(&digest), bytes).unwrap();
+        ManifestEntry {
+            owner: "forge-ci".into(),
+            repo: "fixture".into(),
+            tag: "v1".into(),
+            asset: name.into(),
+            transport: AssetTransport::Direct { urls: Vec::new() },
+            sha256: digest,
+            size_bytes: bytes.len() as u64,
+            min_client_version: None,
+            source_path: None,
+        }
+    }
+
+    #[test]
+    fn catalogue_reinstall_reuses_extracted_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(root.path().to_path_buf());
+        let payload = b"fixture tool payload";
+        let bytes = xz_compress(&build_tarball("fixture-tool", payload));
+        let entry = catalogue_fixture(&paths, "fixture.tar.xz", &bytes);
+        let target = TargetTriple::host().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let scoped = paths.scoped(&crate::core::ScopeId::sanitize("second").unwrap());
+        for install_paths in [&paths, &scoped] {
+            let binary = runtime
+                .block_on(extract_catalogue_asset_with_pin(
+                    install_paths,
+                    "fixture",
+                    "1",
+                    &entry,
+                    &target,
+                    &["fixture-tool"],
+                ))
+                .unwrap();
+            assert_eq!(std::fs::read(binary).unwrap(), payload);
+            // The second scope has neither a local install nor an archive.
+            let _ =
+                std::fs::remove_file(paths.cache.join("catalogue-v2/assets").join(&entry.sha256));
+        }
+        let stats: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("proxy/trees/stats.json")).expect("tree cache stats"),
+        )
+        .unwrap();
+        assert_eq!(stats["extract_misses"], 1);
+        assert_eq!(stats["extract_hits"], 1);
+    }
+
     // Regression guard for #809. cargo-zigbuild's binary tarball is
     // `.tar.xz`; before this fix soldr fell through to the "raw binary"
     // branch and wrote the compressed bytes verbatim to the binary
@@ -670,16 +728,11 @@ mod tests {
     /// a transiently missing install tree.
     #[test]
     fn concurrent_fetches_of_same_tool_both_succeed() {
-        let fixture_dir = tempfile::tempdir().expect("tempdir");
-        let fixture = fixture_dir.path().join("fixture-tool");
-        std::fs::write(&fixture, b"fixture tool payload").unwrap();
-        // Pin the fixture so the test never reads the process-global
-        // SOLDR_TRUST_MODE / SOLDR_CHECKSUMS_FILE that other tests mutate.
-        let fixture_sha = Sha256Hasher::digest(b"fixture tool payload").to_hex();
         let target = TargetTriple::host().expect("host triple");
         for round in 0..40 {
             let root = tempfile::tempdir().expect("tempdir");
             let paths = SoldrPaths::with_root(root.path().to_path_buf());
+            let entry = catalogue_fixture(&paths, "fixture-tool", b"fixture tool payload");
             let barrier = std::sync::Barrier::new(4);
             let results: Vec<Result<PathBuf, String>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..4)
@@ -690,19 +743,13 @@ mod tests {
                                 .expect("runtime");
                             barrier.wait();
                             runtime
-                                .block_on(download_and_extract_with_pin_inner(
+                                .block_on(extract_catalogue_asset_with_pin(
                                     &paths,
                                     "fixture-tool",
                                     "1.0.0",
-                                    ArchiveSource::VerifiedFile {
-                                        asset_name: "fixture-tool",
-                                        path: &fixture,
-                                    },
+                                    &entry,
                                     &target,
                                     &["fixture-tool"],
-                                    Some(("fixture-tool", fixture_sha.as_str())),
-                                    None,
-                                    None,
                                 ))
                                 .map_err(|error| error.to_string())
                         })

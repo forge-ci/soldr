@@ -29,7 +29,6 @@ pub use trust::{
 };
 
 pub mod rustup_init;
-
 /// soldr#2132: shared retry-with-backoff for network fetches.
 /// soldr#2310 — GitHub ref/release resolution for `soldr install`.
 pub mod install_api;
@@ -52,6 +51,7 @@ pub use stream_download::{pypi_has_version, ForgePairingClient, ForgeSignalClien
 pub mod apple_sdk;
 pub mod archive;
 pub mod darwin_toolchain;
+pub mod extract_cache;
 /// soldr#988 Phase 4 — on-demand builds via `forge-ci/forge` when the
 /// toolchain catalogue lookup misses. See module doc for the env-var
 /// contract and failure surface.

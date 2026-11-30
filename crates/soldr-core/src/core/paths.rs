@@ -42,6 +42,7 @@ pub const MANAGED_SHIM_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub struct SoldrPaths {
     pub root: PathBuf,
+    unscoped_root: PathBuf,
     pub bin: PathBuf,
     /// Directory holding the pinned-zccache install (issue #426). Lives at
     /// the user's home-anchored `~/.soldr/bin/` independent of
@@ -78,7 +79,13 @@ impl SoldrPaths {
     pub fn scoped(&self, scope: &super::scope::ScopeId) -> Self {
         let mut paths = Self::with_root(scope.apply_to_root(&self.root));
         paths.pinned_bin = paths.bin.clone();
+        paths.unscoped_root = self.unscoped_root.clone();
         paths
+    }
+
+    /// Root for public caches shared by scopes.
+    pub fn unscoped_root(&self) -> &Path {
+        &self.unscoped_root
     }
 
     /// Inner constructor split out so tests can inject explicit `env_root`
@@ -111,6 +118,7 @@ impl SoldrPaths {
             pinned_bin,
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
+            unscoped_root: root.clone(),
             root,
         })
     }
@@ -126,6 +134,7 @@ impl SoldrPaths {
             pinned_bin: bin,
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
+            unscoped_root: root.clone(),
             root,
         }
     }

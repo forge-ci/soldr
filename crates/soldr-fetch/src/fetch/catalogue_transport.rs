@@ -537,7 +537,7 @@ pub(crate) fn cached_asset(
     }))
 }
 
-fn sha256_file(path: &Path) -> Result<(String, u64), SoldrError> {
+pub(crate) fn sha256_file(path: &Path) -> Result<(String, u64), SoldrError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256Hasher::new();
     let bytes = copy_and_hash(&mut file, &mut std::io::sink(), &mut hasher)?;

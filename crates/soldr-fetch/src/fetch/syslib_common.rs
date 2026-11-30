@@ -117,12 +117,6 @@ pub async fn ensure_syslib_bundle(
         eprintln!("soldr: fetching syslib {lib}/{version}/{slug} from {resolved_url}...");
     }
 
-    let downloaded = manifest_lookup::materialize_catalogue_entry(paths, &entry).await?;
-    let digest = downloaded.sha256();
-    if !crate::core::quiet::diagnostics_suppressed() {
-        eprintln!("soldr: trust: verified syslib {lib}/{version}/{slug} sha256={digest}");
-    }
-
     let install_parent = install_root
         .parent()
         .ok_or_else(|| SoldrError::Archive("syslib install path has no parent".into()))?;
@@ -130,7 +124,15 @@ pub async fn ensure_syslib_bundle(
     let staging = tempfile::Builder::new()
         .prefix(&format!(".{lib}-{version}-{slug}.staging-"))
         .tempdir_in(install_parent)?;
-    extract_tar_zst(std::fs::File::open(downloaded.path())?, staging.path())?;
+    super::extract_cache::catalogue(
+        paths,
+        &entry,
+        "syslib-tar-zst/1",
+        super::extract_cache::tar_options(),
+        staging.path(),
+        |archive, tree| extract_tar_zst(std::fs::File::open(archive)?, tree),
+    )
+    .await?;
 
     let staged_sysroot = staging.path().join("package");
     if !staged_sysroot.is_dir() {
