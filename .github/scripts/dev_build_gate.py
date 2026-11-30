@@ -32,8 +32,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -98,7 +101,7 @@ def evaluate(
     return f"{sha}: on main, merged, main-push CI green {run.get('html_url', '')}"
 
 
-def republish_action(existing: dict[str, str], name: str, sha256: str) -> str:
+def republish_action(existing: Mapping[str, str], name: str, sha256: str) -> str:
     """`upload` a new asset, `skip` identical bytes, refuse different bytes."""
     published = existing.get(name)
     if published is None:
@@ -142,7 +145,11 @@ def _api(path: str) -> Any:
 
 
 def _gh(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], text=True, capture_output=True, check=check)
+    """Run `gh`, capturing stdout to a temporary file rather than a pipe (PY-003)."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
+        proc = subprocess.run(["gh", *args], text=True, stdout=out, check=check)
+        out.seek(0)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out.read())
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -172,10 +179,12 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _published_sha256s(tag: str, repo: str, workdir: Path) -> dict[str, str]:
+def _published_sha256s(
+    tag: str, repo: str, workdir: Path
+) -> MappingProxyType[str, str]:
     view = _gh("release", "view", tag, "--repo", repo, "--json", "assets", check=False)
     if view.returncode:
-        return {}
+        return MappingProxyType({})
     names = {a["name"] for a in json.loads(view.stdout)["assets"]}
     found = {}
     for name in names:
@@ -192,8 +201,10 @@ def _published_sha256s(tag: str, repo: str, workdir: Path) -> dict[str, str]:
                 str(workdir),
                 "--clobber",
             )
-            found[name[: -len(".sha256")]] = (workdir / name).read_text().split()[0]
-    return found
+            found[name[: -len(".sha256")]] = (
+                (workdir / name).read_text(encoding="utf-8").split()[0]
+            )
+    return MappingProxyType(found)
 
 
 def collect_archive(dist: Path, out: Path, target: str) -> Path:
@@ -222,18 +233,18 @@ def cmd_version(args: argparse.Namespace) -> int:
     return 0
 
 
-def parse_env_file(text: str) -> dict[str, str]:
+def parse_env_file(text: str) -> MappingProxyType[str, str]:
     """`KEY=value` lines as written to GITHUB_ENV by the release scripts."""
     env = {}
     for line in text.splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip():
             env[key.strip()] = value.strip()
-    return env
+    return MappingProxyType(env)
 
 
 def package_steps(
-    target: str, version: str, commit: str, env: dict[str, str]
+    target: str, version: str, commit: str, env: Mapping[str, str]
 ) -> list[list[str]]:
     """The release `build` job's staging chain for one gnu target, in order."""
     scripts = ".github/scripts/"
