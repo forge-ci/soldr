@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: f9b69198450443bd83f74a00c8c98c69b45cb635
+          ref: 6afee02a684886b04fc38d029f94a777738e1373
           persist-credentials: false
       - uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
         with:
@@ -65,8 +65,7 @@ jobs:
             local phase="$1"
             local env_file="$RUNNER_TEMP/soldr-4443-$phase.env"
             GITHUB_ENV="$env_file" python3 .github/scripts/node_cache_domain.py select \
-              --target "$TARGET" --runner-temp "$RUNNER_TEMP/soldr-4443-$phase" \
-              --workspace "$GITHUB_WORKSPACE"
+              --target "$TARGET" --runner-temp "$RUNNER_TEMP/soldr-4443-$phase"
             set -a
             source "$env_file"
             set +a
@@ -91,11 +90,12 @@ jobs:
 
           select_domain cold
           compile Cold
+          python3 .github/scripts/node_cache_domain.py stage-tier-two --runner-temp "$RUNNER_TEMP"
           tar -cf "$archive" --exclude=staging --exclude='*.lock' --exclude='*.sock' \
             --exclude='*.socket' --exclude='*.pid' target/.soldr-tier2/daemon-state
           mv "$CARGO_TARGET_DIR" "$RUNNER_TEMP/soldr-4443-cold-target"
           select_domain warm
           tar -xf "$archive"
-          python3 .github/scripts/node_cache_domain.py rebase-tier-two \
+          python3 .github/scripts/node_cache_domain.py import-tier-two \
             --target "$TARGET" --runner-temp "$RUNNER_TEMP"
           compile Warm
