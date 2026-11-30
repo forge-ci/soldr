@@ -313,6 +313,17 @@ jobs:
       # (ci-lint `attest` `resolve --require-gate .../test`, zackees/ci.yml#198
       # phase 4) is retired: prooft pushes attest only rust/all/lint, so it
       # never matched and always fell back to these same restore-keys.
+      - name: Probe node-local cache decisions (report only)
+        id: node_cache_probe
+        continue-on-error: true
+        shell: bash
+        env:
+          PROBE_TIER_2_KEY: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-${{ github.run_id }}
+          PROBE_TIER_2_FAMILY: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
+          PROBE_DYLINT_TREES_KEY: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
+          PROBE_DYLINT_DRIVER_KEY: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
+        run: python3 .github/scripts/node_cache_probe.py probe
+
       - name: Restore Tier-2 zccache object store (soldr#3039)
         if: env.FORGE_NODE_CACHE_WARM != '1'
         id: zccache_unit_store
@@ -329,6 +340,16 @@ jobs:
       - name: Mark Tier-2 zccache store restore time
         shell: bash
         run: date +%s > "${{ runner.temp }}/zccache-unit-restored-at"
+
+      - name: Report cache restore outcome (tier-2)
+        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          PROBE_OUTCOME: ${{ steps.zccache_unit_store.outcome }}
+          PROBE_CACHE_HIT: ${{ steps.zccache_unit_store.outputs.cache-hit }}
+          PROBE_MATCHED_KEY: ${{ steps.zccache_unit_store.outputs.cache-matched-key }}
+        run: python3 .github/scripts/node_cache_probe.py tier-2
 
       # soldr#1335 — removed `Enable Windows line-table debug symbols`
       # + `Upload Windows test PDBs on failure`. Both gated on
@@ -396,6 +417,16 @@ jobs:
             target/dylint/target
           key: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
 
+      - name: Report cache restore outcome (dylint-trees)
+        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          PROBE_OUTCOME: ${{ steps.dylint_trees.outcome }}
+          PROBE_CACHE_HIT: ${{ steps.dylint_trees.outputs.cache-hit }}
+          PROBE_MATCHED_KEY: ${{ steps.dylint_trees.outputs.cache-matched-key }}
+        run: python3 .github/scripts/node_cache_probe.py dylint-trees
+
       # soldr#2349: the dylint driver (`<SOLDR_CACHE_DIR>/dylint/drivers/
       # <nightly>-<host>/`) and the warm-run prepared-plan TTL marker
       # (`<SOLDR_CACHE_DIR>/dylint/prepared/v1/`) both live under
@@ -423,6 +454,16 @@ jobs:
             ${{ env.SOLDR_CACHE_DIR }}/dylint/drivers
             ${{ env.SOLDR_CACHE_DIR }}/dylint/prepared
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
+
+      - name: Report cache restore outcome (dylint-driver)
+        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          PROBE_OUTCOME: ${{ steps.dylint_driver_cache.outcome }}
+          PROBE_CACHE_HIT: ${{ steps.dylint_driver_cache.outputs.cache-hit }}
+          PROBE_MATCHED_KEY: ${{ steps.dylint_driver_cache.outputs.cache-matched-key }}
+        run: python3 .github/scripts/node_cache_probe.py dylint-driver
 
       - name: Attach restored Dylint trees to the node cache slot
         if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'

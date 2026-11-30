@@ -1,0 +1,26 @@
+source: https://github.com/forge-ci/gh-runner/issues/426#issuecomment-7265857531
+given:
+  entries:
+  - key: leased
+    bytes: 20
+    last_used_at: 0
+    leased: true
+  - key: second
+    bytes: 20
+    last_used_at: 30
+  - key: first
+    bytes: 20
+    last_used_at: 20
+  - key: young
+    bytes: 20
+    last_used_at: 95
+when:
+  evict:
+    cap: 40
+    min_age: 10
+    now: 100
+expect:
+  evict:
+  - first
+  - second
+  warning: false

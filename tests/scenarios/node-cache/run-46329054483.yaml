@@ -1,0 +1,31 @@
+source: https://github.com/forge-ci/soldr/actions/runs/46329054483/job/141556786809
+given:
+  held: true
+  warm: false
+  previous_job: failed
+when:
+  # The old job did not record local keys. Only Dylint trees are modeled
+  # with verified same-key evidence, the counterfactual for phase 1.
+  layers:
+    - layer: tier-2
+      request: {key: zccache-unit-v1-x86_64-unknown-linux-gnu-c88dd05980a0978ebae15a15813b62be0265e6d4646c108edbc05d28d0ee9e40-m2672-81526d0b9a, family: zccache-unit-v1-x86_64-unknown-linux-gnu-c88dd05980a0978ebae15a15813b62be0265e6d4646c108edbc05d28d0ee9e40-}
+      log: "Cache not found for input keys: zccache-unit-v1-x86_64-unknown-linux-gnu-c88dd05980a0978ebae15a15813b62be0265e6d4646c108edbc05d28d0ee9e40-m2672-81526d0b9a, zccache-unit-v1-x86_64-unknown-linux-gnu-c88dd05980a0978ebae15a15813b62be0265e6d4646c108edbc05d28d0ee9e40-, zccache-unit-v1-x86_64-unknown-linux-gnu-"
+      seconds: 1
+    - layer: dylint-trees
+      request: {key: dylint-foundation-v2-x86_64-unknown-linux-gnu-59aeef4ab6ea155ede665242cf7d508dd9e93dc385a5ac1db7963d98d43722db}
+      local: {key: dylint-foundation-v2-x86_64-unknown-linux-gnu-59aeef4ab6ea155ede665242cf7d508dd9e93dc385a5ac1db7963d98d43722db, present: true}
+      log: "Cache Size: ~543 MB (569008754 B)"
+      seconds: 125
+    - layer: dylint-driver
+      request: {key: dylint-driver-v1-x86_64-unknown-linux-gnu-nightly-2026-08-15-6.2.0}
+      log: "Cache not found for input keys: dylint-driver-v1-x86_64-unknown-linux-gnu-nightly-2026-08-15-6.2.0"
+      seconds: 0
+expect:
+  legacy:
+    - {action: download, hit: false, downloaded_bytes: 0, seconds: 1}
+    - {action: download, hit: true, downloaded_bytes: 569008754, seconds: 125}
+    - {action: download, hit: false, downloaded_bytes: 0, seconds: 0}
+  target:
+    - {action: skip, decision: cold, downloaded_bytes: 0}
+    - {action: local, decision: local-hit, downloaded_bytes: 0}
+    - {action: skip, decision: cold, downloaded_bytes: 0}
