@@ -196,9 +196,13 @@ def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
     if domain.is_symlink():
         raise ValueError(f"host CI cache root is a symlink: {domain}")
     domain.mkdir(parents=True, exist_ok=True)
+    cache = domain / "cache/zccache"
     with Path(env["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         output.write(f"SOLDR_CACHE_DIR={domain}\n")
-        output.write(f"ZCCACHE_CACHE_DIR={domain / 'cache' / 'zccache'}\n")
+        output.write(f"ZCCACHE_CACHE_DIR={cache}\n")
+        # The selected directory is inside the product root, even on a Dell.
+        # Keep the normal lineage-adoption path for this managed store (#4412).
+        output.write(f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={cache}\n")
 
 
 def _retry_read_only_cleanup(

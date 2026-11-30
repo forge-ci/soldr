@@ -147,6 +147,7 @@ def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
+        f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
     _assert_cache_gates(github_env, restores=True, saves=True)
 
@@ -383,6 +384,7 @@ def test_daemon_domain_is_real_and_reexported_after_setup(tmp_path: Path) -> Non
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
+        f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
 
 
