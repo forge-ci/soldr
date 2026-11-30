@@ -17,6 +17,7 @@ use super::trust::sha256_of;
 
 mod maintenance;
 mod profiles;
+pub mod rustup;
 pub use maintenance::{gc, lease_tree, stats, TreeLease};
 pub(super) use profiles::profiles;
 
@@ -175,7 +176,7 @@ pub(super) async fn materialize(
             return Ok(None);
         }
     };
-    let stamp = existing(root, &entry, &key, &profile)?;
+    let stamp = existing(root, &entry, &key, &profile, false)?;
     let hit = stamp.is_some();
     let mut stamp = match stamp {
         Some(stamp) => stamp,
@@ -205,7 +206,7 @@ pub(super) fn populate(
     let key = profile.key();
     let _guard = acquire(&lock_path(root, &key))?;
     let entry = root.join("v1").join(&key);
-    if existing(root, &entry, &key, &profile)?.is_some() {
+    if existing(root, &entry, &key, &profile, false)?.is_some() {
         update_stats(root, |stats| {
             stats.extract_hits = stats.extract_hits.saturating_add(1)
         });
@@ -230,9 +231,10 @@ fn existing(
     entry: &Path,
     key: &str,
     profile: &Profile,
+    hash: bool,
 ) -> Result<Option<Stamp>, SoldrError> {
     match fs::symlink_metadata(entry) {
-        Ok(_) => match read_valid_stamp(entry, key, Some(profile), false) {
+        Ok(_) => match read_valid_stamp(entry, key, Some(profile), hash) {
             Ok(stamp) => Ok(Some(stamp)),
             Err(error) => {
                 quarantine(root, entry, &error)?;

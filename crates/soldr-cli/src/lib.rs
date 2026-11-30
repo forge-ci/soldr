@@ -420,6 +420,7 @@ pub mod toolchain_doctor;
 pub mod toolchain_ensure;
 pub mod toolchain_link;
 pub(crate) mod toolchain_lower;
+mod toolchain_lower_cache;
 pub(crate) mod toolchain_plugins;
 pub(crate) mod toolchain_prepare;
 pub mod toolchain_readiness;
