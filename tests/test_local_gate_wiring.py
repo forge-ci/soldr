@@ -82,6 +82,42 @@ def test_lint_job_runs_only_the_lint_lane() -> None:
     )
 
 
+def test_contributor_entrypoints_use_soldr_lint_gate() -> None:
+    legacy = re.compile(r"\b(?:ci-lint|ci_lint)[\s\"',]+local-gate\b")
+    paths = [
+        ROOT / "push",
+        ROOT / "local-gate.toml",
+        ROOT / "AGENTS.md",
+        ROOT / "CLAUDE.md",
+        *ROOT.glob("CONTRIBUTING*"),
+        *(ROOT / "docs").glob("CONTRIBUTING*"),
+    ]
+    for directory in ("scripts", ".github/scripts", "ci"):
+        paths.extend(
+            path
+            for path in (ROOT / directory).rglob("*")
+            if path.suffix in {".py", ".sh", ".ps1", ".md"}
+        )
+    violations = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8")
+        if path == ROOT / "ci/local_gate.py":
+            # The mirrored CI lane runs this policy probe before Soldr is installed.
+            source = re.sub(
+                r'"ci-lint",\s+"local-gate",\s+"lint",\s+"--repo",\s+"\."',
+                "",
+                source,
+                count=1,
+            )
+        violations.extend(
+            f"{path.relative_to(ROOT)}:{source.count(chr(10), 0, match.start()) + 1}"
+            for match in legacy.finditer(source)
+        )
+    assert not violations, "Use soldr lint gate in " + ", ".join(violations)
+
+
 def test_merge_queue_trust_has_api_credentials() -> None:
     """ci-lint's merge_group trust (merge_queue_trust) reads the queue commit
     and the queued PR over the GitHub API. Without GITHUB_TOKEN on the verify

@@ -8,11 +8,9 @@ on its first push:
     uv run --no-project --python 3.13 python ci/local_gate.py --lane lint # = the remote Lint job
     uv run --no-project --python 3.13 python ci/local_gate.py --list
 
-Use ./push to run and attest the lint checks. The legacy attesting
-wrapper, which runs it on a clean tree and stamps HEAD with a tree-bound
-`Local-Gate:` trailer that CI's `ci-mode` job verifies (see local-gate.toml):
-
-    uvx --from git+https://github.com/zackees/ci.yml@<CI_LINT_REF> ci-lint local-gate run
+Use ./push to run and attest the lint checks for a PR. To run the
+standalone tree-bound gate configured in local-gate.toml, use
+`soldr lint gate run`.
 
 Lanes:
 

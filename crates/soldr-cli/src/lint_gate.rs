@@ -67,12 +67,18 @@ pub fn gate_argv(pin: &str, args: &[String]) -> Vec<String> {
         &format!("git+https://github.com/{repo}@{reference}"),
         "ci-lint",
         "local-gate",
-        "run",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
-    argv.extend(args.iter().cloned());
+    let args = match args.split_first() {
+        Some((prefix, rest)) if prefix == "local-gate" => rest,
+        _ => args,
+    };
+    if args.first().is_none_or(|arg| arg.starts_with('-')) {
+        argv.push("run".to_string());
+    }
+    argv.extend_from_slice(args);
     argv
 }
 
