@@ -11,7 +11,7 @@
 # `local-gate.toml`, and declaring both is a GATE-001 violation.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "zackees/ci.yml@81311841c73bcbb091974c8936b74a29169fa501"
+linter  = "zackees/ci.yml@178b6fc4039dc50a6a3e230540ab9c0e33b2766f"
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Cross-compiled from a Linux host (soldr cross), executed on its own runner.
@@ -144,8 +144,8 @@ pr       = { mode = "delta", families = ["compile"], max-per-pr = "128MB", budge
 # by its original family. Match only the outer namespace; never unwrap it.
 solo-tombstone = { prefix = "solo-tombstone-v1-", max = "1MB", evict = "lru" }
 
-# -- group attestation-evidence: ~450 B ci-attestation markers (GATE-010).
-att1                   = { prefix = "att1-",                               max = "16MB",   evict = "lru" }
+# -- att1 (ci-attestation side entries, GATE-010) retired after soldr#4415;
+#    leftovers age out via check_cache_budget.py RETIRED_PREFIXES.
 
 # -- group verdict-manifest: one sub-KiB JSON per run holding the verdict keys
 #    that run recorded (setup-soldr, soldr#3894). Keyed

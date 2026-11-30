@@ -217,6 +217,11 @@ RETIRED_PREFIXES: tuple[str, ...] = (
     # setup-soldr#533; nothing here writes it (soldr#3618 dropped it from the
     # cook family, so a leftover is reclaimed rather than budgeted).
     "cook-delta-",
+    # ci-pre's `att1-<gate>-m<b>-c<k>-<sha10>[-pr-N]` ci-attestation side
+    # entries (zackees/ci.yml#198, GATE-010), retired after the prooft
+    # migration (soldr#4415): nothing writes or restores them. ~450 B each,
+    # so they simply age out here; no forced deletion.
+    "att1-",
 )
 
 

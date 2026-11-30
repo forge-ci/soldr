@@ -110,11 +110,26 @@ def test_queue_zccache_footprint_rebalance() -> None:
         for problem in guard.budget_problems(MANIFEST, old, entries)
     )
     assert guard.budget_problems(MANIFEST, manifest, entries) == []
-    assert budget["total_max_bytes"] == 8598 * 1024**2
+    # 8598 MiB minus the retired 16 MiB att1 family.
+    assert budget["total_max_bytes"] == 8582 * 1024**2
     assert budget["fail_total_bytes"] == int(9.5 * 1024**3)
     # A single growing archive still trips the unchanged per-family guard.
     oversized = guard.normalize_entries([entry("zccache-unit-growth", 3054 * 1024**2)])
     assert any(
         "family 'zccache-unit'" in problem
         for problem in guard.budget_problems(MANIFEST, manifest, oversized)
+    )
+
+
+def test_retired_attestation_side_entries_age_out_as_retired() -> None:
+    """The att1-* ci-attestation side entries (zackees/ci.yml#198) lost their
+    producer and consumer; leftovers are retired, not unknown, and no ci.toml
+    family budgets them any more."""
+    assert "att1-" in guard.RETIRED_PREFIXES
+    families = guard.load_manifest(MANIFEST)["budget"]["families"]
+    assert "attestation-evidence" not in families
+    assert not any(
+        prefix.startswith("att1")
+        for spec in families.values()
+        for prefix in spec.get("key_prefixes", ())
     )

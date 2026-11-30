@@ -1269,9 +1269,6 @@ def test_real_manifest_declares_evict_only_for_the_safe_families() -> None:
     }
     assert evictable == {
         "solo-tombstone": "lru",
-        # zackees/ci.yml#198: tiny attestation evidence; an evicted entry only
-        # makes hydration pick an older (or no) attested ancestor.
-        "attestation-evidence": "lru",
         # setup-soldr's verdict ledger remote tier: one manifest per run, keyed
         # by the run id, so an evicted entry only costs a re-run, not a build.
         "verdict-manifest": "lru",

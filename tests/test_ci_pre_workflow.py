@@ -82,32 +82,15 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         )
         for forbidden in ("setup-uv", "setup-python", "uv run", "pip install"):
             assert forbidden not in steps, (job_id, forbidden)
-        assert job["timeout-minutes"] <= (8 if job_id == ATTESTATIONS_JOB else 2), (
-            job_id
-        )
-        if job_id == ATTESTATIONS_JOB:
-            # actions/cache/save is not on the forge-quick allowlist, so the
-            # publisher runs where ci.yml's `fleet` selector sent the pool
-            # jobs (hosted when the Dells are down; fork-safe).
-            assert job["runs-on"] == (
-                "${{ (github.event_name != 'pull_request'"
-                " || github.event.pull_request.head.repo.full_name == github.repository)"
-                " && needs.fleet.outputs.runs-on != '' && fromJSON(needs.fleet.outputs.runs-on)"
-                " || 'ubuntu-24.04' }}"
-            ), job_id
-        else:
-            assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
+        assert job["timeout-minutes"] <= 2, job_id
+        assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
-        if job_id == ATTESTATIONS_JOB:
-            continue  # pinned separately below
         assert len(checkouts) == 1, job_id
         assert checkouts[0]["with"]["sparse-checkout"], job_id
 
 
 def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> None:
-    for job_id, job in _load("ci-pre.yml")["jobs"].items():
-        if job_id == ATTESTATIONS_JOB:
-            continue  # reads the PR head on purpose; pinned below
+    for job in _load("ci-pre.yml")["jobs"].values():
         checkout = next(
             step for step in job["steps"] if "checkout" in step.get("uses", "")
         )
@@ -118,8 +101,6 @@ def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> N
         assert checkout["with"]["persist-credentials"] is False
 
 
-ATTESTATIONS_JOB = "attestations"
-
 # soldr#4351, ci.yml RUN-004: ci-pre's light jobs go to forge-quick through the kill
 # switch, and fork PRs never land on the self-hosted class.
 FORGE_QUICK_RUNS_ON = (
@@ -129,50 +110,16 @@ FORGE_QUICK_RUNS_ON = (
 )
 
 
-def test_attestation_publisher_reads_the_pr_but_runs_only_pinned_ci_lint() -> None:
-    """zackees/ci.yml#198: the one ci-pre job that checks out the PR head.
-    It must hold no actions:write, run nothing but ci_lint from a pinned
-    zackees/ci.yml SHA, and save only its own lineage-keyed side entries."""
-    job = _load("ci-pre.yml")["jobs"][ATTESTATIONS_JOB]
-    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
-    repo, lint = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
-    assert repo["with"]["persist-credentials"] is False
-    assert repo["with"]["fetch-depth"] == 0
-    assert lint["with"]["repository"] == "zackees/ci.yml"
-    assert (
-        len(lint["with"]["ref"]) == 40 and lint["with"]["sparse-checkout"] == "ci_lint"
-    )
-    runs = [s["run"] for s in job["steps"] if "run" in s]
-    assert (
-        len(runs) == 1
-        and "PYTHONPATH=.ci-lint python3 -m ci_lint attest keys" in runs[0]
-    )
-    saves = [
-        s for s in job["steps"] if s.get("uses", "").startswith("actions/cache/save@")
-    ]
-    assert len(saves) == 16
-    for save in saves:
-        assert save["with"]["key"].endswith("${{ env.PR_CACHE_TAG }}")
-        assert "steps.att.outputs.stem_" in save["with"]["key"]
-
-
-def test_attestation_cache_slots_keep_evidence_and_lineage_keys_together() -> None:
-    """A swapped slot must never publish one gate's proof under another key."""
-    job = _load("ci-pre.yml")["jobs"][ATTESTATIONS_JOB]
-    saves = [
-        step
-        for step in job["steps"]
-        if step.get("uses", "").startswith("actions/cache/save@")
-    ]
-    assert len(saves) == 16
-    for slot, save in enumerate(saves):
-        assert save["with"]["path"] == f"${{{{ steps.att.outputs.path_{slot} }}}}"
-        assert save["with"]["key"] == (
-            f"${{{{ steps.att.outputs.stem_{slot} }}}}${{{{ env.PR_CACHE_TAG }}}}"
-        )
-        assert save["if"] == (
-            f"${{{{ fromJSON(steps.att.outputs.count || '0') > {slot} }}}}"
-        )
+def test_ci_attestation_side_entries_are_retired() -> None:
+    """soldr#4415 follow-up (zackees/ci.yml#198, GATE-010): prooft pushes
+    attest only rust/all/lint, so the att1-* side entries hydrated nothing.
+    ci-pre keeps only its cache-control jobs; ci-mode reads the
+    `Ci-Attestation:` trailers straight from the commit."""
+    jobs = _load("ci-pre.yml")["jobs"]
+    assert set(jobs) == {"cache-janitor", "cache-budget"}
+    text = (WORKFLOWS / "ci-pre.yml").read_text(encoding="utf-8")
+    for retired in ("attest keys", "att1-", "steps.att.outputs", "fetch-depth: 0"):
+        assert retired not in text, retired
 
 
 def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:

@@ -30,8 +30,6 @@ WRAPPER = ROOT / ".github" / "scripts" / "nextest_wrapper.sh"
 # lines must stay literal YAML, so this list is what keeps them equal.
 CI_LINT_PIN_SITES = (
     ".github/workflows/ci.yml",
-    ".github/workflows/ci-pre.yml",
-    ".github/workflows/_build-and-test.yml",
     # cache-budget.yml checks out ci-lint for the end-of-queue sweep, which
     # moved here from ci.yml so a queue run's conclusion is only its CI verdict.
     ".github/workflows/cache-budget.yml",
@@ -133,9 +131,10 @@ def test_ci_attestations_cover_every_skip_job() -> None:
         assert f"  {job}:" in text, job
     for lane in re.findall(r"\{lane: ([a-z-]+)\}", text):
         assert lane in gate["lanes"], lane
+    # The att1-* side-entry publisher is retired (prooft era); admission
+    # reads the trailers from the commit, never a cache entry.
     pre = (ROOT / ".github" / "workflows" / "ci-pre.yml").read_text(encoding="utf-8")
-    assert "ci_lint attest keys" in pre
-    assert pre.count("steps.att.outputs.stem_") == 16
+    assert "ci_lint attest keys" not in pre
 
 
 # soldr#3703: the scan/Python lanes never compile into the shared target
@@ -652,15 +651,6 @@ def test_host_run_refuses_the_callers_home(tmp_path: Path) -> None:
     layout = ws.host_layout(tmp_path, tmp_path / "cache")
     with pytest.raises(ws.IsolationError):
         ws.host_environment(layout, {}, layout.home, {})
-
-
-def test_main_publisher_promotes_merged_pr_evidence() -> None:
-    """Merged PR trailers become main cache evidence without skipping main jobs."""
-    pre = (ROOT / ".github" / "workflows" / "ci-pre.yml").read_text(encoding="utf-8")
-    assert "--github-context" in pre
-    assert "GITHUB_TOKEN: ${{ github.token }}" in pre
-    assert "args=" not in pre.split("  attestations:", 1)[1]
-    assert f"ref: {GATE.CI_LINT_REF}" in pre
 
 
 def test_fleet_evidence_dumps_are_not_tracked(tmp_path: Path) -> None:
