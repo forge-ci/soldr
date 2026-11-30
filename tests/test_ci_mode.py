@@ -30,14 +30,74 @@ def _job(name: str) -> str:
 def test_owner_attestation_controls_lint_and_is_required() -> None:
     job = _job("ci-mode")
     assert "needs: [fleet, owner-attestation]" in job
-    assert "needs.owner-attestation.result == 'success'" in job
-    assert "needs.owner-attestation.result == 'skipped'" in job
     assert "needs.owner-attestation.outputs.verified" in job
     assert "needs.ci-mode.outputs.skip_lint != 'true'" in _job("lint")
-    assert "github.event_name != 'pull_request' && steps.gate.outputs.skip_lint" in job
-    assert "github.event.pull_request.user.login == 'zackees'" in _job(
-        "owner-attestation"
+    assert "github.event_name == 'merge_group' && steps.gate.outputs.skip_lint" in job
+
+
+def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
+    import yaml
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["ci-mode"]["outputs"]["skip_lint"] == (
+        "${{ steps.mode.outputs.mode != 'full' && "
+        "((github.event_name == 'pull_request' && "
+        "needs.owner-attestation.outputs.verified == 'true') || "
+        "(github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) "
+        "&& 'true' || 'false' }}"
     )
+    assert "CI_SKIP_LINT" not in jobs["full-coverage"]["env"]
+
+
+def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
+    import yaml
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    pre = yaml.safe_load((WORKFLOW.parent / "ci-pre.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]["owner-attestation"]
+    contract = json.loads((ROOT / "ci" / "canonical-targets.json").read_text())
+    ancestors = set()
+    pending = list(COVERAGE.required_jobs(COVERAGE.JsonDocument(contract)))
+    while pending:
+        name = pending.pop()
+        if name in ancestors:
+            continue
+        ancestors.add(name)
+        dependencies = jobs[name].get("needs", [])
+        pending.extend(
+            [dependencies] if isinstance(dependencies, str) else dependencies
+        )
+
+    assert {"lint", "build-linux-x64", "owner-attestation"} <= ancestors
+    assert not ancestors & {"lint-docs", "cancel-superseded"}
+    assert "if" not in jobs["owner-attestation"]
+    assert jobs["owner-attestation"]["with"]["check-owner-attestation"] is True
+    assert pre["if"] == "${{ inputs.check-owner-attestation }}"
+    assert pre["steps"][-1]["if"] == (
+        "${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.user.login == 'zackees' }}"
+    )
+
+
+def test_attested_quick_lanes_override_the_implicit_success_check() -> None:
+    import yaml
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    linux = jobs["build-linux-x64"]["if"]
+    assert "!cancelled()" in linux
+    assert (
+        "needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'"
+        in linux
+    )
+    for name, upstream in (
+        ("e2e-linux-x64", "build-linux-x64"),
+        ("e2e-cross-bootstrap-soldr", "build-linux-x64"),
+        ("e2e-macos-arm64-build", "e2e-cross-bootstrap-soldr"),
+        ("reld-dogfood-proof-linux", "build-linux-x64"),
+    ):
+        assert "!cancelled()" in jobs[name]["if"], name
+        assert f"needs.{upstream}.result == 'success'" in jobs[name]["if"], name
 
 
 def test_mode_is_decided_once_and_dispatch_requires_candidate_sha() -> None:
