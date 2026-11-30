@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::fetch::extract_cache;
 use crate::fetch::proxy::{routes::Routes, store, Proxy};
 
 #[derive(clap::Subcommand)]
@@ -89,6 +90,9 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             if let Ok(counters) = std::fs::read_to_string(dir.join("stats.json")) {
                 println!("counters: {counters}");
             }
+            if let Ok(counters) = std::fs::read_to_string(dir.join("trees/stats.json")) {
+                println!("tree_counters: {counters}");
+            }
             Ok(0)
         }
         ProxyCommand::Verify { store: dir } => {
@@ -101,6 +105,11 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                 report.checked,
                 report.removed.len()
             );
+            let removed =
+                extract_cache::verify(&dir.join("trees")).map_err(std::io::Error::other)?;
+            for key in removed {
+                println!("removed corrupt extracted tree {key}");
+            }
             Ok(0)
         }
         ProxyCommand::Gc {

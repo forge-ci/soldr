@@ -26,11 +26,12 @@ struct Seen {
 }
 
 /// Serve `body` for every request and record each request line's path.
-async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
+async fn spawn_mirror(body: &[u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
+    let body = body.to_vec();
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             // Read the whole request head: closing with unread bytes makes
@@ -55,7 +56,7 @@ async fn spawn_mirror(body: &'static [u8]) -> (String, Arc<Mutex<Vec<Seen>>>) {
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes()).await;
-            let _ = socket.write_all(body).await;
+            let _ = socket.write_all(&body).await;
             let _ = socket.shutdown().await;
         }
     });
@@ -200,5 +201,72 @@ fn strict_mode_does_not_fall_back_when_the_mirror_is_down() {
             error.to_string().contains(&format!("127.0.0.1:{port}")),
             "{error}"
         );
+    });
+}
+
+#[test]
+fn catalogue_zccache_reuses_tree_without_another_mirror_request() {
+    use kernal_api::archive::streaming;
+    use std::fs;
+
+    use super::catalogue_model::{AssetTransport, ManifestEntry};
+    use crate::core::{ScopeId, SoldrPaths, TargetTriple};
+
+    let contents = b"zccache fixture";
+    let encoder = streaming::ZstdEncoder::new(Vec::new(), 1).unwrap();
+    let mut tar = streaming::TarBuilder::new(encoder);
+    let mut header = streaming::TarHeader::new_gnu();
+    header.set_size(contents.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    tar.append_data(&mut header, "zccache", contents.as_slice())
+        .unwrap();
+    let bytes = tar.into_inner().unwrap().finish().unwrap();
+    runtime().block_on(async {
+        let (mirror, seen) = spawn_mirror(&bytes).await;
+        let _env = MirrorEnv::set(&mirror, true);
+        let root = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(root.path().to_path_buf());
+        let scoped = paths.scoped(&ScopeId::sanitize("second").unwrap());
+        let digest = sha256_hex(&bytes);
+        let size_bytes = bytes.len() as u64;
+        let entry = ManifestEntry {
+            owner: "forge-ci".into(),
+            repo: "zccache".into(),
+            tag: "v1".into(),
+            asset: "zccache.tar.zst".into(),
+            transport: AssetTransport::Multipart {
+                parts: vec![Part {
+                    number: 1,
+                    size_bytes,
+                    sha256: digest.clone(),
+                    urls: vec![ORIGIN_URL.into()],
+                }],
+            },
+            sha256: digest,
+            size_bytes,
+            min_client_version: None,
+            source_path: None,
+        };
+        let target = TargetTriple::host().unwrap();
+        for install_paths in [&paths, &scoped] {
+            let binary = crate::fetch::archive::extract_catalogue_asset_with_pin(
+                install_paths,
+                "zccache",
+                "1",
+                &entry,
+                &target,
+                &["zccache"],
+            )
+            .await
+            .unwrap();
+            assert_eq!(fs::read(binary).unwrap(), contents);
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let stats: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.path().join("proxy/trees/stats.json")).unwrap())
+                .unwrap();
+        assert_eq!(stats["extract_misses"], 1);
+        assert_eq!(stats["extract_hits"], 1);
     });
 }

@@ -142,25 +142,18 @@ pub async fn ensure_xwin_cache(
         "soldr: fetching xwin-cache v{MANAGED_XWIN_CACHE_VERSION} for {target_triple} from {resolved_url}..."
     );
 
-    let downloaded = manifest_lookup::materialize_catalogue_entry(paths, &entry).await?;
-
-    let digest = downloaded.sha256();
-    if digest != expected_sha256 {
-        return Err(SoldrError::Other(format!(
-            "xwin-cache sha256 mismatch for {target_triple}: \
-             expected {expected_sha256}, got {digest} \
-             (catalogue blob may have been replaced — refusing to extract)"
-        )));
-    }
-    eprintln!(
-        "soldr: trust: verified xwin-cache v{MANAGED_XWIN_CACHE_VERSION} \
-         for {target_triple} sha256={digest}"
-    );
-
     let staging = tempfile::Builder::new()
         .prefix(".xwin-cache.staging-")
         .tempdir_in(install_parent)?;
-    extract_tar_zst_tree(std::fs::File::open(downloaded.path())?, staging.path())?;
+    super::extract_cache::catalogue(
+        paths,
+        &entry,
+        "xwin-tar-zst/1",
+        "",
+        staging.path(),
+        |archive, tree| extract_tar_zst_tree(std::fs::File::open(archive)?, tree),
+    )
+    .await?;
 
     let staged_cache_dir = resolve_xwin_cache_dir(staging.path()).ok_or_else(|| {
         SoldrError::Archive(format!(

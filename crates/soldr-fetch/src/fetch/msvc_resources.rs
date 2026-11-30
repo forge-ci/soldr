@@ -76,7 +76,6 @@ async fn ensure_from_index(
         validate(&root, relative, &identity)?;
         return Ok(root.join(relative));
     }
-    let downloaded = manifest_lookup::materialize_catalogue_entry(paths, &unit).await?;
     let staging = tempfile::Builder::new()
         .prefix(".staging-")
         .tempdir_in(&parent)?;
@@ -85,8 +84,18 @@ async fn ensure_from_index(
     // runtime subtree to join the composed resources. Headers remain LLVM's.
     let input = staging.path().join("compiler-rt-input");
     std::fs::create_dir(&input)?;
-    let decoder = streaming::ZstdDecoder::new(std::fs::File::open(downloaded.path())?)?;
-    super::tar_extract::unpack_tar(&mut streaming::TarArchive::new(decoder), &input)?;
+    super::extract_cache::catalogue(
+        paths,
+        &unit,
+        "compiler-rt-tar-zst/1",
+        super::extract_cache::tar_options(),
+        &input,
+        |archive, tree| {
+            let decoder = streaming::ZstdDecoder::new(std::fs::File::open(archive)?)?;
+            super::tar_extract::unpack_tar(&mut streaming::TarArchive::new(decoder), tree)
+        },
+    )
+    .await?;
     let overlay = input.join(relative).join("lib/windows");
     copy_resources(&overlay, &staging.path().join(relative).join("lib/windows"))?;
     std::fs::write(staging.path().join(UNIT_RECORD), &record)?;
@@ -96,8 +105,7 @@ async fn ensure_from_index(
     std::fs::rename(staging.path(), &root)?;
     eprintln!(
         "soldr: trust: verified {} sha256={}",
-        unit.asset,
-        downloaded.sha256()
+        unit.asset, unit.sha256
     );
     Ok(root.join(relative))
 }

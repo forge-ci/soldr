@@ -261,30 +261,18 @@ async fn install_locked(
         asset.plat_arch,
     );
 
-    let downloaded = manifest_lookup::materialize_catalogue_entry(paths, &entry).await?;
-
-    // Integrity check is mandatory — the upstream archive is large
-    // (~95 MiB) and a tampered blob would silently install a hostile
-    // toolchain. Match the apple_sdk policy: sha256 mismatch is a hard
-    // refuse-to-extract error regardless of `SOLDR_TRUST_MODE`.
-    let digest = downloaded.sha256();
-    if digest != asset.sha256 {
-        return Err(SoldrError::Other(format!(
-            "LLVM sha256 mismatch: expected {expected}, got {digest} \
-             (upstream archive at {url} may have been replaced — refusing to extract)",
-            expected = asset.sha256,
-            url = asset.url,
-        )));
-    }
-    eprintln!(
-        "soldr: trust: verified LLVM v{MANAGED_LLVM_VERSION} {} sha256={digest}",
-        asset.plat_arch,
-    );
-
-    // soldr#4295: extract, overlay and stamp a sibling staging directory, then
-    // rename the finished tree into place. The canonical name never holds a
-    // partial tree, and a leftover there is replaced instead of failing.
-    let staged = stage_llvm_tree(downloaded.path(), install_dir)?;
+    // The catalogue row has already been checked against the bundled pin.
+    // Run executable-mode repair before publishing any shared inodes.
+    let staged = llvm_stage_dir(install_dir)?;
+    super::extract_cache::catalogue(
+        paths,
+        &entry,
+        "llvm-tar-zst/1",
+        "",
+        staged.path(),
+        extract_llvm_tree,
+    )
+    .await?;
     let staged_bin = staged.path().join("hardlinked").join("bin");
     let libs_done = complete_host_libs(paths, &staged_bin).await?;
     write_stamp(&staged.path().join(".complete"), libs_done)?;
@@ -312,26 +300,28 @@ fn llvm_tree_complete(install_dir: &Path) -> bool {
 
 /// Extract the verified LLVM archive into a fresh sibling of `install_dir`
 /// (same filesystem, so the final rename is atomic) and restore exec bits.
-fn stage_llvm_tree(archive: &Path, install_dir: &Path) -> Result<tempfile::TempDir, SoldrError> {
+fn llvm_stage_dir(install_dir: &Path) -> Result<tempfile::TempDir, SoldrError> {
     let parent = install_dir
         .parent()
         .ok_or_else(|| SoldrError::Archive("LLVM install path has no parent".into()))?;
     std::fs::create_dir_all(parent).map_err(io_at("create", parent))?;
-    let staged = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix(".llvm-staging-")
         .tempdir_in(parent)
-        .map_err(io_at("create staging dir in", parent))?;
+        .map_err(io_at("create staging dir in", parent))
+}
+
+fn extract_llvm_tree(archive: &Path, dest: &Path) -> Result<(), SoldrError> {
     let file = std::fs::File::open(archive).map_err(io_at("open", archive))?;
-    extract_tar_zst_tree(file, staged.path())?;
-    let bin_dir = staged.path().join("hardlinked").join("bin");
+    extract_tar_zst_tree(file, dest)?;
+    let bin_dir = dest.join("hardlinked").join("bin");
     if !bin_dir.is_dir() {
         return Err(SoldrError::Archive(format!(
             "LLVM extract did not produce expected directory {}",
             bin_dir.display()
         )));
     }
-    restore_bin_exec_bits(&bin_dir)?;
-    Ok(staged)
+    restore_bin_exec_bits(&bin_dir)
 }
 
 /// Move whatever sits at `path` (a stale or partial tree, a file, a dangling
@@ -403,7 +393,8 @@ fn promote_llvm_tree(staged: tempfile::TempDir, install_dir: &Path) -> Result<()
 /// Stage, stamp and promote a tree without the host-libs overlay (tests).
 #[cfg(test)]
 fn place_llvm_tree(archive: &Path, install_dir: &Path) -> Result<(), SoldrError> {
-    let staged = stage_llvm_tree(archive, install_dir)?;
+    let staged = llvm_stage_dir(install_dir)?;
+    extract_llvm_tree(archive, staged.path())?;
     write_stamp(&staged.path().join(".complete"), true)?;
     promote_llvm_tree(staged, install_dir)
 }
