@@ -40,7 +40,7 @@ proves-tree = true
 # `exclude`, plus `keep` and the mandatory inputs (this file,
 # ci/local_gate.py, Cargo.lock, rust-toolchain.toml) -- match a recorded pass.
 # Exclusions must be evidence-based: replay history with
-# `ci-lint local-gate lanes --simulate N`, and never exclude a path a lane
+# `soldr lint gate lanes --simulate N`, and never exclude a path a lane
 # might read. Measured traps: the Rust crates `include_str!`
 # src/soldr/_bundle_bins.py, crates/*/benchmarks/*.md and tests/fixtures/**,
 # so `**/*.py`, `**/*.md` and `tests/**` are NOT safe Rust exclusions.
@@ -90,7 +90,7 @@ keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/local_gate.py", "c
 
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the
 # remote Lint job -- it would rerun exactly what the gate just ran. CI's ci-mode job decides with
-# `ci-lint local-gate verify --trust`, from THIS file as committed on the
+# `soldr lint gate verify --trust`, from THIS file as committed on the
 # PR's base. It fails closed: a fork or non-writer author, a `ci-full`
 # label, a head not attested for its exact tree, a trailer missing a lane,
 # a change to any surface below (or to this file, ci/local_gate.py, ci.yml,

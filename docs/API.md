@@ -1061,12 +1061,12 @@ in its own Job Object, and no per-test memory ceiling is applied there.
 
 ### `soldr lint gate`
 
-`soldr lint gate [args...]` runs the pinned zackees/ci.yml local gate,
-`uvx --with pyyaml --from git+https://github.com/zackees/ci.yml@<sha> ci-lint local-gate run [args...]`,
-passing arguments, stdio and the exit code through. The pin is the
-`linter = "zackees/ci.yml@<sha>"` key of the nearest `ci.toml`; without one,
-a compiled-in default is used and stderr says so. `--dry-run` prints the
-resolved command instead of running it (soldr#4347).
+`soldr lint gate [command] [args...]` runs the pinned zackees/ci.yml local
+gate and forwards its arguments, stdio and exit code. With no command, it
+defaults to `run`. Use `soldr lint gate lint` to check the gate configuration.
+The pin comes from the nearest `ci.toml`'s `linter` key, with a compiled-in
+default when no pin is declared. `--dry-run` prints the resolved command
+(soldr#4347).
 
 Statically validate the repository's executable CI/build surfaces against
 Soldr's build policies (soldr#2038). This suite is a **pure filesystem scan**:

@@ -145,3 +145,23 @@ fn lint_gate_dry_run_resolves_the_ci_toml_pin_then_the_default() {
         "{stdout}"
     );
 }
+
+#[test]
+fn lint_gate_forwards_an_explicit_subcommand_once() {
+    let dir = fixture(false);
+    for args in [
+        &["lint", "gate", "--dry-run", "run", "--no-stamp"][..],
+        &["lint", "gate", "--dry-run", "local-gate", "check-push"][..],
+    ] {
+        let output = soldr(dir.path(), args);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let stdout = text(&output.stdout);
+        let expected = if args[3] == "run" {
+            "ci-lint local-gate run --no-stamp"
+        } else {
+            "ci-lint local-gate check-push"
+        };
+        assert!(stdout.trim_end().ends_with(expected), "{stdout}");
+        assert_eq!(stdout.matches("local-gate").count(), 1, "{stdout}");
+    }
+}

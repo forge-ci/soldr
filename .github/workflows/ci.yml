@@ -333,12 +333,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
 
-      # zackees/ci.yml#166 (GATE-001): every Lint check lives in
-      # ci/local_gate.py, and this job runs exactly its `lint` lane and
-      # nothing else, so the remote Lint job is a subset of the local gate an
-      # author ran before pushing (`ci-lint local-gate run`). Add a new check
-      # to ci/local_gate.py, never as a step here -- `ci-lint local-gate lint`
-      # (itself one of the gate's checks) fails a step that is not the gate.
+      # GATE-001: the Lint job runs the py-static and guards checks from
+      # ci/local_gate.py. Add checks there to keep the hosted lane and the
+      # standalone gate in sync.
       # The checks' history and rationale (soldr#1966, #2013, #2102, #2763,
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
       - name: Local gate (lint lane)

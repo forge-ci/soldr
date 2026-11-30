@@ -424,7 +424,7 @@ wrapper-private soldr root); none of them is part of the push or attested.
 
 - **Add Lint checks to `ci/local_gate.py`, never as a step in ci.yml's Lint
   job.** The Lint job runs `ci/local_gate.py --lane lint` and nothing else;
-  `ci-lint local-gate lint` (a check in that lane) fails anything else.
+  the gate policy check in that lane enforces the workflow wiring.
 - **Every test runs in a private soldr root, enforced by the nextest
   wrapper (soldr#3516).** Tests start soldr brokers and daemons, which
   resolve state from `HOME` (broker, pinned bin), `SOLDR_CACHE_DIR` (state
@@ -584,7 +584,8 @@ zccache asset dependency.
 - The historical motivation: `cross-compile-all-targets.yml` used to inline curl + jq chains for every release-asset lookup, which (a) couples the workflow tightly to GitHub Actions' shell wrapper, (b) is hard to unit-test, (c) duplicates parsing logic between lanes, and (d) makes the YAML unreadable. Extracted examples: `build_manifest.py`, `tool_query.py`, `print_build_banner.sh`, `ts_step.py`, `run_with_ts.sh`. The scripts have docstrings and take CLI args, so debugging doesn't require pushing a branch. Existing workflows still carrying large inline blocks (e.g. `auto-release.yml`) are grandfathered but must shrink, not grow: any change touching an inline block should extract it rather than extend it.
 - **Skipping CI never skips cheap validation.** An integrator may omit expensive `ci-test`, target-run, or performance lanes, but must still run `./lint` and the Lint workflow's static tripwires (including `.github/scripts/platform_cfg_boundary_ratchet.py`).
 - **`soldr-platform` has two overlapping boundaries, and `ipc/` is the only directory that clears both.** The cfg ratchet (`ban_platform_cfg_outside_boundary`) rejects host selection anywhere outside `platform_{win,linux,macos}/`, and the Dylint `ban_raw_ipc_transport` rule independently rejects raw socket/pipe constructors outside `platform_{win,linux,macos}/ipc/`. The second is strictly narrower and is not discoverable from the first: a `UnixStream::connect` probe under `platform/*/fs/` satisfies the cfg ratchet and then fails the Dylint lane, so the rules must be cleared together. When platform-specific code touches IPC — a liveness probe, a bind, a connect — home it under `ipc/`, not the nearest-looking `fs/` module. Both boundaries are real; neither implies the other.
-- **`uvx --with pyyaml` is required to run `ci-lint` locally.** Without PyYAML on the path, `local-gate lint` emits spurious `GATE-001`/`GATE-002` "cannot parse ci.yml" findings and reports violations that do not exist. It reads as a real config failure and is not one.
+- **Use `soldr lint gate run` for the standalone local gate.** Soldr resolves the
+  repository linter pin and supplies PyYAML for the gate policy checks.
 
 ## Per-file line ceiling (soldr#1966)
 
