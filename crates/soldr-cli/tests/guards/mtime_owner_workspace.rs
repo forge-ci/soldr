@@ -51,6 +51,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "bumps a proxy-store blob's LRU clock for gc ordering, not a compile output",
     ),
     (
+        "soldr-fetch/src/fetch/stream_download/proxy/oci.rs",
+        "refreshes an OCI manifest mapping's TTL through the open handle after HTTP 304",
+    ),
+    (
         "soldr-nextest-wrapper/src/guard.rs",
         "stamps the resume-spacing marker between test starts",
     ),

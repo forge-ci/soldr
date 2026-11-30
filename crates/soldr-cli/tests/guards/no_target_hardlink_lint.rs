@@ -17,6 +17,10 @@ use crate::common;
 /// Reviewed `hard_link(` call sites, none of which writes into a target dir.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "crates/soldr-fetch/src/fetch/extract_cache.rs",
+        "materializes catalogue tools and SDKs from the extracted-tree cache into toolchain stores",
+    ),
+    (
         "crates/soldr-fetch/src/fetch/xwin_cache.rs",
         "xwin SDK alias inside the soldr cache",
     ),
