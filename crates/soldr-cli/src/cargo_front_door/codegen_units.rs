@@ -7,35 +7,16 @@
 //! codegen-thread term in `soldr-daemon`'s memory estimate), so ordinary
 //! builds get Cargo's default.
 //!
-//! Single-unit codegen is selected per build intent instead:
-//!
-//! * `SOLDR_CODEGEN_UNITS=<n>` is the explicit opt-in. It sets
-//!   `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS=<n>` for the profile this Cargo
-//!   invocation selects.
-//! * A shipping build -- `SOLDR_RELEASE_CI=1` (set only by the publishing
-//!   lane) with the `release` profile -- gets one unit, so the published
-//!   binary keeps its size without a manifest pin.
-//! * Everything else gets Cargo's default.
-//!
-//! A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` always wins.
+//! `SOLDR_CODEGEN_UNITS=<n>` is the explicit opt-in. It configures the
+//! selected Cargo profile. A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS`
+//! takes precedence.
 
 pub(super) const SOLDR_CODEGEN_UNITS_ENV: &str = "SOLDR_CODEGEN_UNITS";
-pub(super) const SOLDR_RELEASE_CI_ENV: &str = "SOLDR_RELEASE_CI";
-
-/// Why a codegen-unit count was chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reason {
-    /// `SOLDR_CODEGEN_UNITS` asked for it.
-    Explicit,
-    /// A publishing (`SOLDR_RELEASE_CI=1`) release build.
-    Shipping,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Selection {
     pub(super) env_var: String,
     pub(super) units: u32,
-    pub(super) reason: Reason,
 }
 
 /// Apply the selection to `command`. Returns what was injected, if anything.
@@ -59,7 +40,6 @@ pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> O
             Ok(units) if units >= 1 => Some(Selection {
                 env_var,
                 units,
-                reason: Reason::Explicit,
             }),
             _ => {
                 eprintln!(
@@ -68,13 +48,6 @@ pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> O
                 None
             }
         };
-    }
-    if profile == "release" && env(SOLDR_RELEASE_CI_ENV).as_deref() == Some("1") {
-        return Some(Selection {
-            env_var,
-            units: 1,
-            reason: Reason::Shipping,
-        });
     }
     None
 }
@@ -146,22 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn publishing_release_build_gets_one_unit() {
-        let selection = select_with(&["build", "--release"], &[("SOLDR_RELEASE_CI", "1")])
-            .expect("shipping build selects one unit");
-        assert_eq!(selection.env_var, "CARGO_PROFILE_RELEASE_CODEGEN_UNITS");
-        assert_eq!(selection.units, 1);
-        assert_eq!(selection.reason, Reason::Shipping);
-        let profile = select_with(
-            &["build", "--profile=release", "-p", "soldr-cli"],
-            &[("SOLDR_RELEASE_CI", "1")],
-        );
-        assert_eq!(profile.map(|selection| selection.units), Some(1));
-    }
-
-    #[test]
-    fn publishing_lane_leaves_non_shipping_profiles_alone() {
+    fn publishing_lane_uses_cargos_defaults() {
         for list in [
+            &["build", "--release"][..],
             &["build"][..],
             &["build", "--profile", "ci-release"][..],
             &["test"][..],
@@ -190,7 +150,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{list:?} selects explicit units"));
             assert_eq!(selection.env_var, env_var);
             assert_eq!(selection.units, 4);
-            assert_eq!(selection.reason, Reason::Explicit);
         }
     }
 

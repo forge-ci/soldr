@@ -26,5 +26,4 @@ debug = false
 incremental = false
 
 [profile.release]
-codegen-units = 16
 lto = false

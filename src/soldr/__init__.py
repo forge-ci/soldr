@@ -97,7 +97,6 @@ _SOLDR_ROOT_CACHE: "dict[tuple[str, ...], Path]" = {}
 _SOLDR_ROOT_CACHE_LOCK = threading.Lock()
 _FAST_DEV_PROFILE_DEFAULTS = {
     "CARGO_PROFILE_DEV_OPT_LEVEL": ("opt-level", "0"),
-    "CARGO_PROFILE_DEV_CODEGEN_UNITS": ("codegen-units", "256"),
     "CARGO_PROFILE_DEV_DEBUG": ("debug", "line-tables-only"),
     "CARGO_PROFILE_DEV_LTO": ("lto", "false"),
     "CARGO_PROFILE_DEV_INCREMENTAL": ("incremental", "true"),

@@ -72,9 +72,9 @@ def test_release_build_environment_is_bounded_and_reproducible() -> None:
         target="aarch64-unknown-linux-musl",
     )
     assert env["KEEP"] == "yes"
-    assert env["SOLDR_RELEASE_CI"] == "1"
+    assert env["SOLDR_OFFICIAL_RELEASE_CI"] == "1"
     assert env["CARGO_PROFILE_RELEASE_LTO"] == "thin"
-    assert env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] == "1"
+    assert "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" not in env
     assert env["CARGO_BUILD_JOBS"] == "2"
     assert env["SOLDR_JOBS"] == "2"
     assert "RUSTC_WRAPPER" not in env

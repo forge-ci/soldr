@@ -88,14 +88,9 @@ compiles with (`--profile`, `--release`, or the subcommand's default):
 | Situation | Codegen units |
 |---|---|
 | `SOLDR_CODEGEN_UNITS=<n>` set (positive integer) | `n`, via `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` |
-| Shipping build: `SOLDR_RELEASE_CI=1` and the `release` profile | 1 (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`) |
 | Anything else | Cargo's default |
 
-A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` always wins. The
-publishing lanes (`auto-release.yml`, `.github/scripts/native_release_build.py`)
-also set `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` explicitly, so the published
-binary keeps one unit (MSVC targets keep their existing 16) even when cargo is
-not reached through soldr's front door.
+A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` takes precedence.
 
 Opt in for one build:
 
@@ -107,7 +102,7 @@ SOLDR_CODEGEN_UNITS=1 soldr cargo build --release
 
 | Repo | share-generics | incremental | Verdict |
 |---|---|---|---|
-| **soldr** | Dev + `ci-bootstrap` (opt 0) + `ci-release`/`ci-nextest` (opt 1) get it by default. Shipped `release` is `lto = "thin"` + one codegen unit (selected by the publishing lane, see [Lever 3](#lever-3-codegen-units)) — forcing it there trades runtime perf for compile time. | Dev default-on; CI no longer gets `CARGO_INCREMENTAL=0` from Swatinem/rust-cache (banned with no exceptions, CACHE-025, 2026-10-02). | No change |
+| **soldr** | Dev + `ci-bootstrap` (opt 0) + `ci-release`/`ci-nextest` (opt 1) get it by default. Shipped `release` uses thin LTO and Cargo’s default codegen units. | Dev default-on; CI no longer gets `CARGO_INCREMENTAL=0` from Swatinem/rust-cache (banned with no exceptions, CACHE-025, 2026-10-02). | No change |
 | **zccache** | 19-crate workspace, but dev (opt 0) is default-on, so the classic big-workspace win is already banked. | Dev default-on; bench workflows pin `CARGO_INCREMENTAL: "0"`. | No change |
 | **clud** | Dev default-on. | zccache excludes `-C incremental` from its cache key, so incremental doesn't fragment the shared cache. | No change |
 | **running-process** | 9-crate workspace; dev default-on. | `ci/reproducible.py` correctly forces `CARGO_INCREMENTAL=0` (incremental artifacts are not stable across runs). | No change |

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Fail when a workflow uses `--release` without being allowed to (soldr#1981).
 
-`--release` means `lto = "thin"` + `codegen-units = 1` + `strip = "symbols"`.
-Those settings exist to make the *shipped* binary small and fast, and they are
-the most expensive things you can ask of the compiler: single-CU codegen is
-effectively single-threaded LLVM, and thin-LTO adds a whole-program pass on
-top. Paying that on a job whose output never ships is pure waste.
+`--release` means `lto = "thin"` + `strip = "symbols"`.
+Those settings make the shipped binary small and fast. Thin LTO adds an
+optimization pass that throwaway builds can skip.
 
 soldr#1982 removed the offenders. This exists so they cannot come back — the
 issue asked for exactly that:

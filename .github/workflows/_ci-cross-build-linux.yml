@@ -156,7 +156,6 @@ jobs:
       # engage there and they keep the cap explicitly.
       # Keep the developer-facing profile default responsive while reducing
       # LLVM worker fan-out for this memory-constrained CI-only build.
-      CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6

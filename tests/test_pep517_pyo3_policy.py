@@ -110,7 +110,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             ):
                 env = self.backend._prep_env()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "0")
-        self.assertEqual(env["CARGO_PROFILE_DEV_CODEGEN_UNITS"], "256")
+        self.assertNotIn("CARGO_PROFILE_DEV_CODEGEN_UNITS", env)
         self.assertEqual(env["CARGO_PROFILE_DEV_DEBUG"], "line-tables-only")
         self.assertEqual(env["CARGO_PROFILE_DEV_LTO"], "false")
         self.assertEqual(env["CARGO_PROFILE_DEV_INCREMENTAL"], "true")

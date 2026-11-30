@@ -37,7 +37,7 @@ def test_environment_preserves_unrelated_caller_arguments() -> None:
     assert env["KEEP"] == "yes"
     assert env["MATURIN_PEP517_ARGS"] == "--features tokio-console"
     assert env["SOLDR_PEP517_PROFILE"] == "release"
-    assert env["SOLDR_RELEASE_CI"] == "1"
+    assert env["SOLDR_OFFICIAL_RELEASE_CI"] == "1"
     assert env["CARGO_BUILD_JOBS"] == "2"
     assert env["SOLDR_JOBS"] == "2"
 

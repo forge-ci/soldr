@@ -867,7 +867,7 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert "Enlarge swap (OOM headroom)" in cross_job
     assert "CARGO_BUILD_JOBS: ${{ matrix.jobs }}" in wheel_job
     assert "SOLDR_JOBS: ${{ matrix.jobs }}" in wheel_job
-    assert 'CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"' in cross_job
+    assert "CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS" not in cross_job
     # soldr#3047 / soldr#2996: cook is the only durable dependency cache in
     # this lane now -- Swatinem/rust-cache (and its shared-key) must not
     # reappear as a step. The retirement is explained in a prose comment

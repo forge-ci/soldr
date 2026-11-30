@@ -319,12 +319,6 @@ strip = "none"
 # Thin LTO is the practical release-quality compromise: it preserves most of
 # the optimization and size benefit while keeping CI compilation feasible.
 lto = "thin"
-# soldr#4014: `codegen-units` is not pinned here. Shipped release builds stay
-# at maximum optimization (#920/#929/#3055): the publishing lane runs with
-# `SOLDR_RELEASE_CI=1`, and soldr's cargo front door then injects
-# `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` (auto-release.yml and
-# native_release_build.py also set it explicitly). Local `--release` builds
-# get Cargo's default and compile in parallel.
 
 # soldr#1282 — fast-compile profile for the CI bootstrap step.
 # `Bootstrap soldr for SDK / blessed-build prep` builds a throwaway
@@ -338,7 +332,6 @@ lto = "thin"
 inherits = "release"
 opt-level = 0
 lto = false
-codegen-units = 16
 strip = "none"
 # soldr#786 linux+macOS follow-up: `[profile.release]` now sets
 # `debug = "line-tables-only"` for shipped-binary symbolication. This
@@ -377,7 +370,6 @@ debug = false
 inherits = "release"
 opt-level = 1
 lto = false
-codegen-units = 16
 strip = "symbols"
 debug = false
 

@@ -75,7 +75,7 @@ def release_build_environment(
     env.pop("RUSTC_WRAPPER", None)
     env.update(
         {
-            "SOLDR_RELEASE_CI": "1",
+            "SOLDR_OFFICIAL_RELEASE_CI": "1",
             # soldr#786 linux+macOS follow-up: debug info generation is
             # controlled by `[profile.release] debug` in the workspace
             # Cargo.toml (`line-tables-only`). This used to force it back off
@@ -84,7 +84,6 @@ def release_build_environment(
             # silently made the Cargo.toml change a no-op for the native
             # ARM64-musl and macOS release binaries built through this path.
             "CARGO_PROFILE_RELEASE_LTO": "thin",
-            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
             "CARGO_BUILD_JOBS": "2",
             "SOLDR_JOBS": "2",
         }
@@ -190,7 +189,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
 
     The profile environment (`CARGO_PROFILE_RELEASE_*`, job bounds) stays in
     the workflow: those values are matrix expressions -- MSVC takes
-    `lto=false`/`codegen-units=16` and everything else `thin`/`1` -- and
+    `lto=false` and everything else `thin` -- and
     moving them here would mean reimplementing the matrix in Python. The one
     exception is `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO`, which only
     `apple-darwin` needs (soldr#3038 -- see `release_build_environment`'s

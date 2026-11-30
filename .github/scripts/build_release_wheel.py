@@ -72,7 +72,7 @@ def build_environment(
             f"release wheel requires SOLDR_PEP517_PROFILE=release, got {configured_profile!r}"
         )
     env["SOLDR_PEP517_PROFILE"] = "release"
-    env["SOLDR_RELEASE_CI"] = "1"
+    env["SOLDR_OFFICIAL_RELEASE_CI"] = "1"
     env.setdefault("CARGO_BUILD_JOBS", "2")
     env.setdefault("SOLDR_JOBS", "2")
     if target.endswith("-pc-windows-msvc"):

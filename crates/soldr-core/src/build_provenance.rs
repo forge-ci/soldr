@@ -1,7 +1,7 @@
 //! Distinguishes genuine CI-released `soldr` binaries from dev/manual
 //! builds (soldr#1597 Phase 2).
 //!
-//! `build.rs` turns a CI-only `SOLDR_RELEASE_CI=1` env var (set solely by
+//! `build.rs` turns a CI-only `SOLDR_OFFICIAL_RELEASE_CI=1` env var (set solely by
 //! `auto-release.yml`'s publish step) into a compile-time
 //! `SOLDR_OFFICIAL_BUILD` env constant, so this check is free at runtime
 //! and can't be spoofed by setting an env var against an already-built
@@ -33,7 +33,7 @@ mod tests {
 
     #[test]
     fn dev_build_under_test_reports_unofficial() {
-        // The test binary itself is always a local/dev build (SOLDR_RELEASE_CI
+        // The test binary itself is always a local/dev build (SOLDR_OFFICIAL_RELEASE_CI
         // is never set for `cargo test` runs), so this should always hold.
         assert!(!is_official_build());
     }

@@ -196,7 +196,7 @@ def prepare_and_build(
             blessed_wheel_command(driver, target),
             cwd=repo_root,
             check=True,
-            env={**os.environ, "SOLDR_RELEASE_CI": "1"},
+            env={**os.environ, "SOLDR_OFFICIAL_RELEASE_CI": "1"},
         )
         return
     hook = resolved_hook(wheel_hook)

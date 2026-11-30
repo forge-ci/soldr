@@ -128,42 +128,35 @@ ENV CARGO_BUILD_JOBS=2 \
     SOLDR_JOBS=2
 # This is a development/smoke image: make the effective Cargo profiles
 # explicit so a future workspace-profile change cannot turn the local loop
-# into optimized or LTO codegen. High codegen-unit counts and incremental
-# state minimize edit-to-test latency. Debug assertions stay enabled through
+# into optimized or LTO codegen. Incremental state minimizes
+# edit-to-test latency. Debug assertions stay enabled through
 # the normal dev/test defaults, but this speed-focused image emits no DWARF.
 ENV CARGO_PROFILE_DEV_OPT_LEVEL=0 \
     CARGO_PROFILE_DEV_LTO=false \
-    CARGO_PROFILE_DEV_CODEGEN_UNITS=256 \
     CARGO_PROFILE_DEV_INCREMENTAL=true \
     CARGO_PROFILE_DEV_DEBUG=0 \
     CARGO_PROFILE_TEST_OPT_LEVEL=0 \
     CARGO_PROFILE_TEST_LTO=false \
-    CARGO_PROFILE_TEST_CODEGEN_UNITS=256 \
     CARGO_PROFILE_TEST_INCREMENTAL=true \
     CARGO_PROFILE_TEST_DEBUG=0 \
     CARGO_PROFILE_RELEASE_OPT_LEVEL=0 \
     CARGO_PROFILE_RELEASE_LTO=false \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 \
     CARGO_PROFILE_RELEASE_INCREMENTAL=true \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CARGO_PROFILE_BENCH_OPT_LEVEL=0 \
     CARGO_PROFILE_BENCH_LTO=false \
-    CARGO_PROFILE_BENCH_CODEGEN_UNITS=256 \
     CARGO_PROFILE_BENCH_INCREMENTAL=true \
     CARGO_PROFILE_BENCH_DEBUG=0 \
     CARGO_PROFILE_CI_BOOTSTRAP_OPT_LEVEL=0 \
     CARGO_PROFILE_CI_BOOTSTRAP_LTO=false \
-    CARGO_PROFILE_CI_BOOTSTRAP_CODEGEN_UNITS=256 \
     CARGO_PROFILE_CI_BOOTSTRAP_INCREMENTAL=true \
     CARGO_PROFILE_CI_BOOTSTRAP_DEBUG=0 \
     CARGO_PROFILE_CI_RELEASE_OPT_LEVEL=0 \
     CARGO_PROFILE_CI_RELEASE_LTO=false \
-    CARGO_PROFILE_CI_RELEASE_CODEGEN_UNITS=256 \
     CARGO_PROFILE_CI_RELEASE_INCREMENTAL=true \
     CARGO_PROFILE_CI_RELEASE_DEBUG=0 \
     CARGO_PROFILE_CI_NEXTEST_OPT_LEVEL=0 \
     CARGO_PROFILE_CI_NEXTEST_LTO=false \
-    CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS=256 \
     CARGO_PROFILE_CI_NEXTEST_INCREMENTAL=true \
     CARGO_PROFILE_CI_NEXTEST_DEBUG=0
 ENV UV_CACHE_DIR=/root/.cache/uv
