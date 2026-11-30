@@ -422,26 +422,31 @@ impl DelegatedFixture {
             ServerConfig,
         };
 
+        // Archived tests run against the source checkout remapped by Nextest.
+        let workspace = std::env::var_os("SOLDR_TEST_WORKSPACE_ROOT")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::current_dir().ok().and_then(|cwd| {
+                    cwd.ancestors()
+                        .find(|path| path.join("crates/soldr-fetch/Cargo.toml").is_file())
+                        .map(std::path::Path::to_path_buf)
+                })
+            })
+            .expect("run from the soldr workspace or set SOLDR_TEST_WORKSPACE_ROOT");
         // These public fixture keys derive from kernal-api's TLS test chain.
-        const CA: &[u8] = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../_vender/kernal-api/tests/fixtures/http-tls/chain-root.pem"
-        ));
-        const CERT: &str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/actions-cache-tls/localhost.cert.b64"
-        ));
-        const KEY: &str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/actions-cache-tls/localhost.key.b64"
-        ));
+        let ca =
+            fs::read(workspace.join("_vender/kernal-api/tests/fixtures/http-tls/chain-root.pem"))
+                .unwrap();
+        let fixtures = workspace.join("crates/soldr-fetch/tests/fixtures/actions-cache-tls");
+        let cert = fs::read_to_string(fixtures.join("localhost.cert.b64")).unwrap();
+        let key = fs::read_to_string(fixtures.join("localhost.key.b64")).unwrap();
         let decode = |input: &str| STANDARD.decode(input.lines().collect::<String>()).unwrap();
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(
             ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(
-                    vec![CertificateDer::from(decode(CERT))],
-                    PrivatePkcs8KeyDer::from(decode(KEY)).into(),
+                    vec![CertificateDer::from(decode(&cert))],
+                    PrivatePkcs8KeyDer::from(decode(&key)).into(),
                 )
                 .unwrap(),
         ));
@@ -474,7 +479,7 @@ impl DelegatedFixture {
                 max_redirects: 0,
                 ..Limits::default()
             },
-            CA,
+            &ca,
         )
         .unwrap();
         Arc::get_mut(&mut proxy.inner).unwrap().actions_client = Some(github_client.clone());
