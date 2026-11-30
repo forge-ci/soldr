@@ -13,8 +13,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SOLDR_RELEASE_CI");
     // Older release drivers treat SOLDR_RELEASE_CI as a codegen-unit pin.
     // Keep accepting that spelling for direct builds of older integrations.
-    let official = std::env::var("SOLDR_OFFICIAL_RELEASE_CI")
-        .or_else(|_| std::env::var("SOLDR_RELEASE_CI"));
+    let official =
+        std::env::var("SOLDR_OFFICIAL_RELEASE_CI").or_else(|_| std::env::var("SOLDR_RELEASE_CI"));
     if official.as_deref() == Ok("1") {
         println!("cargo:rustc-env=SOLDR_OFFICIAL_BUILD=1");
     }

@@ -37,10 +37,7 @@ pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> O
     }
     if let Some(raw) = env(SOLDR_CODEGEN_UNITS_ENV).filter(|value| !value.trim().is_empty()) {
         return match raw.trim().parse::<u32>() {
-            Ok(units) if units >= 1 => Some(Selection {
-                env_var,
-                units,
-            }),
+            Ok(units) if units >= 1 => Some(Selection { env_var, units }),
             _ => {
                 eprintln!(
                     "soldr: warning: ignoring {SOLDR_CODEGEN_UNITS_ENV}={raw:?}; expected a positive integer"
