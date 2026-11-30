@@ -113,7 +113,19 @@ pub(super) async fn passthrough(
     relay_response(inner, socket, req, response).await
 }
 
-pub(super) async fn relay_response(
+pub(super) async fn relay_private_redirect(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    response: Response,
+) -> io::Result<()> {
+    req.private.store(true, Ordering::Relaxed);
+    inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
+    inner.stats.request(req.label(), false, "credentials");
+    relay_response(inner, socket, req, response).await
+}
+
+async fn relay_response(
     inner: &Inner,
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,

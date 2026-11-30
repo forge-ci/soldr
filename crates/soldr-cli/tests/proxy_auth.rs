@@ -136,6 +136,7 @@ fn authenticated_proxy_downloads_bypass_cache() {
                     "cookie:",
                 ),
                 (format!("{PATH}?sig={SECRET}"), String::new(), "sig="),
+                (format!("{PATH}?token={SECRET}"), String::new(), "token="),
                 (
                     format!("{PATH}?%74oken={SECRET}"),
                     String::new(),

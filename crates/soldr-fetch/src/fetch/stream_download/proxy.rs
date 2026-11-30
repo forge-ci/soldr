@@ -47,11 +47,11 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{is_mirrored_host, MIRROR_SHA256_HEADER};
 use crate::fetch::stream_download::{
-    asset_http_client, asset_http_client_no_redirect, get_request, next_asset_chunk, safe_asset_url,
-    MAX_REDIRECT_HOPS,
+    asset_http_client, asset_http_client_no_redirect, get_request, next_asset_chunk,
+    safe_asset_url, MAX_REDIRECT_HOPS,
 };
 use crate::platform::sync::Mutex;
-use download::{passthrough, relay_response, revalidate_index, signed_url, upstream_get};
+use download::{passthrough, relay_private_redirect, revalidate_index, signed_url, upstream_get};
 use ecosystems::Expect;
 use routes::{IndexKind, Mode, Route, Routes, Verifier};
 
@@ -780,10 +780,7 @@ async fn serve_mutable(
     let response = match revalidate_index(inner, req, cached.as_ref().map(|(entry, _)| entry)).await
     {
         Ok((response, true)) => {
-            req.private.store(true, Ordering::Relaxed);
-            inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
-            inner.stats.request(req.label(), false, "credentials");
-            return relay_response(inner, socket, req, response).await;
+            return relay_private_redirect(inner, socket, req, response).await;
         }
         other => other.map(|(response, _)| response),
     };

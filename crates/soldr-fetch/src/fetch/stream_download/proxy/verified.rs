@@ -9,8 +9,8 @@ use tokio::sync::OnceCell;
 use super::ecosystems::{Expect, Sha512};
 use super::store::blob_path;
 use super::{
-    go_sum, next_asset_chunk, note_status, quota, relay_response, respond_status, safe_asset_url,
-    store, upstream_get, DownloadSocket, Inner, Req, RouteBytes,
+    go_sum, next_asset_chunk, note_status, quota, relay_private_redirect, respond_status,
+    safe_asset_url, store, upstream_get, DownloadSocket, Inner, Req, RouteBytes,
 };
 
 const MAX_BLOB_BYTES: u64 = 4 << 30;
@@ -78,7 +78,7 @@ pub(super) async fn serve_digest(
             break outcome;
         }
         if let Some(response) = private_response.take() {
-            return serve_private_redirect(inner, socket, req, response).await;
+            return relay_private_redirect(inner, socket, req, response).await;
         }
     };
     let reason = if outcome.is_ok() {
@@ -108,7 +108,7 @@ pub(super) async fn serve_digest(
             match fetch_and_store(inner, &req, expect, &mut private_response).await {
                 Ok(VerifiedBlob::PrivateRedirect) => {
                     let response = private_response.expect("private redirect response");
-                    serve_private_redirect(inner, socket, &req, response).await
+                    relay_private_redirect(inner, socket, &req, response).await
                 }
                 Ok(VerifiedBlob::Temporary(temp)) => {
                     serve_temporary(inner, socket, &req, &temp).await
@@ -120,18 +120,6 @@ pub(super) async fn serve_digest(
         Ok(VerifiedBlob::Temporary(temp)) => serve_temporary(inner, socket, req, &temp).await,
         Err(status) => respond_status(socket, status).await,
     }
-}
-
-async fn serve_private_redirect(
-    inner: &Inner,
-    socket: &mut impl DownloadSocket,
-    req: &Req<'_>,
-    response: Response,
-) -> io::Result<()> {
-    req.private.store(true, Ordering::Relaxed);
-    inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
-    inner.stats.request(req.label(), false, "credentials");
-    relay_response(inner, socket, req, response).await
 }
 
 async fn serve_temporary(
