@@ -62,10 +62,18 @@ def test_hosted_lint_fallback_and_python_tests_are_separate_jobs() -> None:
     )
     assert "skip_lint" not in str(jobs["python-tests"])
     assert "python-tests" in jobs["ci-summary"]["needs"]
-    assert any(
-        step.get("run", "").endswith("ci/local_gate.py --lane python-tests")
-        for step in jobs["python-tests"]["steps"]
+    commands = [step["run"] for step in jobs["python-tests"]["steps"] if "run" in step]
+    install = next(
+        index
+        for index, command in enumerate(commands)
+        if "apt-get install --no-install-recommends -y ripgrep" in command
     )
+    suite = next(
+        index
+        for index, command in enumerate(commands)
+        if command.endswith("ci/local_gate.py --lane python-tests")
+    )
+    assert install < suite
 
 
 def test_all_target_runner_checks_the_native_host_and_each_cross_target(
