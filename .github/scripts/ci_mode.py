@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -302,18 +303,31 @@ def verify_python_push(event: dict, sha: str) -> None:
         raise ValueError(error)
 
 
-def verify_prooft(sha: str, source: Path) -> bool:
+def verify_prooft(sha: str, base: str, source: Path) -> bool:
     # The verifier is pinned in ci.yml and this gate contract comes from the
     # PR base's selector. The candidate cannot change the validation policy.
     sys.path.insert(0, str(source.resolve()))
     try:
         prooft = importlib.import_module("prooft")
+        repo = prooft.open(".")
+        targets: set[str] = set()
+        for rev in (base, sha):
+            cargo = tomllib.loads(repo.git.run("show", f"{rev}:Cargo.toml"))
+            targets.update(cargo["workspace"]["metadata"]["soldr"]["targets"])
+        required = [
+            f"rust/{target}/{check}"
+            for target in sorted(targets)
+            for check in ("clippy", "dylint")
+        ]
+        if not required:
+            return False
         policy = prooft.Policy.parse(
-            "version: 1\ngates:\n  rust/all/lint: {lane: ci-lint}\n"
+            "version: 1\ngates:\n"
+            + "".join(f"  {gate}: {{lane: rust}}\n" for gate in required)
         )
-        verdict = prooft.open(".").verify(sha, policy=policy)
-        return not verdict.malformed and verdict.ok("rust/all/lint")
-    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+        verdict = repo.verify(sha, policy=policy)
+        return not verdict.malformed and all(verdict.ok(gate) for gate in required)
+    except (ImportError, KeyError, OSError, ValueError, RuntimeError) as exc:
         print(f"[GATE-003] prooft verification unavailable: {exc}")
         return False
     finally:
@@ -374,7 +388,11 @@ def main() -> int:
     if eligible:
         verify_python_push(event, sha)
     prooft_attested = bool(
-        eligible and prooft_source and verify_prooft(sha, Path(prooft_source))
+        eligible
+        and prooft_source
+        and verify_prooft(
+            sha, event["pull_request"]["base"]["sha"], Path(prooft_source)
+        )
     )
     if prooft_attested:
         print(f"[GATE-003] {sha[:12]} verified prooft lint attestation")

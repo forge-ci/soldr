@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from local_gate import PY, PY_DIRS, RUFF, run_captured
+from push_rust_lint import run_rust_lint
 
 BASEDPYRIGHT = (
     *PY,
@@ -52,15 +53,13 @@ def fetch_base(remote: str, branch: str) -> str:
 
 def run_lint(python_changed: bool) -> int:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        rust = pool.submit(
-            subprocess.run, ["soldr", "lint", "--check", "--host-only"], check=False
-        )
+        rust = pool.submit(run_rust_lint)
         python_status = 0
         if python_changed:
             python_status = run_python_lint()
         else:
             print("Python lint skipped: no Python inputs changed", flush=True)
-        rust_status = rust.result().returncode
+        rust_status = rust.result()
     return rust_status or python_status
 
 

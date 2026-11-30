@@ -5,10 +5,9 @@
     ./push --no-pr      # same, push only
     ./push --dry-run    # print the steps and run nothing
 
-prooft runs `soldr lint --check --host-only` and stamps its successful
-result in a tree-bound `Ci-Attestation:` trailer. It then pushes with a lease
-and opens the PR. Python lint runs concurrently when its inputs changed.
-CI runs the test suites.
+prooft attests Clippy and Dylint on the host and all declared targets.
+Python lint runs concurrently when its inputs change. prooft pushes with a
+lease and opens the PR. CI runs the test suites.
 """
 
 import argparse

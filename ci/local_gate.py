@@ -25,7 +25,7 @@ Lanes:
   (GATE-007, zackees/ci.yml#177).
 - `ci-lint`: the CI policy scan and dependency policy (deny bans, audit,
   machete) -- seconds, CI surfaces and lockfiles.
-- `rust`: rustfmt, Clippy and Dylint -- ci-test's own commands, run by the
+- `rust`: rustfmt and the push Clippy/Dylint commands for every target, run by the
   host's soldr. Local only (the remote `build-linux-x64` job runs the same
   stages inside `soldr ci-test`).
 - `cross`: Clippy and Dylint for `x86_64-pc-windows-msvc` and
@@ -665,23 +665,8 @@ def checks() -> list[Check]:
         ),
         Check("cargo machete", ("soldr", "cargo", "machete"), "ci-lint"),
         Check(
-            "clippy",
-            (
-                "soldr",
-                "cargo",
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ),
-            "rust",
-            exclusive=True,
-        ),
-        Check(
-            "dylint",
-            ("soldr", "cargo", "dylint", "--all", "--", "--workspace", "--all-targets"),
+            "Clippy and Dylint for all declared targets",
+            (*PY, "python", "ci/push_rust_lint.py"),
             "rust",
             exclusive=True,
         ),

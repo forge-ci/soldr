@@ -85,7 +85,7 @@ exclude = [
   "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
   "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
 ]
-keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py"]
+keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/local_gate.py", "ci/push_rust_lint.py"]
 
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the
 # remote Lint job -- it would rerun exactly what the gate just ran. CI's ci-mode job decides with

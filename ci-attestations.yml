@@ -13,10 +13,10 @@
 # base and is itself a trust surface. Pushes to main always run every job,
 # and a release always ignores attestations.
 version: 1
-# The push lane proves host Soldr lint plus the three Python checks when
-# Python inputs change. The remaining gates map legacy evidence.
+# The push lane proves Clippy and Dylint on every declared Rust target.
+# The three Python checks run when Python inputs change.
 lanes:
-  ci-lint:
+  rust:
     stage: lint
     run: [python3, ci/push_lint.py]
 gates:
@@ -26,9 +26,23 @@ gates:
   python/all/unchanged: {lane: py-static}
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
-  rust/all/fmt: {lane: rust}               # rustfmt --check
-  rust/all/lint: {lane: ci-lint}           # complete host Soldr lint
+  rust/x86_64-pc-windows-msvc/clippy: {lane: rust}
+  rust/x86_64-pc-windows-msvc/dylint: {lane: rust}
+  rust/x86_64-pc-windows-gnu/clippy: {lane: rust}
+  rust/x86_64-pc-windows-gnu/dylint: {lane: rust}
+  rust/aarch64-pc-windows-msvc/clippy: {lane: rust}
+  rust/aarch64-pc-windows-msvc/dylint: {lane: rust}
+  rust/x86_64-apple-darwin/clippy: {lane: rust}
+  rust/x86_64-apple-darwin/dylint: {lane: rust}
+  rust/aarch64-apple-darwin/clippy: {lane: rust}
+  rust/aarch64-apple-darwin/dylint: {lane: rust}
   rust/x86_64-unknown-linux-gnu/clippy: {lane: rust}
   rust/x86_64-unknown-linux-gnu/dylint: {lane: rust}
+  rust/aarch64-unknown-linux-gnu/clippy: {lane: rust}
+  rust/aarch64-unknown-linux-gnu/dylint: {lane: rust}
+  rust/x86_64-unknown-linux-musl/clippy: {lane: rust}
+  rust/x86_64-unknown-linux-musl/dylint: {lane: rust}
+  rust/aarch64-unknown-linux-musl/clippy: {lane: rust}
+  rust/aarch64-unknown-linux-musl/dylint: {lane: rust}
 jobs:
   ci.yml:lint: [python/all/static, python/all/guards]
