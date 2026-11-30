@@ -22,16 +22,33 @@ jobs:
           persist-credentials: false
       - uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
         with:
-          version: 0.9.64
           toolchain: 1.98.1
           cache: false
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
           soldr-mini-cache: false
-      - name: Verify the release and compiler
+      - name: Install the published 0.9.64 development build for the replay
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/soldr-4443-dev/setup-soldr/bin"
+          mkdir -p "$bin_dir"
+          gh release download dev-bc9d3d9dfe410c6517099f4097b9b93d5c4a11c1 \
+            --repo forge-ci/soldr --dir "$bin_dir" \
+            --pattern 'soldr-x86_64-unknown-linux-gnu.tar.zst*'
+          (
+            cd "$bin_dir"
+            sha256sum -c soldr-x86_64-unknown-linux-gnu.tar.zst.sha256
+            tar --zstd -xf soldr-x86_64-unknown-linux-gnu.tar.zst
+          )
+          printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+      - name: Verify the replay bootstrap and compiler
         shell: bash
         run: |
+          soldr --version
           soldr status --json | python3 .github/scripts/check_bootstrap_zccache.py Cargo.toml
           soldr rustup component add clippy
           df -h "$RUNNER_TEMP"
