@@ -207,3 +207,15 @@ def test_package_chain_matches_the_release_scripts_and_threads_source_commits():
     assert manifest[manifest.index("--commit-sha") + 1] == SHA
     for step in steps:
         assert (ROOT / step[0]).is_file(), step[0]
+
+
+def test_publish_plan_creates_once_with_every_asset_and_never_extends():
+    name = gate.asset_name("x86_64-unknown-linux-gnu")
+    digests = {name: "1" * 64}
+    assert gate.publish_plan(None, digests) == "create"
+    assert gate.publish_plan({name: "1" * 64}, digests) == "skip"
+    # GitHub immutable releases cannot gain assets after publication.
+    with pytest.raises(gate.GateError, match="immutable"):
+        gate.publish_plan({}, digests)
+    with pytest.raises(gate.GateError, match="different bytes"):
+        gate.publish_plan({name: "2" * 64}, digests)
