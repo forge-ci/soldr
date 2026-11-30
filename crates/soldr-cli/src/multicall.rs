@@ -6,6 +6,7 @@
 //! shim name and this module selects the tiny fast path before
 //! clap/tokio startup.
 
+use std::borrow::Cow;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -349,6 +350,7 @@ fn run_clang_shim(tool: ClangTool) -> i32 {
     };
 
     match locate_in_path(downstream, true) {
+        Some(path) if downstream == "clang-cl" => exec_with_argv(&path, &clang_cl_argv(args)),
         Some(path) => exec_with_argv(&path, args),
         None => {
             if downstream == "clang-cl" {
@@ -366,6 +368,25 @@ fn run_clang_shim(tool: ClangTool) -> i32 {
             127
         }
     }
+}
+
+fn clang_cl_argv(args: &[OsString]) -> Cow<'_, [OsString]> {
+    let [.., compile, input] = args else {
+        return Cow::Borrowed(args);
+    };
+    // cc-rs emits a trailing `-c <source>` for ring's literal clang call.
+    // clang-cl can interpret an absolute Unix path such as /opt/... as a
+    // slash option. End option processing before that single input.
+    if (compile != "-c" && compile != "/c")
+        || !input.as_encoded_bytes().starts_with(b"/")
+        || args.iter().any(|arg| arg == "--")
+    {
+        return Cow::Borrowed(args);
+    }
+    let mut adjusted = args[..args.len() - 1].to_vec();
+    adjusted.push("--".into());
+    adjusted.push(input.clone());
+    Cow::Owned(adjusted)
 }
 
 fn argv_has_msvc_target(args: &[OsString]) -> bool {
@@ -722,6 +743,29 @@ mod tests {
         assert!(!argv_has_msvc_target(&os_args(&[
             "--target=aarch64-unknown-linux-gnu",
         ])));
+    }
+
+    #[test]
+    fn clang_cl_separates_absolute_compile_input_from_options() {
+        let input = "/opt/forge/registry/ring/pregenerated/chacha-armv8-win64.S";
+        for compile in ["-c", "/c"] {
+            let args = os_args(&["-o", "/opt/out/ring.o", compile, input]);
+            assert_eq!(
+                clang_cl_argv(&args).as_ref(),
+                os_args(&["-o", "/opt/out/ring.o", compile, "--", input])
+            );
+        }
+    }
+
+    #[test]
+    fn clang_cl_keeps_delimited_and_relative_inputs() {
+        for args in [
+            os_args(&["-c", "--", "/opt/forge/input.S"]),
+            os_args(&["-c", "input.S"]),
+            os_args(&["input.c", "-o", "/opt/out.o"]),
+        ] {
+            assert!(matches!(clang_cl_argv(&args), Cow::Borrowed(_)));
+        }
     }
 
     #[test]
