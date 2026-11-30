@@ -365,16 +365,14 @@ jobs:
           RUSTC_WRAPPER: ""
           # soldr#3138: with no wrapper there is no embedded service, so the
           # exclusive-admission gate that protects the amalgamated zccache
-          # unit everywhere else cannot engage here. Per-crate
-          # `codegen-units = 1` (see `[profile.ci-bootstrap.package.zccache]`,
-          # whose comment states this same reason) plus this cap are the only
-          # protection on this step. Scoped to the step rather than the job so
+          # unit everywhere else cannot engage here. This cap protects the
+          # unwrapped step. It is scoped to the step rather than the job so
           # the wrapped compiles in this lane are not serialized with it.
           CARGO_BUILD_JOBS: "1"
           SOLDR_JOBS: "1"
         run: |
           set -euo pipefail
-          # soldr#1282 — --profile ci-bootstrap drops LTO + codegen-units=1
+          # soldr#1282 — --profile ci-bootstrap drops LTO
           # from the throwaway host-side soldr build. The shipped release
           # binary keeps profile.release; this only affects the bootstrap
           # binary that lives inside the same lane and is deleted at

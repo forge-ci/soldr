@@ -446,12 +446,10 @@ fn externalized_dependencies_are_exact_and_consistent() {
     }
 }
 
-/// soldr#4014: codegen units are selected per build intent (the cargo front
-/// door injects one unit for shipping builds, `SOLDR_CODEGEN_UNITS` opts in
-/// explicitly), never pinned in the manifest. A pin hides the amalgamated
-/// zccache unit's LLVM fan-out instead of letting admission price it.
+/// Keep workspace profiles on Cargo's defaults. Callers can opt in per
+/// build via `SOLDR_CODEGEN_UNITS`.
 #[test]
-fn no_profile_pins_a_single_codegen_unit() {
+fn no_workspace_profile_pins_codegen_units() {
     let root = repo_root();
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
     let mut section = String::new();
@@ -462,16 +460,16 @@ fn no_profile_pins_a_single_codegen_unit() {
             section = line.trim_matches(|c| c == '[' || c == ']').to_string();
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((key, _)) = line.split_once('=') else {
             continue;
         };
-        if section.starts_with("profile.") && key.trim() == "codegen-units" && value.trim() == "1" {
+        if section.starts_with("profile.") && key.trim() == "codegen-units" {
             pinned.push(section.clone());
         }
     }
     assert!(
         pinned.is_empty(),
-        "these Cargo.toml profiles pin `codegen-units = 1`; select it per build \
-         intent instead (SOLDR_RELEASE_CI / SOLDR_CODEGEN_UNITS, soldr#4014): {pinned:?}"
+        "these Cargo.toml profiles pin `codegen-units`; opt in per build with \
+         SOLDR_CODEGEN_UNITS: {pinned:?}"
     );
 }

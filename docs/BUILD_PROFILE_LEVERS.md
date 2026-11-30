@@ -67,8 +67,8 @@ correctly.
 ## Lever 3: codegen units
 
 [soldr#4014](https://github.com/forge-ci/soldr/issues/4014): **no `[profile.*]`
-in `Cargo.toml` pins `codegen-units = 1`.** `version_lockstep.rs`
-(`no_profile_pins_a_single_codegen_unit`) fails the build if one comes back.
+in `Cargo.toml` pins `codegen-units`.** `version_lockstep.rs`
+(`no_workspace_profile_pins_codegen_units`) fails the build if one comes back.
 
 The pin used to hide a scheduling bug. The amalgamated crates.io `zccache`
 package is one huge rustc unit; at Cargo's default of 16 codegen units one
