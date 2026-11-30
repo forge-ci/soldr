@@ -18,8 +18,10 @@ version: 1
 lanes:
   ci-lint:
     stage: lint
-    run: [soldr, lint, --check, --host-only]
+    run: [python3, ci/push_lint.py]
 gates:
+  python/all/lint: {lane: py-static}
+  python/all/unchanged: {lane: py-static}
   python/all/static: {lane: py-static}     # ruff, flake8, isort checks, PY-002/003 ratchet
   python/all/guards: {lane: guards}        # repository guards + the Python test suite
   rust/all/fmt: {lane: rust}               # rustfmt --check

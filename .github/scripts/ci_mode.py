@@ -292,6 +292,16 @@ def prooft_eligible(
     return bool(repository and head_repo == repository)
 
 
+def verify_python_push(event: dict, sha: str) -> None:
+    policy = importlib.import_module("ci_lint.python_attestation")
+    base = event["pull_request"]["base"]["sha"]
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise ValueError("[GATE-020] a valid PR base SHA is required")
+    error = policy.require_python_attestation(Path.cwd(), base, sha)
+    if error:
+        raise ValueError(error)
+
+
 def verify_prooft(sha: str, source: Path) -> bool:
     # The verifier is pinned in ci.yml and this gate contract comes from the
     # PR base's selector. The candidate cannot change the validation policy.
@@ -351,7 +361,7 @@ def main() -> int:
     mode, sha = selection.mode, selection.checkout_sha
     verify_checkout(sha, args.checked_out_sha)
     prooft_source = os.environ.get("PROOFT_SOURCE")
-    prooft_attested = bool(
+    eligible = bool(
         prooft_source
         and prooft_eligible(
             args.event_name,
@@ -360,7 +370,11 @@ def main() -> int:
             permission,
             replay=os.environ.get("ACT", "").strip().lower() == "true",
         )
-        and verify_prooft(sha, Path(prooft_source))
+    )
+    if eligible:
+        verify_python_push(event, sha)
+    prooft_attested = bool(
+        eligible and prooft_source and verify_prooft(sha, Path(prooft_source))
     )
     if prooft_attested:
         print(f"[GATE-003] {sha[:12]} verified prooft lint attestation")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Publish this branch through the prooft runner (forge-ci/ci.yml GATE-014/019).
+"""Publish this branch through the prooft runner (forge-ci/ci.yml GATE-014/019/020).
 
     ./push              # lint, attest, lease push, open or reuse the PR
     ./push --no-pr      # same, push only
@@ -7,13 +7,35 @@
 
 prooft runs `soldr lint --check --host-only` and stamps its successful
 result in a tree-bound `Ci-Attestation:` trailer. It then pushes with a lease
-and opens the PR. CI runs the Python and Rust test suites.
+and opens the PR. Python lint runs concurrently when its inputs changed.
+CI runs the test suites.
 """
 
+import argparse
 import os
+import re
 import sys
+from pathlib import Path
 
 PROOFT = (
     "git+https://github.com/forge-ci/prooft@ffd3decbbac1bba85d7349040ade48acdae4130f"
 )
-os.execvp("uvx", ["uvx", "--from", PROOFT, "prooft", "--push", *sys.argv[1:]])
+pin = re.search(
+    r'^linter\s*=\s*"([^"]+)"',
+    Path(__file__).with_name("ci.toml").read_text(encoding="utf-8"),
+    re.MULTILINE,
+)
+if pin is None:
+    raise SystemExit("missing ci.toml linter pin")
+parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+parser.add_argument("--base", default="")
+parser.add_argument("--remote", default="origin")
+target, _ = parser.parse_known_args()
+base = target.base or "main"
+os.environ.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=target.remote)
+default_base = [] if target.base else ["--base", base]
+os.execvp(
+    "uvx",
+    ["uvx", "--with", f"git+https://github.com/{pin[1]}", "--from", PROOFT,
+     "prooft", "--push", *sys.argv[1:], *default_base],
+)

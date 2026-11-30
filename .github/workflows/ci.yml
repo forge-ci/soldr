@@ -219,13 +219,6 @@ jobs:
           path: .prooft
           persist-credentials: false
           sparse-checkout: src
-      - name: Select mode and verify checkout
-        id: mode
-        env:
-          PROOFT_SOURCE: .prooft/src
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || (github.event_name == 'schedule' && github.sha) || '' }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
       # zackees/ci.yml#166 (GATE-002/003): every other job needs this one, so
       # a PR head that never passed the local gate (`ci-lint local-gate run`,
       # which stamps a tree-bound `Local-Gate:` trailer) fails here in
@@ -233,13 +226,20 @@ jobs:
       # local run would have said. The ref is ci/local_gate.py's CI_LINT_REF
       # (tests/test_local_gate_wiring.py keeps the two in step).
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        if: ${{ steps.mode.outputs.prooft_attested != 'true' }}
         with:
           repository: zackees/ci.yml
-          ref: 8774959be58a4cc1cd1c1dd006616a50103ff8ba
+          ref: d2545c7985880b00d8c51cfa4c42ca5fc24de919
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
+      - name: Select mode and verify checkout
+        id: mode
+        env:
+          PROOFT_SOURCE: .prooft/src
+          PYTHONPATH: .ci-lint
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || (github.event_name == 'schedule' && github.sha) || '' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .ci-selector/.github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
       - name: Local gate attestation
         id: gate
         if: ${{ steps.mode.outputs.prooft_attested != 'true' }}
@@ -1520,7 +1520,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/ci.yml
-          ref: 8774959be58a4cc1cd1c1dd006616a50103ff8ba
+          ref: d2545c7985880b00d8c51cfa4c42ca5fc24de919
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
