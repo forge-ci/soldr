@@ -559,6 +559,7 @@ fn account(inner: &Inner, served: u64, upstream: u64, saved: u64) {
             served,
             upstream,
             saved,
+            ..RouteBytes::default()
         },
     );
 }

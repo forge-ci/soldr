@@ -64,6 +64,18 @@ pub fn write_atomic(store: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Continue spooling a verified download outside a store that stopped accepting writes.
+pub(super) fn move_spool(
+    temp: &tempfile::NamedTempFile,
+    written: u64,
+    chunk: &[u8],
+) -> io::Result<tempfile::NamedTempFile> {
+    let mut fallback = tempfile::NamedTempFile::new()?;
+    io::copy(&mut io::Read::take(temp.reopen()?, written), &mut fallback)?;
+    io::Write::write_all(&mut fallback, chunk)?;
+    Ok(fallback)
+}
+
 /// Record that `url` (on an immutable route) has content `digest`.
 pub fn index_record(store: &Path, url: &str, digest: &str) -> io::Result<()> {
     write_atomic(
