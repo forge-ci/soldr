@@ -419,7 +419,29 @@ fn build_child_cargo_command(
     } else {
         cleaned_args.into_owned()
     };
-    command.args(final_args.iter());
+    if let Some(config) =
+        std::env::var_os("FORGE_CARGO_MIRROR_CONFIG").filter(|path| !path.is_empty())
+    {
+        // Nextest starts its own Cargo build. It needs the config on its
+        // build command, since Cargo does not pass its globals to plugins.
+        let insertion = subcommand::first_cargo_subcommand_index(final_args.as_slice())
+            .filter(|&index| final_args[index] == "nextest")
+            .filter(|&index| {
+                matches!(
+                    final_args.get(index + 1).map(String::as_str),
+                    Some("archive" | "list" | "run")
+                )
+            })
+            .map_or(0, |index| index + 2);
+        let (leading, trailing) = final_args.split_at(insertion);
+        command
+            .args(leading)
+            .arg("--config")
+            .arg(config)
+            .args(trailing);
+    } else {
+        command.args(final_args.iter());
+    }
     if bypass_active {
         crate::cache_bypass::enforce_and_record_zccache_disable(
             &mut command,
