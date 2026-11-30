@@ -449,7 +449,10 @@ pub(crate) fn run_toolchain_install() -> Result<i32, SoldrError> {
         return Ok(0);
     };
 
-    rustup_toolchain_install(channel)
+    match crate::toolchain_lower_cache::prepare(channel, &Default::default())? {
+        Some(code) => Ok(code),
+        None => rustup_toolchain_install(channel),
+    }
 }
 
 /// Implementation of `soldr toolchain prepare`.

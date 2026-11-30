@@ -1,0 +1,117 @@
+//! Reuse complete, Rustup-registered lower images for fresh scoped homes.
+
+use crate::core::{scope, RustToolchainManifest, SoldrError, SoldrPaths};
+use crate::fetch::extract_cache::{self, rustup::RustupImage};
+use crate::toolchain::{effective_rustup_home, run_toolchain_command};
+use std::path::Path;
+use std::process::Command;
+
+const PUBLIC_DIST: &str = "https://static.rust-lang.org";
+
+pub(crate) fn prepare(
+    channel: &str,
+    manifest: &RustToolchainManifest,
+) -> Result<Option<i32>, SoldrError> {
+    if scope::current_scope().is_none()
+        || scope::toolchain_lower().is_some()
+        || !pinned_release(channel)
+    {
+        return Ok(None);
+    }
+    let paths = SoldrPaths::new()?;
+    let (Some(home), Some(root), Some(origin)) = (
+        effective_rustup_home(),
+        extract_cache::root(paths.unscoped_root().join("proxy/trees")),
+        public_dist_origin(),
+    ) else {
+        return Ok(None);
+    };
+    if home != paths.root.join("rustup") {
+        return Ok(None);
+    }
+    let host = crate::fetch::rustup_init::rustup_init_host_triple()?;
+    let name = format!("{channel}-{host}");
+    if home.join("toolchains").join(&name).exists() || home.join("settings.toml").exists() {
+        // Existing installs and Rustup settings retain the ordinary update path.
+        return Ok(None);
+    }
+    crate::core::forbid_toolchain_install_tripwire(&format!("rustup toolchain install {channel}"))?;
+    let channel = channel.to_owned();
+    let profile = manifest.profile.clone().unwrap_or_else(|| "minimal".into());
+    let mut components = manifest.components.clone().unwrap_or_default();
+    let mut targets = manifest.targets.clone().unwrap_or_default();
+    components.sort_unstable();
+    components.dedup();
+    targets.sort_unstable();
+    targets.dedup();
+    crate::toolchain_prepare::block_on_thread(async move {
+        let image =
+            match RustupImage::resolve(&origin, &channel, &host, &profile, &components, &targets)
+                .await
+            {
+                Ok(image) => image,
+                Err(error) => {
+                    eprintln!("soldr: Rustup image lookup unavailable: {error}");
+                    return Ok(None);
+                }
+            };
+        image.install(&root, &home, &name, |private_home| {
+            install_image(private_home, &channel, &profile, &components, &targets)
+        })
+    })
+}
+
+fn pinned_release(channel: &str) -> bool {
+    let segments = channel.split('.').collect::<Vec<_>>();
+    segments.len() == 3
+        && segments
+            .iter()
+            .all(|segment| !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn public_dist_origin() -> Option<String> {
+    let origin = std::env::var("RUSTUP_DIST_SERVER").unwrap_or_else(|_| PUBLIC_DIST.into());
+    let origin = origin.trim_end_matches('/');
+    if origin == PUBLIC_DIST {
+        return Some(origin.to_owned());
+    }
+    // Opt into the same public distribution mirror as other Soldr downloads.
+    let mirror = std::env::var("SOLDR_DOWNLOAD_MIRROR").ok()?;
+    let mirror = mirror.trim_end_matches('/');
+    if !mirror.starts_with("http://") && !mirror.starts_with("https://")
+        || mirror.contains(['@', '?', '#'])
+    {
+        return None;
+    }
+    (origin == mirror || origin.strip_suffix("/rustup") == Some(mirror)).then(|| origin.to_owned())
+}
+
+fn install_image(
+    home: &Path,
+    channel: &str,
+    profile: &str,
+    components: &[String],
+    targets: &[String],
+) -> Result<i32, SoldrError> {
+    let mut command = Command::new(crate::rustup_binary());
+    command.args([
+        "toolchain",
+        "install",
+        channel,
+        "--profile",
+        profile,
+        "--no-self-update",
+    ]);
+    for component in components {
+        command.arg("--component").arg(component);
+    }
+    for target in targets {
+        command.arg("--target").arg(target);
+    }
+    crate::apply_implicit_toolchain_homes(&mut command);
+    command.env("RUSTUP_HOME", home);
+    crate::core::suppress_windows_console_window(&mut command);
+    let status =
+        run_toolchain_command(&mut command, &format!("rustup toolchain install {channel}"))?;
+    Ok(status.code().unwrap_or(1))
+}

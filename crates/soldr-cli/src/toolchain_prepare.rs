@@ -48,28 +48,16 @@ pub(crate) fn run_prepare_inner(
 ) -> Result<(i32, PrepareSummary), SoldrError> {
     let mut summary = PrepareSummary::default();
 
-    let install_code = rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
-    if install_code != 0 {
-        return Ok((install_code, summary));
-    }
-
-    if let Some(components) = manifest.components.as_deref() {
-        for component in components {
-            let code = rustup_component_add(channel, component)?;
-            if code != 0 {
-                return Ok((code, summary));
-            }
-            summary.components_added.push(component.clone());
+    if let Some(code) = crate::toolchain_lower_cache::prepare(channel, manifest)? {
+        if code != 0 {
+            return Ok((code, summary));
         }
-    }
-
-    if let Some(targets) = manifest.targets.as_deref() {
-        for target in targets {
-            let code = rustup_target_add(channel, target)?;
-            if code != 0 {
-                return Ok((code, summary));
-            }
-            summary.targets_added.push(target.clone());
+        summary.components_added = manifest.components.clone().unwrap_or_default();
+        summary.targets_added = manifest.targets.clone().unwrap_or_default();
+    } else {
+        let code = install_requirements(channel, manifest, &mut summary)?;
+        if code != 0 {
+            return Ok((code, summary));
         }
     }
 
@@ -101,6 +89,32 @@ pub(crate) fn run_prepare_inner(
     summary.build_tools = Some(build_tools);
 
     Ok((0, summary))
+}
+
+fn install_requirements(
+    channel: &str,
+    manifest: &crate::core::RustToolchainManifest,
+    summary: &mut PrepareSummary,
+) -> Result<i32, SoldrError> {
+    let install_code = rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
+    if install_code != 0 {
+        return Ok(install_code);
+    }
+    for component in manifest.components.iter().flatten() {
+        let code = rustup_component_add(channel, component)?;
+        if code != 0 {
+            return Ok(code);
+        }
+        summary.components_added.push(component.clone());
+    }
+    for target in manifest.targets.iter().flatten() {
+        let code = rustup_target_add(channel, target)?;
+        if code != 0 {
+            return Ok(code);
+        }
+        summary.targets_added.push(target.clone());
+    }
+    Ok(0)
 }
 
 /// Provision the build tools a native `soldr cargo build` would fetch
@@ -143,7 +157,7 @@ pub(crate) fn provision_cross_target(target: &str) -> Result<CrossToolsSummary, 
     })
 }
 
-fn block_on_thread<T, F>(future: F) -> Result<T, SoldrError>
+pub(crate) fn block_on_thread<T, F>(future: F) -> Result<T, SoldrError>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, SoldrError>> + Send + 'static,

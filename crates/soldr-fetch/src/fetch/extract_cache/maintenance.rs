@@ -172,7 +172,6 @@ fn remove_entry(path: &Path) -> io::Result<()> {
     }
 }
 
-#[allow(clippy::permissions_set_readonly_false)] // Called only on Windows.
 fn clear_readonly(dir: &Path) -> io::Result<()> {
     for child in fs::read_dir(dir)? {
         let child = child?;
@@ -183,10 +182,14 @@ fn clear_readonly(dir: &Path) -> io::Result<()> {
         if metadata.is_dir() {
             clear_readonly(&child.path())?;
         } else if metadata.is_file() && metadata.permissions().readonly() {
-            let mut mode = metadata.permissions();
-            mode.set_readonly(false);
-            fs::set_permissions(child.path(), mode)?;
+            clear_readonly_file(&child.path(), metadata.permissions())?;
         }
     }
     Ok(())
+}
+
+#[allow(clippy::permissions_set_readonly_false)] // Called only on Windows.
+pub(super) fn clear_readonly_file(path: &Path, mut mode: fs::Permissions) -> io::Result<()> {
+    mode.set_readonly(false);
+    fs::set_permissions(path, mode)
 }
