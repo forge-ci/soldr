@@ -411,7 +411,6 @@ is why every family is sized against the family total, not the ceiling.
 
 | Group | ci.toml families |
 |---|---|
-| `attestation-evidence` | `att1` |
 | `pinned-immutable-download` | `rustup`, `xwin`, `apple-sdk`, `toolchain`, `soldr-mini`, `uv` |
 | `bootstrap-driver-binary` | `bootstrap-soldr` |
 | `cook-layer` | `cook` |

@@ -484,27 +484,24 @@ def test_the_object_store_key_rotates_and_falls_back() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, ZCCACHE_STORE)
     # actions/cache never re-saves on an exact-key hit, so the key must be
-    # unique per main commit or the store freezes after the first save:
-    # zackees/ci.yml#198 phase 4 keys it by the commit's lineage label
-    # (`m<n>-<sha10>`), with the run id as the fallback when resolution
-    # failed. The first restore-key is the nearest ATTESTED ancestor
-    # generation; the two prefix restore-keys remain the same-graph and
-    # any-graph fallbacks.
+    # unique per run or the store freezes after the first save. The two
+    # prefix restore-keys pick main's newest same-graph, then any-graph,
+    # generation. soldr#4415 follow-up: the ci-attestations lineage resolver
+    # (`ci-lint attest resolve`) is retired -- prooft pushes attest only
+    # rust/all/lint, so its required test gate never matched again.
     key_line = next(
         line for line in body.splitlines() if line.strip().startswith("key:")
     )
-    assert key_line.rstrip().endswith(
-        "-${{ steps.lineage.outputs.lineage || github.run_id }}"
-    )
+    assert key_line.rstrip().endswith("}}-${{ github.run_id }}")
+    assert "lineage" not in body
     assert "restore-keys: |" in body
     restore_lines = [line.strip() for line in body.splitlines()]
     first_restore = restore_lines[restore_lines.index("restore-keys: |") + 1]
-    assert first_restore == "${{ steps.lineage.outputs.restore_key }}"
-    resolve = _step_body(
-        workflow, "Resolve the attested Tier-2 store to hydrate (ci-attestations)"
-    )
-    assert "continue-on-error: true" in resolve
-    assert "--require-gate rust/x86_64-unknown-linux-gnu/test" in resolve
+    assert first_restore.startswith("zccache-unit-v1-${{ inputs.target }}-")
+    assert "attest resolve" not in workflow
+    assert "ci-attestations" not in workflow
+    assert "\n  actions: read\n" not in workflow
+    assert "if: env.FORGE_NODE_CACHE_WARM != '1'" in body
     assert "zccache-unit-v1-${{ inputs.target }}-" in restore_lines
     assert any(
         line.startswith("zccache-unit-v1-${{ inputs.target }}-")

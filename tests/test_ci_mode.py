@@ -709,3 +709,22 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
     assert result == (
         {"number": 12, "pull_request": data} if mutation == "valid" else None
     )
+
+
+def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() -> None:
+    """zackees/ci.yml#198 (GATE-010): retiring the `att1-*` side entries must
+    leave ci-mode's admission intact. It verifies the `Ci-Attestation:`
+    trailers on the checked-out commit (full history) and holds no `actions`
+    permission, so it cannot list or read a cache entry at all."""
+    import yaml
+
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ci-mode"]
+    assert "actions" not in job["permissions"]
+    assert job["outputs"]["skip_lint"] == "${{ steps.gate.outputs.skip_lint }}"
+    gate = next(step for step in job["steps"] if step.get("id") == "gate")
+    assert "ci_lint local-gate verify --repo . --trust --github-output" in gate["run"]
+    checkout = job["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    text = " ".join(str(step) for step in job["steps"])
+    for retired in ("attest keys", "attest resolve", "att1-", "actions/cache"):
+        assert retired not in text, retired

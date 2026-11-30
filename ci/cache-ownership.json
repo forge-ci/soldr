@@ -10,7 +10,7 @@
     "none": "Tier 3. Everything else. Not admitted to any cross-run reusable compiler/dependency store. Run-scoped uploads (logs, diagnostics, benchmark rows, wheels kept for inspection) live here: they are retained for humans and are never restored into a later build. Linked TEST products are permanently Tier 3 -- test binaries, benches, examples built for tests, doctest products, test debug sidecars and test-specific incremental state may not enter cook, an rlib cache, a broad target/ cache, a compiler-cache archive, or any other cross-run reusable store. linked TEST PRODUCTS -- test binaries, harness executables, and fixture crates built for UI tests -- are Tier 3 wherever they live, INCLUDING `target/dylint/tests`; but the third-party dependency rlibs and build-script outputs that same directory holds are Tier 1 by identity-key stability (their key is the lint crate's `Cargo.lock`), and they are prepared by `soldr dylint cook --tree tests` (soldr#3042). soldr#3003's lesson was that scoping to a DIRECTORY instead of an artifact tier was the defect; a content-addressed cook of the dependency layer is the only admitted path for that layer, and `target/dylint/tests` itself remains excluded from every `actions/cache` key."
   },
   "exceptions": {
-    "attestation-evidence": "A tiny per-gate ci-attestation side entry (zackees/ci.yml#198, GATE-010; soldr#3534): the compact JSON of one stamp-valid `Ci-Attestation:` trailer, keyed by its gate and its commit's human-readable, ancestor-defining lineage label (att1-<gate>-m<b>-c<k>-<sha10>[-pr-<N>]). It is evidence, not a build product: nothing restores it into a compile; later runs LIST the keys (GET-only REST) to decide which caches are valid to hydrate. A few hundred bytes each.",
+    "attestation-evidence": "Tiny run metadata that is evidence about a build, never a build product: setup-soldr verdict manifests and solo-layer tombstones. (The original per-gate ci-attestation side entries, att1-<gate>-m<b>-c<k>-<sha10>, zackees/ci.yml#198 GATE-010, were retired after the prooft migration soldr#4415: nothing writes or reads them; leftovers age out under check_cache_budget.py RETIRED_PREFIXES.)",
     "release-deliverable": "The shipped output. Its lifetime is the release, not a build; it is uploaded to be published, never restored into a compile.",
     "pinned-immutable-download": "A third-party download pinned to an exact, immutable version (rustup toolchain, xwin MSVC CRT+SDK slice, Apple SDK 14.5, crates.io registry sources). The identity key is the version string and the bytes never change under it, so the entry is as stable as a key can be.",
     "dylint-foundation": "The ci-test Dylint foundation: cargo-dylint / dylint-link plus the one exact nightly every lint manifest declares. Keyed on that nightly, and required by contract to never reuse or invalidate the stable target tree (CLAUDE.md, ci-test verb).",
@@ -24,17 +24,6 @@
   ],
   "family_groups_comment": "soldr#3618: ci.toml [cache.family] is the ONE declaration of every cache family's key prefix and size; this object holds no byte numbers. Each group lists the ci.toml families it owns (ci_toml_families; every ci.toml family belongs to exactly one group), the ownership entries R7 checks, and the janitor's `evict` policy (lru | newest | newest-per-lineage | absent = never evicted for budget), which ci.toml's own `evict` (\"lru\" only) cannot spell. .github/scripts/cache_families.py composes the janitor's budget: a group's allocation is the SUM of its members' ci.toml footprints (CACHE-004 arithmetic), total_max_bytes is the sum over all families, and fail_total_bytes is ci.toml [cache].budget. History: soldr#3047 introduced the per-family allocation here; the 2026-09-01 measurement it was sized from is tests/fixtures/actions-cache/listing-2026-09-01.json.",
   "family_groups": {
-    "attestation-evidence": {
-      "ci_toml_families": [
-        "att1"
-      ],
-      "evict": "lru",
-      "evict_rationale": "Evidence for hydration decisions; losing an old entry only makes a later run pick an older (or no) attested ancestor. The PR janitor deletes a closed PR's entries by their -pr-<N> suffix.",
-      "entries": [
-        "ci-pre-attestation-side-entries"
-      ],
-      "rationale": "zackees/ci.yml#198 pilot: one ~330-byte entry per attested gate per PR head (7 gates). Carved from experiment-lanes, which evicts least-recently-used."
-    },
     "verdict-manifest": {
       "ci_toml_families": [
         "verdict-manifest"
@@ -205,14 +194,6 @@
     }
   },
   "entries": [
-    {
-      "id": "ci-pre-attestation-side-entries",
-      "workflow": "ci-pre.yml",
-      "step": "Save attestation side entry <i> (16 slots)",
-      "mechanism": "actions/cache",
-      "tier": "attestation-evidence",
-      "rationale": "Per-gate ci-attestation evidence (compact JSON) keyed by lineage label; listed, never restored into a build."
-    },
     {
       "id": "setup-soldr-verdict-manifest",
       "workflow": "ci.yml",

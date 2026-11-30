@@ -204,9 +204,7 @@ bosn ci report <run>          # first failing step with its log tail
 Measured on 2026-10-12 (bosn 0.1.21, act `0.2.89-act2.15`, 4 jobs, tree
 `6707c250`): cold run 26.8 min, identical-tree warm run 19.8 min, all jobs green.
 The run conclusion is `incomplete`, not `success`, because `publish-npm` needs
-an OIDC issuer and is reported `remote_only` (GATE-012). The
-`ci-attestations` resolve step fails without a GitHub token and is
-`continue-on-error`. That is several times the gate's own `tests` lane, so the
+an OIDC issuer and is reported `remote_only` (GATE-012). That is several times the gate's own `tests` lane, so the
 replay is an on-demand parity check, not a gate lane: speed of the PR push
 loop wins, and remote CI still runs the job.
 

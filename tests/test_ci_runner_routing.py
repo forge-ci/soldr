@@ -47,7 +47,6 @@ POOL = (
     f"${{{{ {SAME_REPO} && needs.fleet.outputs.runs-on != ''"
     " && fromJSON(needs.fleet.outputs.runs-on) || 'ubuntu-24.04' }}"
 )
-CI_PRE_POOL = POOL
 
 EXPECTED = {
     "ci.yml": {
@@ -69,7 +68,6 @@ EXPECTED = {
     "ci-pre.yml": {
         "cache-janitor": QUICK,
         "cache-budget": QUICK,
-        "attestations": CI_PRE_POOL,
     },
 }
 
@@ -111,7 +109,7 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-@pytest.mark.parametrize("workflow", sorted(EXPECTED))
+@pytest.mark.parametrize("workflow", ["ci.yml"])
 def test_fleet_selector_survives_a_dell_outage(workflow: str) -> None:
     fleet = _jobs(workflow)["fleet"]
     assert fleet["runs-on"] == QUICK
@@ -142,8 +140,9 @@ def test_pool_jobs_read_the_selector(workflow: str, job_id: str) -> None:
     assert "fleet" in _needs(_jobs(workflow)[job_id])
 
 
-def test_ci_pre_selector_matches_ci_yml() -> None:
-    # ci-pre waits on nothing in ci.yml (zackees/ci.yml#23), so it carries
-    # an identical copy of the selector for its attestations publisher.
-    assert _jobs("ci-pre.yml")["fleet"] == _jobs("ci.yml")["fleet"]
+def test_ci_pre_has_no_pool_jobs() -> None:
+    # ci-pre waits on nothing in ci.yml (zackees/ci.yml#23). Its only pool
+    # job (the retired ci-attestations publisher) took a selector copy; the
+    # remaining cache-control jobs all run on forge-quick.
+    assert "fleet" not in _jobs("ci-pre.yml")
     assert "needs" not in _jobs("ci.yml")["ci-pre"]
