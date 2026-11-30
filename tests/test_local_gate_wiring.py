@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -468,6 +470,39 @@ def test_a_scoped_run_builds_the_wrapper_once_into_the_test_profile_dir(
     assert not list(target.rglob(".soldr-nextest-wrapper.build-lock")), (
         "lock left behind"
     )
+
+
+@UNIX_ONLY
+@pytest.mark.skipif(shutil.which("flock") is None, reason="flock is unavailable")
+def test_scoped_wrapper_waits_for_the_kernel_build_lock(tmp_path: Path) -> None:
+    import fcntl
+
+    profile = tmp_path / "target" / "debug"
+    test_binary = _echo_script(profile / "deps" / "t", "test")
+    fake = _fake_cargo(tmp_path)
+    script = fake.path.read_text(encoding="utf-8")
+    fake.path.write_text(
+        script.replace(
+            "#!/bin/sh\n", "#!/bin/sh\nif (: >&9) 2>/dev/null; then exit 77; fi\n", 1
+        ),
+        encoding="utf-8",
+    )
+    lock = profile / ".soldr-nextest-wrapper.build-lock.guard"
+    with ThreadPoolExecutor(max_workers=1) as pool, lock.open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        waiter = pool.submit(
+            _shim, [str(test_binary)], None, CI="true", CARGO=str(fake.path)
+        )
+        try:
+            with pytest.raises(TimeoutError):
+                waiter.result(timeout=1.5)
+            assert not fake.log.exists()
+        finally:
+            fcntl.flock(guard, fcntl.LOCK_UN)
+        run = waiter.result(timeout=10)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == f"built {test_binary}"
+    assert len(fake.log.read_text(encoding="utf-8").splitlines()) == 1
 
 
 @UNIX_ONLY

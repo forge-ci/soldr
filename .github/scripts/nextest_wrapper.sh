@@ -22,15 +22,15 @@
 #      (`debug` is Cargo's `test` profile; a triple-shaped directory under a
 #      visible Cargo target root is a `--target` triple), and the build uses
 #      the run's own Cargo (`$CARGO`, never a bare `cargo`; soldr#2878) under
-#      an atomic mkdir lock so concurrent first tests wait for one build.
+#      a kernel lock when available and an atomic mkdir lock for compatibility.
 #      Nextest setup scripts cannot do this: they are given no target dir,
 #      Cargo profile or triple (nextest 0.9.140), which only this path names;
 #   4. otherwise -- no `deps/` path, no `$CARGO` (an archive host, where
 #      Cargo is absent and a build must not be attempted), or a failed build
 #      -- refuse, loudly: a test never runs unwrapped.
 #
-# POSIX sh and parameter expansion only -- no dirname, flock or python3: the
-# macOS Recovery guest has none of them guaranteed.
+# The hot path needs only POSIX sh. The cold path uses flock when available;
+# the macOS Recovery guest can still use the directory lock alone.
 #
 # zackees/ci.yml#168 (GATE-005), soldr#3516: soldr's tests start soldr
 # brokers and daemons, and a leaked fixture daemon once claimed the real
@@ -103,9 +103,32 @@ case "${above##*/}" in
     ;;
 esac
 lock="$profile_dir/.$NAME.build-lock"
+guard_open=0
+if command -v flock >/dev/null 2>&1; then
+    # Keep the guard inode even after unlocking: a waiter may already have
+    # opened it. The directory protocol below also honors older wrappers.
+    exec 9>>"$lock.guard" || refuse "could not open the build lock ($lock.guard)" "$@"
+    flock -w 1800 9 || refuse "timed out waiting for the build lock ($lock.guard)" "$@"
+    guard_open=1
+fi
+close_guard() {
+    if [ "$guard_open" -eq 1 ]; then
+        exec 9>&-
+    fi
+}
+exec_built_wrapper() {
+    close_guard
+    exec "$wrapper" "$@"
+}
+build_wrapper() (
+    # The waiting shell keeps the lock; Cargo and its broker must not inherit it.
+    close_guard
+    exec "$CARGO" "$@"
+)
+[ -x "$wrapper" ] && exec_built_wrapper "$@"
 waited=0
 until mkdir "$lock" 2>/dev/null; do # stdio-ok: "exists" is the expected answer while another test holds the lock
-    [ -x "$wrapper" ] && exec "$wrapper" "$@"
+    [ -x "$wrapper" ] && exec_built_wrapper "$@"
     for marker in "$lock"/*; do
         owner="${marker##*/}"
         # Older shims wrote their PID inside a file named "pid".
@@ -130,14 +153,14 @@ done
 if [ ! -x "$wrapper" ]; then
     echo "nextest_wrapper.sh: building $NAME into $profile_dir (soldr#3454)" >&2
     if [ -n "$triple" ]; then
-        "$CARGO" build -p "$NAME" --bin "$NAME" --profile "$profile" \
+        build_wrapper build -p "$NAME" --bin "$NAME" --profile "$profile" \
             --target "$triple" --target-dir "$target_root" 1>&2
     else
-        "$CARGO" build -p "$NAME" --bin "$NAME" --profile "$profile" \
+        build_wrapper build -p "$NAME" --bin "$NAME" --profile "$profile" \
             --target-dir "$target_root" 1>&2
     fi
 fi
 rm "$lock/$$"
 rmdir "$lock"
 [ -x "$wrapper" ] || refuse "building it with $CARGO did not produce $wrapper" "$@"
-exec "$wrapper" "$@"
+exec_built_wrapper "$@"

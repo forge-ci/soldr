@@ -28,12 +28,12 @@ pub use trust::{
     CHECKSUMS_FILE_ENV_VAR, TRUST_MODE_ENV_VAR,
 };
 
-pub mod rustup_init;
 /// soldr#2132: shared retry-with-backoff for network fetches.
 /// soldr#2310 — GitHub ref/release resolution for `soldr install`.
 pub mod install_api;
 mod net_guard;
 pub(crate) mod retry;
+pub mod rustup_init;
 pub(crate) mod segmented_download;
 /// soldr#2310 — whole-source-tree acquisition via GitHub codeload zips.
 pub mod source_zip;
