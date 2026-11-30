@@ -388,7 +388,7 @@ def checks() -> list[Check]:
                 "--baseline",
                 "ci/py-lint-baseline.json",
             ),
-            "guards",
+            "py-static",
         ),
         # Check mode, not --fix (zackees/ci.yml#166): a gate that rewrote files
         # could not attest the tree it was given (`ci-lint local-gate run`

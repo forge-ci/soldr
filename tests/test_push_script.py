@@ -17,21 +17,29 @@ def test_push_execs_prooft_from_one_pin() -> None:
     assert '"prooft", "--push", *sys.argv[1:]' in text
 
 
+def test_push_defaults_both_prooft_and_python_lint_to_main() -> None:
+    text = (ROOT / "push").read_text(encoding="utf-8")
+    assert 'base = target.base or "main"' in text
+    assert "SOLDR_PUSH_BASE=base" in text
+    assert '["--base", base]' in text
+
+
 def test_push_runs_no_tests_and_no_bypass() -> None:
     text = (ROOT / "push").read_text(encoding="utf-8")
     for flag in ("--test", "--no-lint", "--no-proof", "--no-attest"):
         assert flag not in text, flag
 
 
-def test_push_attests_only_the_complete_soldr_lint_lane() -> None:
+def test_push_declares_parallel_host_and_conditional_python_lint() -> None:
     policy = yaml.safe_load((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
     assert policy["lanes"] == {
-        "ci-lint": {"stage": "lint", "run": ["soldr", "lint", "--check", "--host-only"]}
+        "ci-lint": {"stage": "lint", "run": ["python3", "ci/push_lint.py"]}
     }
     assert [
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "ci-lint"
     ] == ["rust/all/lint"]
-    assert not (ROOT / "ci" / "push_gate.py").exists()
+    assert policy["gates"]["python/all/lint"] == {"lane": "py-static"}
+    assert policy["gates"]["python/all/unchanged"] == {"lane": "py-static"}
 
 
 def test_prooft_admission_runs_hosted_python_checks() -> None:
@@ -44,7 +52,9 @@ def test_prooft_admission_runs_hosted_python_checks() -> None:
     legacy_checkout = next(
         step for step in job["steps"] if step.get("with", {}).get("path") == ".ci-lint"
     )
-    assert legacy_checkout["if"] == gate["if"]
+    mode = next(step for step in job["steps"] if step.get("id") == "mode")
+    assert job["steps"].index(legacy_checkout) < job["steps"].index(mode)
+    assert mode["env"]["PYTHONPATH"] == ".ci-lint"
     assert job["outputs"]["skip_lint"] == "${{ steps.gate.outputs.skip_lint }}"
     assert any(
         step.get("run", "").endswith("ci/local_gate.py --lane lint")
