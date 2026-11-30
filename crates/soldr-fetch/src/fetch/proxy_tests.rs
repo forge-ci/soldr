@@ -20,14 +20,16 @@ const BODY: &[u8] = b"soldr proxy read-through fixture\n";
 const ORIGIN_URL: &str = "https://github.com/forge-ci/proxy-fixture/releases/download/v1/part.bin";
 
 /// Serve `body` after `delay` for every request; count the requests.
-async fn spawn_upstream(body: &'static [u8], delay: Duration) -> (String, Arc<AtomicUsize>) {
+async fn spawn_upstream(body: impl Into<Arc<[u8]>>, delay: Duration) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
+    let body = body.into();
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);
+            let body = Arc::clone(&body);
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 2048];
@@ -43,7 +45,7 @@ async fn spawn_upstream(body: &'static [u8], delay: Duration) -> (String, Arc<At
                     body.len()
                 );
                 let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(body).await;
+                let _ = socket.write_all(&body).await;
                 let _ = socket.shutdown().await;
             });
         }
@@ -155,7 +157,8 @@ fn concurrent_misses_share_one_upstream_fetch() {
 #[test]
 fn corrupt_upstream_is_rejected_and_not_stored() {
     runtime().block_on(async {
-        let (upstream, count) = spawn_upstream(b"tampered bytes!\n", Duration::ZERO).await;
+        let (upstream, count) =
+            spawn_upstream(b"tampered bytes!\n".as_slice(), Duration::ZERO).await;
         let (mirror, stats, store) = start_proxy(&upstream).await;
         let _env = MirrorEnv::set(&mirror, true);
         assert!(client_download().await.is_err(), "tampered bytes refused");
@@ -168,4 +171,193 @@ fn corrupt_upstream_is_rejected_and_not_stored() {
             "a rejected object is never served from the store"
         );
     });
+}
+
+const TREE_URL: &str =
+    "https://forge-ci.github.io/soldr-toolchain/assets/zstd/1/linux-x64-gnu/bundle.tar.zst";
+
+fn tree_archive() -> &'static [u8] {
+    use kernal_api::archive::streaming::{TarBuilder, TarHeader, ZstdEncoder};
+    static ARCHIVE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    ARCHIVE.get_or_init(|| {
+        let mut tar = TarBuilder::new(ZstdEncoder::new(Vec::new(), 1).unwrap());
+        let mut header = TarHeader::new_gnu();
+        header.set_size(BODY.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, "payload", BODY).unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    })
+}
+
+async fn tree_request(mirror: &str, digest: Option<&str>) -> Vec<u8> {
+    let addr = mirror.strip_prefix("http://").unwrap();
+    let target = TREE_URL.strip_prefix("https:/").unwrap();
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let header = digest.map_or_else(String::new, |digest| {
+        format!("x-soldr-sha256: {digest}\r\n")
+    });
+    socket
+        .write_all(format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\n{header}\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    socket.read_to_end(&mut response).await.unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200 "));
+    let end = response
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap();
+    response.split_off(end + 4)
+}
+
+async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds: bool) {
+    let digest = sha256_hex(archive);
+    let catalogue = serde_json::json!({
+        "entries": [{
+            "owner": "forge-ci", "repo": "soldr-toolchain", "tag": "v1",
+            "asset": "bundle.tar.zst", "url": TREE_URL, "sha256": digest,
+        }]
+    });
+    let (catalogue_url, _) =
+        spawn_upstream(catalogue.to_string().into_bytes(), Duration::ZERO).await;
+    let _catalogue = TreeEnv::set("SOLDR_TOOLCHAIN_CATALOGUE_URL", &catalogue_url);
+    let (upstream, count) = spawn_upstream(archive, Duration::ZERO).await;
+    let (mirror, stats, store) = start_proxy(&upstream).await;
+    let mut fetches = tokio::task::JoinSet::new();
+    for _ in 0..requests {
+        let (mirror, digest) = (mirror.clone(), digest.clone());
+        fetches.spawn(async move { tree_request(&mirror, Some(&digest)).await });
+    }
+    while let Some(bytes) = fetches.join_next().await {
+        assert_eq!(bytes.unwrap(), archive);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let counter = if succeeds {
+        "tree_extracted"
+    } else {
+        "tree_extract_failed"
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let stats = std::fs::read(store.path().join("stats.json")).unwrap_or_default();
+            let value: serde_json::Value = serde_json::from_slice(&stats).unwrap_or_default();
+            if value[counter] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("one background extraction outcome");
+    if succeeds {
+        assert_read_only_tree(&mirror, &stats, store.path()).await;
+    } else {
+        assert_eq!(tree_request(&mirror, Some(&digest)).await, archive);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.tree_extract_failed.load(Ordering::Relaxed), 1);
+    }
+}
+
+async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::path::Path) {
+    let trees = std::fs::read_dir(store.join("trees/v1")).unwrap();
+    let trees: Vec<_> = trees.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(trees.len(), 1);
+    assert_eq!(stats.tree_extracted.load(Ordering::Relaxed), 1);
+    assert_eq!(stats.tree_extract_failed.load(Ordering::Relaxed), 0);
+    // Block write access at the lock path even when the test runs as root.
+    let root = store.join("trees");
+    let key = trees[0].file_name().unwrap().to_str().unwrap();
+    let lock = root.join("locks").join(format!("{key}.lock"));
+    std::fs::rename(&lock, root.join("original.lock")).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let stamp_path = trees[0].join("stamp.json");
+    let stamp = std::fs::read(&stamp_path).unwrap();
+    let _root = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", &root);
+    let _mirror = MirrorEnv::set(mirror, true);
+    let index = super::get_or_fetch().await;
+    let dest = tempfile::tempdir().unwrap();
+    crate::fetch::extract_cache::catalogue(
+        &crate::core::SoldrPaths::new().unwrap(),
+        &index.entries[0],
+        "syslib-tar-zst/1",
+        crate::fetch::extract_cache::tar_options(),
+        dest.path(),
+        |_, _| panic!("a read-only hit must not decompress"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(dest.path().join("payload")).unwrap(), BODY);
+    assert_eq!(std::fs::read(stamp_path).unwrap(), stamp);
+    assert_eq!(stats.tree_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(tree_hit_status(mirror, "bogus", 0).await, 400);
+    assert_eq!(tree_hit_status(mirror, key, 1024 * 1024).await, 400);
+    assert_eq!(stats.tree_hits.load(Ordering::Relaxed), 1);
+    let counters = std::fs::read(store.join("stats.json")).unwrap();
+    let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap();
+    assert_eq!(counters["tree_hits"], 1);
+}
+
+#[test]
+fn background_tree_from_one_verified_fetch() {
+    runtime().block_on(background_tree_case(tree_archive(), 1, true));
+}
+
+#[test]
+fn background_tree_coalesces_concurrent_fetches() {
+    runtime().block_on(background_tree_case(tree_archive(), 8, true));
+}
+
+#[test]
+fn background_tree_failure_preserves_blob() {
+    runtime().block_on(background_tree_case(BODY, 1, false));
+}
+
+#[test]
+fn background_tree_ignores_stream_only_archives() {
+    runtime().block_on(async {
+        let (upstream, count) = spawn_upstream(tree_archive(), Duration::ZERO).await;
+        let (mirror, stats, store) = start_proxy(&upstream).await;
+        assert_eq!(tree_request(&mirror, None).await, tree_archive());
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(stored_blobs(store.path()), 0);
+        assert_eq!(stats.tree_extracted.load(Ordering::Relaxed), 0);
+        assert!(!store.path().join("trees/v1").exists());
+    });
+}
+
+// Nextest runs these tests in separate processes.
+struct TreeEnv(&'static str, Option<std::ffi::OsString>);
+
+impl TreeEnv {
+    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let previous = std::env::var_os(name);
+        std::env::set_var(name, value);
+        Self(name, previous)
+    }
+}
+
+impl Drop for TreeEnv {
+    fn drop(&mut self) {
+        if let Some(previous) = self.1.take() {
+            std::env::set_var(self.0, previous);
+        } else {
+            std::env::remove_var(self.0);
+        }
+    }
+}
+
+async fn tree_hit_status(mirror: &str, key: &str, length: usize) -> u16 {
+    let addr = mirror.strip_prefix("http://").unwrap();
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    socket
+        .write_all(
+            format!("POST /_soldr/tree-hit/{key} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {length}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).await.unwrap();
+    response.split_whitespace().nth(1).unwrap().parse().unwrap()
 }

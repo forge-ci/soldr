@@ -21,7 +21,7 @@ pub(crate) use super::{retry, segmented_download, stream_download, trust};
 
 pub use catalogue_lookup::*;
 pub use catalogue_model::*;
-pub(crate) use catalogue_transport::{materialize_catalogue_entry, sha256_file};
+pub(crate) use catalogue_transport::{copy_and_hash, materialize_catalogue_entry, sha256_file};
 pub use toolchain_origin::*;
 
 /// Return the URL Soldr will actually request for this catalogue entry.

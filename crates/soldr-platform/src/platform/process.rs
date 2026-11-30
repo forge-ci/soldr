@@ -19,3 +19,5 @@ pub mod spawn_exclusion;
 pub mod spawn_helper;
 pub mod terminate;
 pub mod test_child;
+
+pub use crate::platform_imp::process::lower_current_thread_priority;

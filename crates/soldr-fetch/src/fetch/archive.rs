@@ -303,7 +303,7 @@ async fn download_and_extract_with_pin_inner(
 }
 
 #[derive(Clone, Copy)]
-enum ArchiveFormat {
+pub(super) enum ArchiveFormat {
     Zip,
     Gzip,
     Zstd,
@@ -314,7 +314,7 @@ enum ArchiveFormat {
 }
 
 impl ArchiveFormat {
-    fn detect(name: &str) -> Self {
+    pub(super) fn detect(name: &str) -> Self {
         for (format, suffixes) in [
             (Self::Zip, &[".zip"][..]),
             (Self::Gzip, &[".tar.gz", ".tgz"]),
@@ -330,7 +330,7 @@ impl ArchiveFormat {
         Self::Raw
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Zip => "zip",
             Self::Gzip => "tar.gz",
@@ -343,7 +343,7 @@ impl ArchiveFormat {
     }
 }
 
-fn extract_tool_asset(
+pub(super) fn extract_tool_asset(
     archive: &Path,
     dest: &Path,
     format: ArchiveFormat,

@@ -145,6 +145,12 @@ pub fn effective_mirror_report() -> String {
 
 use super::{safe_asset_url, Method, PendingRequest, Response};
 
+tokio::task_local! {
+    // A proxy must resolve its own catalogue at the origin, even when
+    // its process also has a client-side mirror configured.
+    static DIRECT_ONLY: ();
+}
+
 #[path = "proxy.rs"]
 pub mod proxy;
 
@@ -195,7 +201,8 @@ impl PendingRequest {
     /// The mirror URL for this request, or `None` to go direct. Only
     /// credential-free GET/HEAD requests are mirrored.
     pub(crate) fn mirror_target(&self) -> std::io::Result<Option<String>> {
-        if !matches!(self.method, Method::Get | Method::Head)
+        if DIRECT_ONLY.try_with(|_| ()).is_ok()
+            || !matches!(self.method, Method::Get | Method::Head)
             || self
                 .headers
                 .iter()

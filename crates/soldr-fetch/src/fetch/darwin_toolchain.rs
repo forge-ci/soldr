@@ -285,7 +285,11 @@ async fn ensure_from_index(
     Ok(result)
 }
 
-fn extract_unit(archive: &Path, dest: &Path, resources_only: bool) -> Result<(), SoldrError> {
+pub(super) fn extract_unit(
+    archive: &Path,
+    dest: &Path,
+    resources_only: bool,
+) -> Result<(), SoldrError> {
     let decoder = streaming::ZstdDecoder::new(std::fs::File::open(archive)?)?;
     super::tar_extract::unpack_tar_filtered(
         &mut streaming::TarArchive::new(decoder),

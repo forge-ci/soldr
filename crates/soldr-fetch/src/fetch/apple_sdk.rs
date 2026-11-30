@@ -513,7 +513,10 @@ fn validate_extracted_sdk(sdk_dir: &Path) -> Result<(), SoldrError> {
     Ok(())
 }
 
-fn extract_tar_zst_tree<R: std::io::Read>(reader: R, dest: &Path) -> Result<(), SoldrError> {
+pub(super) fn extract_tar_zst_tree<R: std::io::Read>(
+    reader: R,
+    dest: &Path,
+) -> Result<(), SoldrError> {
     let zst = streaming::ZstdDecoder::new(reader)
         .map_err(|e| SoldrError::Archive(format!("zstd decoder init: {e}")))?;
     let mut archive = streaming::TarArchive::new(zst);
