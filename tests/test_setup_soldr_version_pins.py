@@ -35,6 +35,8 @@ VERSION = re.compile(r"\s*version:\s*(\S+)")
 
 # Call sites that may pin, and why. Each entry is load-bearing.
 EXEMPT = {
+    # The CI bootstrap must match Cargo.toml's embedded zccache exactly (#3458).
+    "_build-and-test.yml": "workspace zccache compatibility",
     # A measurement baseline, frozen at 0.7.28 on purpose so the cache-delta
     # numbers stay comparable across runs. It is an experiment, not a lane.
     "cache-delta-experiment.yml": "0.7.28 experiment baseline",

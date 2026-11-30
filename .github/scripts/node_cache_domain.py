@@ -136,7 +136,35 @@ def acquire(
     return slot
 
 
-def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
+def link_tier_two_archive(workspace: Path, domain: Path) -> Path:
+    """Alias the parent so tar only stores the real daemon-state directory."""
+    alias = workspace / "target/.soldr-tier2"
+    destination = domain / "cache/zccache"
+    destination.mkdir(parents=True, exist_ok=True)
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    if alias.is_symlink():
+        alias.unlink()
+    alias.symlink_to(destination, target_is_directory=True)
+    return alias
+
+
+def rebase_tier_two_lineages(domain: Path, source: Path, bootstrap: Path) -> None:
+    """Map restored generation markers to this job's two daemon binary paths."""
+    destinations = ((source.parts[-4:], source), (bootstrap.parts[-3:], bootstrap))
+    store = domain / "cache/zccache/daemon-state"
+    for marker in store.glob("embedded-v1-soldr-daemon-*/image-source"):
+        if marker.parent.is_symlink() or marker.is_symlink() or not marker.is_file():
+            continue
+        old = Path(marker.read_text(encoding="utf-8"))
+        for suffix, canonical in destinations:
+            if old.parts[-len(suffix) :] == suffix and old != canonical:
+                marker.write_text(str(canonical), encoding="utf-8")
+                break
+
+
+def select(
+    env: dict[str, str], target: str, runner_temp: Path, workspace: Path | None = None
+) -> None:
     state = runner_temp / STATE_FILE
     if state.is_file():
         slot = Path(state.read_text(encoding="utf-8").strip())
@@ -146,6 +174,8 @@ def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
     if domain.is_symlink():
         raise ValueError(f"host CI cache root is a symlink: {domain}")
     domain.mkdir(parents=True, exist_ok=True)
+    if workspace is not None:
+        link_tier_two_archive(workspace, domain.resolve())
     with Path(env["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         output.write(f"SOLDR_CACHE_DIR={domain}\n")
         output.write(f"ZCCACHE_CACHE_DIR={domain / 'cache' / 'zccache'}\n")
@@ -252,7 +282,8 @@ def release(runner_temp: Path, *, success: bool = False) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("acquire", "select", "attach-dylint", "release")
+        "action",
+        choices=("acquire", "select", "rebase-tier-two", "attach-dylint", "release"),
     )
     parser.add_argument("--target")
     parser.add_argument("--runner-temp", type=Path, required=True)
@@ -270,7 +301,17 @@ def main(argv: list[str]) -> int:
     if not args.target:
         parser.error(f"{args.action} needs --target")
     if args.action == "select":
-        select(dict(os.environ), args.target, args.runner_temp)
+        select(dict(os.environ), args.target, args.runner_temp, args.workspace)
+    elif args.action == "rebase-tier-two":
+        bootstrap = shutil.which("soldr")
+        if bootstrap is None:
+            parser.error("rebase-tier-two needs the bootstrap soldr on PATH")
+        source_dir = args.runner_temp / "soldr-source-driver" / args.target / "debug"
+        rebase_tier_two_lineages(
+            Path(os.environ["SOLDR_CACHE_DIR"]),
+            (source_dir / "soldr-daemon").resolve(),
+            Path(bootstrap).resolve().with_name("soldr-daemon").resolve(),
+        )
     else:
         acquire(dict(os.environ), args.target, args.runner_temp, args.workspace)
     return 0
