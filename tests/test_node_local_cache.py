@@ -406,32 +406,41 @@ def test_tier_two_archive_path_is_the_same_on_both_runner_fleets() -> None:
         assert "path: target/.soldr-tier2/daemon-state" in _step_body(workflow, name)
 
 
-def test_tier_two_archive_alias_keeps_the_daemon_on_its_real_root(
-    tmp_path: Path,
-) -> None:
+def test_tier_two_archive_moves_between_real_runner_directories(tmp_path: Path) -> None:
     script = _load_script()
     hosted = tmp_path / "hosted"
     hosted_domain = tmp_path / "temp" / "host-ci"
     dell = tmp_path / "dell"
     dell_domain = tmp_path / "persistent" / "host-ci"
     path = Path("target/.soldr-tier2/daemon-state")
-    for workspace, domain in ((hosted, hosted_domain), (dell, dell_domain)):
-        script.link_tier_two_archive(workspace, domain)
-        assert (workspace / path).parent.is_symlink()
-        assert (workspace / path).resolve() == domain / "cache/zccache/daemon-state"
-        assert not domain.is_symlink()
-    (hosted / path).mkdir()
-    (hosted / path / "index.bin").write_bytes(b"cache index")
+    store = Path("cache/zccache/daemon-state")
+    generation = "embedded-v1-soldr-daemon-existing"
+    source = hosted_domain / store / generation
+    source.mkdir(parents=True)
+    (source / "index.bin").write_bytes(b"archive index")
+
+    script.stage_tier_two_archive(hosted, hosted_domain)
+    assert not (hosted / path).parent.is_symlink()
+    assert (hosted / path / generation / "index.bin").read_bytes() == b"archive index"
+    assert (source / "index.bin").is_file()
+
     archive = tmp_path / "cache.tar"
     with tarfile.open(archive, "w") as output:
         output.add(hosted / path, arcname=str(path))
+    dell.mkdir()
     with tarfile.open(archive) as saved:
-        # The cache's tar runs with the workspace as its working directory.
-        # This fixture controls all entries and checks extraction through the alias.
-        saved.extractall(dell, filter="fully_trusted")
+        saved.extractall(dell, filter="data")
+
+    local = dell_domain / store / generation
+    local.mkdir(parents=True)
+    (local / "index.bin").write_bytes(b"newer local index")
+    (dell / path / "embedded-v1-soldr-daemon-seed").mkdir()
+    (dell / path / "embedded-v1-soldr-daemon-seed" / "index.bin").write_bytes(b"seed")
+    script.import_tier_two_archive(dell, dell_domain)
+    assert (local / "index.bin").read_bytes() == b"newer local index"
     assert (
-        dell_domain / "cache/zccache/daemon-state/index.bin"
-    ).read_bytes() == b"cache index"
+        dell_domain / store / "embedded-v1-soldr-daemon-seed" / "index.bin"
+    ).read_bytes() == b"seed"
 
 
 def test_restored_tier_two_store_retains_both_lineages_on_another_runner(
@@ -452,7 +461,7 @@ def test_restored_tier_two_store_retains_both_lineages_on_another_runner(
         marker.parent.mkdir(parents=True)
         marker.write_text(lineage, encoding="utf-8")
 
-    script.rebase_tier_two_lineages(domain, source, bootstrap)
+    script.rebase_tier_two_lineages(store, source, bootstrap)
     for name, lineage in {
         "bootstrap": str(bootstrap),
         "source": str(source),

@@ -274,8 +274,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/scripts/node_cache_domain.py select \
-            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
-            --workspace "$GITHUB_WORKSPACE"
+            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}"
           echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
@@ -290,7 +289,7 @@ jobs:
       # (soldr#2451 toggles are untouched).
       #
       # The workspace-relative path gives hosted and Dell runners the same
-      # Actions cache version. Its parent points into the real daemon domain.
+      # Actions cache version. Tar reads a real directory in the workspace.
       # Path shape is a deliberate reference fix against soldr#3041's literal
       # text, recorded in soldr#3039: the issue proposed caching
       # `cache/zccache` with `!.../logs` and `!.../history` negations.
@@ -343,11 +342,11 @@ jobs:
             zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
             zccache-unit-v1-${{ inputs.target }}-
 
-      - name: Rebase restored Tier-2 store lineages
+      - name: Import the restored Tier-2 store
         if: steps.zccache_unit_store.outputs.cache-matched-key != ''
         shell: bash
         run: |
-          python3 .github/scripts/node_cache_domain.py rebase-tier-two \
+          python3 .github/scripts/node_cache_domain.py import-tier-two \
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}"
 
       # soldr#3120: the cutoff for measure_zccache_working_set.py. Store files
@@ -848,6 +847,12 @@ jobs:
       # run saves a fresh generation; `check_cache_budget.py --prune`
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
+      - name: Stage Tier-2 zccache object store
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py stage-tier-two --runner-temp "${{ runner.temp }}"
+
       - name: Save Tier-2 zccache object store (soldr#3102)
         if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
