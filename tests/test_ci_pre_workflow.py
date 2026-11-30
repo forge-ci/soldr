@@ -9,6 +9,7 @@ fast, it never blocks a build, and every trigger reaches one janitor.
 from __future__ import annotations
 
 import ast
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -85,12 +86,13 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         assert job["timeout-minutes"] <= 2, job_id
         assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
-        assert len(checkouts) == 1, job_id
-        assert checkouts[0]["with"]["sparse-checkout"], job_id
+        assert len(checkouts) == (2 if job_id == "owner-attestation" else 1), job_id
+        assert all(step["with"]["sparse-checkout"] for step in checkouts), job_id
 
 
 def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> None:
-    for job in _load("ci-pre.yml")["jobs"].values():
+    for job_id in ("cache-janitor", "cache-budget"):
+        job = _load("ci-pre.yml")["jobs"][job_id]
         checkout = next(
             step for step in job["steps"] if "checkout" in step.get("uses", "")
         )
@@ -111,14 +113,11 @@ FORGE_QUICK_RUNS_ON = (
 
 
 def test_ci_attestation_side_entries_are_retired() -> None:
-    """soldr#4415 follow-up (zackees/ci.yml#198, GATE-010): prooft pushes
-    attest only rust/all/lint, so the att1-* side entries hydrated nothing.
-    ci-pre keeps only its cache-control jobs; ci-mode reads the
-    `Ci-Attestation:` trailers straight from the commit."""
+    """CI Pre reads commit receipts directly, without publishing cache entries."""
     jobs = _load("ci-pre.yml")["jobs"]
-    assert set(jobs) == {"cache-janitor", "cache-budget"}
+    assert set(jobs) == {"cache-janitor", "cache-budget", "owner-attestation"}
     text = (WORKFLOWS / "ci-pre.yml").read_text(encoding="utf-8")
-    for retired in ("attest keys", "att1-", "steps.att.outputs", "fetch-depth: 0"):
+    for retired in ("attest keys", "att1-", "steps.att.outputs"):
         assert retired not in text, retired
 
 
@@ -145,7 +144,9 @@ def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     assert verdict["permissions"]["actions"] == "write"
     # soldr#3342: the post-main-CI sweep event must not run a verdict that races
     # the deletions it triggers, while every other event keeps it.
-    assert verdict["if"] == "${{ github.event_name != 'workflow_run' }}"
+    assert verdict["if"] == (
+        "${{ !inputs.check-owner-attestation && github.event_name != 'workflow_run' }}"
+    )
     run = " ".join(step.get("run", "") for step in verdict["steps"])
     assert "--event-name" in run and "--ref" in run
     assert (
@@ -298,3 +299,121 @@ def test_queue_traffic_is_still_swept_after_the_run_completes() -> None:
     assert job["permissions"]["actions"] == "write"
     step = next(s for s in job["steps"] if "run" in s)
     assert step["run"] == "python3 -m ci_lint cache janitor --repo ."
+
+
+@pytest.mark.parametrize(
+    ("proof", "accepted"),
+    [
+        ("complete", True),
+        ("missing", False),
+        ("partial", False),
+        ("target-added", False),
+        ("target-removed", False),
+        ("bad-stamp", False),
+        ("stale", False),
+        ("wrong-tree", False),
+        ("python-changed", True),
+        ("python-missing", False),
+    ],
+)
+def test_owner_attestation_checks_the_exact_head(
+    tmp_path: Path, proof: str, accepted: bool
+) -> None:
+    attestations = pytest.importorskip("ci_lint.attestations")
+    job = _load("ci-pre.yml")["jobs"]["owner-attestation"]
+    verifier = next(step for step in job["steps"] if step.get("id") == "verify")
+    assert job["permissions"] == {"contents": "read"}
+    checkout = job["steps"][0]["with"]
+    assert checkout["ref"] == "${{ github.event.pull_request.head.sha }}"
+    script = REPO_ROOT / checkout["sparse-checkout"].lstrip("/")
+    assert verifier["run"] == f"python3 {script.relative_to(REPO_ROOT)}"
+
+    def git(*args: str) -> str:
+        result = run_captured(
+            ["git", *args], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    manifest = tmp_path / "Cargo.toml"
+    target = "x86_64-unknown-linux-gnu"
+    cross = "aarch64-apple-darwin"
+
+    def write_targets(targets: list[str]) -> None:
+        manifest.write_text(
+            f"[workspace.metadata.soldr]\ntargets = {targets!r}\n",
+            encoding="utf-8",
+        )
+        git("add", "Cargo.toml")
+
+    write_targets([target, cross] if proof == "target-removed" else [target])
+    git("commit", "-qm", "Base")
+    base = git("rev-parse", "HEAD")
+    path = tmp_path / ("feature.py" if proof.startswith("python-") else "feature")
+    path.write_text("version = 1\n", encoding="utf-8")
+    git("add", ".")
+    write_targets([target, cross] if proof == "target-added" else [target])
+    git("commit", "-qm", "Change")
+    tree = git("rev-parse", "HEAD^{tree}")
+    gates = {
+        f"rust/{target}/clippy": "rust",
+        f"rust/{target}/dylint": "rust",
+        "general/all/lint-policy": "rust",
+        "python/all/unchanged": "py-static",
+    }
+    if proof == "partial":
+        del gates["general/all/lint-policy"]
+    if proof == "python-changed":
+        del gates["python/all/unchanged"]
+        gates.update(
+            (f"python/all/{check}", "py-static")
+            for check in ("basedpyright", "ruff-check", "ruff-format")
+        )
+    if proof != "missing":
+        trailers = [
+            attestations.make(
+                gate,
+                tree=tree,
+                parents=(base,),
+                lane=lane,
+                key="",
+                via="run",
+                secs=0,
+                at=1 if proof == "stale" else None,
+            ).trailer()
+            for gate, lane in gates.items()
+        ]
+        if proof == "bad-stamp":
+            trailers[0] = trailers[0].replace('"via":"run"', '"via":"reused"')
+        git("commit", "--amend", "-qm", "Change\n\n" + "\n".join(trailers))
+    if proof == "wrong-tree":
+        path.write_text("version = 2\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "--amend", "--no-edit", "-q")
+
+    output = tmp_path / "output"
+    result = run_captured(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(attestations.__file__).resolve().parents[1]),
+            "BASE_SHA": base,
+            "HEAD_SHA": git("rev-parse", "HEAD"),
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    if accepted:
+        assert output.read_text(encoding="utf-8") == "verified=true\n"
+    else:
+        assert (
+            "This PR head is not attested. Run ./push (prooft) to lint and attest it."
+            in result.stdout + result.stderr
+        )

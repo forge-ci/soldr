@@ -4,13 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import re
-import sys
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -275,65 +272,6 @@ def lookup_current_pull_request(
         return None
 
 
-def prooft_eligible(
-    event_name: str,
-    event: dict,
-    repository: str,
-    permission: str | None,
-    *,
-    replay: bool,
-) -> bool:
-    if (
-        event_name != "pull_request"
-        or replay
-        or permission not in {"write", "maintain", "admin"}
-    ):
-        return False
-    head_repo = (event["pull_request"]["head"].get("repo") or {}).get("full_name")
-    return bool(repository and head_repo == repository)
-
-
-def verify_python_push(event: dict, sha: str) -> None:
-    policy = importlib.import_module("ci_lint.python_attestation")
-    base = event["pull_request"]["base"]["sha"]
-    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
-        raise ValueError("[GATE-020] a valid PR base SHA is required")
-    error = policy.require_python_attestation(Path.cwd(), base, sha)
-    if error:
-        raise ValueError(error)
-
-
-def verify_prooft(sha: str, base: str, source: Path) -> bool:
-    # The verifier is pinned in ci.yml and this gate contract comes from the
-    # PR base's selector. The candidate cannot change the validation policy.
-    sys.path.insert(0, str(source.resolve()))
-    try:
-        prooft = importlib.import_module("prooft")
-        repo = prooft.open(".")
-        targets: set[str] = set()
-        for rev in (base, sha):
-            cargo = tomllib.loads(repo.git.run("show", f"{rev}:Cargo.toml"))
-            targets.update(cargo["workspace"]["metadata"]["soldr"]["targets"])
-        required = [
-            f"rust/{target}/{check}"
-            for target in sorted(targets)
-            for check in ("clippy", "dylint")
-        ]
-        if not required:
-            return False
-        policy = prooft.Policy.parse(
-            "version: 1\ngates:\n"
-            + "".join(f"  {gate}: {{lane: rust}}\n" for gate in required)
-        )
-        verdict = repo.verify(sha, policy=policy)
-        return not verdict.malformed and all(verdict.ok(gate) for gate in required)
-    except (ImportError, KeyError, OSError, ValueError, RuntimeError) as exc:
-        print(f"[GATE-003] prooft verification unavailable: {exc}")
-        return False
-    finally:
-        sys.path.pop(0)
-
-
 def verify_checkout(expected_sha: str, checked_out_sha: str) -> None:
     if checked_out_sha.lower() != expected_sha:
         raise ValueError(f"checked out {checked_out_sha}, expected {expected_sha}")
@@ -374,33 +312,10 @@ def main() -> int:
     )
     mode, sha = selection.mode, selection.checkout_sha
     verify_checkout(sha, args.checked_out_sha)
-    prooft_source = os.environ.get("PROOFT_SOURCE")
-    eligible = bool(
-        prooft_source
-        and prooft_eligible(
-            args.event_name,
-            event,
-            os.environ.get("GITHUB_REPOSITORY", ""),
-            permission,
-            replay=os.environ.get("ACT", "").strip().lower() == "true",
-        )
-    )
-    if eligible:
-        verify_python_push(event, sha)
-    prooft_attested = bool(
-        eligible
-        and prooft_source
-        and verify_prooft(
-            sha, event["pull_request"]["base"]["sha"], Path(prooft_source)
-        )
-    )
-    if prooft_attested:
-        print(f"[GATE-003] {sha[:12]} verified prooft lint attestation")
     if not args.github_output:
         raise ValueError("GITHUB_OUTPUT is required")
     with Path(args.github_output).open("a", encoding="utf-8") as output:
         output.write(f"mode={mode}\ncheckout_sha={sha}\n")
-        output.write(f"prooft_attested={str(prooft_attested).lower()}\n")
         output.write(f"selector_schema={SELECTOR_SCHEMA}\n")
         output.write(f"author_permission={permission or 'unknown'}\n")
     print(

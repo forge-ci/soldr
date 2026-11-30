@@ -392,15 +392,15 @@ branch is merged.
 
 ## Push attestation (forge-ci/ci.yml GATE-003, GATE-014, GATE-019)
 
-**Use `./push` for every PR head.** It runs `soldr lint --check --host-only`
-through prooft and records a tree-bound `Ci-Attestation:` trailer before
-pushing with a lease. CI verifies the proof using the PR base's policy for
-same-repository writer PRs. Older topic branches can still use their legacy
-local gate during the transition.
+**Use `./push` for every PR head.** It runs Clippy and Dylint on the declared
+targets, the repository guards and PY-002/PY-003, plus basedpyright and Ruff
+when Python inputs changed. Prooft records tree-bound `Ci-Attestation:`
+trailers before pushing with a lease.
 
-CI runs Python lint, guards and the Python suite in the Lint job. The Linux
-x64 job runs dependency checks, nextest and doctests, using the self-hosted
-pool for same-repository PRs.
+CI Pre requires the complete proof for PRs authored by `zackees`. CI mode
+uses that verdict to skip the hosted Lint job. The Python test suite has
+its own required CI job, and Linux x64 runs dependency checks, nextest and
+doctests. PRs from other authors use the hosted lint fallback.
 
 Every push to `main` runs the jobs for real, and a release candidate runs
 full CI on its exact SHA.

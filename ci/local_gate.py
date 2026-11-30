@@ -8,7 +8,7 @@ on its first push:
     uv run --no-project --python 3.13 python ci/local_gate.py --lane lint # = the remote Lint job
     uv run --no-project --python 3.13 python ci/local_gate.py --list
 
-Do not call this directly before pushing; call it through the attesting
+Use ./push to run and attest the lint checks. The legacy attesting
 wrapper, which runs it on a clean tree and stamps HEAD with a tree-bound
 `Local-Gate:` trailer that CI's `ci-mode` job verifies (see local-gate.toml):
 
@@ -19,7 +19,7 @@ Lanes:
 - `lint` = `py-static` + `guards`: every check the remote `Lint` job runs.
   The Lint job runs exactly `ci/local_gate.py --lane lint` and nothing else
   (GATE-001), so this list is the single source of truth for it.
-  `py-static` (ruff, flake8, isort, format, pylint, mypy) reads only Python;
+  `py-static` (Ruff and basedpyright) reads only Python;
   `guards` (repository-scanning guard scripts, the Python tests) read
   everything. They are separate lanes so the gate can cache them separately
   (GATE-007, zackees/ci.yml#177).
@@ -97,7 +97,17 @@ CI_LINT_REF = ci_lint_ref()
 # can be cached on its own: Python linters read only Python; guards scan the
 # whole repository; ci-lint is CI-surface and dependency policy (cheap);
 # rust compiles the workspace; tests runs the suite in a private soldr root.
-LANES = ("py-static", "guards", "ci-lint", "rust", "cross", "wine", "winvm", "tests")
+LANES = (
+    "py-static",
+    "guards",
+    "ci-lint",
+    "rust",
+    "cross",
+    "wine",
+    "winvm",
+    "tests",
+    "python-tests",
+)
 # zackees/ci.yml#198 phase 2: Clippy and Dylint for the non-Linux targets, run
 # from this Linux host. No ordinary PR job lints these targets, so the
 # attestation adds coverage rather than replacing a remote job (experiment X1
@@ -116,16 +126,30 @@ PY_DIRS = (
     ".claude/hooks",
 )
 RUFF = (*PY, "--with", "ruff>=0.12,<0.13")
-# Resolve imports against the source under review, ahead of an installed soldr.
-PYLINT_SOURCE_ARGS = ("--init-hook", "import sys; sys.path.insert(0, 'src')")
-PYLINT = (
-    *PY,
-    "--with",
-    "pylint>=4.0,<5",
-    "--with",
-    "pytest>=8.0",
-    "--with",
-    "pyyaml>=6,<7",
+PYTHON_LINT_CHECKS = (
+    (
+        "Python lint and import order (Ruff)",
+        (*RUFF, "ruff", "check", "--no-fix", "--extend-select", "I", *PY_DIRS),
+    ),
+    (
+        "Python format (Ruff)",
+        (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
+    ),
+    (
+        "Python types (basedpyright)",
+        (
+            *PY,
+            "--with",
+            "basedpyright==1.40.2",
+            "--with",
+            "pytest>=8.0",
+            "--with",
+            "types-PyYAML",
+            "basedpyright",
+            "--baselinemode",
+            "discard",
+        ),
+    ),
 )
 
 
@@ -172,8 +196,8 @@ def script(name: str, *extra: str) -> tuple[str, ...]:
     return (*PY, *extra, "python", f".github/scripts/{name}")
 
 
-def checks() -> list[Check]:
-    base = _base_ref()
+def checks(base: str | None = None) -> list[Check]:
+    base = base or _base_ref()
     lint = [
         # Must compare against the MERGE BASE, not the base tip. A branch
         # behind main differs from the tip in files it never touched, so a
@@ -388,230 +412,15 @@ def checks() -> list[Check]:
                 "--baseline",
                 "ci/py-lint-baseline.json",
             ),
-            "py-static",
+            "guards",
         ),
-        # Check mode, not --fix (zackees/ci.yml#166): a gate that rewrote files
-        # could not attest the tree it was given (`ci-lint local-gate run`
-        # refuses that), and on CI the old `--fix`/format-in-place steps hid
-        # unformatted code instead of failing it -- four test files on main
-        # were not ruff-formatted when this gate was introduced.
-        # soldr#2102. `./lint` runs six Python tools and CI ran none of them, so
-        # lint drift accumulated unnoticed for months. flake8 is the one that can
-        # be enforced today: with `.flake8` delegating line length to the formatter it
-        # reports 0 violations across every Python directory, so this is a
-        # regression guard rather than a new policy.
-        #
-        # isort and mypy still report on main and are NOT wired here --
-        # each needs a decision (which width, whether to fix or scope mypy's 34
-        # errors). soldr#2102 tracks them. Adding a gate that fails on main would
-        # block every PR for a problem it did not cause.
-        # ruff was not in CI at all -- it ran only from `./lint`, locally, so
-        # nothing enforced it. #2102 widened its rule selection (bugbear and
-        # friends) and it passes on `src tests`, so it is enforced here now.
-        #
-        # `.github/scripts` and `ci` were left out at first because they had 10
-        # findings, and fixing them was owed a reviewed diff rather than a
-        # drive-by. That diff happened, so the scope is now all four directories
-        # and the two that were unenforced are the ones most worth enforcing:
-        # they are the scripts CI itself runs.
-        # Bounded, like the other four. `ruff>=0.4` was open-ended, so CI
-        # resolved a newer ruff than `./install` gives contributors and
-        # failed on RUF043 -- a rule that did not exist in the tested
-        # version. An unbounded linter is a CI break waiting on someone
-        # else's release date.
-        Check(
-            "Python lint (ruff)",
-            (*RUFF, "ruff", "check", "--no-fix", *PY_DIRS),
-            "py-static",
-        ),
-        # Pinned, not floating. An unpinned `--with flake8` means a future
-        # release that adds a check turns this red on code nobody touched,
-        # and the failure would look like the PR's fault. `>=7.3,<8` follows
-        # the `maturin>=1.7,<2` style already in pyproject: patches flow,
-        # a major cannot land unannounced. soldr#2102 covers the wider
-        # problem -- isort, pylint and mypy are installed unpinned by
-        # `./install` and declared nowhere, which is why contributors format
-        # differently from one another.
+        # Keep pycodestyle's flake8 rules beyond the Ruff configuration.
         Check(
             "Python lint (flake8)",
             (*PY, "--with", "flake8>=7.3,<8", "python", "-m", "flake8", *PY_DIRS),
-            "py-static",
+            "guards",
         ),
-        # Ruff's formatter uses Black-compatible style. Keep its width at the
-        # previous formatter's 88 columns while Ruff lint retains its own
-        # 100-column limit. CI and ./lint use the same bounded Ruff version.
-        Check(
-            "Python format (ruff)",
-            (*RUFF, "ruff", "format", "--check", "--line-length", "88", *PY_DIRS),
-            "py-static",
-        ),
-        Check(
-            "Python import order (isort)",
-            (
-                *PY,
-                "--with",
-                "isort>=6.0,<7",
-                "python",
-                "-m",
-                "isort",
-                "--check-only",
-                "--profile",
-                "black",
-                *PY_DIRS,
-            ),
-            "py-static",
-        ),
-        # mypy over both the shipped package and the tests. `src/` was cleaned
-        # in #2107 (four annotation defects, none behavioural); `tests/` is
-        # clean as of this change, so the whole tree is checked and this stays a
-        # regression guard rather than a new policy.
-        # The sixth and last tool from `./lint`, and the one the issue is named
-        # for: pylint reported 319 findings, so `./lint` (which runs under
-        # `set -e`) could never reach its final line.
-        #
-        # 315 of the 319 were in `tests/` and were pytest idiom, not defects --
-        # fixtures shadowing their own names, tests reaching into the private
-        # functions they exist to test. `src/` had four, all deliberate, all now
-        # carrying an inline disable that states the reason at the site.
-        #
-        # So the two surfaces are checked with two rulesets. `src/` runs pylint's
-        # DEFAULT configuration -- nothing disabled -- and scores 10.00/10. Only
-        # `tests/` gets the relaxations, and they live in `tests/.pylintrc` with
-        # a per-entry rationale. Passing that file explicitly rather than relying
-        # on pylint's directory discovery means it applies where it is named and
-        # nowhere else.
-        # pytest in the ephemeral env for the same reason as the mypy step
-        # below: 22 test files import it, and pylint reports import-error for
-        # what it cannot resolve.
-        #
-        # pyyaml for the same reason, on the three invocations that reach a
-        # file importing it (five under tests/, plus check_workflow_python_pin
-        # under .github/scripts). mypy already carries types-PyYAML; pylint
-        # needs the real package, because E0401 is about importability rather
-        # than typing. This was masked for as long as it existed: the Python
-        # tests step runs first, and it had been failing on a collection error
-        # since #2823, so pylint never got to report.
-        # pylint gets `.github/actions/setup-soldr` rather than the parent
-        # `.github/actions`: ensure_soldr.py imports its sibling module, which
-        # only resolves when pylint has that leaf directory on its path.
-        # Pointed at the parent it reports E0401 for an import that is fine.
-        # The other five tools resolve it either way and take the parent.
-        # soldr#2120: the CI scripts themselves, on pylint's default rules.
-        # Two surfaces here for the same reason src/ and tests/ are split:
-        # `test_*.py` in this directory are pytest suites, so they take the
-        # tests/ ruleset, and everything else takes the default one.
-        Check(
-            "Python lint (pylint src)",
-            (
-                *PYLINT,
-                "python",
-                "-m",
-                "pylint",
-                *PYLINT_SOURCE_ARGS,
-                "src",
-            ),
-            "py-static",
-        ),
-        Check(
-            "Python lint (pylint tests)",
-            (
-                *PYLINT,
-                "python",
-                "-m",
-                "pylint",
-                *PYLINT_SOURCE_ARGS,
-                "--rcfile=tests/.pylintrc",
-                "tests",
-            ),
-            "py-static",
-            slow=True,
-        ),
-        Check(
-            "Python lint (pylint CI scripts)",
-            (
-                *PYLINT,
-                "python",
-                "-m",
-                "pylint",
-                *PYLINT_SOURCE_ARGS,
-                ".github/scripts",
-                ".github/actions/setup-soldr",
-                "ci",
-                "tools",
-                ".claude/hooks",
-                "--ignore-patterns=test_.*\\.py",
-            ),
-            "py-static",
-            slow=True,
-        ),
-        Check(
-            "Python lint (pylint CI script tests)",
-            (
-                *PYLINT,
-                "python",
-                "-m",
-                "pylint",
-                *PYLINT_SOURCE_ARGS,
-                "--rcfile=tests/.pylintrc",
-                *_script_tests(),
-            ),
-            "py-static",
-        ),
-        # All four directories. `.github/scripts` and `ci` are the scripts CI
-        # itself runs, so a type error in them breaks a lane rather than a
-        # developer's editor. Every finding was fixed at the source rather than
-        # suppressed (a `None` that could reach `.get`, a list indexed with a
-        # str, an over-tight `dict[str, object]` on a `json.loads` payload).
-        #
-        # `ci/` was held back in #2119 because four of its findings were
-        # `fcntl.flock` "has no attribute" -- which looked like a Windows-only
-        # artifact that would make the check pass or fail depending on who ran
-        # it. It was not: `perf_local.py` already branches correctly at runtime,
-        # but on `os.name == "nt"`, and mypy narrows `sys.platform`, not
-        # `os.name`. Switching to the idiom mypy understands prunes the dead
-        # branch on each platform and the findings disappear on both, so no
-        # platform-scoping is needed here after all.
-        # pytest is in the ephemeral env because the tests import it, and
-        # mypy cannot resolve an import it cannot see. This passed locally
-        # without it only because `uv run` picked up the project .venv,
-        # which CI does not have -- the same environment-parity trap that
-        # bit the flake8 step in #2103.
-        # types-PyYAML: tests/test_wheel_lane_policy.py imports yaml (already
-        # importable in this env -- the Python tests step passes) but mypy
-        # needs the stub package to type it.
-        Check(
-            "Python types (mypy)",
-            (
-                *PY,
-                "--with",
-                "mypy>=1.18,<1.20",
-                "--with",
-                "pytest>=8.0",
-                "--with",
-                "types-PyYAML",
-                "python",
-                "-m",
-                "mypy",
-                *PY_DIRS,
-            ),
-            "py-static",
-            slow=True,
-        ),
-        # soldr#2013 — nothing ran `tests/` on CI, so it decayed silently: a test
-        # asserting on a workflow #1982 deleted, two lints that scanned nothing
-        # and reported clean (#2008), and a manifest-coupled assertion (#2004).
-        # A deletion PR cannot learn it orphaned a test; a lint cannot learn it
-        # stopped scanning. No Rust toolchain needed, so it runs here, before
-        # the expensive setup below. It has since grown to ~2,550 tests and
-        # ~140s serially, the longest check in the guards lane (and so the
-        # whole gate for a CI-only change), so pytest-xdist spreads it over
-        # up to 8 workers (~45s); `auto` sizes it to a 4-core runner.
-        # `.github/scripts/` is included deliberately: six test files live
-        # beside the scripts they cover (target-run summary, the Windows
-        # e2e/MSVC-cache policies, catalogued-asset download, nextest fetch,
-        # toolchain asset query) and this step used to run `tests/` only, so
-        # those 29 tests never executed in CI. Tests that exist but never run
-        # are worse than none -- they rot silently while implying coverage.
+        *(Check(name, argv, "py-static") for name, argv in PYTHON_LINT_CHECKS),
         Check(
             "Python tests",
             (
@@ -622,6 +431,8 @@ def checks() -> list[Check]:
                 "pyyaml",
                 "--with",
                 "pytest-xdist",
+                "--with",
+                f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
                 "python",
                 "-m",
                 "pytest",
@@ -633,7 +444,7 @@ def checks() -> list[Check]:
                 "--maxprocesses",
                 "8",
             ),
-            "guards",
+            "python-tests",
             slow=True,
         ),
     ]
@@ -751,15 +562,6 @@ def checks() -> list[Check]:
         )
     ]
     return lint + rust + cross + wine + winvm + tests
-
-
-def _script_tests() -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            str(p.relative_to(ROOT))
-            for p in (ROOT / ".github" / "scripts").glob("test_*.py")
-        )
-    )
 
 
 @dataclass(frozen=True)
@@ -1012,7 +814,7 @@ def _fetch_base() -> None:
         print(proc.output.rstrip(), file=sys.stderr)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1028,14 +830,15 @@ def main(argv: list[str] | None = None) -> int:
 
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)
-    selected = [c for c in checks() if args.lane == "all" or c.lane in wanted]
-    if event and event != "pull_request":
+    available = checks(base_ref) if base_ref else checks()
+    selected = [c for c in available if args.lane == "all" or c.lane in wanted]
+    if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]
     if args.list:
         for check in selected:
             print(f"[{check.lane}] {check.name}: {' '.join(check.argv)}")
         return 0
-    if any(c.needs_base for c in selected):
+    if base_ref is None and any(c.needs_base for c in selected):
         _fetch_base()
 
     start = time.monotonic()

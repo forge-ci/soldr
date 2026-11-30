@@ -87,7 +87,11 @@ RELEASE_WORKFLOW = "auto-release.yml"
 # That counts as pinned only on a versioned runner label, whose image ships a
 # known python3 (ubuntu-24.04: 3.12), never on a floating `-latest` label.
 STDLIB_SCRIPTS: frozenset[str] = frozenset(
-    {".github/scripts/check_cache_budget.py", ".github/scripts/fleet_route.py"}
+    {
+        ".github/scripts/check_cache_budget.py",
+        ".github/scripts/fleet_route.py",
+        ".github/scripts/verify_owner_attestation.py",
+    }
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")
 

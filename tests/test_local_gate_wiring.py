@@ -30,6 +30,7 @@ WRAPPER = ROOT / ".github" / "scripts" / "nextest_wrapper.sh"
 # lines must stay literal YAML, so this list is what keeps them equal.
 CI_LINT_PIN_SITES = (
     ".github/workflows/ci.yml",
+    ".github/workflows/ci-pre.yml",
     # cache-budget.yml checks out ci-lint for the end-of-queue sweep, which
     # moved here from ci.yml so a queue run's conclusion is only its CI verdict.
     ".github/workflows/cache-budget.yml",

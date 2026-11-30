@@ -5,7 +5,7 @@
     ./push --no-pr      # same, push only
     ./push --dry-run    # print the steps and run nothing
 
-prooft attests Clippy and Dylint on the host and all declared targets.
+prooft attests repository policy and Clippy and Dylint on all targets.
 Python lint runs concurrently when its inputs change. prooft pushes with a
 lease and opens the PR. CI runs the test suites.
 """
