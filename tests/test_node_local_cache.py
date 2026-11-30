@@ -7,6 +7,7 @@ depend on whether the job holds a slot and whether the slot is warm.
 
 import importlib.util
 import sys
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +18,6 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "node_cache_domain.py"
 RESTORE_GATE = "FORGE_NODE_CACHE_WARM"
 SAVE_GATE = "FORGE_NODE_CACHE_HELD"
-HOST_CI = "${{ env.SOLDR_CACHE_DIR }}"
 
 ACTIONS_CACHE_STEPS = (
     "Restore Tier-2 zccache object store (soldr#3039)",
@@ -61,11 +61,8 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
         assert (env.get(gate) != "1") == (restores if is_restore else saves), name
 
 
-def test_hosted_paths_and_keys_are_unchanged() -> None:
+def test_canonical_domain_and_dylint_paths() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert f"path: {HOST_CI}/cache/zccache/daemon-state" in _step_body(
-        workflow, ACTIONS_CACHE_STEPS[0]
-    )
     trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
     assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
     domain = _step_body(workflow, "Select canonical host CI cache domain")
@@ -150,6 +147,7 @@ def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
+        f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
     _assert_cache_gates(github_env, restores=True, saves=True)
 
@@ -386,6 +384,7 @@ def test_daemon_domain_is_real_and_reexported_after_setup(tmp_path: Path) -> Non
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
+        f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
 
 
@@ -401,3 +400,74 @@ def test_runner_temp_cannot_claim_a_persistent_slot(tmp_path: Path) -> None:
     }
     assert mod.acquire(env, "x", rt, tmp_path / "ws") is None
     assert not (rt / mod.STATE_FILE).exists()
+
+
+def test_tier_two_archive_path_is_the_same_on_both_runner_fleets() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for name in (ACTIONS_CACHE_STEPS[0], ACTIONS_CACHE_STEPS[-1]):
+        assert "path: target/.soldr-tier2/daemon-state" in _step_body(workflow, name)
+
+
+def test_tier_two_archive_moves_between_real_runner_directories(tmp_path: Path) -> None:
+    script = _load_script()
+    hosted = tmp_path / "hosted"
+    hosted_domain = tmp_path / "temp" / "host-ci"
+    dell = tmp_path / "dell"
+    dell_domain = tmp_path / "persistent" / "host-ci"
+    path = Path("target/.soldr-tier2/daemon-state")
+    store = Path("cache/zccache/daemon-state")
+    generation = "embedded-v1-soldr-daemon-existing"
+    source = hosted_domain / store / generation
+    source.mkdir(parents=True)
+    (source / "index.bin").write_bytes(b"archive index")
+
+    script.stage_tier_two_archive(hosted, hosted_domain)
+    assert not (hosted / path).parent.is_symlink()
+    assert (hosted / path / generation / "index.bin").read_bytes() == b"archive index"
+    assert (source / "index.bin").is_file()
+
+    archive = tmp_path / "cache.tar"
+    with tarfile.open(archive, "w") as output:
+        output.add(hosted / path, arcname=str(path))
+    dell.mkdir()
+    with tarfile.open(archive) as saved:
+        saved.extractall(dell, filter="data")
+
+    local = dell_domain / store / generation
+    local.mkdir(parents=True)
+    (local / "index.bin").write_bytes(b"newer local index")
+    (dell / path / "embedded-v1-soldr-daemon-seed").mkdir()
+    (dell / path / "embedded-v1-soldr-daemon-seed" / "index.bin").write_bytes(b"seed")
+    script.import_tier_two_archive(dell, dell_domain)
+    assert (local / "index.bin").read_bytes() == b"newer local index"
+    assert (
+        dell_domain / store / "embedded-v1-soldr-daemon-seed" / "index.bin"
+    ).read_bytes() == b"seed"
+
+
+def test_restored_tier_two_store_retains_both_lineages_on_another_runner(
+    tmp_path: Path,
+) -> None:
+    script = _load_script()
+    domain = tmp_path / "persistent" / "host-ci"
+    source = tmp_path / "dell-temp/soldr-source-driver/linux/debug/soldr-daemon"
+    bootstrap = tmp_path / "dell-tools/setup-soldr/bin/soldr-daemon"
+    store = domain / "cache/zccache/daemon-state"
+    lineages = {
+        "bootstrap": "/hosted-temp/setup-soldr/bin/soldr-daemon",
+        "source": "/hosted-temp/soldr-source-driver/linux/debug/soldr-daemon",
+        "other": "/another-job/debug/soldr-daemon",
+    }
+    for name, lineage in lineages.items():
+        marker = store / f"embedded-v1-soldr-daemon-{name}" / "image-source"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(lineage, encoding="utf-8")
+
+    script.rebase_tier_two_lineages(store, source, bootstrap)
+    for name, lineage in {
+        "bootstrap": str(bootstrap),
+        "source": str(source),
+        "other": lineages["other"],
+    }.items():
+        marker = store / f"embedded-v1-soldr-daemon-{name}" / "image-source"
+        assert marker.read_text(encoding="utf-8") == lineage

@@ -62,7 +62,7 @@ BUILD_LOGS_UPLOAD = "Upload build log artifacts"
 ZCCACHE_STORE = "Restore Tier-2 zccache object store (soldr#3039)"
 ZCCACHE_SAVE = "Save Tier-2 zccache object store (soldr#3102)"
 ZCCACHE_SCRUB = "Scrub runtime coordination state from the object store (soldr#3039)"
-ZCCACHE_STORE_PATH = "${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state"
+ZCCACHE_STORE_PATH = "target/.soldr-tier2/daemon-state"
 CACHE_ENV_VARS = ("SOLDR_CACHE_DIR", "ZCCACHE_CACHE_DIR")
 CACHE_SHELL_ASSIGNMENT = re.compile(
     r"^(?:(?:export|env)\s+)?(?:SOLDR_CACHE_DIR|ZCCACHE_CACHE_DIR)\s*="
@@ -302,7 +302,7 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
         "\n      - name: ", workflow.index("Setup pinned soldr toolchain") + 1
     )
     assert workflow.startswith(
-        "\n      - name: Install ci-test Rust components", setup_end
+        "\n      - name: Verify bootstrap zccache matches the workspace", setup_end
     )
     assert "node_cache_domain.py select" in domain
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)

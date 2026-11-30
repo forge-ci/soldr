@@ -215,12 +215,11 @@ jobs:
       # the source-built soldr saves, and zccache keeps one tree per version:
       # 0.9.16 (zccache 1.13.22) against a 1.14.14 store was 0 HIT / 381 MISS
       # on every run, a 139 s step. tests/test_bootstrap_zccache_pin.py fails
-      # when Cargo.toml's zccache pin moves without this declaration.
-      # bootstrap-embeds-zccache: 1.15.0
-      # bootstrap-zccache-pending: 1.15.25
+      # when Cargo.toml's zccache pin moves without the bootstrap release.
       - name: Setup pinned soldr toolchain
         uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
         with:
+          version: 0.9.64
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.98.1
@@ -245,6 +244,12 @@ jobs:
           soldr-mini-cache: false
           solo-toolchain-cache: false
           zccache-seed-strict: true
+
+      - name: Verify bootstrap zccache matches the workspace (soldr#3458)
+        shell: bash
+        run: |
+          set -o pipefail
+          soldr status --json | python3 .github/scripts/check_bootstrap_zccache.py Cargo.toml
 
       - name: Install ci-test Rust components
         run: soldr rustup component add rustfmt clippy
@@ -283,6 +288,8 @@ jobs:
       # that contract, and no setup-soldr reuse layer is re-enabled
       # (soldr#2451 toggles are untouched).
       #
+      # The workspace-relative path gives hosted and Dell runners the same
+      # Actions cache version. Tar reads a real directory in the workspace.
       # Path shape is a deliberate reference fix against soldr#3041's literal
       # text, recorded in soldr#3039: the issue proposed caching
       # `cache/zccache` with `!.../logs` and `!.../history` negations.
@@ -329,11 +336,18 @@ jobs:
         id: zccache_unit_store
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state
+          path: target/.soldr-tier2/daemon-state
           key: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-${{ github.run_id }}
           restore-keys: |
             zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
             zccache-unit-v1-${{ inputs.target }}-
+
+      - name: Import the restored Tier-2 store
+        if: steps.zccache_unit_store.outputs.cache-matched-key != ''
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py import-tier-two \
+            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}"
 
       # soldr#3120: the cutoff for measure_zccache_working_set.py. Store files
       # whose atime/ctime/mtime are later than this were used by this run.
@@ -833,11 +847,17 @@ jobs:
       # run saves a fresh generation; `check_cache_budget.py --prune`
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
+      - name: Stage Tier-2 zccache object store
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py stage-tier-two --runner-temp "${{ runner.temp }}"
+
       - name: Save Tier-2 zccache object store (soldr#3102)
         if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state
+          path: target/.soldr-tier2/daemon-state
           key: ${{ steps.zccache_unit_store.outputs.cache-primary-key }}
 
       - name: Index build logs

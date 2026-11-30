@@ -136,6 +136,56 @@ def acquire(
     return slot
 
 
+TIER_TWO_ARCHIVE = Path("target/.soldr-tier2/daemon-state")
+TIER_TWO_STORE = Path("cache/zccache/daemon-state")
+
+
+def _link_or_copy(source: str, destination: str) -> str:
+    try:
+        os.link(source, destination)
+    except OSError:
+        return shutil.copy2(source, destination)
+    return destination
+
+
+def stage_tier_two_archive(workspace: Path, domain: Path) -> None:
+    """Snapshot the stopped daemon's store to a real workspace-relative path."""
+    shutil.copytree(
+        domain / TIER_TWO_STORE,
+        workspace / TIER_TWO_ARCHIVE,
+        copy_function=_link_or_copy,
+        symlinks=True,
+    )
+
+
+def import_tier_two_archive(workspace: Path, domain: Path) -> None:
+    """Add restored generations while retaining any existing node-local ones."""
+    archive = workspace / TIER_TWO_ARCHIVE
+    store = domain / TIER_TWO_STORE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    if not store.exists():
+        shutil.move(archive, store)
+        return
+    for generation in archive.iterdir():
+        destination = store / generation.name
+        if not destination.exists() and not destination.is_symlink():
+            shutil.move(generation, destination)
+    shutil.rmtree(archive)
+
+
+def rebase_tier_two_lineages(store: Path, source: Path, bootstrap: Path) -> None:
+    """Map restored generation markers to this job's two daemon binary paths."""
+    destinations = ((source.parts[-4:], source), (bootstrap.parts[-3:], bootstrap))
+    for marker in store.glob("embedded-v1-soldr-daemon-*/image-source"):
+        if marker.parent.is_symlink() or marker.is_symlink() or not marker.is_file():
+            continue
+        old = Path(marker.read_text(encoding="utf-8"))
+        for suffix, canonical in destinations:
+            if old.parts[-len(suffix) :] == suffix and old != canonical:
+                marker.write_text(str(canonical), encoding="utf-8")
+                break
+
+
 def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
     state = runner_temp / STATE_FILE
     if state.is_file():
@@ -146,9 +196,13 @@ def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
     if domain.is_symlink():
         raise ValueError(f"host CI cache root is a symlink: {domain}")
     domain.mkdir(parents=True, exist_ok=True)
+    cache = domain / "cache/zccache"
     with Path(env["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         output.write(f"SOLDR_CACHE_DIR={domain}\n")
-        output.write(f"ZCCACHE_CACHE_DIR={domain / 'cache' / 'zccache'}\n")
+        output.write(f"ZCCACHE_CACHE_DIR={cache}\n")
+        # The selected directory is inside the product root, even on a Dell.
+        # Keep the normal lineage-adoption path for this managed store (#4412).
+        output.write(f"SOLDR_MANAGED_ZCCACHE_CACHE_DIR={cache}\n")
 
 
 def _retry_read_only_cleanup(
@@ -252,7 +306,15 @@ def release(runner_temp: Path, *, success: bool = False) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("acquire", "select", "attach-dylint", "release")
+        "action",
+        choices=(
+            "acquire",
+            "select",
+            "import-tier-two",
+            "stage-tier-two",
+            "attach-dylint",
+            "release",
+        ),
     )
     parser.add_argument("--target")
     parser.add_argument("--runner-temp", type=Path, required=True)
@@ -267,10 +329,24 @@ def main(argv: list[str]) -> int:
     if args.action == "attach-dylint":
         attach_dylint(args.runner_temp, args.workspace)
         return 0
+    if args.action == "stage-tier-two":
+        stage_tier_two_archive(args.workspace, Path(os.environ["SOLDR_CACHE_DIR"]))
+        return 0
     if not args.target:
         parser.error(f"{args.action} needs --target")
     if args.action == "select":
         select(dict(os.environ), args.target, args.runner_temp)
+    elif args.action == "import-tier-two":
+        bootstrap = shutil.which("soldr")
+        if bootstrap is None:
+            parser.error("import-tier-two needs the bootstrap soldr on PATH")
+        source_dir = args.runner_temp / "soldr-source-driver" / args.target / "debug"
+        rebase_tier_two_lineages(
+            args.workspace / TIER_TWO_ARCHIVE,
+            (source_dir / "soldr-daemon").resolve(),
+            Path(bootstrap).resolve().with_name("soldr-daemon").resolve(),
+        )
+        import_tier_two_archive(args.workspace, Path(os.environ["SOLDR_CACHE_DIR"]))
     else:
         acquire(dict(os.environ), args.target, args.runner_temp, args.workspace)
     return 0
