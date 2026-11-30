@@ -391,12 +391,12 @@ fn externalized_dependencies_are_exact_and_consistent() {
         .expect("root [workspace.dependencies] must pin zccache");
     assert_eq!(
         extract_dependency_version(&workspace_line).as_deref(),
-        Some("=1.15.25"),
-        "the workspace must pin the exact released zccache version"
+        Some("=1.15.26"),
+        "the workspace must pin the exact zccache snapshot version"
     );
     assert!(
-        !workspace_line.contains("path") && !workspace_line.contains("git"),
-        "workspace zccache must resolve from the registry: {workspace_line}"
+        workspace_line.contains(r#"path = "_vender/zccache/crates/zccache""#),
+        "workspace zccache must resolve from the #4451 snapshot: {workspace_line}"
     );
     for relative in [
         "crates/soldr-cli/Cargo.toml",
@@ -412,7 +412,7 @@ fn externalized_dependencies_are_exact_and_consistent() {
     }
 
     for (dependency, version, manifests) in [
-        ("zccache", "1.15.25", &[][..]),
+        ("zccache", "1.15.26", &[][..]),
         (
             "running-process",
             "4.10.21",

@@ -320,12 +320,12 @@ the vendor ended — they passed vacuously on every run — so the checks
 and their `vendor-state` workflow were deleted in soldr#3324 rather
 than left green forever.
 
-What enforces the boundary now is
-`tests/test_externalized_dependency_sources.py` (soldr#2838): the
-`zccache` and `running-process` families must stay registry-sourced —
-no `path =` dep, no `[patch.crates-io]` redirect, no gitlink — and CI
-fails if any of them returns to the graph. The `_vender/` cap-std
-family is unaffected and remains ordinary vendored source.
+For soldr#4451, Soldr temporarily uses the upstream zccache main snapshot
+recorded in `_vender/zccache/.vendor-state`. The workspace selects this
+snapshot via a direct path dependency. The source guard checks that the
+lockfile resolves a single local zccache, and keeps running-process on the
+registry. Restore the registry pin and remove the snapshot once a release
+contains zccache#2306 and #2311, by the recorded deadline.
 
 ## What this strategy is NOT
 

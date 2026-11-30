@@ -1,0 +1,285 @@
+name: CI Check
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      # `cargo check --workspace` is a strict subset of what the `test` job's
+      # `cargo test --workspace --lib --bins --no-run` already compiles on the
+      # same OS with the same RUSTFLAGS — it codegens and *links* the lib, the
+      # cfg(test) lib, and every bin. On macOS/Windows the extra job buys only
+      # a marginally earlier failure signal while consuming a scarce runner
+      # slot that queues for 16-32 minutes. Linux keeps it (cheap, unqueued).
+      run_check:
+        required: false
+        type: boolean
+        default: true
+      # JSON runs-on value from a pool-select job (ci-linux.yml), e.g.
+      # '["self-hosted","forge-pool"]' or '"ubuntu-latest"'. Empty: `os`.
+      runner:
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  check:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    name: Check
+    if: inputs.run_check
+    runs-on: ${{ inputs.runner != '' && fromJSON(inputs.runner) || inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      # Job 125776804471 hit soldr's 5 GiB build-volume block; free unused SDKs first.
+      - name: Reclaim hosted runner disk
+        if: runner.environment == 'github-hosted' && startsWith(inputs.os, 'ubuntu')
+        shell: bash
+        run: python3 ci/reclaim_runner_disk.py
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          build-cache: ${{ inputs.os != 'macos-15' }}
+          linker: fast
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          prebuild-deps: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr-cook' || 'none' }}
+          prebuild-deps-flags: ""
+          verify-compile-cache: warn
+          # #1677: install the pinned toolchain normally; the standalone
+          # cache's 7-11s measured saving did not justify its footprint.
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+      - name: Check
+        shell: bash
+        run: |
+          start=$SECONDS
+          soldr cargo check --workspace
+          status=$?
+          dur=$((SECONDS - start))
+          echo "- **${{ inputs.os }} / Check**: ${dur}s" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+  test:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    name: Test
+    runs-on: ${{ inputs.runner != '' && fromJSON(inputs.runner) || inputs.os }}
+    # Without this the job inherits GitHub's 360-minute default, so a hung
+    # test holds a scarce macOS/Windows runner slot for six hours. Observed
+    # runtime is 2-5 minutes; 45 leaves ample headroom for a cold cache.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Ensure Clang is available for native test fixtures
+        if: startsWith(inputs.os, 'ubuntu')
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null || ! command -v clang++ >/dev/null; then
+            apt=(apt-get)
+            if [[ "$EUID" != 0 ]]; then apt=(sudo apt-get); fi
+            "${apt[@]}" update
+            "${apt[@]}" install -y clang
+          fi
+          clang --version
+          clang++ --version
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+      # pyo3-build-config's build script registers `rerun-if-env-changed=PATH`
+      # unless PYO3_PYTHON is set (pyo3-build-config impl_.rs find_interpreter),
+      # and `soldr cook` runs cargo with the cargo-chef tool dir prepended to
+      # PATH. Without a pinned interpreter the cooked pyo3 chain (pyo3,
+      # pyo3-ffi, pyo3-macros(-backend), pyo3-build-config) is dirty for the
+      # test build below and recompiles even on a cook-base hit. Linux only:
+      # an empty PYO3_PYTHON would break the macOS/Windows lanes.
+      - name: Pin PYO3_PYTHON (cook/test PATH parity)
+        if: startsWith(inputs.os, 'ubuntu')
+        shell: bash
+        run: echo "PYO3_PYTHON=python3" >> "$GITHUB_ENV"
+      - id: soldr
+        uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # #1867: Linux x64 keeps its own build-cache key. The suffix-free key
+          # is shared by ~10 jobs and saved by whichever finishes first (a perf
+          # job), so it never held this job's test-profile compiles: 0 of 47
+          # hit. The publish step at the end saves the isolated store here.
+          cache-key-suffix: ${{ inputs.os == 'ubuntu-latest' && 'test' || '' }}
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          zccache-seed-strict: true
+          toolchain: 1.95.0
+          cache: true
+          # Windows Test is the PR critical path and ~70% of it is compiling
+          # test binaries, so it keeps its build cache (~0.35 GB per arch).
+          # #1741 dropped it for budget; the retired never-restored
+          # per-SHA action self-test caches (#1829) free more than it costs.
+          build-cache: ${{ inputs.os != 'macos-15' }}
+          # Bound compile and test concurrency for the 8-GB ARM runner. This
+          # is the prescribed ci-tests resource contract; the Test step below
+          # remains the only lib/bin test-profile compilation.
+          ci-tests: true
+          linker: fast
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          # The Linux cook runs in the deferred `Cook test dependencies` step
+          # below: setup-soldr forces its own SOLDR_CACHE_DIR for an in-action
+          # cook, and cargo hashes that path into every unit fingerprint
+          # (`dirty: ConfigSettingsChanged`), so a cook under the default dir
+          # is never reusable by the isolated-dir test build.
+          prebuild-deps: none
+          # `prebuild-deps: none` no longer pairs the registry with the cook,
+          # so keep the Cargo registry/source restore for the Linux cook.
+          cargo-registry-cache: ${{ startsWith(inputs.os, 'ubuntu') && 'true' || '' }}
+          # #240: seed the isolated test SOLDR_CACHE_DIR (per-OS) from the
+          # restored build-cache so the daemon-isolated test phase starts warm
+          # across Linux/macOS/Windows.
+          seed-isolated-build-cache: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          verify-compile-cache: warn
+          # #1677: install the pinned toolchain normally; the standalone
+          # cache's 7-11s measured saving did not justify its footprint.
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+      # Cook the graph the `cargo test --workspace --lib --bins` build below
+      # compiles, under the SAME env as that build (same SOLDR_CACHE_DIR):
+      # `--tests` adds the dev-dependencies (criterion, plotters, ciborium,
+      # ...) and the test-profile feature unification (the empty-flag cook
+      # covered ~190 of ~285 third-party crates; `--workspace` must lead
+      # because `soldr cook -- --tests` fails with "unknown flag `--tests`").
+      # The flags are hashed into the cook-base key, so this job has its own
+      # entry instead of sharing the empty-flag one with check/clippy.
+      # Linux x64 only (#1852): the arm64 leg added a 277 MB cook base that
+      # pushed the lock-transition forecast over the 9.2 GB pre-prune target.
+      - name: Cook test dependencies
+        if: inputs.os == 'ubuntu-latest'
+        uses: zackees/setup-soldr/cook@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          SOLDR_BROKER_FIRST_RESPONSE_MS: "30000"
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+        with:
+          job-status: ${{ job.status }}
+          flags: --workspace -- --tests
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+      # Platform Test runs unit tests in libraries and binaries only — it
+      # intentionally does NOT compile the integration test binaries under
+      # `crates/*/tests/`. Most of those binaries' tests are #[ignore]'d, but
+      # the binaries are still compiled by `cargo test --workspace`, which
+      # cost ~4m of Windows CI time per run (issue #106). Full integration
+      # coverage is provided by the `integration` workflow on Linux.
+      - name: Build test binaries
+        # Compile-only (`--no-run`) against the same isolated cache the Test
+        # step uses, so the Test step only runs. No test executes
+        # here, so CARGO_BUILD_JOBS/SOLDR_JOBS stay unset: the build uses
+        # every core (or setup-soldr's ci-tests bound on small runners).
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          # Full-parallel compile on a loaded hosted runner can take >2 s to
+          # get the broker's first response (zackees/soldr#3449).
+          SOLDR_BROKER_FIRST_RESPONSE_MS: "30000"
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          # #1550: admit this step's `--test` harness links, request-scoped
+          # (zccache forwards the variable per compile; the Test step below
+          # does not set it). Linux x64 only: its isolated store is the one
+          # published for reuse. Takes effect once soldr embeds zccache with
+          # #1550; an earlier zccache ignores a request-env value.
+          ZCCACHE_CACHE_TEST_BINS: ${{ inputs.os == 'ubuntu-latest' && '1' || '0' }}
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          soldr cargo test --workspace --lib --bins --no-fail-fast --no-run
+      - name: Test
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          # The workspace lib/bin test profile includes the daemon-core
+          # library test, whose compiler admission must be memory-bounded.
+          CARGO_BUILD_JOBS: "1"
+          SOLDR_JOBS: "1"
+        run: |
+          set +e
+          unset ZCCACHE_CACHE_DIR
+          echo "Using isolated test SOLDR_CACHE_DIR=$SOLDR_CACHE_DIR"
+          start=$SECONDS
+          soldr cargo test --workspace --lib --bins --no-fail-fast 2>&1 | tee test-output.txt
+          status=${PIPESTATUS[0]}
+          dur=$((SECONDS - start))
+          echo "- **${{ inputs.os }} / Test**: ${dur}s" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ $status -ne 0 ]; then
+            {
+              echo '## Test Failures'
+              echo '```'
+              awk '/^failures:$/,/^test result:/' test-output.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit $status
+      # The cook-base post-step archives the whole target/ as it stands at job
+      # end. After the test build that is ~4 GB uncompressed (925 MB archive):
+      # incremental/ state, linked test executables and the workspace's own
+      # rlibs, none of which a later run can reuse (`[cache].never`:
+      # incremental, linked-tests; zackees/ci.yml#149). Drop everything owned
+      # by a workspace member so the saved cook base is third-party
+      # dependency outputs only (~280 MB), exactly what `soldr cook` left.
+      - name: Prune workspace outputs from target/ before the cook-base save
+        if: always() && startsWith(inputs.os, 'ubuntu')
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          rm -rf target/debug/incremental
+          pkgs=$(soldr cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(" ".join("-p " + p["name"] for p in json.load(sys.stdin)["packages"]))')
+          # shellcheck disable=SC2086
+          soldr cargo clean $pkgs
+      - name: Stop isolated test cache
+        if: always()
+        shell: bash
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+        run: |
+          unset ZCCACHE_CACHE_DIR
+          soldr cache shutdown --archive-logs "$SOLDR_CACHE_DIR/cache/zccache/logs/archive" || true
+      # #1867: setup-soldr's post step saves only its own store; the isolated
+      # store this job compiled into is otherwise discarded, so every warm run
+      # missed. Linux x64 only: its key is the one with a budget.
+      - name: Publish isolated test cache for the build-cache save
+        if: always() && inputs.os == 'ubuntu-latest'
+        uses: ./.github/actions/publish-isolated-build-cache
+        with:
+          isolated-soldr-cache-dir: ${{ runner.temp }}/zccache-self-tests/test-${{ inputs.os }}
+          build-cache-path: ${{ steps.soldr.outputs.build-cache-path }}

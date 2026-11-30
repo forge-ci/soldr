@@ -1,0 +1,21 @@
+#!/usr/bin/env python
+"""Publish this branch through the prooft runner (forge-ci/ci.yml GATE-014/019).
+
+    ./push              # lint, attest, lease push, open or reuse the PR
+    ./push --no-pr      # same, push only
+    ./push --dry-run    # print the steps and run nothing
+
+prooft runs the lint-stage `ci-lint` lane of ci-attestations.yml (ci/push_gate.py:
+`ci-lint local-gate run` over the lint-only lanes, which stamps the
+`Local-Gate:`/`Ci-Attestation:` trailers), then pushes with --force-with-lease
+and opens the PR. Tests run in CI on the self-hosted pool, never here. This
+file is the repository's one prooft pin.
+"""
+
+import os
+import sys
+
+PROOFT = (
+    "git+https://github.com/forge-ci/prooft@406c7f99b22fab11b8aee2b063eea33741e15fb5"
+)
+os.execvp("uvx", ["uvx", "--from", PROOFT, "prooft", "--push", *sys.argv[1:]])

@@ -1,0 +1,111 @@
+name: Wait for exact-SHA cache pre-prune
+description: Block main push cache writers until current-lock pruning succeeds.
+
+runs:
+  using: composite
+  steps:
+    - name: Wait for the exact-SHA cache pre-prune run
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/github-script@v7
+      with:
+        # #1785: retry transient GitHub API errors (5xx) with backoff;
+        # 404 and other 4xx are exempt and keep their explicit handling.
+        retries: 5
+        github-token: ${{ github.token }}
+        script: |
+          // The barrier never fails the job (zccache main-push failures: ~93
+          // of 100 failed main runs died here, taking all ~13 workflows on
+          // the SHA red with them while every test passed). It decides
+          // whether this job may WRITE caches and exports the answer as
+          // ZCCACHE_CACHE_WRITES=true|false; every main-push save-cache
+          // expression requires 'true' (SAVE_CACHE_POLICY in
+          // ci/check_cache_footprint.py). A refusal is a warning: the job
+          // still builds and tests, restore-only. The cache-pre-prune
+          // workflow's own run stays red when its forecast fails closed.
+          const refuse = (reason) => {
+            core.warning(`cache writes disabled for this job: ${reason}`);
+            core.exportVariable("ZCCACHE_CACHE_WRITES", "false");
+          };
+          const decide = async () => {
+            const expectedSha = context.sha;
+            if (!expectedSha) throw new Error("missing pushed SHA; refusing cache writes");
+
+            const branchHead = async () => (await github.rest.repos.getBranch({
+              ...context.repo,
+              branch: "main",
+            })).data.commit.sha;
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            // Check, then give up: this step holds the caller's runner slot.
+            // It used to wait up to 355 minutes, and on the free plan's
+            // ~20 hosted slots that deadlocked against the older runs the
+            // pre-prune waits for (Auto-Release run 46289417856). A pre-prune
+            // that skips the writer barrier (#1822) finishes in minutes. One
+            // still unfinished after 20 minutes refuses this job's cache writes
+            // (restore-only), which fails closed and never fails the job.
+            const maxAttempts = 80;
+
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              const currentHead = await branchHead();
+              if (currentHead !== expectedSha) {
+                throw new Error(
+                  `main advanced to ${currentHead}; ${expectedSha} must not write caches`,
+                );
+              }
+
+              const response = await github.rest.actions.listWorkflowRuns({
+                ...context.repo,
+                workflow_id: "cache-pre-prune.yml",
+                branch: "main",
+                head_sha: expectedSha,
+                per_page: 100,
+              });
+              const candidates = response.data.workflow_runs
+                .filter((run) => run.event === "push" && run.head_branch === "main")
+                .sort((a, b) =>
+                  (b.run_attempt || 1) - (a.run_attempt || 1) ||
+                  Date.parse(b.created_at) - Date.parse(a.created_at),
+                );
+              const prePrune = candidates[0];
+
+              if (prePrune?.status === "completed") {
+                if (prePrune.conclusion !== "success") {
+                  throw new Error(
+                    `cache pre-prune for ${expectedSha} concluded ${prePrune.conclusion}; refusing cache writes`,
+                  );
+                }
+                if (await branchHead() !== expectedSha) {
+                  throw new Error(`main advanced while waiting for pre-prune ${expectedSha}`);
+                }
+                core.info(`Cache pre-prune succeeded for current main SHA ${expectedSha}.`);
+                return;
+              }
+
+              if (attempt + 1 < maxAttempts) await sleep(15_000);
+            }
+            throw new Error(
+              `no successful cache pre-prune for ${expectedSha} after ${maxAttempts} checks; refusing cache writes`,
+            );
+          };
+          try {
+            await decide();
+            core.exportVariable("ZCCACHE_CACHE_WRITES", "true");
+          } catch (error) {
+            refuse(error.message);
+          }
+    - name: Normalize Cargo.lock to the Windows cache identity
+      if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: pwsh
+      run: |
+        git config --local core.autocrlf true
+        git checkout-index --force -- Cargo.lock
+        if ($LASTEXITCODE -ne 0) {
+          throw "could not normalize Cargo.lock to the Windows cache identity"
+        }
+        $lock = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes("Cargo.lock"))
+        if ($lock -notmatch "`r`n" -or $lock -match "(?<!`r)`n") {
+          throw "Cargo.lock did not normalize to the required CRLF cache identity"
+        }
+        git diff --exit-code -- Cargo.lock
+        if ($LASTEXITCODE -ne 0) {
+          throw "Cargo.lock normalization changed its tracked contents"
+        }

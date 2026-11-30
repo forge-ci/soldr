@@ -1,0 +1,777 @@
+name: Auto-Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "[0-9]*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional tag to publish, for example 1.3.0 or v1.3.0. Leave empty to use the current workspace version.
+        required: false
+        type: string
+      dry-run:
+        description: Build and package every release target without publishing.
+        required: false
+        default: true
+        type: boolean
+
+# Never cancelled and never coalesced: every publish runs to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CARGO_HOME: ${{ github.workspace }}/.cargo
+  RUSTUP_HOME: ${{ github.workspace }}/.rustup
+
+jobs:
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+  detect-bump:
+    name: Detect version bump
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Determine whether to proceed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          read_version() {
+            python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          data = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          print(data["workspace"]["package"]["version"])
+          PY
+          }
+
+          manual_recovery_warning() {
+            echo "::warning title=Release skipped::This automated rerun is diagnostic-only and was skipped; nothing was published. Recovery is manual: run workflow_dispatch for auto-release.yml with the existing tag and dry-run inputs."
+          }
+
+          # Manual dispatch always proceeds — operator chose to run it.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "manual dispatch — proceeding"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          NEW_VERSION="$(read_version)"
+
+          # A rerun is diagnostic only: manual dispatch is the sole recovery
+          # route, so a rerun must not reach bump, tag, or release checks.
+          if [ "${RUN_ATTEMPT:-1}" != "1" ]; then
+            manual_recovery_warning
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Push to main: only proceed when Cargo.toml workspace version changed.
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "branch" ]; then
+            OLD_VERSION="$(git show HEAD^:Cargo.toml 2>/dev/null \
+              | python3 -c "import sys, tomllib; print(tomllib.loads(sys.stdin.read())['workspace']['package']['version'])" 2>/dev/null \
+              || echo "")"
+            if [ -z "$OLD_VERSION" ] || [ "$NEW_VERSION" = "$OLD_VERSION" ]; then
+              echo "no workspace version change ($NEW_VERSION) — skipping release"
+              # A quiet first-attempt skip is normal when this version has
+              # already shipped. An unreleased version instead means an
+              # earlier release failed and needs a manual recovery.
+              RELEASED=""
+              for CANDIDATE in "$NEW_VERSION" "v$NEW_VERSION"; do
+                if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$CANDIDATE" >/dev/null 2>&1; then
+                  RELEASED="$CANDIDATE"
+                  break
+                fi
+              done
+              if [ -z "$RELEASED" ]; then
+                echo "::warning title=Version $NEW_VERSION is bumped but unreleased::No GitHub release exists for $NEW_VERSION. A failed release run does not retry on its own: use workflow_dispatch for auto-release.yml with the existing tag and dry-run inputs. See issue #1472."
+              fi
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "version bumped: $OLD_VERSION -> $NEW_VERSION"
+          fi
+
+          # Skip if a GitHub release already exists for this version. Prevents
+          # double-runs when publish-release creates the tag and re-triggers us.
+          for CANDIDATE in "$NEW_VERSION" "v$NEW_VERSION"; do
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$CANDIDATE" >/dev/null 2>&1; then
+              echo "release $CANDIDATE already exists — skipping"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    # Preflight writes no cache (cache and save-cache are both "false"). Its
+    # in-job pre-prune wait held a hosted slot for hours, so it now orders
+    # after the short forge-quick barrier job instead. !cancelled() keeps a
+    # lost barrier runner from skipping a release.
+    needs: [detect-bump, cache-pre-prune]
+    if: ${{ !cancelled() && needs.detect-bump.result == 'success' && needs.detect-bump.outputs.should_release == 'true' }}
+    outputs:
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version: ${{ steps.meta.outputs.version }}
+      pypi_complete: ${{ steps.registries.outputs.pypi_complete }}
+      crates_complete: ${{ steps.registries.outputs.crates_complete }}
+      github_release_exists: ${{ steps.meta.outputs.github_release_exists }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || github.ref_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # Match the setup-soldr ref on main.
+        with:
+          toolchain: 1.95.0
+          job-status: ${{ job.status }}
+          cache: "false"
+          save-cache: "false"
+          solo-toolchain-cache: false
+          cook-delta: false
+          prebuild-deps: none
+
+      - name: Validate release metadata
+        run: |
+          python - <<'PY'
+          from ci.release_checks import validate_release_metadata
+          validate_release_metadata()
+          PY
+
+      - name: Resolve release version and existing release
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: python -m ci.release_workflow resolve-release
+
+      - name: Check registry publish status
+        id: registries
+        run: |
+          python -m ci.release_workflow check-registries
+
+  bootstrap-zccache:
+    name: Bootstrap zccache (uncached soldr)
+    runs-on: ubuntu-24.04
+    needs: preflight
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - name: Wait for current-main cache pre-prune
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # Match the setup-soldr ref on main.
+        with:
+          toolchain: 1.95.0
+          job-status: ${{ job.status }}
+          cache: "false"
+          save-cache: "false"
+          solo-toolchain-cache: false
+          cook-delta: false
+          prebuild-deps: none
+
+      - name: Build bootstrap zccache without a compiler wrapper
+        env:
+          # soldr owns the toolchain, but must not wrap its own bootstrap.
+          ZCCACHE_DISABLE: "1"
+          RUSTC_WRAPPER: ""
+          RUSTC_WORKSPACE_WRAPPER: ""
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+          soldr cargo build --release --target x86_64-unknown-linux-gnu \
+            -p zccache --features zccache-bin --bin zccache
+          mkdir -p bootstrap-zccache
+          install -m 0755 \
+            target/x86_64-unknown-linux-gnu/release/zccache \
+            bootstrap-zccache/zccache
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bootstrap-zccache
+          path: bootstrap-zccache/zccache
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    needs: [preflight, bootstrap-zccache, cache-pre-prune]
+    # Job-level permissions replace the workflow block: keep its read scope
+    # and add id-token for the Windows Authenticode OIDC login. Azure Artifact
+    # Signing trusts this repo's subject for refs/heads/main, tags, and
+    # environments, which covers the bump-on-main and tag-push triggers and a
+    # workflow_dispatch from main; a dispatch from another branch fails to
+    # sign rather than shipping unsigned binaries.
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "false"
+            upload_binaries: "false"
+            upload_release: "true"
+
+          - target: aarch64-unknown-linux-musl
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "false"
+            upload_binaries: "false"
+            upload_release: "true"
+
+          - target: x86_64-unknown-linux-gnu
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "false"
+
+          - target: aarch64-unknown-linux-gnu
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "false"
+
+          - target: x86_64-apple-darwin
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "true"
+
+          - target: aarch64-apple-darwin
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "true"
+
+          - target: x86_64-pc-windows-msvc
+            binary_ext: ".exe"
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "true"
+
+          - target: aarch64-pc-windows-msvc
+            binary_ext: ".exe"
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: "true"
+            upload_binaries: "true"
+            upload_release: "true"
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: bootstrap-zccache
+          path: ${{ runner.temp }}/bootstrap-zccache
+
+      - name: Install bootstrap zccache for soldr
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/bootstrap-zccache/zccache"
+          echo "$RUNNER_TEMP/bootstrap-zccache" >> "$GITHUB_PATH"
+          echo "SOLDR_RUSTC_WRAPPER=$RUNNER_TEMP/bootstrap-zccache/zccache" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/bootstrap-zccache/zccache" --version
+
+      - uses: ./.github/actions/build-target
+        id: build_target
+        with:
+          target: ${{ matrix.target }}
+          binary_ext: ${{ matrix.binary_ext }}
+          cache_key: release-${{ matrix.target }}
+          use_soldr: "true"
+          # Release builds save no Actions cache: their cross-target prepare
+          # archives (3.41 GB on 1.15.1) are restorable only by the next
+          # release, and their build caches came out empty.
+          save_cache: "false"
+          cross_compile: "true"
+          prebuild_deps: ${{ matrix.prebuild_deps || 'soldr-cook' }}
+          clear_target_after_setup: ${{ matrix.clear_target_after_setup || 'false' }}
+          # REL-009: every release target ships symbols; no opt-out (#2266).
+          require_debug_sidecars: "true"
+          include_python: ${{ matrix.include_python }}
+          version: ${{ needs.preflight.outputs.version }}
+          authenticode_sign: ${{ contains(matrix.target, 'pc-windows-msvc') }}
+          azure_client_id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure_tenant_id: ${{ secrets.AZURE_TENANT_ID }}
+          azure_signing_endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          azure_signing_account: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          azure_signing_profile: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          azure_sign_publisher: ${{ secrets.AZURE_SIGN_PUBLISHER }}
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.upload_binaries == 'true'
+        with:
+          name: binaries-${{ matrix.target }}
+          path: ${{ steps.build_target.outputs.staging_dir }}/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.upload_release == 'true'
+        with:
+          name: release-${{ matrix.target }}
+          # REL-009: the per-binary *-symbols.tar.zst sidecars ride along
+          # and land in SHA256SUMS with every other release asset.
+          path: |
+            ${{ format('{0}/*{1}', steps.build_target.outputs.standalone_dir, matrix.binary_ext == '.exe' && '.zip' || '.tar.gz') }}
+            ${{ steps.build_target.outputs.standalone_dir }}/*-symbols.tar.zst
+          if-no-files-found: error
+
+  # soldr#4395: ci-macos.yml no longer runs on every push to main, so the
+  # release runs the macOS test cell itself, on the exact release commit, and
+  # nothing publishes until it passes. One arm64 cell (macos-15) only: the
+  # Intel pool is the one that never scheduled during 1.13.14 (#1535).
+  macos-release-gate:
+    name: macOS release gate
+    needs: [preflight, cache-pre-prune]
+    uses: ./.github/workflows/ci-check.yml
+    secrets: inherit # SOLDR_S3_CACHE_* for setup-soldr's S3 build cache
+    permissions:
+      actions: read
+      contents: read
+    with:
+      os: macos-15
+      run_check: false
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [preflight, build, macos-release-gate]
+    if: |
+      always()
+      && needs.preflight.result == 'success'
+      && needs.build.result == 'success'
+      && needs.macos-release-gate.result == 'success'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Add installer scripts
+        run: |
+          cp install.sh release-assets/install.sh
+          cp install.ps1 release-assets/install.ps1
+          chmod 755 release-assets/install.sh
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd release-assets
+          find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Generate manifest.json
+        shell: bash
+        # Issue #858: publish a static manifest so soldr resolves binaries via
+        # the release-asset CDN instead of the rate-limited GitHub releases API.
+        # Runs after checksums so it enumerates the final archive set; the
+        # manifest lands in release-assets/ and is swept up by the upload glob.
+        run: |
+          uv run --no-project ci/build_release_manifest.py \
+            --assets-dir release-assets \
+            --version "${{ needs.preflight.outputs.version }}" \
+            --tag "${{ needs.preflight.outputs.release_tag }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Publish or update release
+        if: inputs['dry-run'] != true
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.preflight.outputs.release_tag }}
+          name: zccache ${{ needs.preflight.outputs.version }}
+          body: |
+            ## Install
+
+            ```bash
+            curl -LsSf https://github.com/zackees/zccache/releases/latest/download/install.sh | sh
+            ```
+
+            ```powershell
+            powershell -ExecutionPolicy Bypass -c "irm https://github.com/zackees/zccache/releases/latest/download/install.ps1 | iex"
+            ```
+
+            GitHub Marketplace publication remains a manual GitHub UI step:
+            open the generated release, select `Publish this action to the GitHub Marketplace`,
+            choose categories, and publish.
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+  build-sdist:
+    name: Build and test PyPI sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: preflight
+    if: needs.preflight.outputs.pypi_complete != 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - name: Wait for current-main cache pre-prune
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/wait-cache-pre-prune
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68
+        # Read-only builds still wait for the common main-push cache barrier.
+        with:
+          toolchain: 1.95.0
+          job-status: ${{ job.status }}
+          cache: "false"
+          save-cache: "false"
+          solo-toolchain-cache: false
+          cook-delta: false
+          prebuild-deps: none
+      - name: Build, budget and install source distribution
+        run: uv run --no-project python -m ci.source_dist --verify
+      - name: Verify no debug sidecars ship in the PyPI sdist
+        run: uv run --no-project python ci/release_symbols.py check-dist dist/sdist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-sdist
+          path: dist/sdist/*.tar.gz
+          if-no-files-found: error
+
+  build-wheels:
+    name: Build PyPI Wheels
+    runs-on: ubuntu-latest
+    needs: [preflight, build, publish-release]
+    if: needs.preflight.outputs.pypi_complete != 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binaries-*
+          path: artifact-downloads
+
+      - name: Build wheels from downloaded artifacts
+        run: python -m ci.release_workflow build-wheels --artifact-download-dir artifact-downloads
+
+      # PyPI caps the project at 10 GB. Refuse wheels that embed debug info
+      # or blow the size budget before they can be uploaded.
+      - name: Check wheel contents and size budget
+        run: python ci/wheel_check.py dist/wheels/*.whl
+
+      - name: Verify no debug sidecars ship in PyPI wheels
+        # REL-009: symbols ship only as release *-symbols.tar.zst assets.
+        run: python ci/release_symbols.py check-dist dist/wheels/*.whl
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-wheels
+          path: dist/wheels/*
+          if-no-files-found: error
+
+  test-wheels:
+    # One leg per wheel family actually produced by `build-wheels`, keyed by
+    # the platform tag so the coverage invariant is mechanical. A leg for a
+    # family that is not built can never pass: `pip --no-index --find-links`
+    # finds no candidate, so the whole release is blocked before publish.
+    # Keep this list in lockstep with `PLATFORMS` in `ci/release_workflow.py`
+    # -- `test_release_workflow.py` enforces set equality.
+    name: Test PyPI Wheel (${{ matrix.wheel_plat }})
+    runs-on: ${{ matrix.os }}
+    needs: [preflight, build-wheels]
+    if: needs.preflight.outputs.pypi_complete != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            wheel_plat: manylinux_2_17_x86_64
+          - os: ubuntu-24.04-arm
+            wheel_plat: manylinux_2_17_aarch64
+          - os: macos-15
+            wheel_plat: macosx_11_0_arm64
+          - os: windows-latest
+            wheel_plat: win_amd64
+          - os: windows-11-arm
+            wheel_plat: win_arm64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-wheels
+          path: dist/wheels
+
+      - name: Install and test the platform wheel
+        run: |
+          python -m pip install --disable-pip-version-check --no-index --find-links dist/wheels "zccache==${{ needs.preflight.outputs.version }}"
+          python ci/test_exec_cached_wheel.py
+
+      # The release build signs on Linux, where only a structural check is
+      # possible; this is Windows' own chain/timestamp/hash verdict.
+      - name: Require Valid Authenticode signatures
+        if: runner.os == 'Windows'
+        run: python ci/sign_windows_release.py check-installed
+
+  # #1535: wheel families whose runner cannot be relied on to schedule. Split
+  # into a separate job rather than flagged inside `test-wheels`, because
+  # nothing in the publish chain may `needs:` this one.
+  #
+  # `continue-on-error` was the first attempt and does not work here. It
+  # neutralizes a job that RUNS and FAILS; the observed failure is a job that
+  # never starts. A queued job has no result, so `needs: test-wheels` simply
+  # waits -- for the 24h queue limit, not for the fix. During 1.13.14 the
+  # The supported macos-15 arm64 leg finished in minutes while the former Intel pool never
+  # picked up a host, twice, and the crates.io publish sat behind it both
+  # times. A gate that cannot run is not a gate, and the only way to stop it
+  # gating is to take it out of the dependency edge.
+  #
+  # The wheel is still built, still published, and still smoke-tested when a
+  # host is available -- the result just cannot block the release. Coverage
+  # stays enforced: `test_release_workflow.py` unions this matrix with
+  # `test-wheels` and holds the total in set-equality lockstep with
+  # `PLATFORMS`, so a family cannot lose its smoke test by being moved here.
+  # Dropping Intel macOS entirely remains a product decision, not a CI one.
+  test-wheels-ungated:
+    name: Test PyPI Wheel (${{ matrix.wheel_plat }})
+    runs-on: ${{ matrix.os }}
+    needs: [preflight, build-wheels]
+    if: needs.preflight.outputs.pypi_complete != 'true'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            wheel_plat: macosx_10_12_x86_64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          architecture: x64
+
+      - name: Require Rosetta for Intel wheel smoke
+        shell: bash
+        run: arch -x86_64 /usr/bin/true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-wheels
+          path: dist/wheels
+
+      - name: Install and test the platform wheel
+        run: |
+          arch -x86_64 python -m pip install --disable-pip-version-check --no-index --find-links dist/wheels "zccache==${{ needs.preflight.outputs.version }}"
+          arch -x86_64 python ci/test_exec_cached_wheel.py
+
+  observe-macos-queue:
+    name: Observe macOS runner queue
+    runs-on: ubuntu-latest
+    needs: [preflight, build-wheels]
+    if: needs.preflight.outputs.pypi_complete != 'true'
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+      - name: Bound macOS queue starvation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          uv run --no-project --python 3.13 python ci/observe_runner_queue.py
+          --repository "${{ github.repository }}" --run-id "${{ github.run_id }}"
+          --runner macos-15 --job "Test PyPI Wheel (macosx_11_0_arm64)"
+          --job "Test PyPI Wheel (macosx_10_12_x86_64)" --token "$GITHUB_TOKEN"
+
+  publish-pypi:
+    name: Publish PyPI
+    runs-on: ubuntu-latest
+    needs: [preflight, publish-release, build-wheels, test-wheels, build-sdist]
+    if: |
+      always()
+      && needs.preflight.result == 'success'
+      && needs.publish-release.result == 'success'
+      && inputs['dry-run'] != true
+      && needs.preflight.outputs.pypi_complete != 'true'
+      && needs.build-wheels.result == 'success'
+      && needs.test-wheels.result == 'success'
+      && needs.build-sdist.result == 'success'
+    environment: pypi
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-wheels
+          path: dist/wheels
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-sdist
+          path: dist/wheels
+      - name: Publish wheel and source distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/wheels/
+          print-hash: true
+          skip-existing: true
+
+      # Issue #483: pypa/gh-action-pypi-publish uploads wheels
+      # sequentially, so downstream `uv sync` running mid-upload can
+      # cache a partial wheel set and refuse to install. Poll the PyPI
+      # JSON API until every wheel we just uploaded is visible before
+      # this job returns success.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      # Issue #657: `actions/checkout@v6` above wipes the workspace,
+      # including `dist/wheels/` populated by the earlier download-
+      # artifact step. Re-download the artifact post-checkout so the
+      # verify step's `--wheels-dir dist/wheels` lookup succeeds.
+      # Without this, the verify step fails with "wheels directory does
+      # not exist" even though the actual publish step already ran
+      # successfully — auto-release reports failure on a green release.
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-wheels
+          path: dist/wheels
+      - uses: actions/download-artifact@v8
+        with:
+          name: pypi-sdist
+          path: dist/wheels
+      - name: Verify all distributions visible on PyPI
+        run: |
+          python -m ci.release_workflow verify-pypi \
+            --project zccache \
+            --version "${{ needs.preflight.outputs.version }}" \
+            --wheels-dir dist/wheels \
+            --timeout-s 300 \
+            --poll-interval-s 5
+
+  publish-crates:
+    name: Publish crates.io
+    runs-on: ubuntu-latest
+    # Preserve publish ordering, but PyPI quota/outage failures must not
+    # block the independent Rust artifact. always() handles failed needs.
+    needs: [preflight, publish-release, publish-pypi]
+    if: |
+      always()
+      && needs.preflight.result == 'success'
+      && needs.publish-release.result == 'success'
+      && inputs['dry-run'] != true
+      && needs.preflight.outputs.crates_complete != 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Wait for current-main cache pre-prune
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # Match the setup-soldr ref on main.
+        with:
+          toolchain: 1.95.0
+          job-status: ${{ job.status }}
+          cache: "false"
+          save-cache: "false"
+          solo-toolchain-cache: false
+          cook-delta: false
+          prebuild-deps: none
+
+      - name: Verify no debug sidecars ship in published crates
+        # REL-009: crate sources must never carry .pdb/.dwp/.debug/.dSYM.
+        run: python ci/release_symbols.py check-dist crates/zccache crates/*/src
+
+      - name: Publish crates to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: python -m ci.release_workflow publish-crates

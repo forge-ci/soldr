@@ -1,0 +1,554 @@
+name: Cache Cleanup
+
+# zccache#1677: prune obsolete per-commit generations and exact cache
+# families whose producers were disabled after measured low reuse. The
+# retired solo-toolchain, measured low-reuse cook and build-cache identities
+# are eligible only on refs/heads/main; PR-ref caches remain untouched.
+#
+# Runs daily on the default branch and remains manually dispatchable for
+# release-and-cascade work. It runs before cache-budget.yml so stale
+# per-commit generations are retired before the budget check. It does not run
+# directly from push or pull-request events, where cache saves could race with
+# pruning. A code push is handled after Integration completes. That delayed
+# delivery follows the current main head (not the triggering SHA), waits for
+# its exact pre-prune and producer cycle, and restarts if main advances.
+#
+# Strategy: keep the newest entry for each distinct reusable cache shape and
+# retire older generations. Shapes retain platform, architecture, target and
+# feature dimensions; a new generation for one target cannot evict another.
+# The retired exact roots/patterns above are the only foundation-family exception. The
+# hard-cap step may remove additional stale generations, never the newest
+# entry for a live shape or any other foundation family.
+#
+# Manual runs default to a read-only dry run. Inspect the listed cache keys,
+# refs and sizes before dispatching with `dry-run: false` to delete them.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "List exact cache targets without deleting them"
+        type: boolean
+        required: true
+        default: true
+  workflow_run:
+    workflows: [Integration]
+    types: [completed]
+
+# Serialize main cleanups so scheduled, manual, and producer-completion runs
+# cannot plan against the same inventory concurrently.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pool-status:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  prune-per-commit-caches:
+    needs: pool-status
+    name: Prune stale per-commit cache entries
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Follow current main until its producer cycle settles
+        id: producer-barrier
+        uses: actions/github-script@v7
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            const repo = context.repo;
+            const branchHead = async () => (await github.rest.repos.getBranch({
+              ...repo,
+              branch: "main",
+            })).data.commit.sha;
+            const { MAIN_CACHE_WRITER_WORKFLOW_NAMES } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`,
+            );
+            const producerNames = new Set(MAIN_CACHE_WRITER_WORKFLOW_NAMES);
+            const childProcess = require("node:child_process");
+            const syncCheckout = async (sha) => {
+              childProcess.execFileSync("git", ["fetch", "origin", "main", "--quiet"]);
+              if (await branchHead() !== sha) return false;
+              childProcess.execFileSync("git", ["checkout", "--quiet", "--detach", sha]);
+              return true;
+            };
+            const prePruneFor = async (sha) => {
+              const response = await github.rest.actions.listWorkflowRuns({
+                ...repo,
+                workflow_id: "cache-pre-prune.yml",
+                branch: "main",
+                head_sha: sha,
+                per_page: 100,
+              });
+              return response.data.workflow_runs
+                .filter((run) => run.event === "push" && run.head_branch === "main")
+                .sort((a, b) =>
+                  (b.run_attempt || 1) - (a.run_attempt || 1) ||
+                  Date.parse(b.created_at) - Date.parse(a.created_at),
+                )[0];
+            };
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            let priorRunIds = "";
+            let quietSince = 0;
+            let expectedSha = "";
+            const maxAttempts = 120;
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              const head = await branchHead();
+              if (head !== expectedSha) {
+                expectedSha = head;
+                if (!(await syncCheckout(expectedSha))) {
+                  expectedSha = "";
+                  continue;
+                }
+                core.info(`Following current main ${expectedSha} (attempt ${attempt + 1}/${maxAttempts}).`);
+                priorRunIds = "";
+                quietSince = 0;
+              }
+              const prePrune = await prePruneFor(expectedSha);
+              // The barrier only orders cleanup after this SHA's pre-prune
+              // and producers. A pre-prune that failed closed released no
+              // producer, so it is settled too: refusing here deadlocked main
+              // whenever the inventory alone was over the forecast target
+              // (#1875; #1758/#1842/#1850/#1854), because this cleanup is the
+              // run that shrinks it.
+              const prePruneReady = prePrune?.status === "completed";
+              if (prePruneReady && prePrune.conclusion !== "success") {
+                core.warning(
+                  `current-main pre-prune ${prePrune.id} concluded ${prePrune.conclusion}; ` +
+                  "cleaning up anyway so the next pre-prune can pass",
+                );
+              }
+              const runs = await github.paginate(
+                github.rest.actions.listWorkflowRunsForRepo,
+                { ...repo, branch: "main", per_page: 100 },
+              );
+              const producers = runs.filter((run) =>
+                run.head_branch === "main" &&
+                run.head_sha === expectedSha &&
+                run.event === "push" &&
+                producerNames.has(run.name),
+              );
+              const active = producers.filter((run) => run.status !== "completed");
+              const runIds = producers.map((run) => run.id).sort((a, b) => a - b).join(",");
+              const allSettled = active.length === 0 && prePruneReady;
+              if (!allSettled || runIds !== priorRunIds) {
+                quietSince = 0;
+              } else if (!quietSince) {
+                quietSince = Date.now();
+              }
+              priorRunIds = runIds;
+              // Workflow-run delivery can lag the Integration completion
+              // event. Require a two-minute quiet window after the latest
+              // main-SHA pre-prune and every visible producer has completed.
+              if (allSettled && quietSince && Date.now() - quietSince >= 120_000) {
+                if (await branchHead() !== expectedSha) {
+                  priorRunIds = "";
+                  quietSince = 0;
+                  continue;
+                }
+                core.info(`Current main producer barrier settled for ${expectedSha}: ${producers.length} runs.`);
+                core.setOutput("expected-main-sha", expectedSha);
+                core.setOutput("ready", "true");
+                return;
+              }
+              if (attempt + 1 < maxAttempts) await sleep(30_000);
+            }
+            throw new Error("current main did not settle within the cleanup window; refusing stale cleanup");
+
+      - name: Hash the current root Cargo.lock in both checkout forms
+        id: cargo-lock-hashes
+        if: steps.producer-barrier.outputs.ready == 'true'
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_MAIN_SHA: ${{ steps.producer-barrier.outputs.expected-main-sha }}
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            const fs = require("node:fs");
+            const expectedSha = process.env.EXPECTED_MAIN_SHA;
+            const currentSha = (await github.rest.repos.getBranch({
+              ...context.repo,
+              branch: "main",
+            })).data.commit.sha;
+            if (!expectedSha || currentSha !== expectedSha) {
+              throw new Error("main advanced after producer barrier; refusing stale lock hashes");
+            }
+            const { cargoLockHashes } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`,
+            );
+            const hashes = cargoLockHashes(fs.readFileSync("Cargo.lock"));
+            core.setOutput("lf", hashes.lf);
+            core.setOutput("crlf", hashes.crlf);
+            core.info(`Current Cargo.lock hashes: LF=${hashes.lf}, CRLF=${hashes.crlf}`);
+
+      - name: Gate on cache usage (skip when under 8 GB high-water mark)
+        id: gate
+        if: steps.producer-barrier.outputs.ready == 'true'
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_MAIN_SHA: ${{ steps.producer-barrier.outputs.expected-main-sha }}
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            // Skip the cleanup when cache usage is under the high-water
+            // mark. The 10 GB cap is GitHub's soft limit (LRU eviction
+            // engages above it). Triggering at 8 GB leaves 2 GB
+            // headroom for in-flight workflow saves to complete
+            // without forcing eviction of small long-lived caches.
+            const HIGH_WATER_GB = 8;
+            const currentSha = (await github.rest.repos.getBranch({
+              ...context.repo,
+              branch: "main",
+            })).data.commit.sha;
+            if (currentSha !== process.env.EXPECTED_MAIN_SHA) {
+              throw new Error("main advanced after producer barrier; refusing stale cleanup inventory");
+            }
+            const usage = await github.rest.actions.getActionsCacheUsage(context.repo);
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...context.repo, per_page: 100 }
+            );
+            const listedBytes = caches.reduce((sum, cache) => sum + cache.size_in_bytes, 0);
+            const { effectiveCacheBytes } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`
+            );
+            const sizeBytes = effectiveCacheBytes(
+              usage.data.active_caches_size_in_bytes,
+              listedBytes,
+            );
+            const sizeGb = sizeBytes / 1000 / 1000 / 1000;
+            console.log(
+              `Repo cache: ${Math.max(usage.data.active_caches_count, caches.length)} entries, ` +
+              `${sizeGb.toFixed(2)} GB (high-water: ${HIGH_WATER_GB} GB)`
+            );
+            if (sizeGb < HIGH_WATER_GB) {
+              console.log("Under high-water mark — skipping cleanup.");
+              core.setOutput("needed", "false");
+            } else {
+              console.log("Over high-water mark — cleanup needed.");
+              core.setOutput("needed", "true");
+            }
+
+      - name: Prune stale cache generations (keep newest per shape)
+        if: steps.gate.outputs.needed == 'true'
+        id: count-prune
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs['dry-run'] }}
+          EXPECTED_MAIN_SHA: ${{ steps.producer-barrier.outputs.expected-main-sha }}
+          ROOT_LOCK_HASH_LF: ${{ steps.cargo-lock-hashes.outputs.lf }}
+          ROOT_LOCK_HASH_CRLF: ${{ steps.cargo-lock-hashes.outputs.crlf }}
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            // Keep the newest generation of every live restore shape. The
+            // planner also retires exact disabled families and prior
+            // Cargo.lock registry/build-cache generations only after a
+            // same-profile replacement exists on main; it never selects PR
+            // registry or build-cache copies.
+            const { planCountPrune } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`
+            );
+            const currentRootLockHashes = {
+              linux: process.env.ROOT_LOCK_HASH_LF,
+              macos: process.env.ROOT_LOCK_HASH_LF,
+              // Windows main cache writers normalize Cargo.lock to CRLF in
+              // the shared pre-prune waiter before setup-soldr runs.
+              windows: [process.env.ROOT_LOCK_HASH_CRLF],
+            };
+            if (
+              !currentRootLockHashes.linux ||
+              !currentRootLockHashes.macos ||
+              currentRootLockHashes.windows.some((value) => !value)
+            ) {
+              throw new Error("current root Cargo.lock hashes are unavailable; refusing cleanup");
+            }
+            const repo = context.repo;
+            const branchHead = async () => (await github.rest.repos.getBranch({
+              ...repo,
+              branch: "main",
+            })).data.commit.sha;
+            const expectedSha = process.env.EXPECTED_MAIN_SHA;
+            if (!expectedSha || await branchHead() !== expectedSha) {
+              throw new Error("main advanced before count-prune; refusing stale cache targets");
+            }
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...repo, per_page: 100, sort: "created_at", direction: "desc" }
+            );
+
+            let totalPruned = 0;
+            let totalBytes = 0;
+            const prunedIds = [];
+            const dryRun = process.env.DRY_RUN === "true";
+            const { keep, stale } = planCountPrune(caches, 1, currentRootLockHashes);
+            console.log(`${keep.length} current shapes; ${stale.length} stale generations.`);
+            for (const c of stale) {
+                if (await branchHead() !== expectedSha) {
+                  throw new Error("main advanced during count-prune; stopping stale deletes");
+                }
+                if (dryRun) {
+                  prunedIds.push(c.id);
+                  totalBytes += c.size_in_bytes;
+                  totalPruned += 1;
+                  console.log(
+                    `  Would delete ${c.key} (id ${c.id}, ` +
+                    `${(c.size_in_bytes / 1024 / 1024).toFixed(0)} MB, ` +
+                    `${c.ref}, age ${((Date.now() - new Date(c.created_at).getTime()) / 3600000).toFixed(1)}h)`
+                  );
+                  continue;
+                }
+                try {
+                  await github.rest.actions.deleteActionsCacheById({
+                    ...repo,
+                    cache_id: c.id,
+                  });
+                  prunedIds.push(c.id);
+                  totalBytes += c.size_in_bytes;
+                  totalPruned += 1;
+                  console.log(
+                    `  Deleted ${c.key} (${(c.size_in_bytes / 1024 / 1024).toFixed(0)} MB, age ` +
+                    `${((Date.now() - new Date(c.created_at).getTime()) / 3600000).toFixed(1)}h)`
+                  );
+                } catch (err) {
+                  // Tolerate 404 — the entry may have expired or been
+                  // removed by an independent GitHub cache eviction.
+                  if (err.status === 404) {
+                    console.log(`  Skipped ${c.key} (already absent)`);
+                  } else {
+                    throw err;
+                  }
+                }
+            }
+            core.setOutput("pruned-cache-ids", JSON.stringify(prunedIds));
+            core.setOutput("pruned-bytes", String(totalBytes));
+            console.log(
+              `${dryRun ? "Would prune" : "Pruned"} ${totalPruned} eligible entries ` +
+              `(${(totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB)`
+            );
+
+      - name: Hard cap — prune stale generations while protecting shapes
+        if: steps.gate.outputs.needed == 'true'
+        id: hard-cap
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs['dry-run'] }}
+          COUNT_PRUNED_IDS: ${{ steps.count-prune.outputs.pruned-cache-ids }}
+          EXPECTED_MAIN_SHA: ${{ steps.producer-barrier.outputs.expected-main-sha }}
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            // Never delete the newest cache for a live restore shape or an
+            // unlisted foundation family. If unique protected caches remain
+            // above budget, fail rather than deleting those caches.
+            const TARGET_GB = 9.5;
+            const dryRun = process.env.DRY_RUN === "true";
+            const plannedIds = new Set(JSON.parse(process.env.COUNT_PRUNED_IDS || "[]"));
+            const { planHardCap } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`
+            );
+            const repo = context.repo;
+            const branchHead = async () => (await github.rest.repos.getBranch({
+              ...repo,
+              branch: "main",
+            })).data.commit.sha;
+            const expectedSha = process.env.EXPECTED_MAIN_SHA;
+            if (!expectedSha || await branchHead() !== expectedSha) {
+              throw new Error("main advanced before hard-cap planning; refusing stale cache targets");
+            }
+            let caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...repo, per_page: 100, sort: "created_at", direction: "desc" }
+            );
+            let projectedBytes = caches.reduce((sum, cache) => sum + cache.size_in_bytes, 0);
+            if (dryRun) {
+              projectedBytes -= caches
+                .filter(cache => plannedIds.has(cache.id))
+                .reduce((sum, cache) => sum + cache.size_in_bytes, 0);
+            }
+            const targetBytes = TARGET_GB * 1000 * 1000 * 1000;
+            const plan = planHardCap(
+              caches,
+              projectedBytes,
+              targetBytes,
+              Array.from(plannedIds),
+            );
+            const sizeGb = projectedBytes / 1000 / 1000 / 1000;
+            console.log(`After count-prune: ${sizeGb.toFixed(2)} GB. Target: ${TARGET_GB} GB.`);
+            console.log(`${plan.selected.length} additional stale generations eligible.`);
+            let extraPruned = 0;
+            let extraBytes = 0;
+            for (const c of plan.selected) {
+              if (await branchHead() !== expectedSha) {
+                throw new Error("main advanced during hard-cap cleanup; stopping stale deletes");
+              }
+              if (dryRun) {
+                plannedIds.add(c.id);
+                projectedBytes -= c.size_in_bytes;
+                extraBytes += c.size_in_bytes;
+                extraPruned += 1;
+                console.log(
+                  `  Would hard-cap delete ${c.key} (id ${c.id}, ` +
+                  `${(c.size_in_bytes / 1024 / 1024).toFixed(0)} MB, ${c.ref}, age ` +
+                  `${((Date.now() - new Date(c.created_at).getTime()) / 3600000).toFixed(1)}h)`
+                );
+                continue;
+              }
+              try {
+                await github.rest.actions.deleteActionsCacheById({
+                  ...repo,
+                  cache_id: c.id,
+                });
+                projectedBytes -= c.size_in_bytes;
+                extraBytes += c.size_in_bytes;
+                extraPruned += 1;
+                console.log(
+                  `  Hard-cap deleted ${c.key} ` +
+                  `(${(c.size_in_bytes / 1024 / 1024).toFixed(0)} MB, age ` +
+                  `${((Date.now() - new Date(c.created_at).getTime()) / 3600000).toFixed(1)}h)`
+                );
+              } catch (err) {
+                if (err.status === 404) {
+                  projectedBytes -= c.size_in_bytes;
+                  continue;
+                }
+                throw err;
+              }
+            }
+            core.setOutput("extra-pruned-bytes", String(extraBytes));
+            console.log(
+              `Hard cap: ${dryRun ? "would prune" : "pruned"} ${extraPruned} additional entries ` +
+              `(${(extraBytes / 1024 / 1024 / 1024).toFixed(2)} GB recovered)`
+            );
+            const { effectiveCacheBytes } = require(
+              `${process.env.GITHUB_WORKSPACE}/ci/cache_cleanup_plan.js`
+            );
+            let finalBytes = 0;
+            let withinBudget = false;
+            const maxAttempts = dryRun ? 1 : 6;
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              const [usage, finalCaches] = await Promise.all([
+                github.rest.actions.getActionsCacheUsage(repo),
+                github.paginate(
+                  github.rest.actions.getActionsCacheList,
+                  { ...repo, per_page: 100 }
+                ),
+              ]);
+              const listedBytes = finalCaches.reduce(
+                (sum, cache) => sum + cache.size_in_bytes,
+                0,
+              );
+              if (dryRun) {
+                const plannedBytes = finalCaches
+                  .filter(cache => plannedIds.has(cache.id))
+                  .reduce((sum, cache) => sum + cache.size_in_bytes, 0);
+                const projectedListedBytes = Math.max(0, listedBytes - plannedBytes);
+                const projectedUsageBytes = Math.max(
+                  0,
+                  usage.data.active_caches_size_in_bytes - plannedBytes,
+                );
+                finalBytes = effectiveCacheBytes(projectedUsageBytes, projectedListedBytes);
+              } else {
+                finalBytes = effectiveCacheBytes(
+                  usage.data.active_caches_size_in_bytes,
+                  listedBytes,
+                );
+              }
+              withinBudget = finalBytes <= targetBytes;
+              console.log(
+                `Final cache snapshot ${attempt + 1}/${maxAttempts}: ` +
+                `${(finalBytes / 1000 / 1000 / 1000).toFixed(2)} GB ` +
+                `(usage endpoint ${(usage.data.active_caches_size_in_bytes / 1000 / 1000 / 1000).toFixed(2)} GB, ` +
+                `listed ${(listedBytes / 1000 / 1000 / 1000).toFixed(2)} GB).`
+              );
+              if (withinBudget || dryRun || attempt + 1 === maxAttempts) break;
+              // The usage endpoint may lag cache deletions. Give it time to
+              // converge, but never report green while either source is over.
+              await new Promise(resolve => setTimeout(resolve, 10_000));
+            }
+            if (!withinBudget) {
+              core.setFailed(
+                `Unique protected cache shapes remain above ${TARGET_GB} GB ` +
+                `(${(Math.max(finalBytes, plan.projectedBytes) / 1000 / 1000 / 1000).toFixed(2)} GB after ` +
+                `${maxAttempts} cache-list/usage snapshots); ` +
+                `no current shape or foundation cache was deleted.`
+              );
+            }
+
+      - name: Report repo cache usage
+        if: steps.gate.outputs.needed == 'true'
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs['dry-run'] }}
+          COUNT_PRUNED_BYTES: ${{ steps.count-prune.outputs.pruned-bytes }}
+          HARD_CAP_PRUNED_BYTES: ${{ steps.hard-cap.outputs.extra-pruned-bytes }}
+        with:
+          # #1785: retry transient GitHub API errors (5xx) with backoff;
+          # 404 and other 4xx are exempt and keep their explicit handling.
+          retries: 5
+          script: |
+            const dryRun = process.env.DRY_RUN === "true";
+            const plannedBytes =
+              Number(process.env.COUNT_PRUNED_BYTES || "0") +
+              Number(process.env.HARD_CAP_PRUNED_BYTES || "0");
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...context.repo, per_page: 100 }
+            );
+            const listedBytes = caches.reduce((sum, cache) => sum + cache.size_in_bytes, 0);
+            if (dryRun) {
+              const projected = listedBytes - plannedBytes;
+              console.log(
+                `Dry run: no cache was deleted. Projected repo usage after ` +
+                `the listed targets: ${(projected / 1024 / 1024 / 1024).toFixed(2)} GB.`
+              );
+              return;
+            }
+            console.log(
+              `Repo cache after cleanup: ${caches.length} entries, ` +
+              `${(listedBytes / 1000 / 1000 / 1000).toFixed(2)} GB`
+            );

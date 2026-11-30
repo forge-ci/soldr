@@ -1,0 +1,410 @@
+name: Wrapper end-to-end
+
+# Smoke test the RUSTC_WRAPPER path end-to-end. Build zccache from source,
+# put both binaries on PATH, then drive a real `cargo build` against a
+# small crate with proc-macro build scripts (serde --features derive),
+# routing every rustc invocation through the freshly-built wrapper.
+#
+# Green on the supported Apple Silicon runner is the acceptance signal that the 1.7.2
+# macOS regression — build-script rustc failing in ~4ms with stderr
+# swallowed — is fixed.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "22 7 * * *"
+  # push and pull_request deliberately absent (soldr#4395): hosted macOS and
+  # windows-11-arm capacity is shared org-wide, so this lane runs nightly,
+  # on dispatch, and (macOS) as the auto-release.yml macOS release gate.
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  # Nightly/dispatch only: a newer run supersedes an older one on the same ref.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pool-status:
+    name: Check Dell dispatcher availability
+    # The probe must run even when the Dell pool is unavailable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      pool-unavailable: ${{ steps.signal.outputs.pool-unavailable }}
+    steps:
+      - name: Check Signal
+        id: signal
+        if: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) }}
+        env:
+          FLEET_ORG: ${{ github.repository_owner }}
+          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+        # Reuse soldr#4421. An unknown status keeps jobs queued on the pool.
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 -o "$RUNNER_TEMP/fleet_route.py" \
+            https://raw.githubusercontent.com/forge-ci/soldr/ba0886d12539ce9f98cd41cbe4c9ed86366a187c/.github/scripts/fleet_route.py \
+            && python3 "$RUNNER_TEMP/fleet_route.py" \
+            || echo '::warning::Dell dispatcher status unknown; queueing on forge-pool'
+
+  cache-pre-prune:
+    name: Cache pre-prune barrier
+    uses: ./.github/workflows/wait-cache-pre-prune.yml
+    permissions:
+      actions: read
+      contents: read
+
+  wrapper-e2e:
+    env: # setup-soldr#629: S3 remote build cache credentials
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    needs: [cache-pre-prune, pool-status]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-15 (arm64) is the active macOS leg. It already validates
+          # the 1.7.2 regression fix end-to-end and runs on the modern
+          # Apple Silicon image where the Intel-only `macos-13` runner
+          # pool is consistently scarce — keeping macos-13 in the matrix
+          # added 15+ minutes of queue wait per run for redundant coverage.
+          # Re-add if a future regression turns out to be Intel-specific.
+          - os: macos-15       # Apple Silicon — primary macOS coverage
+          - os: ubuntu-latest  # parity reference
+          - os: windows-latest # parity reference
+    runs-on: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-latest') && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Wait for current-main cache pre-prune
+        uses: ./.github/actions/wait-cache-pre-prune
+
+      - name: setup soldr with cook prebuild (Unix)
+        if: runner.os != 'Windows'
+        uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          # Global auto keeps local saves warm; the remote permission preserves
+          # the #1677 current-main pre-prune guard (setup-soldr#565).
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          # Release compilation includes zccache-daemon-core, which can exceed
+          # the hosted Linux memory budget at Cargo's default parallelism.
+          # Keep this CI compile in the prescribed bounded resource domain.
+          ci-tests: true
+          zccache-seed-strict: true
+          cache: true
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          cargo-registry-cache: true # preserve the measured warm registry restore.
+          # Hosted probes showed no compile-cache benefit in this small
+          # release-wrapper lane; keep the archive for Windows only.
+          build-cache: false
+          linker: fast
+          # Keep the well-performing Apple Silicon cook base; Linux's
+          # 824 MB release base was low-value for this smoke test.
+          # Cook bases run on Linux only (zackees/ci.yml#5 RUST-010, #1758).
+          prebuild-deps: none
+          prebuild-deps-flags: "--release"
+
+      - name: setup soldr without cook prebuild (Windows)
+        if: runner.os == 'Windows'
+        uses: zackees/setup-soldr@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+        with:
+          s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
+          cook-delta: false # per-commit delta layer off (setup-soldr#528)
+          save-cache: auto
+          save-cache-remote: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ZCCACHE_CACHE_WRITES == 'true' && 'auto' || 'false' }}
+          # Match the Unix release-build resource contract above.
+          ci-tests: true
+          zccache-seed-strict: true
+          cache: true
+          solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
+          cargo-registry-cache: true # preserve the measured warm registry restore.
+          linker: fast
+          # This lane's 448 MB release cook base costs several minutes and
+          # does not justify its footprint for the wrapper smoke test.
+          prebuild-deps: none
+
+      - name: restore source tree after dependency cook
+        shell: bash
+        run: |
+          # `soldr-cook` builds a cargo-chef recipe. If it leaves placeholder
+          # manifests or default source files behind, reset the checkout before
+          # building the wrapper under test.
+          changed="$(git status --short -- Cargo.toml Cargo.lock rust-toolchain.toml crates)"
+          if [ -n "$changed" ]; then
+            echo "Restoring tracked source files after soldr-cook:"
+            printf '%s\n' "$changed"
+            git restore --source=HEAD --worktree -- Cargo.toml Cargo.lock rust-toolchain.toml crates
+          fi
+          git clean -fd -- crates
+          test ! -e crates/zccache/src/main.rs
+          grep -q 'version.workspace = true' crates/zccache/Cargo.toml
+
+      - name: print toolchain
+        run: |
+          soldr --version
+          soldr rustc --version || true
+
+      # Force soldr to honor the workspace-relative `target/` dir so the
+      # next step can copy the artifacts out predictably across OSes —
+      # soldr otherwise picks its own CARGO_TARGET_DIR under
+      # `$HOME/.soldr/...`. The `--target-dir` is per-invocation; nothing
+      # else in CI relies on it.
+      - name: clean zccache release package
+        run: |
+          # `soldr-cook` uses cargo-chef, whose recipe build can leave
+          # placeholder local-package binaries in target/release on cold
+          # caches. Clean this package before installing the wrapper that
+          # this workflow is specifically testing.
+          soldr cargo clean -p zccache --target-dir target
+
+      - name: remove stale release binaries (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          find target -path '*/release/zccache' -type f -not -path '*/deps/*' -delete || true
+
+      - name: remove stale release binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse target -Filter zccache.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\release\\' -and $_.FullName -notmatch '\\deps\\' } |
+            Remove-Item -Force
+
+      - name: build zccache release binaries
+        env:
+          # The binary installed below is the wrapper under test. Keep soldr's
+          # zccache compile cache, but do not restore target artifacts that can
+          # reintroduce cargo-chef placeholder executables after cleanup.
+          SOLDR_TARGET_CACHE_MODE: off
+        run: |
+          soldr cargo build --release --target-dir target -p zccache --features zccache-bin --bin zccache
+
+      - name: install binaries on PATH (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          install_dir="$HOME/.local/bin"
+          mkdir -p "$install_dir"
+          # soldr may pin a target triple, in which case the artifacts
+          # live under `target/<triple>/release/`. Ignore cargo-chef
+          # placeholder binaries by requiring a real `--version` response.
+          pick_release_binary() {
+            local name="$1"
+            local prefix="$2"
+            local candidate version
+            while IFS= read -r candidate; do
+              version="$("$candidate" --version 2>&1 || true)"
+              if printf '%s\n' "$version" | grep -Eq "^${prefix} [0-9]"; then
+                printf '%s\n' "$candidate"
+                return 0
+              fi
+              echo "Ignoring non-release candidate $candidate (--version: ${version:-<empty>})" >&2
+            done < <(find target -path "*release/$name" -type f -not -path '*/deps/*' | sort)
+            echo "$name binary not found under target/" >&2
+            find target -name "$name" -type f >&2 || true
+            return 1
+          }
+          z=$(pick_release_binary zccache zccache)
+          echo "Selected zccache: $z ($("$z" --version))"
+          install -m755 "$z"  "$install_dir/zccache"
+          test ! -e "$install_dir/zccache-daemon"
+          echo "$install_dir" >> "$GITHUB_PATH"
+          # macOS: strip the quarantine xattr if the runner image attached
+          # one. Harmless no-op when absent.
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            xattr -dr com.apple.quarantine "$install_dir/zccache" || true
+          fi
+
+      - name: install binaries on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installDir = "$env:USERPROFILE\.local\bin"
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          # Same triple-subdir-or-flat layout as Unix; resolve the actual
+          # release binaries and ignore cargo-chef placeholders.
+          function Select-ZccacheBinary {
+            param(
+              [Parameter(Mandatory = $true)][string]$Name,
+              [Parameter(Mandatory = $true)][string]$Prefix
+            )
+            $candidates = Get-ChildItem -Recurse target -Filter $Name |
+              Where-Object { $_.FullName -match '\\release\\' -and $_.FullName -notmatch '\\deps\\' } |
+              Sort-Object FullName
+            foreach ($candidate in $candidates) {
+              $version = (& $candidate.FullName --version 2>&1) -join "`n"
+              if ($LASTEXITCODE -eq 0 -and $version -match "^$([regex]::Escape($Prefix))\s+\d") {
+                return $candidate
+              }
+              if ([string]::IsNullOrWhiteSpace($version)) { $version = "<empty>" }
+              Write-Host "Ignoring non-release candidate $($candidate.FullName) (--version: $version)"
+            }
+            throw "$Name binary not found under target/"
+          }
+          $z  = Select-ZccacheBinary -Name zccache.exe -Prefix zccache
+          Write-Host "Selected zccache: $($z.FullName) ($(& $z.FullName --version))"
+          Copy-Item $z.FullName "$installDir/zccache.exe" -Force
+          if (Test-Path "$installDir/zccache-daemon.exe") {
+            throw "wrapper package unexpectedly installed zccache-daemon.exe"
+          }
+          Add-Content $env:GITHUB_PATH $installDir
+
+      - name: Stop setup-soldr builder cache before wrapper smoke test
+        uses: zackees/setup-soldr/cleanup@804cb8af4e397c755b22c38292a341428fcbca68 # setup-soldr#737
+
+      - name: smoke compile through wrapper (Unix)
+        if: runner.os != 'Windows'
+        env:
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/wrapper-e2e-zccache
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          export SOLDR_RUSTC_WRAPPER="$HOME/.local/bin/zccache"
+          echo "Using isolated wrapper-smoke ZCCACHE_CACHE_DIR=$ZCCACHE_CACHE_DIR"
+          echo "Using SOLDR_RUSTC_WRAPPER=$SOLDR_RUSTC_WRAPPER"
+          command -v zccache
+          zccache --version
+          # soldr may satisfy wrapper calls through its embedded cache, so
+          # explicitly exercise the standalone self-deploy contract.
+          zccache start
+          find "$ZCCACHE_CACHE_DIR" -type f -name zccache-daemon | grep -q .
+          cd "$(mktemp -d)"
+          soldr cargo new --lib hello
+          cd hello
+          # serde-derive pulls in proc-macro2 + serde_derive, both of
+          # which have build scripts. cargo will run the wrapper for
+          # each build-script rustc invocation — the exact path that
+          # broke on macOS in 1.7.2.
+          soldr cargo add serde --features derive
+          soldr cargo build --verbose 2>&1 | tee build.log
+          # Cargo wraps long verbose command lines at terminal width, so the
+          # wrapper path may not retain a trailing space on the same line.
+          grep -F 'zccache' build.log
+          # Issue #761 / #762 Phase 0: logs live under
+          # `<cache>/v<VERSION>/logs/` now — ask the binary for the
+          # effective root rather than hardcoding the env-var path.
+          effective_root="$(zccache cache-root)"
+          # The command's contract is the effective cache directory. Logs are
+          # lazily created by the daemon and are not guaranteed for a short
+          # compile, so do not turn their optional presence into a smoke-test
+          # failure.
+          test -d "$effective_root"
+
+      - name: smoke compile through wrapper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SOLDR_CACHE_LIFECYCLE: command
+          SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS: "30"
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/wrapper-e2e-zccache
+        run: |
+          $wrapper = Join-Path $env:USERPROFILE ".local\bin\zccache.exe"
+          $env:PATH = "$(Split-Path -Parent $wrapper);$env:PATH"
+          $env:SOLDR_RUSTC_WRAPPER = $wrapper
+          Write-Host "Using isolated wrapper-smoke ZCCACHE_CACHE_DIR=$env:ZCCACHE_CACHE_DIR"
+          Write-Host "Using SOLDR_RUSTC_WRAPPER=$env:SOLDR_RUSTC_WRAPPER"
+          & $wrapper --version
+          # soldr may satisfy wrapper calls through its embedded cache, so
+          # explicitly exercise the standalone self-deploy contract.
+          & $wrapper start
+          $deployedDaemon = Get-ChildItem -Path $env:ZCCACHE_CACHE_DIR -Recurse -File -Filter zccache-daemon.exe
+          if (-not $deployedDaemon) { throw "zccache did not self-deploy its daemon" }
+          $tmp = New-Item -ItemType Directory -Path "$env:TEMP/zc-e2e-$(Get-Random)" -Force
+          Set-Location $tmp
+          soldr cargo new --lib hello
+          Set-Location hello
+          soldr cargo add serde --features derive
+          soldr cargo build --verbose 2>&1 | Tee-Object -FilePath build.log
+          if (-not (Select-String -Path build.log -SimpleMatch 'zccache')) { exit 1 }
+          # Issue #761 / #762 Phase 0: logs live under
+          # `<cache>/v<VERSION>/logs/` now — ask the binary for the
+          # effective root rather than hardcoding the env-var path.
+          $effectiveRoot = (& zccache cache-root).Trim()
+          # Logs are lazily created by the daemon; cache-root itself is the
+          # stable smoke-test contract.
+          if (-not (Test-Path $effectiveRoot)) { exit 1 }
+
+      - name: Stop isolated wrapper smoke cache
+        if: always()
+        shell: bash
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/wrapper-e2e-zccache
+        run: zccache stop || true
+
+      - name: dump zccache logs on failure (Unix)
+        if: failure() && runner.os != 'Windows'
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/wrapper-e2e-zccache
+        run: |
+          for d in "$ZCCACHE_CACHE_DIR/logs" "$ZCCACHE_CACHE_DIR" "$HOME/.zccache/logs" "$HOME/.zccache"; do
+            [ -d "$d" ] || continue
+            echo "===== ls -la $d ====="
+            ls -la "$d" || true
+            for f in "$d"/*.log "$d"/*.log.1; do
+              [ -f "$f" ] || continue
+              echo "===== $f ====="
+              cat "$f" || true
+            done
+          done
+
+      - name: dump zccache logs on failure (Windows)
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/wrapper-e2e-zccache
+        run: |
+          $logs = "$env:ZCCACHE_CACHE_DIR/logs"
+          if (Test-Path $logs) {
+            Get-ChildItem $logs | ForEach-Object {
+              Write-Host "===== $($_.FullName) ====="
+              Get-Content $_.FullName -ErrorAction SilentlyContinue
+            }
+          }
+
+  observe-macos-queue:
+    name: Observe macOS runner queue
+    # Start the queue budget only when the watched jobs become eligible.
+    needs: [cache-pre-prune, pool-status]
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+      - name: Bound macOS queue starvation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          uv run --no-project --python 3.13 python ci/observe_runner_queue.py
+          --repository "${{ github.repository }}" --run-id "${{ github.run_id }}"
+          --runner macos-15 --job "wrapper-e2e (macos-15)" --token "$GITHUB_TOKEN"
+
+  # Push/schedule-only gate (too slow for the merge queue): report a red main
+  # to a `main-red` tracking issue instead of reddening it silently.
+  main-red-notify:
+    name: Main red notifier
+    needs: [cache-pre-prune, wrapper-e2e, observe-macos-queue, pool-status]
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.pool-status.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Report main status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 python -m ci.main_red_notify

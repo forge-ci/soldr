@@ -1,0 +1,837 @@
+[
+  {
+    "kind": "warm-floor-provenance",
+    "benchmark": "cpp-inline",
+    "scenario": "Multi-file, Warm",
+    "source_run_url": "https://github.com/forge-ci/zccache/actions/runs/42176721996",
+    "classification": "runner-dependent ratio floor, not warm-path regression",
+    "policy": "ceil(max(all recorded attempt medians) * 1.2 / 100000) * 100000 ns",
+    "budget_ns": 18500000,
+    "n_attempts": 17,
+    "n_runs": 11,
+    "samples": [
+      {
+        "run_id": 41919923220,
+        "attempt": 1,
+        "zccache_duration_ns": 14085351,
+        "bare_duration_ns": 9919099359,
+        "sccache_duration_ns": 9929481518
+      },
+      {
+        "run_id": 41930287150,
+        "attempt": 1,
+        "zccache_duration_ns": 7972172,
+        "bare_duration_ns": 5255094112,
+        "sccache_duration_ns": 5238191582
+      },
+      {
+        "run_id": 41969887525,
+        "attempt": 1,
+        "zccache_duration_ns": 11596168,
+        "bare_duration_ns": 7698154710,
+        "sccache_duration_ns": 7727419120
+      },
+      {
+        "run_id": 42057153997,
+        "attempt": 1,
+        "zccache_duration_ns": 10662530,
+        "bare_duration_ns": 6533518788,
+        "sccache_duration_ns": 6504578457
+      },
+      {
+        "run_id": 42090506977,
+        "attempt": 1,
+        "zccache_duration_ns": 15413149,
+        "bare_duration_ns": 10065247356,
+        "sccache_duration_ns": 10088148374
+      },
+      {
+        "run_id": 42158476571,
+        "attempt": 1,
+        "zccache_duration_ns": 10880588,
+        "bare_duration_ns": 6743616478,
+        "sccache_duration_ns": 6653737413
+      },
+      {
+        "run_id": 42167805410,
+        "attempt": 1,
+        "zccache_duration_ns": 8690266,
+        "bare_duration_ns": 4823877130,
+        "sccache_duration_ns": 5155172568
+      },
+      {
+        "run_id": 42167805410,
+        "attempt": 2,
+        "zccache_duration_ns": 9368379,
+        "bare_duration_ns": 4916053189,
+        "sccache_duration_ns": 4932931653
+      },
+      {
+        "run_id": 42167805410,
+        "attempt": 3,
+        "zccache_duration_ns": 9591437,
+        "bare_duration_ns": 4895460547,
+        "sccache_duration_ns": 4838929862
+      },
+      {
+        "run_id": 42168157761,
+        "attempt": 1,
+        "zccache_duration_ns": 9960514,
+        "bare_duration_ns": 4635181492,
+        "sccache_duration_ns": 4691419729
+      },
+      {
+        "run_id": 42168157761,
+        "attempt": 2,
+        "zccache_duration_ns": 9541695,
+        "bare_duration_ns": 4711199887,
+        "sccache_duration_ns": 4646313932
+      },
+      {
+        "run_id": 42168157761,
+        "attempt": 3,
+        "zccache_duration_ns": 8928802,
+        "bare_duration_ns": 4586727476,
+        "sccache_duration_ns": 4664265189
+      },
+      {
+        "run_id": 42171585124,
+        "attempt": 1,
+        "zccache_duration_ns": 15278895,
+        "bare_duration_ns": 10201316119,
+        "sccache_duration_ns": 10107443396
+      },
+      {
+        "run_id": 42176721996,
+        "attempt": 1,
+        "zccache_duration_ns": 10885868,
+        "bare_duration_ns": 4951865782,
+        "sccache_duration_ns": 5233554511
+      },
+      {
+        "run_id": 42176721996,
+        "attempt": 2,
+        "zccache_duration_ns": 9149641,
+        "bare_duration_ns": 5174362516,
+        "sccache_duration_ns": 4945305744
+      },
+      {
+        "run_id": 42176721996,
+        "attempt": 3,
+        "zccache_duration_ns": 9114327,
+        "bare_duration_ns": 4956046949,
+        "sccache_duration_ns": 4759042475
+      },
+      {
+        "run_id": 42177199683,
+        "attempt": 1,
+        "zccache_duration_ns": 14945226,
+        "bare_duration_ns": 9688577978,
+        "sccache_duration_ns": 9837181536
+      }
+    ]
+  },
+  {
+    "issue": 1807,
+    "kind": "warm-floor-provenance",
+    "rows": [
+      {
+        "bare_ms": {
+          "max": 62.1,
+          "min": 35.9
+        },
+        "benchmark": "c-static-library-link",
+        "gate": "absolute zccache hit budget 0.9 ms (both baselines)",
+        "n_attempts": 17,
+        "n_runs": 14,
+        "per_run_best_ratio_vs_bare": {
+          "max": 165.2,
+          "median": 142.7,
+          "min": 115.0
+        },
+        "per_run_best_ratio_vs_sccache": {
+          "max": 183.7,
+          "median": 144.6,
+          "min": 111.8
+        },
+        "run_ids": [
+          36493296576,
+          36504459992,
+          36507856283,
+          36519157225,
+          36520159059,
+          36522679106,
+          36525780332,
+          36529823748,
+          36540216239,
+          36679149864,
+          36683332751,
+          36724711217,
+          36732975369,
+          36735417112
+        ],
+        "scenario": "Static archive, Warm",
+        "zccache_hit_ms": {
+          "max": 0.426,
+          "median": 0.376,
+          "min": 0.251,
+          "p90": 0.411
+        }
+      },
+      {
+        "bare_ms": {
+          "max": 70.4,
+          "min": 44.5
+        },
+        "benchmark": "cpp-driver-link",
+        "gate": "absolute zccache hit budget 0.9 ms (both baselines)",
+        "n_attempts": 15,
+        "n_runs": 15,
+        "per_run_best_ratio_vs_bare": {
+          "max": 200.0,
+          "median": 167.8,
+          "min": 103.0
+        },
+        "per_run_best_ratio_vs_sccache": {
+          "max": 216.6,
+          "median": 179.9,
+          "min": 110.2
+        },
+        "run_ids": [
+          36493296576,
+          36495649775,
+          36504459992,
+          36507856283,
+          36519157225,
+          36520159059,
+          36522679106,
+          36525780332,
+          36529823748,
+          36540216239,
+          36679149864,
+          36683332751,
+          36724711217,
+          36732975369,
+          36735417112
+        ],
+        "scenario": "Driver link, Warm",
+        "zccache_hit_ms": {
+          "max": 0.432,
+          "median": 0.358,
+          "min": 0.234,
+          "p90": 0.399
+        }
+      },
+      {
+        "bare_ms": {
+          "max": 9982.9,
+          "min": 4425.2
+        },
+        "benchmark": "cpp-response-file",
+        "gate": "ratio floors 339.1x bare / 337.2x sccache (was 411.2 / 408.5)",
+        "n_attempts": 20,
+        "n_runs": 15,
+        "per_run_best_ratio_vs_bare": {
+          "max": 537.1,
+          "median": 508.0,
+          "min": 389.6
+        },
+        "per_run_best_ratio_vs_sccache": {
+          "max": 537.7,
+          "median": 509.9,
+          "min": 387.4
+        },
+        "run_ids": [
+          36493296576,
+          36495649775,
+          36504459992,
+          36507856283,
+          36519157225,
+          36520159059,
+          36522679106,
+          36525780332,
+          36529823748,
+          36540216239,
+          36679149864,
+          36683332751,
+          36724711217,
+          36732975369,
+          36735417112
+        ],
+        "scenario": "Multi-file RSP, Warm",
+        "zccache_hit_ms": {
+          "max": 19.65,
+          "median": 18.2,
+          "min": 10.66,
+          "p90": 19.077
+        }
+      }
+    ],
+    "rule": "hit budget = 2 x max observed hit, rounded up to 0.1 ms; ratio floor = min(per-run best guard-visible ratio) / 1.2. per_run_best_ratio_* below are ns-precise; the guard sees the table (whole-ms hit times), where the cpp-response-file minimum per-run best is 406.909x bare / 404.636x sccache (run 36735417112), which gives the 339.1 / 337.2 floors.",
+    "sample_size_note": "n_runs is 14-15 (>= 10) for these rows, but only 2 of the 15 runs are on the fast hosted runner class (bare ~4.5 s / ~45 ms), so the fast-class tail is thinly sampled; re-tighten once more fast-class runs exist. The other 20 warm ratio floors still rest on n=3 (#1805) and are not changed here: their worst per-run best ratio in these runs clears the floor.",
+    "source": "per-attempt ZCCACHE_BENCH_METRIC_V1 records (ns) from the perf-guard-{c,cpp}-output artifacts of every retained Perf Guard main run after #1767",
+    "window": "2026-09-28T21:14Z..2026-09-30T15:26Z"
+  },
+  {
+    "commit": "0174df259f4662f93227c9af92188d4592781a5d",
+    "paths": [
+      "ci/perf_floor.py",
+      "ci/perf_guard.py"
+    ],
+    "subject": "perf(guard): ratchet floors to release-profile distributions (#1773)",
+    "threshold_lines": [
+      "+WARM_RATIO_FLOORS: dict[tuple[str, str, str], float] = {",
+      "+    not in `WARM_RATIO_FLOORS` -- e.g. emscripten warm rows, which this",
+      "+    return WARM_RATIO_FLOORS.get((benchmark, scenario, baseline))"
+    ]
+  },
+  {
+    "commit": "0496ab06cae5b16d961f43c314d81d02e51809b4",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "feat(materialize): AUTO = reflink-else-copy; explicit REFLINK_OR_LINK_OR_COPY for benchmarks (#1792) (#1794)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "1c4b95f2aff1491a6218310ec657d033f5e57080",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "fix(perf-local): unblock the local perf gate; sqlite-link cells pass on main (#1601) (#1712)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "f979115dcb6a56287c2f1132faa758570033c8fe",
+    "paths": [
+      "ci/perf_floor.py",
+      "ci/perf_guard.py"
+    ],
+    "subject": "fix(perf-guard): hold fixed-overhead cold floors to a runner-invariant added-time budget (#1445) (#1705)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "03d6ebb13cc0c18cdc9626eced5c68bf973c9d57",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "refactor: route platform, process, IPC and async through kernal-api 0.1.17 from crates.io (#1600)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "d8890ab2212bd4236ba23763c97759d632073a00",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "perf: remove top cold and startup regressions (#1512)",
+    "threshold_lines": [
+      "-    warm_limits = thresholds.get(\"maximum_warm_ms\")",
+      "-    if not isinstance(thresholds.get(\"minimum_speedup\"), (int, float)):",
+      "-        raise ValueError(\"threshold manifest minimum_speedup must be numeric\")",
+      "-    staged_limits = thresholds.get(\"maximum_staged_overhead_ms_per_publication\")",
+      "-LOCAL_MIN_SPEEDUP = float(PERF_THRESHOLDS[\"minimum_speedup\"])",
+      "-LOCAL_MAX_WARM_MS = PERF_THRESHOLDS[\"maximum_warm_ms\"]",
+      "-LOCAL_MAX_STAGED_OVERHEAD_MS_PER_PUBLICATION = PERF_THRESHOLDS[\"maximum_staged_overhead_ms_per_publication\"]"
+    ]
+  },
+  {
+    "commit": "d805279664571beff5831c04f18104698922da9c",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "docs(perf): correct the kind-1 deadline example \u2014 it is not kind 1 (#1456)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "58a39e27431b80bb4341318f02dfc096edcfd428",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "docs(perf): classify a test deadline before choosing its number (#1455)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "8b66d21920becf221e3bb5fa8bc922bad34fc9f2",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci(perf): report the wall-clock margin a failed floor missed by (#1449)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "ffd83e280c9c1dbecb6eb36692810001e3b8a989",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci(perf): show every attempt ratio when a perf floor fails (#1448)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "5e5fec31356760793d62cd8641d6abc8bbc4854e",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "fix(perf): preserve standalone fixture across resume (#1413)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "36ac69cbbeec14620d0e683c7f841d0e03022410",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "fix(docker): add incremental storage gc (#1374)",
+    "threshold_lines": [
+      "-    \"maximum_staged_overhead_ms_per_publication\"",
+      "+LOCAL_MAX_STAGED_OVERHEAD_MS_PER_PUBLICATION = PERF_THRESHOLDS[\"maximum_staged_overhead_ms_per_publication\"]"
+    ]
+  },
+  {
+    "commit": "65ce5fd9855782dec4f296ce50dc87eb98a8551b",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "fix(perf-local): let the soldr builder rewrite its Cargo.lock (#1306)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "a16f10e2c3813f0582e0e51eb3b9932c727435f1",
+    "paths": [
+      "ci/perf_local.py",
+      "ci/perf_thresholds.json"
+    ],
+    "subject": "fix: harden embedded cache durability and source safety (#1185 rebased) (#1193)",
+    "threshold_lines": [
+      "+    staged_limits = thresholds.get(\"maximum_staged_overhead_ms_per_publication\")",
+      "-LOCAL_MAX_STAGED_OVERHEAD_MS = int(PERF_THRESHOLDS[\"maximum_staged_overhead_ms\"])",
+      "+    \"maximum_staged_overhead_ms_per_publication\"",
+      "-  \"maximum_staged_overhead_ms\": 15000,",
+      "+  \"maximum_staged_overhead_ms_per_publication\": {"
+    ]
+  },
+  {
+    "commit": "72e0afa94d498af3938b59e8e41364c0fc4b7865",
+    "paths": [
+      "PERF.md",
+      "ci/perf_guard.py"
+    ],
+    "subject": "feat(phase-0): guards & telemetry burn-down wave (#1154 phase 0) (#1189)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "3b02f11f6619cdd94bfce6d6a5f2d3aabbb473fd",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "Fix C++ dependency policy, warm-cache deadlock, and perf watchdog (#1151)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "cfa782a9fcf0eb924edeef87966be96e32c7231d",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "perf: baseline soldr-embedded mixed-language paths (#1121)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "ae0d7a536403128f67a407bd59eccf1d84488c13",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "perf: add standalone Linux Docker campaign (#1116) (#1120)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "3ae45bf9c2a9b4e59a76d283f961e3c47fbec9cc",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "perf(ci): retain full attempt distributions (#1118)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "7abfb6a7dc5b5647e0070c06ee7efacaec728331",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "ci: run application suites in local pre-pr harness (#1110)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "57ce88a191dfb40bf285fa3797166f12cfc881f1",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "perf(ci): audit threshold history and enforce ratchets (#1109)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "c65989907abf2b46857e19cb2523b818bc4a887d",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "perf(ci): retain repeated threshold distributions (#1106)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "caa70428eb011b5a1ea665213be4c32cbeec71ca",
+    "paths": [
+      "ci/perf_local.py",
+      "ci/perf_thresholds.json"
+    ],
+    "subject": "perf(ci): centralize local threshold manifest (#1102)",
+    "threshold_lines": [
+      "+    warm_limits = thresholds.get(\"maximum_warm_ms\")",
+      "+    if not isinstance(thresholds.get(\"minimum_speedup\"), (int, float)):",
+      "+        raise ValueError(\"threshold manifest minimum_speedup must be numeric\")",
+      "+LOCAL_MIN_SPEEDUP = float(PERF_THRESHOLDS[\"minimum_speedup\"])",
+      "+LOCAL_MAX_WARM_MS = PERF_THRESHOLDS[\"maximum_warm_ms\"]",
+      "+LOCAL_MAX_STAGED_OVERHEAD_MS = int(PERF_THRESHOLDS[\"maximum_staged_overhead_ms\"])",
+      "+  \"minimum_speedup\": 4.5,",
+      "+  \"maximum_warm_ms\": {",
+      "+  \"maximum_staged_overhead_ms\": 15000,"
+    ]
+  },
+  {
+    "commit": "ff234278a936aaff57b6c3f6d02b3afaa4e2c66a",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "fix(ci): run only registered benchmark stats tests (#1100)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "772be9ae638ca1469973019be98157c6d357c7d0",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "perf(cache): finish cross-platform staged rollout gates (#1090)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "777d963d47a7c7a9adcc010474e412cecd0df852",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "fix(perf): run local scenarios with embedded zccache (#1051)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "801120a5977f72c093c09fef8da5104281868ca1",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md"
+    ],
+    "subject": "fix(ci): test embedded zccache through soldr (#1050)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "c615a17ee5f8e85faf9e2030aae43f961281629f",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml"
+    ],
+    "subject": "feat: gate zccache dependency surfaces",
+    "threshold_lines": []
+  },
+  {
+    "commit": "5b89a8126be386360ad3be237feb66f16d1ced0b",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "Calibrate C archive cold perf floor (#918)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "4690900ab55b9f99e5ddc7d4c91599ecf47fe976",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "reuse build metadata for cargo check",
+    "threshold_lines": []
+  },
+  {
+    "commit": "199e3f7e1bd88182ad24c87b30d83061c7fa6a50",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "perf(diag): emit zccache_cc_miss_profile on non-rustc cold miss (refs #535) (#536)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "3770a2d8c68fdb08105b09d6aa08d51a082977fb",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "perf(guard): gate rust-workspace-link Cold ratio (issue #517) (#519)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "b96a0eb3b627c007b9551e188ece0063dbef3013",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "ci(perf-local): fmt / clippy / test / shell subcommands + persistent rustup volume (#477) (#479)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "9cd27feadf28bc9ad9b49e9afedb12b69cbd8997",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "ci(perf-local): named Docker volumes + cargo subcommand \u2192 4-6m rebuild \u2192 1s (#475)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "11e9080ab8ff159d4eb0851a45ad67e052a6694e",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "perf(daemon): env-gated ZCCACHE_HIT_TRACE dump for hit-path sub-phase data (#470)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "87c5417bad976cf91e6447b6d610c814921d18cc",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "perf-local: mount persistent /cargo-home volume \u2014 no-op soldr build 33s\u21927s (#352)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "155a9843470b11f88b93590ac87e384353c71a33",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md"
+    ],
+    "subject": "perf-cluster: AND-style gate \u2014 speedup \u2265 min_speedup AND optional warm_ms \u2264 max (#351)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "d955ad186372dce98f1d3b6bb3d60540ca4ad68c",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md"
+    ],
+    "subject": "perf-cluster: wire restore-no-clean-warm into the matrix and branch parser (#350)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "dbb94fbc7f38a9b0e59071c2929ea2e9777d5f38",
+    "paths": [
+      "ci/perf_local.py"
+    ],
+    "subject": "perf-harness: add restore-no-clean-warm scenario \u2014 7.6s \u2192 75ms warm (852x) (#349)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "5527719966cae0ce9e1735cefeae8f1e5ee0645a",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "ci/perf_local.py"
+    ],
+    "subject": "perf(depgraph): hash-fallback in check_diagnostic; warm 30s\u219212s, gate 3x\u21924.5x (#344)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "eb69459b13c3767a8199afc30964e323388df9c8",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "ci(perf): three-image Docker harness for local perf-cluster reproduction (#341)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "5ea51db9d1f97f69452fd30a18d6432cc018dd62",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "Revert \"feat(perf): three-image Docker harness for local perf-cluster reproduction\"",
+    "threshold_lines": []
+  },
+  {
+    "commit": "1a88a83924e408846f110fa270fe287a04da6111",
+    "paths": [
+      "PERF.md",
+      "ci/perf_local.py"
+    ],
+    "subject": "feat(perf): three-image Docker harness for local perf-cluster reproduction",
+    "threshold_lines": []
+  },
+  {
+    "commit": "abc12eb52c1e4a933cf9a1cc848c203a8e5aba9e",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md"
+    ],
+    "subject": "ci(perf): default to medium fixture only; rename workflow to 'Perf Cluster Rust'",
+    "threshold_lines": []
+  },
+  {
+    "commit": "65bb0295a9fc4a04fa18815c3439a4c121f41d28",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml"
+    ],
+    "subject": "ci(perf): rich Evaluate table \u2014 counts, ratios, bytes, time saved, RSS",
+    "threshold_lines": []
+  },
+  {
+    "commit": "366db4462acfd34816b8b07a8355523aaa18c4be",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml"
+    ],
+    "subject": "ci(perf): cache soldr + zccache release binaries keyed `<repo>-<plat>-<sha>-<bucket>`",
+    "threshold_lines": []
+  },
+  {
+    "commit": "8d11602e08fae0e69c8abeae1f0cdca03423555a",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml"
+    ],
+    "subject": "ci(perf): fix `.pinned == true` jq check after soldr alias rename",
+    "threshold_lines": []
+  },
+  {
+    "commit": "fe54928f204516c79e3b0660a9fcf3590691e4bc",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "docs(perf): require a perf unit test for every regression fix (#330)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "b3274d21078de99a0e394998af584f721b23f4fe",
+    "paths": [
+      "PERF.md"
+    ],
+    "subject": "docs(perf): encode the local-first iteration bias (#329)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "bda64e0f82a0e15fe3f5bb7ff5b7407e36766518",
+    "paths": [
+      ".github/workflows/perf-rust-cluster.yml",
+      "PERF.md"
+    ],
+    "subject": "feat(perf): add perf-rust-cluster.yml scenario sweep (mirrors soldr's pattern) (#326)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "359811c8ff0e0574cb300d3430f00fb7c0d329e5",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "perf(perf-guard): split benchmarks into per-test workflow steps (#259)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "11423f2e0b17c4fa4919416a5ac1f597d76328a4",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "fix(perf-guard): handle rounded zero timings (#254)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "1913e747f9fb940edb5c7e45136b38ae3a1d8166",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "fix(perf-guard): split C++ sibling remap floors (#249)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "287632ac0dd5acdcc35d1e2178b7b753dc019b21",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "feat(bench, perf-guard): report per-call latency and absolute times (#243)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "b35a871e8b2bd30f90ee94d40cc7e8c9dcd57c96",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "feat(bench): add Emscripten benchmarks + path-remap-auto coverage (#242)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "e81b944a70dce8aeeba64ff1396959b6c6e7cf15",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "feat: auto-throttle compiler child priority (#236)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "b456993a8eca002ca7f69741a2bca54a62b884b3",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: run perf guard compilers at benchmark priority (#233)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "e9054bafd8a777276680e506a482f4af74181f7f",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: print perf guard benchmark summary before failing (#228)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "6b6f005bafb2c41a1ae9d6cdc052db2cc993b1c4",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: relax perf guard cold floors (#223)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "badf3c6617cc89c54a4fc705596f6f6a83ba7788",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: share perf guard benchmark binary (#221)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "a9efc1ccdd7a132fbe6feeae8ecc4a12df1dbd2c",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: split perf guard by language (#212)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "1124a2d06b0766b4202da649de1f5ca1926feb14",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: publish perf guard json artifacts (#211)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "9acbb2260ee6b8d862f8ca519b46de0778336d74",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: gate perf guard against pinned sccache (#208)",
+    "threshold_lines": []
+  },
+  {
+    "commit": "51925391e830254869d89c0b92bd7a9a8c9ff7e2",
+    "paths": [
+      "ci/perf_guard.py"
+    ],
+    "subject": "ci: add compiler perf regression guard (#207)",
+    "threshold_lines": []
+  }
+]

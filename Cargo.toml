@@ -15,24 +15,10 @@ members = [
     "crates/soldr-platform",
     "crates/soldr-nextest-wrapper",
 ]
-# soldr#2837 removed the two entries this list used to exist for. zccache and
-# running-process were `_vender/` submodules with their own [workspace]
-# declarations, and each needed excluding so cargo would not fold its crates
-# into soldr's workspace and mis-version them. They are exact crates.io
-# dependencies now (`zccache = { version = "=1.15.25" }` in
-# `[workspace.dependencies]`, the single pin every member inherits;
-# `running-process = { version = "=4.10.20" }`), so there is no nested
-# workspace left to exclude. Neither has a `[patch]`: cargo strips `[patch]`
-# from a published package, so a patched zccache (zccache#1955 vendored one
-# until soldr ingested the published 1.15.12) meant soldr built and tested
-# code that no consumer of the published crate would get.
-#
-# `tests/test_externalized_dependency_sources.py` fails if a path dep, a
-# `[patch]` redirect, or a gitlink puts them back: the only other symptom
-# would be 19 packages returning to the lockfile and every fresh checkout
-# recompiling them, which reads as ordinary CI slowness.
+# The temporary zccache snapshot retains its own workspace and toolchain.
 exclude = [
     ".extern-repos/soldr-maturin",
+    "_vender/zccache",
 ]
 
 [workspace.package]
@@ -76,7 +62,8 @@ libraries = [{ path = "dylints/*" }]
 [workspace.dependencies]
 # The one zccache pin (soldr#3604): every member uses `workspace = true`.
 # `default-features = false` can only be set here; a member cannot re-disable it.
-zccache = { version = "=1.15.25", default-features = false }
+# Temporary snapshot for #4451. Restore the registry pin by 2026-12-14.
+zccache = { path = "_vender/zccache/crates/zccache", version = "=1.15.26", default-features = false }
 cap-fs-ext = "3.4.4"
 cap-std = "3.4.4"
 tokio = { version = "1", features = ["full"] }
@@ -120,7 +107,7 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 [patch.crates-io]
 # kernal-api main dd0c552 (includes #626 async HTTP/2, #645 h2c, and #644 P2P),
-# relabelled 0.1.42 to match zccache 1.15.25's exact pin. Drop when a
+# relabelled 0.1.42 to match zccache's exact pin. Drop when a
 # kernal-api release with these is pinned by both.
 kernal-api = { path = "_vender/kernal-api" }
 # soldr#2406: use the vendored notify with bumped windows-sys (0.52→0.61)

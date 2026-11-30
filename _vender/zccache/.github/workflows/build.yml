@@ -1,0 +1,166 @@
+name: Build Native Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build (branch, tag, or SHA)"
+        required: false
+        default: "main"
+
+# One live run per workflow per ref: a new push to a branch or PR cancels the
+# superseded run instead of queuing behind it in the shared account-wide runner
+# pool. Runs on main get a unique group, so they are never cancelled or coalesced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CARGO_HOME: ${{ github.workspace }}/.cargo
+  RUSTUP_HOME: ${{ github.workspace }}/.rustup
+
+jobs:
+  bootstrap-zccache:
+    name: Bootstrap zccache (bare Cargo)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.ref || github.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Build bootstrap zccache without a compiler wrapper
+        env:
+          CARGO: cargo
+          RUSTC_WRAPPER: ""
+          RUSTC_WORKSPACE_WRAPPER: ""
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+          "$CARGO" build --release --target x86_64-unknown-linux-gnu \
+            -p zccache --features zccache-bin --bin zccache
+          mkdir -p bootstrap-zccache
+          install -m 0755 \
+            target/x86_64-unknown-linux-gnu/release/zccache \
+            bootstrap-zccache/zccache
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bootstrap-zccache
+          path: bootstrap-zccache/zccache
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    needs: bootstrap-zccache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: false
+
+          - target: aarch64-unknown-linux-musl
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: false
+
+          - target: x86_64-unknown-linux-gnu
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: true
+
+          - target: aarch64-unknown-linux-gnu
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: true
+
+          - target: x86_64-apple-darwin
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: true
+
+          - target: aarch64-apple-darwin
+            binary_ext: ""
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: true
+
+          - target: x86_64-pc-windows-msvc
+            binary_ext: ".exe"
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            include_python: true
+
+          - target: aarch64-pc-windows-msvc
+            binary_ext: ".exe"
+            prebuild_deps: none
+            clear_target_after_setup: "true"
+            require_debug_sidecars: "false"
+            include_python: true
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.ref || github.sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: bootstrap-zccache
+          path: ${{ runner.temp }}/bootstrap-zccache
+
+      - name: Install bootstrap zccache for soldr
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/bootstrap-zccache/zccache"
+          echo "$RUNNER_TEMP/bootstrap-zccache" >> "$GITHUB_PATH"
+          echo "SOLDR_RUSTC_WRAPPER=$RUNNER_TEMP/bootstrap-zccache/zccache" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/bootstrap-zccache/zccache" --version
+
+      - uses: ./.github/actions/build-target
+        id: build_target
+        with:
+          target: ${{ matrix.target }}
+          binary_ext: ${{ matrix.binary_ext }}
+          cache_key: ${{ matrix.target }}
+          use_soldr: "true"
+          save_cache: "false"
+          cross_compile: "true"
+          prebuild_deps: ${{ matrix.prebuild_deps || 'soldr-cook' }}
+          clear_target_after_setup: ${{ matrix.clear_target_after_setup || 'false' }}
+          require_debug_sidecars: ${{ matrix.require_debug_sidecars || 'true' }}
+          include_python: ${{ matrix.include_python && 'true' || 'false' }}
+          python_version: "3.13"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: binaries-${{ matrix.target }}
+          path: ${{ steps.build_target.outputs.staging_dir }}/
+          if-no-files-found: error
+
+      - name: Upload standalone archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ format('{0}/*{1}', steps.build_target.outputs.standalone_dir, matrix.binary_ext == '.exe' && '.zip' || '.tar.gz') }}
+          if-no-files-found: error

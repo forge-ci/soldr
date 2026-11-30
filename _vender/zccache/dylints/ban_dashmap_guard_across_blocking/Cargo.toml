@@ -1,0 +1,20 @@
+[package]
+name = "ban_dashmap_guard_across_blocking"
+version = "0.1.0"
+description = "Ban DashMap guards held across blocking operations"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = "=6.2.0"
+
+[dev-dependencies]
+dylint_testing = "=6.2.0"
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[workspace]
