@@ -103,6 +103,7 @@ path = "examples/wasm-tauri-screenshot/runner.rs"
 required-features = ["wasm-sketch-worker", "tauri-webview"]
 
 [features]
+http-test-root = []
 default = []
 # Temporary private candidate selection for #13; not a supported second runtime.
 wasm-component-hash-experiment = ["dep:wit-bindgen"]

@@ -33,5 +33,9 @@ base64 = "=0.22.1"
 kernal-api = { workspace = true, features = ["archive"] }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+kernal-api = { workspace = true, features = ["http-test-root"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+
 [lints]
 workspace = true
