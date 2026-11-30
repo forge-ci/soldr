@@ -3040,6 +3040,7 @@ actual listen address and store directory.
 url_cache:
   version: 1
   gc_interval_s: 900
+  tree_max_bytes: 53687091200
   tiers:
     index: {max_bytes: 1073741824}
     downloads: {max_bytes: 107374182400}
@@ -3070,6 +3071,16 @@ recently used first, and defers eviction in a tier while requests are using it.
 Overages log a warning and requests still serve their responses. GC removes
 dangling URL records. Recorded upstream checksum expectations remain available
 to verify the next download after eviction.
+
+`tree_max_bytes` sets an independent, optional extracted-tree budget. Use
+`--tree-max-size` for a one-off sweep, alone or alongside `--max-size`. Tree GC
+uses the v1 stamps' last access times and logical payload sizes. Publishers,
+materializers and direct readers hold per-key locks, so an in-use tree can
+remain over budget with a warning. A direct reader or mount owner must hold a
+shared tree lease until it stops using the source. Materialized files and
+toolchain lowers stored outside the tree cache own their directory entries and
+survive cache eviction. Proxy stats include `tree_entries`, `tree_bytes` and
+`tree_counters` with extraction hits and misses.
 
 Assets under `/gh/forge-ci/soldr/releases/download/<tag>/` use the published `soldr-<tag>-SHA256SUMS.txt` for that release. Apt sources can use `/apt/ubuntu/`, `/apt/ubuntu-security/`, `/apt/ubuntu-ports/`, `/apt/debian/`, or `/apt/debian-security/` under the proxy base URL. The proxy learns package hashes from the repository's `Packages` indexes (plain, gzip, xz, or SHA256 by-hash URLs). A `.deb` is cacheable once the proxy has seen an index that lists its path and SHA256 on the same archive. Apt continues to authenticate repository metadata with its configured keys.
 | `SOLDR_TOOLCHAIN_REDIRECT_URL` | URL of the toolchain redirect manifest (`{"schema_version": 1, "toolchain": {"origins": ["https://..."]}}`). The manifest's origins are tried first, then the built-ins `https://forge-ci.github.io/soldr-toolchain` and `https://zackees.github.io/soldr-toolchain` (de-duplicated). The fetch has a 5 s budget; an unreachable or invalid manifest falls back to the last good copy cached at `<soldr root>/cache/toolchain-redirect.v1.json`, then to the built-ins, and never fails a build. A catalogue fetch moves to the next origin only on a network error, timeout, HTTP 404 or 5xx; content and integrity errors stay fatal. Not fetched when `SOLDR_MANIFEST_DISABLE` is on. | `https://forge-ci.github.io/soldr-redirect.v1.json` |

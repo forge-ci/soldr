@@ -176,11 +176,11 @@ pub fn mutable_store(
     write_atomic(store, &meta, text.as_bytes())
 }
 
-struct Blob {
-    path: PathBuf,
-    name: String,
-    bytes: u64,
-    used: SystemTime,
+pub(in crate::fetch) struct Blob {
+    pub path: PathBuf,
+    pub name: String,
+    pub bytes: u64,
+    pub used: SystemTime,
 }
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -330,16 +330,37 @@ pub(super) fn gc_tier(
     if include_mutable {
         entries.extend(self::entries(store, "mutable"));
     }
+    let bytes = entries.iter().map(|blob| blob.bytes).sum();
+    super::quota::warn_overage(tier, bytes, max_bytes);
+    let Some(_lease) = lease else {
+        return Ok(GcReport {
+            kept_bytes: bytes,
+            busy: true,
+            ..GcReport::default()
+        });
+    };
+    clean_old_files(store);
+    let report = evict_lru(entries, max_bytes, |blob| {
+        fs::remove_file(&blob.path)?;
+        let meta = blob.path.with_extension("meta");
+        if meta.is_file() {
+            fs::remove_file(meta)?;
+        }
+        Ok(true)
+    })?;
+    clean_url_records(store);
+    Ok(report)
+}
+
+pub(in crate::fetch) fn evict_lru(
+    mut entries: Vec<Blob>,
+    max_bytes: u64,
+    mut remove: impl FnMut(&Blob) -> io::Result<bool>,
+) -> io::Result<GcReport> {
     let mut report = GcReport {
         kept_bytes: entries.iter().map(|blob| blob.bytes).sum(),
-        busy: lease.is_none(),
         ..GcReport::default()
     };
-    super::quota::warn_overage(tier, report.kept_bytes, max_bytes);
-    if lease.is_none() {
-        return Ok(report);
-    }
-    clean_old_files(store);
     entries.sort_by(|left, right| {
         left.used
             .cmp(&right.used)
@@ -349,16 +370,14 @@ pub(super) fn gc_tier(
         if report.kept_bytes <= max_bytes {
             break;
         }
-        fs::remove_file(&blob.path)?;
-        let meta = blob.path.with_extension("meta");
-        if meta.is_file() {
-            fs::remove_file(meta)?;
+        if !remove(&blob)? {
+            report.busy = true;
+            continue;
         }
         report.kept_bytes -= blob.bytes;
         report.freed_bytes += blob.bytes;
         report.evicted.push(blob.name);
     }
-    clean_url_records(store);
     Ok(report)
 }
 
