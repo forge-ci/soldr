@@ -10,6 +10,21 @@ fn forwarded(name: &str) -> bool {
 }
 
 #[test]
+fn node_cache_route_env_uses_the_stable_broker_namespace() {
+    let mount = std::path::PathBuf::from("node-cache");
+    let env = route_env([], Some(mount.clone()));
+    assert_eq!(
+        env,
+        vec![("SOLDR_FORGE_NODE_CACHE_DIR".into(), mount.into_os_string())]
+    );
+    assert!(route_env(
+        [("sOLDR_FORGE_NODE_CACHE_DIR".into(), "ambient-cache".into())],
+        None
+    )
+    .is_empty());
+}
+
+#[test]
 fn cache_size_names_are_forwarded() {
     // soldr#3503: the daemon reads these, so they must cross the scrub.
     assert!(forwarded(crate::zccache_embedded::CACHE_SIZE_BYTES_ENV));

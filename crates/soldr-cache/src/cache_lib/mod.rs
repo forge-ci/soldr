@@ -169,11 +169,20 @@ pub fn forge_node_zccache_dir() -> Option<PathBuf> {
     if std::env::var_os(MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR).as_ref() == Some(&inherited) {
         return None;
     }
-    let root = std::fs::canonicalize(inherited).ok()?;
+    validate_forge_node_zccache_dir(Path::new(&inherited))
+}
+
+/// Validate the mount both before registering it and inside the daemon.
+pub fn validate_forge_node_zccache_dir(mount: &Path) -> Option<PathBuf> {
+    if path_safety::is_link_or_reparse(&std::fs::symlink_metadata(mount).ok()?) {
+        return None;
+    }
+    let root = std::fs::canonicalize(mount).ok()?;
     // Broker service registrations encode their environment in Unicode labels.
     root.to_str()?;
-    let metadata = std::fs::metadata(&root).ok()?;
+    let metadata = std::fs::symlink_metadata(&root).ok()?;
     if !metadata.is_dir()
+        || path_safety::is_link_or_reparse(&metadata)
         || !crate::platform::host::user::is_owned_by_current_uid(&metadata)
         || metadata.permissions().readonly()
     {
