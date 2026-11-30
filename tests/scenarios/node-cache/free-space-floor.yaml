@@ -1,0 +1,10 @@
+source: https://github.com/forge-ci/gh-runner/issues/426#issuecomment-7265857531
+given:
+  free_space_ok: false
+when:
+  publish:
+    trust: trusted
+    succeeded: true
+expect:
+  publish: discard
+  warning: true
