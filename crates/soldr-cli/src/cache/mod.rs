@@ -106,6 +106,8 @@ pub(crate) struct StatusOutput {
     managed_zccache_version: &'static str,
     zccache: ZccacheStatusSnapshot,
     maintenance: Option<crate::daemon::maintenance::MaintenanceStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adaptive_admission: Option<crate::core::wire::proto::WireAdaptiveAdmission>,
     /// Rollup of compile-daemon fallback events -- builds that ran
     /// uncached via direct rustc (soldr#1838 Phase 4). Empty means the
     /// cache was never bypassed. Mirrors the `soldr doctor` field.
@@ -170,6 +172,11 @@ pub(crate) fn collect_status_output(cache_enabled: bool) -> Result<StatusOutput,
         managed_zccache_version: EMBEDDED_ZCCACHE_VERSION,
         zccache: collect_zccache_status(&paths)?,
         maintenance: crate::daemon::maintenance::read_status(&paths),
+        adaptive_admission: crate::daemon::client::status(
+            &crate::daemon::client::default_sock_path(&paths),
+        )
+        .ok()
+        .and_then(|status| status.admission?.adaptive),
         fallbacks: crate::compile_fallback_rollup::collect(
             &paths,
             crate::compile_fallback_rollup::DOCTOR_RECENT_LIMIT,
@@ -236,6 +243,9 @@ pub(crate) fn print_status_output(output: &StatusOutput) {
     );
     println!("zccache version: {}", output.managed_zccache_version);
     print_zccache_status_snapshot(&output.zccache);
+    if let Some(adaptive) = &output.adaptive_admission {
+        crate::daemon_status_render::print_adaptive(adaptive);
+    }
     print_maintenance_status(output.maintenance.as_ref());
     crate::compile_fallback_rollup::print_section(&output.fallbacks);
 }
@@ -278,7 +288,9 @@ pub(crate) fn print_maintenance_status(
         {
             // soldr#3077: a deferred pass cannot reach the store, so this is
             // the last pass that did.
-            println!("  zccache measured: {measured_at} ms since epoch (last pass that reached the store)");
+            println!(
+                "  zccache measured: {measured_at} ms since epoch (last pass that reached the store)"
+            );
         }
     } else if let Some(error) = status.zccache_error.as_ref() {
         println!("  zccache:        failed ({error})");

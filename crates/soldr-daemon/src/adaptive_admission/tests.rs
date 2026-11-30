@@ -1,0 +1,208 @@
+use super::*;
+use crate::platform::host::pressure::Pressure;
+
+fn target() -> Target {
+    Target::new(
+        soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, 10),
+        true,
+        true,
+        16,
+        None,
+    )
+}
+
+fn idle() -> HostPressure {
+    HostPressure {
+        cpu_busy: 23.0,
+        cpu: Pressure {
+            some: 2.0,
+            full: 0.0,
+        },
+        memory: Pressure::default(),
+        io: Pressure::default(),
+    }
+}
+
+fn decide(target: Target, signals: Option<HostPressure>, slots: usize, seconds: u64) -> Decision {
+    admission(
+        target,
+        signals,
+        History {
+            slots,
+            dwell: Duration::from_secs(seconds),
+        },
+    )
+}
+
+#[test]
+fn idle_grows_with_dwell_and_stops_at_the_ceiling() {
+    assert_eq!(decide(target(), Some(idle()), 10, 2).slots, 10);
+    assert!(decide(target(), Some(idle()), 10, 5).slots > 10);
+    assert_eq!(decide(target(), Some(idle()), 63, 5).slots, 64);
+    assert_eq!(decide(target(), Some(idle()), 64, 5).slots, 64);
+}
+
+#[test]
+fn every_pressure_signal_can_shrink_without_crossing_the_floor() {
+    for signals in [
+        HostPressure {
+            cpu_busy: 95.0,
+            ..idle()
+        },
+        HostPressure {
+            cpu: Pressure {
+                some: 35.0,
+                full: 0.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            cpu: Pressure {
+                some: 2.0,
+                full: 5.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            memory: Pressure {
+                some: 5.0,
+                full: 0.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            memory: Pressure {
+                some: 2.0,
+                full: 2.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            io: Pressure {
+                some: 15.0,
+                full: 0.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            io: Pressure {
+                some: 5.0,
+                full: 5.0,
+            },
+            ..idle()
+        },
+    ] {
+        assert_eq!(decide(target(), Some(signals), 20, 2).slots, 20);
+        assert!(decide(target(), Some(signals), 20, 5).slots < 20);
+        assert_ne!(
+            decide(target(), Some(signals), 20, 5).reason,
+            "minimum dwell"
+        );
+        assert_eq!(decide(target(), Some(signals), 11, 5).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+    }
+}
+
+#[test]
+fn neutral_band_holds_and_missing_telemetry_returns_to_floor() {
+    let neutral = HostPressure {
+        cpu_busy: 78.0,
+        ..idle()
+    };
+    assert_eq!(decide(target(), Some(neutral), 20, 5).slots, 20);
+    assert_eq!(decide(target(), None, 20, 5).slots, 10);
+}
+
+#[test]
+fn explicit_soldr_jobs_pins_even_below_the_floor() {
+    let jobs = soldr_core::core::jobs::resolve_compile_jobs_from(Some("3"), Some(5), Some("7"), 10);
+    let target = Target::new(jobs, true, true, 16, None);
+    assert!(!target.adaptive());
+    assert_eq!(decide(target, Some(idle()), 3, 5).slots, 3);
+}
+
+#[test]
+fn opt_out_and_unsupported_hosts_use_the_floor() {
+    let jobs = soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, 10);
+    for (enabled, supported) in [(false, true), (true, false)] {
+        let target = Target::new(jobs, enabled, supported, 16, Some(40));
+        assert!(!target.adaptive());
+        assert_eq!(decide(target, Some(idle()), 10, 5).slots, 10);
+    }
+}
+
+#[test]
+fn metadata_is_cheaper_without_discarding_memory_weight() {
+    assert_eq!(compile_cost(1, true, true), 1);
+    assert_eq!(compile_cost(1, false, true), 2);
+    assert_eq!(compile_cost(3, true, true), 3);
+    assert_eq!(compile_cost(3, false, true), 3);
+    assert_eq!(compile_cost(1, true, false), 1);
+}
+
+#[test]
+fn only_metadata_and_dependency_outputs_are_metadata_only() {
+    for (args, metadata) in [
+        (vec!["--emit=dep-info,metadata"], true),
+        (vec!["--emit", "metadata=out.rmeta,dep-info"], true),
+        (vec!["--emit=metadata,link"], false),
+        (vec!["--emit=metadata", "--emit=obj"], false),
+        (vec!["--emit=dep-info"], false),
+        (vec!["--crate-type=lib"], false),
+    ] {
+        let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+        assert_eq!(metadata_only(&args), metadata, "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn metadata_fits_two_per_slot_and_running_count_respects_ceiling() {
+    use std::sync::Arc;
+
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 2,
+        ceiling: 3,
+    }));
+    let codegen = capacity.acquire(2, false).await;
+    let check = capacity.acquire(1, false).await;
+    let clippy = capacity.acquire(1, false).await;
+    let mut next = std::pin::pin!(capacity.acquire(1, false));
+    assert!(
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            std::task::Poll::Ready(next.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    drop(clippy);
+    let dylint = next.await;
+    assert_eq!(capacity.status().unwrap().held_units, 4);
+    drop((codegen, check, dylint));
+    assert_eq!(capacity.status().unwrap().held_units, 0);
+}
+
+#[tokio::test]
+async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
+    use std::sync::Arc;
+
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 4,
+        ceiling: 4,
+    }));
+    let resident = capacity.acquire(3, true).await;
+    let mut waiting_lease = std::pin::pin!(capacity.acquire(2, true));
+    assert!(
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            std::task::Poll::Ready(waiting_lease.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    // This large request is clamped after the resident reservation is known.
+    let compiler = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(4, false))
+        .await
+        .expect("the current resident workload can still get compiler capacity");
+    assert_eq!(compiler.units, 1);
+    drop((compiler, resident));
+    assert_eq!(waiting_lease.await.units, 2);
+}

@@ -8,3 +8,11 @@ pub(crate) mod user;
 pub fn interface_addresses() -> std::io::Result<Vec<std::net::IpAddr>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+
+pub(crate) const PRESSURE_SUPPORTED: bool = false;
+
+pub(crate) fn read_pressure(
+    _previous: &mut Option<crate::host::pressure::CpuTicks>,
+) -> Option<crate::host::pressure::HostPressure> {
+    None
+}

@@ -259,22 +259,15 @@ impl SoldrZccacheService {
             mode: AuditMode::Off,
             ..AuditConfig::default()
         };
-        let resolved_jobs = crate::compile_limit::resolve_and_announce();
+        let (resolved_jobs, target) = crate::compile_limit::resolve_and_announce(paths);
         let cfg = ZccacheConfig {
             host: identity.clone(),
             cache_root: cache_root.clone().into(),
             audit,
-            // soldr#1761: soldr owns the compile-concurrency limit now.
-            // This used to be `ServiceLimits::default()`, i.e.
-            // `max_parallel_compiles: None`, so zccache
-            // default always governed and the only way to influence it
-            // was to get `ZCCACHE_MAX_PARALLEL_COMPILES` into the
-            // long-lived daemon's inherited environment. Resolving here
-            // means `SOLDR_JOBS` and `config.toml` reach the semaphore
-            // through `ServiceLimits`, not through env propagation, and
-            // the outer admission queue sizes itself from the same call.
+            // zccache enforces the process ceiling. The host callback below
+            // applies the current weighted budget before this semaphore.
             limits: ServiceLimits {
-                max_parallel_compiles: Some(resolved_jobs.jobs),
+                max_parallel_compiles: Some(target.ceiling),
                 ..ServiceLimits::default()
             },
             runtime: RuntimeHooks {
@@ -290,17 +283,12 @@ impl SoldrZccacheService {
             cancellation: None,
         };
 
-        // soldr#2932 / zccache#1539: zccache owns the one canonical compiler
-        // capacity semaphore and fair shared/exclusive gate. It invokes this
-        // Soldr-specific classifier only after cache-hit classification, then
-        // acquires capacity -> resource admission immediately before spawning
-        // a real compiler child. Keeping no Soldr-side gate here ensures an
-        // eligible cache hit never drains ordinary compiler work.
+        // zccache calls the host gate only after a cache miss.
         let unit_history = crate::daemon::unit_memory_history::UnitMemoryHistory::start(
             crate::cache_lib::state_db_path(paths),
         );
         let compile_admission = Arc::new(
-            crate::resident_compile_admission::ResidentCompileAdmission::new(resolved_jobs.jobs)
+            crate::resident_compile_admission::ResidentCompileAdmission::with_target(target)
                 .with_estimate_log(crate::memory_estimate::estimate_log_path(paths))
                 .with_unit_history(unit_history.clone()),
         );
@@ -346,6 +334,12 @@ impl SoldrZccacheService {
     /// do?", which is the other half of the comparison a client makes.
     pub fn applied_jobs(&self) -> crate::core::jobs::ResolvedJobs {
         self.applied_jobs
+    }
+
+    pub(crate) fn adaptive_status(
+        &self,
+    ) -> Option<crate::core::wire::proto::WireAdaptiveAdmission> {
+        self.compile_admission.adaptive_status()
     }
 
     /// Reserve compile capacity for a resident compiler process.

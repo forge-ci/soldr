@@ -9,6 +9,7 @@
 
 pub mod dirs;
 pub mod facts;
+pub mod pressure;
 pub mod resources;
 pub mod user;
 

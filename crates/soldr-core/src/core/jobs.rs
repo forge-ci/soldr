@@ -50,6 +50,10 @@ pub struct JobsConfig {
     /// `None` falls through to the next precedence tier.
     #[serde(default)]
     pub max_parallel_compiles: Option<usize>,
+    /// Resize the default compile budget using host pressure. Defaults to true on Linux.
+    pub adaptive: Option<bool>,
+    /// Maximum adaptive budget in codegen-equivalent slots. Defaults to four times logical CPUs.
+    pub adaptive_ceiling: Option<usize>,
 }
 
 /// Where a resolved limit came from. Surfaced so diagnostics can say

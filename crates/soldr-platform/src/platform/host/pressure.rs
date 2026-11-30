@@ -1,0 +1,51 @@
+//! Periodic host utilization and pressure sampling.
+
+/// Host pressure stall information as a percentage of the last ten seconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pressure {
+    /// Time at least one task was delayed.
+    pub some: f64,
+    /// Time all non-idle tasks were delayed.
+    pub full: f64,
+}
+
+impl Pressure {
+    /// Whether either kind of stall has reached its threshold.
+    pub fn at_least(self, some: f64, full: f64) -> bool {
+        self.some >= some || self.full >= full
+    }
+}
+
+/// CPU utilization over one sampling interval and the current PSI averages.
+#[derive(Clone, Copy, Debug)]
+pub struct HostPressure {
+    /// Percent of aggregate CPU time spent executing work, including nice work.
+    pub cpu_busy: f64,
+    /// CPU scheduling pressure.
+    pub cpu: Pressure,
+    /// Memory reclaim and allocation pressure.
+    pub memory: Pressure,
+    /// I/O pressure.
+    pub io: Pressure,
+}
+
+pub(crate) type CpuTicks = (u64, u64);
+
+/// A host pressure probe with a per-instance CPU delta baseline.
+#[derive(Default)]
+pub struct PressureSampler {
+    previous: Option<CpuTicks>,
+}
+
+impl PressureSampler {
+    /// Whether this operating system implements the pressure probe.
+    pub const fn supported() -> bool {
+        crate::platform_imp::host::PRESSURE_SUPPORTED
+    }
+
+    /// Sample host utilization and pressure. The first reading sets the CPU
+    /// baseline, and incomplete or unavailable readings return `None`.
+    pub fn sample(&mut self) -> Option<HostPressure> {
+        crate::platform_imp::host::read_pressure(&mut self.previous)
+    }
+}

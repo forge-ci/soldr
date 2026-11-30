@@ -643,7 +643,7 @@ pub struct WireCookEntry {
     pub save_elapsed_ms: u64,
 }
 
-/// Live admission telemetry (soldr#4186). Phase: 0 preparing, 1 queued, 2 host admitted.
+/// Live admission telemetry (soldr#4186). Phase: 0 preparing, 1 queued, 2 holding capacity, 3 released.
 #[derive(Clone, PartialEq, Eq, Message, serde::Serialize, serde::Deserialize)]
 pub struct WireAdmissionProgress {
     #[prost(uint32, tag = "1")]
@@ -678,6 +678,8 @@ pub struct WireAdmissionProgress {
     #[serde(default)]
     #[prost(uint64, tag = "12")]
     pub full_width_grants: u64,
+    #[prost(message, optional, tag = "13")]
+    pub adaptive: Option<WireAdaptiveAdmission>,
 }
 #[derive(Clone, PartialEq, Eq, Message, serde::Serialize, serde::Deserialize)]
 pub struct WireCompileWait {
@@ -689,4 +691,28 @@ pub struct WireCompileWait {
     pub position: u32,
     #[prost(uint64, tag = "4")]
     pub waited_secs: u64,
+    #[serde(default)]
+    #[prost(string, tag = "5")]
+    pub unit: String,
+    #[serde(default)]
+    #[prost(uint32, tag = "6")]
+    pub held_units: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Message, serde::Serialize, serde::Deserialize)]
+pub struct WireAdaptiveAdmission {
+    #[prost(uint32, tag = "1")]
+    pub limit: u32,
+    #[prost(uint32, tag = "2")]
+    pub floor: u32,
+    #[prost(uint32, tag = "3")]
+    pub ceiling: u32,
+    #[prost(string, tag = "4")]
+    pub reason: String,
+    #[prost(uint32, tag = "5")]
+    pub held_units: u32,
+    #[prost(uint32, tag = "6")]
+    pub resident_units: u32,
+    #[prost(uint32, tag = "7")]
+    pub units_per_slot: u32,
 }
