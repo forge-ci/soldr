@@ -121,7 +121,9 @@ def test_node_cache_leases_domain_and_links_dylint_trees(tmp_path: Path) -> None
     assert mod.acquire(env, "x86", rt3, tmp_path / "ws3").name == "slot-0"
     mod.select(env, "x86", rt3)
     assert (domain / "marker").read_text(encoding="utf-8") == "warm"
-    assert f"SOLDR_CACHE_DIR={domain}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+    assert f"SOLDR_CACHE_DIR={domain}" in Path(env["GITHUB_ENV"]).read_text(
+        encoding="utf-8"
+    )
 
 
 def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
