@@ -106,17 +106,27 @@ lock="$profile_dir/.$NAME.build-lock"
 waited=0
 until mkdir "$lock" 2>/dev/null; do # stdio-ok: "exists" is the expected answer while another test holds the lock
     [ -x "$wrapper" ] && exec "$wrapper" "$@"
-    owner=""
-    [ -f "$lock/pid" ] && read -r owner <"$lock/pid"
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then # stdio-ok: liveness probe; "no such process" is the signal
-        rm -rf "$lock" # its builder died; take over
-        continue
-    fi
+    for marker in "$lock"/*; do
+        owner="${marker##*/}"
+        # Older shims wrote their PID inside a file named "pid".
+        if [ "$owner" = pid ]; then
+            read -r owner 2>/dev/null <"$marker" || continue # stdio-ok: another waiter may have removed it
+        fi
+        case "$owner" in
+        *[!0-9]*|0|'') continue ;;
+        esac
+        # Only the waiter that removes this owner's marker can release the
+        # lock. A delayed waiter must not remove a replacement builder's lock.
+        if ! kill -0 "$owner" 2>/dev/null && rm "$marker" 2>/dev/null; then # stdio-ok: another waiter may have reclaimed it
+            rmdir "$lock"
+            continue 2
+        fi
+    done
     waited=$((waited + 1))
     [ "$waited" -le 1800 ] || refuse "timed out waiting for another test's build ($lock)" "$@"
     sleep 1
 done
-echo $$ >"$lock/pid"
+: >"$lock/$$" || refuse "could not record the build lock owner ($lock)" "$@"
 if [ ! -x "$wrapper" ]; then
     echo "nextest_wrapper.sh: building $NAME into $profile_dir (soldr#3454)" >&2
     if [ -n "$triple" ]; then
@@ -127,6 +137,7 @@ if [ ! -x "$wrapper" ]; then
             --target-dir "$target_root" 1>&2
     fi
 fi
-rm -rf "$lock"
+rm "$lock/$$"
+rmdir "$lock"
 [ -x "$wrapper" ] || refuse "building it with $CARGO did not produce $wrapper" "$@"
 exec "$wrapper" "$@"
