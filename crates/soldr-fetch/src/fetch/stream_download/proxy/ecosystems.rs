@@ -42,6 +42,8 @@ use sha2::Digest;
 use super::routes::IndexKind;
 
 /// Origins served besides the download mirror's hosts.
+use super::archive_indexes;
+
 pub const ECOSYSTEM_HOSTS: &[&str] = &[
     "pypi.org",
     "files.pythonhosted.org",
@@ -50,6 +52,10 @@ pub const ECOSYSTEM_HOSTS: &[&str] = &[
     "index.crates.io",
     "static.crates.io",
     "api.github.com",
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "ports.ubuntu.com",
+    "deb.debian.org",
 ];
 
 const NAMED: &[(&str, &str, &str)] = &[
@@ -62,6 +68,15 @@ const NAMED: &[(&str, &str, &str)] = &[
     ("/crates/dl/", "static.crates.io", "/crates/"),
     ("/gh/api/", "api.github.com", "/"),
     ("/gh/", "github.com", "/"),
+    ("/apt/ubuntu/", "archive.ubuntu.com", "/ubuntu/"),
+    ("/apt/ubuntu-security/", "security.ubuntu.com", "/ubuntu/"),
+    ("/apt/ubuntu-ports/", "ports.ubuntu.com", "/ubuntu-ports/"),
+    ("/apt/debian/", "deb.debian.org", "/debian/"),
+    (
+        "/apt/debian-security/",
+        "deb.debian.org",
+        "/debian-security/",
+    ),
 ];
 
 /// `(<host>, <path>)` for a named-endpoint request target.
@@ -123,6 +138,21 @@ pub fn artifact_key(url: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
+/// Digests from indexes whose entries are relative to the origin index URL.
+pub(super) fn parse_index_at(
+    kind: IndexKind,
+    host: &str,
+    path: &str,
+    body: &[u8],
+) -> Vec<(String, Expect)> {
+    let path = path.split('?').next().unwrap_or_default();
+    match kind {
+        IndexKind::SoldrSha256Sums => archive_indexes::soldr_sums(host, path, body),
+        IndexKind::AptPackages => archive_indexes::apt_packages(host, path, body),
+        _ => parse_index(kind, body),
+    }
+}
+
 /// Every `(artifact key, digest)` an index body lists.
 pub fn parse_index(kind: IndexKind, body: &[u8]) -> Vec<(String, Expect)> {
     let text = String::from_utf8_lossy(body);
@@ -131,6 +161,7 @@ pub fn parse_index(kind: IndexKind, body: &[u8]) -> Vec<(String, Expect)> {
         IndexKind::NpmPackument => npm(&text),
         IndexKind::CratesIndex => crates(&text),
         IndexKind::GithubRelease => github(&text),
+        IndexKind::AptPackages | IndexKind::SoldrSha256Sums => Vec::new(),
     }
 }
 
@@ -235,6 +266,10 @@ fn github(text: &str) -> Vec<(String, Expect)> {
 /// Where the index listing an artifact lives, when the URL says so.
 pub fn index_for(host: &str, path: &str) -> Option<(&'static str, String, IndexKind)> {
     let path = path.split('?').next().unwrap_or_default();
+    if let Some(tag) = archive_indexes::soldr_release_tag(host, path) {
+        let sums = archive_indexes::soldr_sums_path(tag);
+        return (path != sums).then_some(("github.com", sums, IndexKind::SoldrSha256Sums));
+    }
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match host {
         "static.crates.io" => {
@@ -300,6 +335,7 @@ pub fn rewrite(kind: IndexKind, body: &[u8], proxy_host: &str) -> Vec<u8> {
             format!("{base}/crates/dl/{{crate}}/{{crate}}-{{version}}.crate\""),
         ),
         IndexKind::GithubRelease => ("https://github.com/".to_owned(), format!("{base}/gh/")),
+        IndexKind::AptPackages | IndexKind::SoldrSha256Sums => return body.to_vec(),
     };
     text.replace(&from, &to).into_bytes()
 }

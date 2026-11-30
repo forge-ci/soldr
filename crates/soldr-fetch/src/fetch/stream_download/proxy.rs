@@ -56,6 +56,8 @@ use ecosystems::{Expect, Sha512};
 use routes::{IndexKind, Mode, Route, Routes, Verifier};
 use store::blob_path;
 
+#[path = "proxy/archive_indexes.rs"]
+mod archive_indexes;
 #[path = "proxy/ecosystems.rs"]
 pub mod ecosystems;
 #[path = "proxy/routes.rs"]
@@ -471,11 +473,8 @@ async fn route_digest(inner: &Inner, route: &Route, req: &Req<'_>) -> Option<Exp
 /// The digest an index recorded for this artifact; on a miss, fetch the
 /// artifact's index when its location follows from the URL.
 async fn index_digest(inner: &Inner, req: &Req<'_>) -> Option<Expect> {
-    let key = format!(
-        "{}{}",
-        req.host,
-        req.path.split('?').next().unwrap_or_default()
-    );
+    let key =
+        archive_indexes::expect_key(&req.host, req.path.split('?').next().unwrap_or_default());
     let lookup = || store::expect_lookup(&inner.store, &key).and_then(|t| Expect::decode(&t));
     if let Some(expect) = lookup() {
         return Some(expect);
@@ -495,12 +494,12 @@ async fn index_digest(inner: &Inner, req: &Req<'_>) -> Option<Expect> {
             ..RouteBytes::default()
         },
     );
-    record_index(inner, kind, &body);
+    record_index(inner, kind, host, &path, &body);
     lookup()
 }
 
-fn record_index(inner: &Inner, kind: IndexKind, body: &[u8]) {
-    for (key, expect) in ecosystems::parse_index(kind, body) {
+fn record_index(inner: &Inner, kind: IndexKind, host: &str, path: &str, body: &[u8]) {
+    for (key, expect) in ecosystems::parse_index_at(kind, host, path, body) {
         let _ = store::expect_record(&inner.store, &key, &expect.encode());
     }
 }
@@ -594,7 +593,7 @@ async fn serve_mutable(
                 },
             );
             if let Some(kind) = route.index {
-                record_index(inner, kind, &body);
+                record_index(inner, kind, &req.host, &req.path, &body);
             }
             let meta = store::MutableMeta {
                 etag: etag.as_deref(),
