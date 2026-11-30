@@ -7,7 +7,10 @@ depend on whether the job holds a slot and whether the slot is warm.
 
 import importlib.util
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
@@ -226,6 +229,115 @@ def test_cold_slot_restores_then_marks_warm_on_success(tmp_path: Path) -> None:
     assert mod.acquire(env, "x", rt, ws) == slot
     mod.release(rt, success=True)
     assert (slot / ".warm").is_file()
+
+
+@dataclass(frozen=True)
+class RestoredDylint:
+    runner_temp: Path
+    workspace: Path
+    source: Path
+    destination: Path
+
+
+@pytest.fixture
+def restored_dylint(tmp_path: Path) -> RestoredDylint:
+    runner_temp = tmp_path / "rt"
+    runner_temp.mkdir()
+    slot = tmp_path / "slot"
+    (runner_temp / "forge-node-cache-slot").write_text(str(slot), encoding="utf-8")
+    workspace = tmp_path / "ws"
+    restored = workspace / "target" / "dylint" / "libraries"
+    dest = slot / "dylint-trees" / "libraries"
+    for path, content in ((restored, "new"), (dest, "old")):
+        (path / "out").mkdir(parents=True)
+        (path / "out" / "artifact.o").write_text(content, encoding="utf-8")
+    (dest / "stale").touch()
+    return RestoredDylint(runner_temp, workspace, restored, dest)
+
+
+@pytest.mark.parametrize("read_only_dir", [False, True], ids=["file", "directory"])
+def test_attach_replaces_read_only_slot_tree(
+    restored_dylint: RestoredDylint, read_only_dir: bool
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    (dest / "out" / "artifact.o").chmod(0o444)
+    if read_only_dir:
+        (dest / "out").chmod(0o555)
+        dest.chmod(0o555)
+
+    _load_script().attach_dylint(restored_dylint.runner_temp, restored_dylint.workspace)
+
+    assert restored.is_symlink() and restored.resolve() == dest
+    assert (restored / "out" / "artifact.o").read_text(encoding="utf-8") == "new"
+    assert not (dest / "stale").exists()
+    assert {path.name for path in dest.parent.iterdir()} == {"libraries", "target"}
+
+
+@pytest.mark.parametrize("existing_slot", [True, False], ids=["warm", "cold"])
+def test_attach_interrupted_copy_leaves_slot_intact(
+    restored_dylint: RestoredDylint,
+    existing_slot: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    mod = _load_script()
+    if not existing_slot:
+        mod.shutil.rmtree(dest)
+
+    def interrupted_copy(src: Path, staging: Path, **_kwargs: object) -> None:
+        assert src == restored
+        staging.mkdir(exist_ok=True)
+        (staging / "partial").touch()
+        raise InterruptedError("interrupted restore")
+
+    monkeypatch.setattr(mod.shutil, "copytree", interrupted_copy)
+    assert (
+        mod.main(
+            [
+                "attach-dylint",
+                "--runner-temp",
+                str(restored_dylint.runner_temp),
+                "--workspace",
+                str(restored_dylint.workspace),
+            ]
+        )
+        == 0
+    )
+
+    assert "::warning::" in capsys.readouterr().out
+    assert not restored.is_symlink()
+    assert (restored / "out" / "artifact.o").read_text(encoding="utf-8") == "new"
+    assert not any(path.name.startswith(".") for path in dest.parent.iterdir())
+    if existing_slot:
+        assert (dest / "out" / "artifact.o").read_text(encoding="utf-8") == "old"
+        assert not (dest / "partial").exists()
+    else:
+        assert not dest.exists()
+
+
+def test_attach_failed_promotion_restores_old_slot_tree(
+    restored_dylint: RestoredDylint,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    rename = Path.rename
+
+    def fail_promotion(path: Path, target: Path) -> Path:
+        if path.name.endswith(".incoming"):
+            assert not dest.exists()
+            raise PermissionError("could not promote staged tree")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_promotion)
+    _load_script().attach_dylint(restored_dylint.runner_temp, restored_dylint.workspace)
+
+    assert "::warning::" in capsys.readouterr().out
+    assert (dest / "out" / "artifact.o").read_text(encoding="utf-8") == "old"
+    assert (dest / "stale").is_file()
+    assert not restored.is_symlink()
+    assert list(dest.parent.iterdir()) == [dest]
 
 
 def test_warm_slot_skips_restore(tmp_path: Path) -> None:
