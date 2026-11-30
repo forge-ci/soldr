@@ -317,3 +317,375 @@ async fn cache_v2_unavailable_store_and_non_cache_twirp_relay() {
     );
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 3);
 }
+
+#[tokio::test]
+async fn delegated_restore_uses_upstream_even_for_registered_jobs() {
+    let fixture = Fixture::start().await;
+    fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
+    fixture.save("one", "cache", b"legacy bytes", false).await;
+    fs::write(
+        fixture.store.path().join("actions-delegated.json"),
+        json!({"results_origin": RESULTS, "public_origin": format!("http://{}", fixture.address)})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.restore("one", "cache", VERSION, &[]).await["origin"],
+        true
+    );
+    assert_eq!(fixture.upstream.load(Ordering::Relaxed), 1);
+}
+
+struct DelegatedFixture {
+    proxy: Fixture,
+    upstream: String,
+    gets: Arc<AtomicU64>,
+    variant: Arc<AtomicU64>,
+    proxy_task: tokio::task::JoinHandle<io::Result<()>>,
+    github_client: Client,
+}
+
+async fn fake_github(
+    socket: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    upstream: &str,
+    lookups: &AtomicU64,
+    gets: &AtomicU64,
+    variant: &AtomicU64,
+) {
+    let head = super::super::read_head(socket).await.unwrap();
+    if head.method == "POST" {
+        let calls = lookups.fetch_add(1, Ordering::Relaxed) + 1;
+        let body = blob::read_body(socket, &head, 4096).await.unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert!(request.get("repository").is_none());
+        assert!(request.get("origin").is_none());
+        match head.header("authorization") {
+            Some("Bearer base-reader" | "Bearer writer")
+                if request["version"] == VERSION
+                    && (request["key"] == "base-cache" || request["restoreKeys"][0] == "base-") =>
+            {
+                send_json(
+                    socket,
+                    json!({
+                        "ok": true,
+                        "matchedKey": "base-cache",
+                        "signedDownloadUrl": format!("{upstream}/blob?sig={calls}")
+                    }),
+                )
+                .await
+                .unwrap();
+            }
+            Some("Bearer redirect") => {
+                socket.write_all(format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {upstream}/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ).as_bytes()).await.unwrap();
+            }
+            Some("Bearer stalled") => {
+                std::future::pending::<()>().await;
+            }
+            Some("Bearer expired") => {
+                respond_status(socket, 401).await.unwrap();
+            }
+            _ => send_json(socket, json!({"ok": false})).await.unwrap(),
+        }
+    } else {
+        assert!(head.target.starts_with("/blob?sig="));
+        assert!(head.header("authorization").is_none());
+        let etag = match variant.load(Ordering::Relaxed) {
+            0 => "\"initial\"",
+            1 => "\"changed\"",
+            _ => "W/\"initial\"",
+        };
+        socket
+            .write_all(
+                format!(
+            "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+        )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        if head.method == "GET" {
+            assert_eq!(head.header("if-match"), Some(etag));
+            gets.fetch_add(1, Ordering::Relaxed);
+            socket.write_all(b"data").await.unwrap();
+        }
+    }
+}
+
+impl DelegatedFixture {
+    async fn start() -> Self {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use kernal_api::http::Limits;
+        use tokio_rustls::rustls::{
+            pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+            ServerConfig,
+        };
+
+        // These public fixture keys derive from kernal-api's TLS test chain.
+        const CA: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../_vender/kernal-api/tests/fixtures/http-tls/chain-root.pem"
+        ));
+        const CERT: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/actions-cache-tls/localhost.cert.b64"
+        ));
+        const KEY: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/actions-cache-tls/localhost.key.b64"
+        ));
+        let decode = |input: &str| STANDARD.decode(input.lines().collect::<String>()).unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(decode(CERT))],
+                    PrivatePkcs8KeyDer::from(decode(KEY)).into(),
+                )
+                .unwrap(),
+        ));
+        let store = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = format!("https://localhost:{port}");
+        let lookups = Arc::new(AtomicU64::new(0));
+        let gets = Arc::new(AtomicU64::new(0));
+        let variant = Arc::new(AtomicU64::new(0));
+        let counts = (lookups.clone(), gets.clone(), variant.clone());
+        let origin = upstream.clone();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let (lookups, gets, variant) = counts.clone();
+                let (tls, upstream) = (tls.clone(), origin.clone());
+                tokio::spawn(async move {
+                    let mut socket = tls.accept(socket).await.unwrap();
+                    fake_github(&mut socket, &upstream, &lookups, &gets, &variant).await;
+                });
+            }
+        });
+        fs::write(store.path().join("actions-policy.json"), "{}").unwrap();
+        let mut proxy = Proxy::bind("127.0.0.1:0".parse().unwrap(), store.path().into(), None)
+            .await
+            .unwrap();
+        let github_client = Client::with_test_root(
+            Limits {
+                max_redirects: 0,
+                ..Limits::default()
+            },
+            CA,
+        )
+        .unwrap();
+        Arc::get_mut(&mut proxy.inner).unwrap().actions_client = Some(github_client.clone());
+        let address = proxy.local_addr().unwrap();
+        fs::write(
+            store.path().join("actions-delegated.json"),
+            json!({
+                "results_origin": upstream,
+                "public_origin": format!("http://{address}"),
+                "verified_blob_mirror": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let proxy_task = tokio::spawn(proxy.serve());
+        Self {
+            proxy: Fixture {
+                store,
+                address,
+                upstream: lookups,
+            },
+            upstream,
+            gets,
+            variant,
+            proxy_task,
+            github_client,
+        }
+    }
+
+    async fn download(&self, url: &str, token: &str) -> (u16, Vec<u8>) {
+        self.proxy
+            .http(
+                "GET",
+                url,
+                &format!("Authorization: Bearer {token}\r\n"),
+                b"",
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn delegated_restore_cold_and_warm_authorize_with_one_blob_get() {
+    let f = DelegatedFixture::start().await;
+    let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
+    let cold_url = cold["signedDownloadUrl"].as_str().unwrap();
+    assert_eq!(
+        f.download(cold_url, "writer").await,
+        (200, b"data".to_vec())
+    );
+
+    let warm = f
+        .proxy
+        .restore("base-reader", "missing", VERSION, &["base-"])
+        .await;
+    assert_eq!(warm["matchedKey"], "base-cache");
+    let warm_url = warm["signedDownloadUrl"].as_str().unwrap();
+    assert_eq!(
+        f.download(warm_url, "base-reader").await,
+        (200, b"data".to_vec())
+    );
+    assert_eq!(f.download(cold_url, "base-reader").await, (404, Vec::new()));
+    assert_eq!(f.proxy.upstream.load(Ordering::Relaxed), 2);
+    assert_eq!(f.gets.load(Ordering::Relaxed), 1);
+
+    let mut files = Vec::new();
+    for directory in [
+        "actions-entries/delegated",
+        "tmp/actions-delegated-downloads",
+    ] {
+        store::files(&f.proxy.store.path().join(directory), &mut files);
+    }
+    assert_eq!(files.len(), 3);
+    for path in files {
+        let contents = fs::read(path).unwrap();
+        assert!(!contents
+            .windows(b"base-reader".len())
+            .any(|bytes| bytes == b"base-reader"));
+        assert!(!contents
+            .windows(b"?sig=".len())
+            .any(|bytes| bytes == b"?sig="));
+    }
+}
+
+#[tokio::test]
+async fn delegated_restore_denials_and_unverifiable_blobs_fall_through() {
+    let f = DelegatedFixture::start().await;
+    let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
+    let cold_url = cold["signedDownloadUrl"].as_str().unwrap();
+    for token in ["denied", "cross-repo", "sibling-pr"] {
+        let response = f.proxy.restore(token, "base-cache", VERSION, &[]).await;
+        assert_eq!(response, json!({"ok": false}));
+        assert_eq!(f.download(cold_url, token).await, (404, Vec::new()));
+    }
+    for (token, expected) in [("expired", 401), ("redirect", 502)] {
+        let (status, bytes) = f
+            .proxy
+            .http(
+                "POST",
+                &format!("{TWIRP}{SERVICE}GetCacheEntryDownloadURL"),
+                &format!("Authorization: Bearer {token}\r\n"),
+                br#"{"key":"base-cache","version":"v1"}"#,
+            )
+            .await;
+        assert_eq!((status, bytes), (expected, Vec::new()));
+    }
+    for variant in [1, 2] {
+        f.variant.store(variant, Ordering::Relaxed);
+        let response = f
+            .proxy
+            .restore("base-reader", "base-cache", VERSION, &[])
+            .await;
+        assert!(response["signedDownloadUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/blob?sig=", f.upstream),));
+    }
+    assert_eq!(f.gets.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn delegated_origin_is_pinned_and_saves_stay_on_github() {
+    let f = DelegatedFixture::start().await;
+    let (status, bytes) = f
+        .proxy
+        .http(
+            "POST",
+            &format!("{TWIRP}{SERVICE}CreateCacheEntry"),
+            "Authorization: Bearer writer\r\n",
+            br#"{"key":"base-cache","version":"v1"}"#,
+        )
+        .await;
+    assert_eq!((status, bytes), (405, Vec::new()));
+    fs::write(
+        f.proxy.store.path().join("actions-delegated.json"),
+        json!({
+            "results_origin": f.upstream.replacen("https", "http", 1),
+            "public_origin": format!("http://{}", f.proxy.address),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (status, bytes) = f
+        .proxy
+        .http(
+            "POST",
+            &format!("{TWIRP}{SERVICE}GetCacheEntryDownloadURL"),
+            "Authorization: Bearer writer\r\n",
+            br#"{"key":"base-cache","version":"v1"}"#,
+        )
+        .await;
+    assert_eq!((status, bytes), (502, Vec::new()));
+    assert_eq!(f.proxy.upstream.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn delegated_unavailable_mirror_leaves_github_download_url() {
+    let f = DelegatedFixture::start().await;
+    fs::create_dir(f.proxy.store.path().join("quota.lock")).unwrap();
+    let response = f
+        .proxy
+        .restore("base-reader", "base-cache", VERSION, &[])
+        .await;
+    assert!(response["signedDownloadUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{}/blob?sig=", f.upstream),));
+    assert_eq!(f.gets.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn delegated_lookup_times_out_with_warm_bytes() {
+    let f = DelegatedFixture::start().await;
+    let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
+    let cold_url = cold["signedDownloadUrl"].as_str().unwrap();
+    let (status, bytes) = f
+        .proxy
+        .http(
+            "POST",
+            &format!("{TWIRP}{SERVICE}GetCacheEntryDownloadURL"),
+            "Authorization: Bearer stalled\r\n",
+            br#"{"key":"base-cache","version":"v1"}"#,
+        )
+        .await;
+    assert_eq!((status, bytes), (502, Vec::new()));
+    assert_eq!(f.download(cold_url, "stalled").await, (404, Vec::new()));
+    assert_eq!(f.gets.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn delegated_proxy_down_leaves_github_restore_available() {
+    let f = DelegatedFixture::start().await;
+    f.proxy_task.abort();
+    assert!(f.proxy_task.await.unwrap_err().is_cancelled());
+    assert!(TcpStream::connect(f.proxy.address).await.is_err());
+    let url = format!("{}{TWIRP}{SERVICE}GetCacheEntryDownloadURL", f.upstream);
+    let mut response = post_request(&f.github_client, &url)
+        .header("authorization", "Bearer base-reader")
+        .header("content-type", "application/json")
+        .execute(&url, br#"{"key":"base-cache","version":"v1"}"#)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = next_asset_chunk(&mut response).await.unwrap() {
+        bytes.extend_from_slice(chunk.as_ref());
+    }
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["matchedKey"], "base-cache");
+    assert!(response["signedDownloadUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with(&f.upstream));
+}

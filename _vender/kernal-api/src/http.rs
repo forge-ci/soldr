@@ -365,8 +365,9 @@ impl Client {
         Self::with_connector(limits, protocol, connector(None, protocol)?)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_root(limits: Limits, pem: &[u8]) -> io::Result<Self> {
+    /// Trust a fixture CA in this client only.
+    #[cfg(any(test, feature = "http-test-root"))]
+    pub fn with_test_root(limits: Limits, pem: &[u8]) -> io::Result<Self> {
         Self::with_connector(
             limits,
             Protocol::Auto,

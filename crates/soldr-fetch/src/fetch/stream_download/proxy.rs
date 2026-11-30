@@ -234,7 +234,7 @@ impl Head {
     }
 }
 
-async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
+async fn read_head(socket: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Head> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -268,7 +268,7 @@ async fn read_head(socket: &mut TcpStream) -> io::Result<Head> {
     })
 }
 
-async fn respond_status(socket: &mut TcpStream, status: u16) -> io::Result<()> {
+async fn respond_status(socket: &mut (impl AsyncWriteExt + Unpin), status: u16) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         reason(status)

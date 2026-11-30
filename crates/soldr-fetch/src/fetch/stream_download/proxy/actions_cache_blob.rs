@@ -15,7 +15,7 @@ pub(super) fn staging(store: &Path, id: &str, upload: &str) -> PathBuf {
 }
 
 pub(super) async fn read_body(
-    socket: &mut TcpStream,
+    socket: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin),
     head: &Head,
     limit: usize,
 ) -> io::Result<Vec<u8>> {
@@ -25,7 +25,7 @@ pub(super) async fn read_body(
 }
 
 async fn copy_body(
-    socket: &mut TcpStream,
+    socket: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin),
     head: &Head,
     limit: usize,
     output: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -61,6 +61,9 @@ pub(super) async fn handle(
     head: &Head,
     path: &str,
 ) -> io::Result<()> {
+    if let Some(capability) = path.strip_prefix(DELEGATED) {
+        return delegated_download(store, socket, head, capability).await;
+    }
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let parts = path.split('/').collect::<Vec<_>>();
     let [id, secret, mode, value] = parts.as_slice() else {
@@ -202,7 +205,12 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
     output.sync_all().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    let blob = store::actions_blob_path(store, &digest);
+    persist_blob(store, temp, &digest)?;
+    Ok(Some(digest))
+}
+
+fn persist_blob(store: &Path, temp: tempfile::NamedTempFile, digest: &str) -> io::Result<()> {
+    let blob = store::actions_blob_path(store, digest);
     if let Some(parent) = blob.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -212,7 +220,7 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
         Err(error) => return Err(error.error),
     }
     store::touch(&blob);
-    Ok(Some(digest))
+    Ok(())
 }
 
 async fn download(
@@ -240,7 +248,7 @@ async fn download(
         (200, 0, size, String::new())
     };
     socket.write_all(format!(
-        "HTTP/1.1 {status} {}\r\nContent-Length: {length}\r\n{content_range}Accept-Ranges: bytes\r\nETag: \"{digest}\"\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Length: {length}\r\n{content_range}Accept-Ranges: bytes\r\nETag: \"{digest}\"\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         reason(status)
     ).as_bytes()).await?;
     if head.method == "GET" {
@@ -264,4 +272,236 @@ fn parse_range(range: &str, size: u64) -> Option<(u64, u64)> {
         last.min(end.parse().ok()?)
     };
     (start <= end).then_some((start, end))
+}
+
+const DELEGATED: &str = "delegated/";
+const GRANT_LIFETIME: u64 = 120;
+
+#[derive(Deserialize, Serialize)]
+struct MirroredEntry {
+    #[serde(flatten)]
+    entry: Entry,
+    etag: String,
+    size: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DownloadGrant {
+    digest: String,
+    expires_at: u64,
+}
+
+fn grant_path(store: &Path, token: &str, capability: &str) -> PathBuf {
+    store
+        .join("tmp/actions-delegated-downloads")
+        .join(store::sha256_hex(token.as_bytes()))
+        .join(capability)
+}
+
+async fn delegated_download(
+    store: &Path,
+    socket: &mut TcpStream,
+    head: &Head,
+    capability: &str,
+) -> io::Result<()> {
+    if !read_json::<Delegated>(&store.join(DELEGATED_CONFIG))
+        .is_some_and(|config| config.verified_blob_mirror)
+    {
+        return respond_status(socket, 404).await;
+    }
+    let Some(token) = bearer(head) else {
+        return respond_status(socket, 404).await;
+    };
+    if !is_sha256_hex(capability) || !matches!(head.method.as_str(), "GET" | "HEAD") {
+        return respond_status(socket, 404).await;
+    }
+    let grant = read_json::<DownloadGrant>(&grant_path(store, token, capability));
+    let Some(grant) =
+        grant.filter(|grant| grant.expires_at > seconds() && is_sha256_hex(&grant.digest))
+    else {
+        return respond_status(socket, 404).await;
+    };
+    let Ok(_lease) = quota::lease(store).await else {
+        return respond_status(socket, 502).await;
+    };
+    download(store, socket, head, &grant.digest).await
+}
+
+// Strong ETags have meaning only within a resource. Keep the origin and
+// object path and discard only Azure SAS authentication parameters.
+fn object_identity(signed_url: &str) -> Option<(String, String)> {
+    let mut url = url::Url::parse(signed_url).ok()?;
+    let host = url.host_str()?;
+    let azure = url.scheme() == "https"
+        && url.port().is_none()
+        && host
+            .strip_suffix(".blob.core.windows.net")
+            .is_some_and(|account| {
+                !account.is_empty() && account.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+    let fixture = cfg!(test) && url.scheme() == "https" && host == "localhost";
+    if !(azure || fixture)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !url.query_pairs().all(|(name, _)| {
+            matches!(
+                name.as_ref(),
+                "sv" | "ss"
+                    | "srt"
+                    | "sp"
+                    | "se"
+                    | "st"
+                    | "spr"
+                    | "sig"
+                    | "sr"
+                    | "si"
+                    | "sip"
+                    | "skoid"
+                    | "sktid"
+                    | "skt"
+                    | "ske"
+                    | "sks"
+                    | "skv"
+                    | "saoid"
+                    | "suoid"
+                    | "scid"
+            )
+        })
+    {
+        return None;
+    }
+    let request_url = url.to_string();
+    url.set_query(None);
+    Some((request_url, url.into()))
+}
+
+fn validator(response: &kernal_api::http::Response) -> Option<(&str, u64)> {
+    if response.status() != 200 || header_str(response, "content-encoding").is_some() {
+        return None;
+    }
+    let etag = header_str(response, "etag")?;
+    let tag = etag.strip_prefix('"')?.strip_suffix('"')?;
+    if tag.is_empty()
+        || !tag
+            .bytes()
+            .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte))
+    {
+        return None;
+    }
+    Some((etag, header_str(response, "content-length")?.parse().ok()?))
+}
+
+pub(super) async fn mirror(
+    inner: &Inner,
+    config: &Delegated,
+    token: &str,
+    version: &str,
+    lookup: &Value,
+) -> Option<(&'static str, String)> {
+    use crate::fetch::stream_download::{get_request, head_request};
+
+    let matched = lookup
+        .get("matchedKey")
+        .or_else(|| lookup.get("matched_key"))?
+        .as_str()?;
+    let field = if lookup.get("signedDownloadUrl").is_some() {
+        "signedDownloadUrl"
+    } else {
+        "signed_download_url"
+    };
+    let signed_url = lookup.get(field)?.as_str()?;
+    let (signed_url, object) = object_identity(signed_url)?;
+    let client = inner.actions_client.as_ref()?;
+    let response = head_request(client, &signed_url)
+        .header("accept-encoding", "identity")
+        .send()
+        .await
+        .ok()?;
+    let (etag, size) = validator(&response)?;
+    let entry_id = hash_parts([&object, version, matched]);
+    let store = &inner.store;
+    let _lease = quota::lease(store).await.ok()?;
+    let index = store.join("actions-entries/delegated").join(&entry_id);
+    let digest = if let Some(record) = read_json::<MirroredEntry>(&index) {
+        if record.etag != etag || record.size != size || record.entry.key != matched {
+            return None;
+        }
+        let digest = record.entry.digest;
+        if !is_sha256_hex(&digest)
+            || fs::metadata(store::actions_blob_path(store, &digest))
+                .ok()?
+                .len()
+                != size
+        {
+            return None;
+        }
+        digest
+    } else {
+        let download = get_request(client, &signed_url)
+            .header("accept-encoding", "identity")
+            .header("if-match", etag)
+            .send()
+            .await
+            .ok()?;
+        if validator(&download) != Some((etag, size)) {
+            return None;
+        }
+        let digest = save_verified(store, download, size).await.ok()?;
+        let record = MirroredEntry {
+            entry: Entry {
+                key: matched.to_owned(),
+                digest: digest.clone(),
+            },
+            etag: etag.to_owned(),
+            size,
+        };
+        store::write_atomic(store, &index, &serde_json::to_vec(&record).ok()?).ok()?;
+        digest
+    };
+    let expires_at = seconds() + GRANT_LIFETIME;
+    let capability = hash_parts([token, &entry_id, etag, &digest, &expires_at.to_string()]);
+    let grant = DownloadGrant { digest, expires_at };
+    store::write_atomic(
+        store,
+        &grant_path(store, token, &capability),
+        &serde_json::to_vec(&grant).ok()?,
+    )
+    .ok()?;
+    store::touch(&store::actions_blob_path(store, &grant.digest));
+    Some((
+        field,
+        format!(
+            "{}{BLOBS}{DELEGATED}{capability}",
+            config.public_origin.trim_end_matches('/'),
+        ),
+    ))
+}
+
+async fn save_verified(
+    store: &Path,
+    mut response: kernal_api::http::Response,
+    size: u64,
+) -> io::Result<String> {
+    let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
+    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let mut hasher = Sha256Hasher::new();
+    let mut received = 0;
+    while let Some(chunk) = next_asset_chunk(&mut response).await? {
+        let bytes = chunk.as_ref();
+        received += bytes.len() as u64;
+        if received > size {
+            return Err(io::Error::other("oversized cache blob"));
+        }
+        hasher.update(bytes);
+        output.write_all(bytes).await?;
+    }
+    if received != size {
+        return Err(io::Error::other("incomplete cache blob"));
+    }
+    output.sync_all().await?;
+    drop(output);
+    let digest = hasher.finalize().to_hex();
+    persist_blob(store, temp, &digest)?;
+    Ok(digest)
 }

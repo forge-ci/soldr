@@ -15,6 +15,7 @@ const TWIRP: &str = "/twirp/";
 const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
 const BLOBS: &str = "/_soldr/actions/";
 const RESULTS: &str = "https://results-receiver.actions.githubusercontent.com";
+const DELEGATED_CONFIG: &str = "actions-delegated.json";
 const MAX_RPC: usize = 64 << 20;
 
 #[derive(Deserialize)]
@@ -70,7 +71,7 @@ struct Entry {
 }
 
 pub(super) fn enabled(store: &Path) -> bool {
-    store.join("actions-policy.json").is_file()
+    store.join("actions-policy.json").is_file() || store.join(DELEGATED_CONFIG).is_file()
 }
 
 pub(super) fn prune_entries(store: &Path) {
@@ -162,6 +163,12 @@ fn hash_parts<const N: usize>(parts: [&str; N]) -> String {
     store::sha256_hex(&serde_json::to_vec(&parts.as_slice()).expect("string array serializes"))
 }
 
+fn bearer(head: &Head) -> Option<&str> {
+    head.header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|token| !token.is_empty())
+}
+
 pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) -> io::Result<()> {
     if let Some(path) = head.target.strip_prefix(BLOBS) {
         return blob::handle(&inner.store, socket, &head, path).await;
@@ -169,12 +176,13 @@ pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) ->
     if head.method != "POST" {
         return respond_status(socket, 405).await;
     }
-    let Some(token) = head
-        .header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
+    let Some(token) = bearer(&head) else {
         return respond_status(socket, 403).await;
     };
+    let delegated = inner.store.join(DELEGATED_CONFIG);
+    if delegated.exists() {
+        return delegated_lookup(inner, socket, &head, token, &delegated).await;
+    }
     let id = store::sha256_hex(token.as_bytes());
     let job = Job::load(&inner.store, &id);
     let Ok(body) = blob::read_body(socket, &head, MAX_RPC).await else {
@@ -212,6 +220,103 @@ pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) ->
         }
     }
     relay(inner, socket, &head, &body, job.as_ref()).await
+}
+
+#[derive(Deserialize)]
+struct Delegated {
+    results_origin: String,
+    public_origin: String,
+    // Enable only after a GitHub canary demonstrates stable blob validators.
+    #[serde(default)]
+    verified_blob_mirror: bool,
+}
+
+async fn delegated_lookup(
+    inner: &Inner,
+    socket: &mut TcpStream,
+    head: &Head,
+    token: &str,
+    config_path: &Path,
+) -> io::Result<()> {
+    if head.target != format!("{TWIRP}{SERVICE}GetCacheEntryDownloadURL") {
+        return respond_status(socket, 405).await;
+    }
+    let Some(config) = read_json::<Delegated>(config_path).filter(|config| {
+        valid_origin(&config.results_origin, false)
+            && valid_origin(&config.public_origin, cfg!(test))
+    }) else {
+        return respond_status(socket, 502).await;
+    };
+    let Ok(body) = blob::read_body(socket, head, 64 << 10).await else {
+        return respond_status(socket, 400).await;
+    };
+    let Ok(request) = serde_json::from_slice::<CacheRequest>(&body) else {
+        return respond_status(socket, 400).await;
+    };
+    let body = json!({
+        "key": request.key,
+        "version": request.version,
+        "restoreKeys": request.restore_keys,
+    })
+    .to_string();
+    let origin = inner
+        .upstream
+        .as_deref()
+        .filter(|_| cfg!(test))
+        .unwrap_or(&config.results_origin);
+    let url = format!("{}{}", origin.trim_end_matches('/'), head.target);
+    let client = inner
+        .actions_client
+        .as_ref()
+        .expect("Actions client configured");
+    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut response = post_request(client, &url)
+            .header(
+                "authorization",
+                head.header("authorization").unwrap_or_default(),
+            )
+            .header("content-type", "application/json")
+            .execute(&url, body.as_bytes())
+            .await?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        if status == 200 {
+            while let Some(chunk) = next_asset_chunk(&mut response).await? {
+                if bytes.len() + chunk.as_ref().len() > 64 << 10 {
+                    return Err(io::Error::other("oversized cache lookup response"));
+                }
+                bytes.extend_from_slice(chunk.as_ref());
+            }
+        }
+        Ok::<_, io::Error>((status, bytes))
+    })
+    .await;
+    let Ok(Ok((status, bytes))) = result else {
+        return respond_status(socket, 502).await;
+    };
+    if status != 200 {
+        let status = if (400..600).contains(&status) {
+            status
+        } else {
+            502
+        };
+        return respond_status(socket, status).await;
+    }
+    let Ok(mut response) = serde_json::from_slice::<Value>(&bytes) else {
+        return respond_status(socket, 502).await;
+    };
+    if config.verified_blob_mirror && response["ok"] == true {
+        let mirrored = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            blob::mirror(inner, &config, token, &request.version, &response),
+        )
+        .await;
+        if let Ok(Some((field, local_url))) = mirrored {
+            response[field] = local_url.into();
+        }
+    }
+    send_json(socket, response).await
 }
 
 async fn local(
@@ -337,10 +442,10 @@ fn prefix_entry(store: &Path, scope: &Path, request: &CacheRequest) -> Option<En
     None
 }
 
-async fn send_json(socket: &mut TcpStream, response: Value) -> io::Result<()> {
+async fn send_json(socket: &mut (impl AsyncWriteExt + Unpin), response: Value) -> io::Result<()> {
     let body = response.to_string();
     socket.write_all(format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     ).as_bytes()).await?;
     socket.write_all(body.as_bytes()).await?;
