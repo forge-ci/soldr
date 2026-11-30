@@ -151,6 +151,32 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The git commit this binary was built from, when the build stamped one.
+///
+/// Dev-channel builds (auto-release.yml `channel: dev`, gh-runner commit
+/// pins) set `SOLDR_BUILD_COMMIT` at compile time so a host can prove which
+/// commit it runs: `soldr version --json` reports it as `build_commit`.
+/// Ordinary builds leave it unset (no build script, no cache churn).
+pub fn build_commit() -> Option<&'static str> {
+    build_commit_from(option_env!("SOLDR_BUILD_COMMIT"))
+}
+
+fn build_commit_from(raw: Option<&'static str>) -> Option<&'static str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod build_commit_tests {
+    use super::build_commit_from;
+
+    #[test]
+    fn build_commit_is_none_when_unset_or_blank() {
+        assert_eq!(build_commit_from(None), None);
+        assert_eq!(build_commit_from(Some("  ")), None);
+        assert_eq!(build_commit_from(Some(" abc123 ")), Some("abc123"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Home-dir resolution + small env helpers
 // ---------------------------------------------------------------------------

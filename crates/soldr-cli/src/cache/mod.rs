@@ -88,6 +88,8 @@ pub(crate) struct VersionOutput {
     schema_version: u32,
     command: &'static str,
     pub(crate) soldr_version: String,
+    /// Commit stamped by dev-channel builds; `None` for ordinary builds.
+    pub(crate) build_commit: Option<&'static str>,
     root_dir: Option<String>,
 }
 
@@ -146,6 +148,7 @@ pub(crate) fn version_output() -> VersionOutput {
         schema_version: JSON_SCHEMA_VERSION,
         command: "version",
         soldr_version: crate::core::version().to_string(),
+        build_commit: crate::core::build_commit(),
         root_dir: SoldrPaths::new()
             .ok()
             .map(|paths| paths.root.display().to_string()),
