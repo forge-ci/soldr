@@ -115,7 +115,7 @@ def test_attested_skip_is_declared_and_wired() -> None:
     assert "needs.ci-mode.outputs.skip_lint != 'true'" in workflow
     assert "skip_build-linux-x64" not in workflow
     assert (
-        "(needs.lint.result == 'success' || needs.ci-mode.outputs.skip_lint == 'true')"
+        "needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'"
         in workflow
     )
     assert "needs.ci-mode.outputs.skip_lint == 'true'" in workflow  # lint-docs

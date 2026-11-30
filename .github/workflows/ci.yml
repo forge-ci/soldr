@@ -91,7 +91,6 @@ jobs:
   # Separate from cache maintenance so admission does not wait for a sweep.
   owner-attestation:
     name: CI Pre (owner lint)
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
     uses: ./.github/workflows/ci-pre.yml
     with:
       check-owner-attestation: true
@@ -137,7 +136,6 @@ jobs:
   ci-mode:
     name: CI mode
     needs: [fleet, owner-attestation]
-    if: ${{ !cancelled() && needs.fleet.result == 'success' && (needs.owner-attestation.result == 'success' || needs.owner-attestation.result == 'skipped') }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
@@ -153,9 +151,9 @@ jobs:
       # inside local-gate.toml's [gate.trust] policy. Never 'true' on
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
-      # PR credit comes from CI Pre's exact-head verification. Keep the
-      # local-gate decision for non-PR events such as merge_group.
-      skip_lint: ${{ needs.owner-attestation.outputs.verified == 'true' || (github.event_name != 'pull_request' && steps.gate.outputs.skip_lint == 'true') }}
+      # Full coverage requires hosted Lint. Other tiers can use CI Pre's
+      # exact-head PR proof or the merge-group local-gate verdict.
+      skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -391,10 +389,10 @@ jobs:
     # soldr#1676/#1703: x86_64 GNU is the canonical native exception: run the
     # complete workspace suite directly on its native runner. The other seven
     # canonical targets independently replay their complete archives.
-    # No `if:` guard: every downstream job hangs off this one, so it must
-    # run on workflow_dispatch as well as on main pushes and PRs.
+    # An attested non-full run skips Lint. Use an explicit status check here
+    # and in its test-tier descendants so that skip cannot suppress them.
     needs: [fleet, ci-mode, path-selection, lint]
-    if: ${{ always() && (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || needs.ci-mode.outputs.skip_lint == 'true') }}
+    if: ${{ !cancelled() && (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
     permissions:
@@ -541,7 +539,7 @@ jobs:
   e2e-linux-x64:
     name: build
     needs: [fleet, ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' }}
+    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     uses: ./.github/workflows/_bootstrap-e2e.yml
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
@@ -584,7 +582,7 @@ jobs:
   e2e-cross-bootstrap-soldr:
     name: bootstrap soldr for darwin/msvc cross-builds
     needs: [fleet, ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' }}
+    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     timeout-minutes: 15
@@ -824,7 +822,7 @@ jobs:
   e2e-macos-arm64-build:
     name: cross-build aarch64-apple-darwin (linux host)
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' }}
+    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
@@ -1170,7 +1168,7 @@ jobs:
   reld-dogfood-proof-linux:
     name: reld dogfood proof (linux x64)
     needs: [fleet, ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
+    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
@@ -1370,7 +1368,6 @@ jobs:
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
-      CI_SKIP_LINT: ${{ needs.ci-mode.outputs.skip_lint }}
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
       SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
     steps:
