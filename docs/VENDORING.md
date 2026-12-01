@@ -325,7 +325,7 @@ recorded in `_vender/zccache/.vendor-state`. The workspace selects this
 snapshot via a direct path dependency. The source guard checks that the
 lockfile resolves a single local zccache, and keeps running-process on the
 registry. Restore the registry pin and remove the snapshot once a release
-contains zccache#2306 and #2311, by the recorded deadline.
+contains zccache#2306, #2311, and #2315, by the recorded deadline.
 
 ## What this strategy is NOT
 
