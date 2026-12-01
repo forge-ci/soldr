@@ -927,11 +927,14 @@ async fn delegated_proxy_down_leaves_github_restore_available() {
 #[test]
 #[ignore = "requires the pinned upstream action bundles and nginx"]
 fn actions_cache_v4_process_compatibility() {
+    let cwd = std::env::current_dir().unwrap();
+    let fixture = cwd
+        .ancestors()
+        .map(|dir| dir.join("crates/soldr-fetch/tests/fixtures/actions_cache_v4.py"))
+        .find(|path| path.is_file())
+        .expect("run the compatibility test from the Soldr checkout");
     let status = std::process::Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/actions_cache_v4.py"
-        ))
+        .arg(fixture)
         .arg(std::env::current_exe().unwrap())
         .arg(module_path!())
         .status()
