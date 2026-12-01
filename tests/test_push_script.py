@@ -1,5 +1,4 @@
-"""./push delegates to the prooft runner and attests lint only
-(ci.yml GATE-014/017/019)."""
+"""Check the prooft push runner and its attestation policy."""
 
 from __future__ import annotations
 
@@ -8,6 +7,7 @@ import threading
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 from conftest import load_script_module
 
@@ -27,13 +27,13 @@ def test_push_defaults_both_prooft_and_python_lint_to_main() -> None:
     assert '["--base", base]' in text
 
 
-def test_push_runs_no_tests_and_no_bypass() -> None:
+def test_push_uses_the_default_prooft_stage_without_bypasses() -> None:
     text = (ROOT / "push").read_text(encoding="utf-8")
     for flag in ("--test", "--no-lint", "--no-proof", "--no-attest"):
         assert flag not in text, flag
 
 
-def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() -> None:
+def test_push_declares_all_target_rust_and_conditional_python_lint_gates() -> None:
     policy = yaml.safe_load((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
     assert policy["lanes"] == {
         "rust": {"stage": "lint", "run": ["python3", "ci/push_lint.py"]}
@@ -45,6 +45,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
     } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
     } | {"general/all/lint-policy", "rust/all/ci-static"}
+    assert "ci.yml:python-tests" not in policy["jobs"]
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
     for check in ("basedpyright", "ruff-check", "ruff-format"):
@@ -272,3 +273,29 @@ def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
     assert result.returncode == 101
     assert cancelled.is_set()
     assert f"Clippy unproven: {', '.join(targets)}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("test_status", [0, 1])
+def test_push_requires_python_tests_when_python_inputs_are_unchanged(
+    monkeypatch, test_status: int
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.setenv("SOLDR_PUSH_LEGACY_FANOUT", "1")
+    monkeypatch.delenv("SOLDR_PUSH_PYTHON_TESTS", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_lint.py")
+    lanes = []
+
+    def run_lane(argv: list[str], *, base_ref: str | None = None) -> int:
+        assert argv[0] == "--lane"
+        lane = argv[1]
+        lanes.append((lane, base_ref))
+        return test_status if lane == "python-tests" else 0
+
+    def unexpected_python_lint() -> int:
+        pytest.fail("Python lint must skip when Python inputs are unchanged")
+
+    monkeypatch.setattr(runner, "run_rust_lint", lambda: 0)
+    monkeypatch.setattr(runner, "run_python_lint", unexpected_python_lint)
+    monkeypatch.setattr(runner.local_gate, "main", run_lane)
+    assert runner.run_lint("base-sha", python_changed=False) == test_status
+    assert sorted(lanes) == [("guards", "base-sha"), ("python-tests", None)]

@@ -395,21 +395,21 @@ branch is merged.
 ## Push attestation (forge-ci/ci.yml GATE-003, GATE-014, GATE-019)
 
 **Use `./push` for every PR head.** It runs Clippy and Dylint on the declared
-targets, the repository guards and PY-002/PY-003, plus basedpyright and Ruff
-when Python inputs changed. Prooft records tree-bound `Ci-Attestation:`
-trailers before pushing with a lease.
+targets, the repository guards and PY-002/PY-003, and the full Python test
+suite. It also runs basedpyright and Ruff when Python inputs change. Prooft
+records tree-bound `Ci-Attestation:` trailers before pushing with a lease.
 
 CI Pre requires the complete proof for PRs authored by `zackees`. CI mode
-uses that verdict to skip the hosted Lint job. The Python test suite has
-its own required CI job, and Linux x64 runs dependency checks, nextest and
-doctests. PRs from other authors use the hosted lint fallback.
+uses that verdict to skip the hosted Lint job. The required hosted Python
+test job still runs on PRs, and Linux x64 runs dependency checks, nextest
+and doctests. PRs from other authors use the hosted lint fallback.
 
 Every push to `main` runs the jobs for real, and a release candidate runs
 full CI on its exact SHA.
 
 ```bash
 git commit ...     # prooft attests a committed, clean tree
-./push             # lint, stamp, push --force-with-lease, open or reuse the PR
+./push             # validate, stamp, push --force-with-lease, open or reuse the PR
 ```
 
 `ci.toml`'s `linter` is the one canonical ci-lint pin (soldr#3616); `ci/local_gate.py` derives `CI_LINT_REF` from it and workflow `ref:` lines are guarded equal.
