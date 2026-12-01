@@ -125,6 +125,7 @@ with both contract digests, identity, permission class, outcomes, and failures.
 Both `ci-test` and `ci-full` override documentation-only host/lint skips, so the
 extended tier can actually execute its declared extra tests. Minimal docs-only
 PRs require the documentation lint and a successful path-selection decision.
+An owner PR without valid local lint receipts runs hosted lint even for a docs-only change.
 Informational reld probes remain advisory and are not declared merge gates.
 
 Branch protection must require `CI summary` only after a successful default-
