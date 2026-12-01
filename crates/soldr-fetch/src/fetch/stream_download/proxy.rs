@@ -73,6 +73,9 @@ mod index_response;
 #[path = "proxy/oci.rs"]
 mod oci;
 pub use oci::hosts::containerd_hosts_toml;
+#[path = "proxy/peer.rs"]
+mod peer;
+pub use peer::PeerOptions;
 #[path = "proxy/policy.rs"]
 pub mod policy;
 #[path = "proxy/quota.rs"]
@@ -108,6 +111,7 @@ struct Inner {
     go_sums: go_sum::GoSums,
     tree_root: Option<PathBuf>,
     trees: Option<tree_worker::TreeWorker>,
+    peer: Option<peer::Peer>,
 }
 
 /// A bound, not yet serving, proxy.
@@ -115,6 +119,7 @@ pub struct Proxy {
     listener: TcpListener,
     host_mode: Option<host::HostMode>,
     inner: Arc<Inner>,
+    peer_listener: Option<TcpListener>,
 }
 
 impl Proxy {
@@ -210,6 +215,7 @@ impl Proxy {
         Ok(Self {
             listener,
             host_mode,
+            peer_listener: None,
             inner: Arc::new(Inner {
                 actions_client: actions_cache::enabled(&store)
                     .then(|| {
@@ -229,8 +235,19 @@ impl Proxy {
                 stats,
                 tree_root,
                 trees,
+                peer: None,
             }),
         })
+    }
+
+    /// Enable a separate, tag-authenticated peer listener.
+    pub async fn with_peer_listener(mut self, options: PeerOptions) -> io::Result<Self> {
+        let (listener, peer) = peer::Peer::bind(options).await?;
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| io::Error::other("proxy already shared"))?;
+        inner.peer = Some(peer);
+        self.peer_listener = Some(listener);
+        Ok(self)
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -257,6 +274,16 @@ impl Proxy {
                 result = accept_apt(self.host_mode.as_ref().and_then(|mode| mode.apt.as_ref())) => {
                     let (socket, peer) = result?;
                     (socket, peer.ip(), false)
+                },
+                result = accept_apt(self.peer_listener.as_ref()) => {
+                    let (socket, caller) = result?;
+                    let inner = Arc::clone(&self.inner);
+                    tokio::spawn(async move {
+                        if let Some(peer) = &inner.peer {
+                            let _ = peer.serve(&inner, socket, caller).await;
+                        }
+                    });
+                    continue;
                 },
                 _ = gc.tick(), if !self.inner.routes.quotas.tiers.is_empty() => {
                     if sweep.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
@@ -572,6 +599,7 @@ async fn serve_download(
                         .is_some_and(|path| path.ends_with(".mod")),
                 },
                 false,
+                false,
             )
             .await;
         }
@@ -592,7 +620,7 @@ async fn serve_download(
             .is_some_and(|route| route.verifier == Verifier::IndexDigest)
     {
         if let Some(expect) = index_digest(inner, &req).await {
-            return serve_digest(inner, socket, &req, &expect, false).await;
+            return serve_digest(inner, socket, &req, &expect, false, true).await;
         }
     }
     if let Some(route) = req
@@ -610,7 +638,15 @@ async fn serve_download(
     match (digest, range, req.route) {
         (_, Some(range), _) => stream_only(inner, socket, &req, Some(range)).await,
         (Some(digest), None, _) => {
-            serve_digest(inner, socket, &req, &Expect::Sha256(digest), immutable).await
+            serve_digest(
+                inner,
+                socket,
+                &req,
+                &Expect::Sha256(digest),
+                immutable,
+                false,
+            )
+            .await
         }
         (None, None, Some(route)) if route.mode == Mode::Mutable => {
             serve_mutable(inner, socket, &req, route).await
@@ -623,10 +659,13 @@ async fn serve_download(
             {
                 inner.stats.index_hits.fetch_add(1, Ordering::Relaxed);
                 let expect = Expect::Sha256(digest);
-                return serve_digest(inner, socket, &req, &expect, true).await;
+                return serve_digest(inner, socket, &req, &expect, true, false).await;
             }
             match route_digest(inner, route, &req).await {
-                Some(expect) => serve_digest(inner, socket, &req, &expect, true).await,
+                Some(expect) => {
+                    let peer_authority = route.verifier != Verifier::DigestInPath;
+                    serve_digest(inner, socket, &req, &expect, true, peer_authority).await
+                }
                 None => stream_only(inner, socket, &req, None).await,
             }
         }
@@ -879,3 +918,7 @@ async fn serve_new_index(
     }
     serve_index(inner, socket, req, rewrite, body, meta.content_type, false).await
 }
+
+#[cfg(test)]
+#[path = "proxy/peer_tests.rs"]
+mod peer_tests;
