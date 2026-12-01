@@ -301,9 +301,15 @@ mod tests {
         assert_eq!(stats["completed"], 1);
         assert_eq!(stats["worker_ms"]["p95"], 10);
         assert_eq!(stats["publication_ms"]["p95"], 2);
-        super::super::outbox::deliver(&outbox, &worker, write)
-            .await
-            .unwrap();
+        assert_eq!(stats["preparation_ms"]["p95"], 2);
+        assert_eq!(stats["recent"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["recent"][0]["session"], "1".repeat(32));
+        assert_eq!(
+            super::super::outbox::deliver(&outbox, &worker, write)
+                .await
+                .unwrap(),
+            1
+        );
         assert!(!outbox.join(format!("{}.json", pending.session)).exists());
         task.abort();
     }

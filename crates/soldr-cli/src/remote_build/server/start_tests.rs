@@ -76,7 +76,7 @@ async fn finished_output_survives_a_disconnected_stream() {
     let session = id.clone();
     let response = control::stream_run(move |sink| {
         wait.blocking_recv().unwrap();
-        let transcript = Transcript::new(archive.path(), Some(sink))?;
+        let transcript = Transcript::new(archive.path(), Some(sink), None)?;
         let result = ResultFrame {
             attestation: b"{}".to_vec(),
             ..ResultFrame::default()

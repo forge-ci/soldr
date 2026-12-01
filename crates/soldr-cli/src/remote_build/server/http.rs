@@ -1,12 +1,13 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kernal_api::http_server::{Limits, Request, Response, Server};
 
 use super::{dispatch, finished_output, key, publish_session_failure, run_session, runtime};
-use crate::attestation_stats::outbox;
+use crate::attestation_stats::{live::LiveTracker, outbox};
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 use crate::remote_build::access::SessionAccess;
 use crate::remote_build::auth::RunnerAuth;
@@ -20,6 +21,7 @@ struct RunnerState {
     slot_limit: Option<u32>,
     artifact_streams: u8,
     worker: retention::Connection,
+    live: Arc<LiveTracker>,
 }
 
 pub(in crate::remote_build) async fn serve(
@@ -32,7 +34,8 @@ pub(in crate::remote_build) async fn serve(
     fs::create_dir_all(root.join("blobs"))?;
     fs::create_dir_all(root.join("sessions"))?;
     retention::prepare(&root)?;
-    outbox::start(&root);
+    let live = LiveTracker::new(&root);
+    outbox::start(&root, Arc::clone(&live));
     retention::maintain(root.canonicalize()?);
     let state = RunnerState {
         root: root.canonicalize()?,
@@ -40,6 +43,7 @@ pub(in crate::remote_build) async fn serve(
         slot_limit,
         artifact_streams,
         worker: retention::Connection::default(),
+        live,
     };
     let server = Server::from_listener(
         listener,
@@ -128,6 +132,7 @@ async fn handle(
         slot_limit,
         artifact_streams,
         worker,
+        live,
     } = state;
     let Some(access) =
         SessionAccess::authorize(&auth, request.header("authorization"), operation == "start")
@@ -145,7 +150,7 @@ async fn handle(
             Err(error) => return request_error(error),
         };
         return control::stream_run(move |sink| {
-            let result = run_session(&root, &id, slot_limit, Some(sink), &output);
+            let result = run_session(&root, &id, slot_limit, Some(sink), &output, &live);
             if let Err(error) = &result {
                 if !output.path().join("output/attestation.json").is_file() {
                     if let Err(publish_error) = publish_session_failure(&root, &id, error) {
@@ -161,7 +166,7 @@ async fn handle(
         if let Some(id) = operation.strip_prefix("run/") {
             let id = key(id, 32)?;
             let output = connection.allocate(&root, id)?;
-            let result = run_session(&root, id, slot_limit, None, &output)?;
+            let result = run_session(&root, id, slot_limit, None, &output, &live)?;
             return Ok(response(
                 200,
                 wire::encode(&result)?,

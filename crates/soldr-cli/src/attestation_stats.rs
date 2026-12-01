@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod live;
 pub(crate) mod outbox;
 mod server;
 pub(crate) use server::{run, AttestationCommand};
@@ -57,16 +58,22 @@ impl WorkerTimer {
         elapsed
     }
 
-    pub(crate) fn locked(&mut self) {
-        self.timing.lock_ms = self.next_phase();
+    pub(crate) fn locked(&mut self) -> u64 {
+        let ms = self.next_phase();
+        self.timing.lock_ms = ms;
+        ms
     }
 
-    pub(crate) fn command_started(&mut self) {
-        self.timing.preparation_ms = self.next_phase();
+    pub(crate) fn command_started(&mut self) -> u64 {
+        let ms = self.next_phase();
+        self.timing.preparation_ms = ms;
+        ms
     }
 
-    pub(crate) fn command_finished(&mut self) {
-        self.timing.command_ms = self.next_phase();
+    pub(crate) fn command_finished(&mut self) -> u64 {
+        let ms = self.next_phase();
+        self.timing.command_ms = ms;
+        ms
     }
 
     pub(crate) fn finish(mut self) -> Timing {
@@ -89,6 +96,25 @@ pub(crate) struct Completion {
 }
 
 #[derive(Debug, Serialize)]
+struct RecentCompletion {
+    worker: String,
+    session: String,
+    action: String,
+    target: Option<String>,
+    exit_code: i32,
+    started_unix_ms: u64,
+    worker_ms: u64,
+    command_ms: u64,
+    publication_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lock_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preparation_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    postprocessing_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
 struct Stats {
     version: u8,
     start_unix_ms: u64,
@@ -99,7 +125,13 @@ struct Stats {
     worker_ms: Distribution,
     command_ms: Distribution,
     publication_ms: Distribution,
+    lock_ms: Distribution,
+    preparation_ms: Distribution,
+    postprocessing_ms: Distribution,
+    recent: Vec<RecentCompletion>,
 }
+
+const MAX_RECENT_COMPLETIONS: usize = 15;
 
 #[derive(Debug, Serialize)]
 struct Distribution {
@@ -168,10 +200,19 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
              action TEXT NOT NULL, target TEXT,
              worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
              publication_ms INTEGER NOT NULL,
+             lock_ms INTEGER, preparation_ms INTEGER, postprocessing_ms INTEGER,
              PRIMARY KEY(worker, session)
          );
          CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
     )?;
+    for column in ["lock_ms", "preparation_ms", "postprocessing_ms"] {
+        let sql = format!("ALTER TABLE completions ADD COLUMN {column} INTEGER");
+        if let Err(error) = database.execute(&sql, []) {
+            if !error.to_string().contains("duplicate column name") {
+                return Err(error);
+            }
+        }
+    }
     Ok(database)
 }
 
@@ -187,7 +228,11 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
     let transaction = database.unchecked_transaction()?;
     prune(&transaction, now)?;
     let inserted = transaction.execute(
-        "INSERT INTO completions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO completions (
+             worker, session, started_ms, exit_code, action, target,
+             worker_ms, command_ms, publication_ms,
+             lock_ms, preparation_ms, postprocessing_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(worker, session) DO NOTHING",
         params![
             event.worker,
@@ -199,6 +244,9 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
             event.timing.worker_ms,
             event.timing.command_ms,
             event.timing.publication_ms.unwrap_or_default(),
+            event.timing.lock_ms,
+            event.timing.preparation_ms,
+            event.timing.postprocessing_ms,
         ],
     )?;
     transaction.commit()?;
@@ -219,19 +267,59 @@ fn distribution(mut samples: Vec<u64>) -> Distribution {
 
 fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats> {
     let mut statement = database.prepare(
-        "SELECT exit_code, worker_ms, command_ms, publication_ms FROM completions
-         WHERE started_ms >= ?1 AND started_ms < ?2",
+        "SELECT worker, session, started_ms, exit_code, action, target,
+                worker_ms, command_ms, publication_ms,
+                lock_ms, preparation_ms, postprocessing_ms
+         FROM completions
+         WHERE started_ms >= ?1 AND started_ms < ?2
+         ORDER BY started_ms DESC",
     )?;
     let mut rows = statement.query([start, end])?;
     let mut succeeded = 0;
     let mut worker_ms = Vec::new();
     let mut command_ms = Vec::new();
     let mut publication_ms = Vec::new();
+    let mut lock_ms = Vec::new();
+    let mut preparation_ms = Vec::new();
+    let mut postprocessing_ms = Vec::new();
+    let mut recent = Vec::new();
     while let Some(row) = rows.next()? {
-        succeeded += usize::from(row.get::<_, i32>(0)? == 0);
-        worker_ms.push(row.get(1)?);
-        command_ms.push(row.get(2)?);
-        publication_ms.push(row.get(3)?);
+        let exit_code: i32 = row.get(3)?;
+        let w_ms: u64 = row.get(6)?;
+        let c_ms: u64 = row.get(7)?;
+        let p_ms: u64 = row.get(8)?;
+        let l_ms: Option<u64> = row.get(9)?;
+        let pr_ms: Option<u64> = row.get(10)?;
+        let po_ms: Option<u64> = row.get(11)?;
+        succeeded += usize::from(exit_code == 0);
+        worker_ms.push(w_ms);
+        command_ms.push(c_ms);
+        publication_ms.push(p_ms);
+        if let Some(value) = l_ms {
+            lock_ms.push(value);
+        }
+        if let Some(value) = pr_ms {
+            preparation_ms.push(value);
+        }
+        if let Some(value) = po_ms {
+            postprocessing_ms.push(value);
+        }
+        if recent.len() < MAX_RECENT_COMPLETIONS {
+            recent.push(RecentCompletion {
+                worker: row.get(0)?,
+                session: row.get(1)?,
+                started_unix_ms: row.get(2)?,
+                exit_code,
+                action: row.get(4)?,
+                target: row.get(5)?,
+                worker_ms: w_ms,
+                command_ms: c_ms,
+                publication_ms: p_ms,
+                lock_ms: l_ms,
+                preparation_ms: pr_ms,
+                postprocessing_ms: po_ms,
+            });
+        }
     }
     Ok(Stats {
         version: 1,
@@ -243,6 +331,10 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
         worker_ms: distribution(worker_ms),
         command_ms: distribution(command_ms),
         publication_ms: distribution(publication_ms),
+        lock_ms: distribution(lock_ms),
+        preparation_ms: distribution(preparation_ms),
+        postprocessing_ms: distribution(postprocessing_ms),
+        recent,
     })
 }
 
@@ -301,5 +393,63 @@ mod tests {
         assert!(insert(&database, &event, expired).unwrap());
         prune(&database, now).unwrap();
         assert_eq!(query(&database, expired, expired + 1).unwrap().completed, 0);
+    }
+
+    #[test]
+    fn open_migrates_legacy_nine_column_database_and_exposes_stage_timings_and_recent() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("legacy.sqlite");
+        let now = unix_ms();
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE completions (
+                         worker TEXT NOT NULL, session TEXT NOT NULL,
+                         started_ms INTEGER NOT NULL, exit_code INTEGER NOT NULL,
+                         action TEXT NOT NULL, target TEXT,
+                         worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
+                         publication_ms INTEGER NOT NULL,
+                         PRIMARY KEY(worker, session)
+                     );",
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO completions VALUES (?1, ?2, ?3, 0, 'cargo-check', NULL, 100, 80, 5)",
+                    params!["dell-jw22zc3", "a".repeat(32), now - 50],
+                )
+                .unwrap();
+        }
+        let database = open(&path).unwrap();
+        let fresh = Completion {
+            version: 1,
+            worker: "dell-fsx3mn2".into(),
+            session: "b".repeat(32),
+            action: "cargo-clippy".into(),
+            target: Some("x86_64-unknown-linux-gnu".into()),
+            exit_code: 0,
+            timing: Timing {
+                version: 1,
+                started_unix_ms: now - 10,
+                lock_ms: 4,
+                preparation_ms: 11,
+                command_ms: 200,
+                postprocessing_ms: 7,
+                worker_ms: 222,
+                publication_ms: Some(9),
+            },
+        };
+        assert!(insert(&database, &fresh, now).unwrap());
+        let stats = query(&database, now - 100, now).unwrap();
+        assert_eq!(stats.completed, 2);
+        assert_eq!(stats.lock_ms.p50, Some(4));
+        assert_eq!(stats.preparation_ms.p50, Some(11));
+        assert_eq!(stats.postprocessing_ms.p50, Some(7));
+        assert_eq!(stats.recent.len(), 2);
+        assert_eq!(stats.recent[0].session, "b".repeat(32));
+        assert_eq!(stats.recent[0].lock_ms, Some(4));
+        assert_eq!(stats.recent[1].session, "a".repeat(32));
+        assert_eq!(stats.recent[1].lock_ms, None);
     }
 }

@@ -1,10 +1,12 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use prost::Message;
 
+use crate::attestation_stats::live::{ActiveSessionGuard, LiveTracker, Stage};
 use crate::attestation_stats::WorkerTimer;
 
 use super::{
@@ -21,6 +23,7 @@ pub(super) struct PreparedRun {
     pub(super) source: PathBuf,
     pub(super) build_output: PathBuf,
     pub(super) changes: Option<slots::OutputChanges>,
+    pub(super) live_guard: ActiveSessionGuard,
 }
 
 pub(super) fn prepare_run(
@@ -30,10 +33,20 @@ pub(super) fn prepare_run(
     id: &str,
     slot_limit: Option<u32>,
     timer: &mut WorkerTimer,
+    live: &Arc<LiveTracker>,
 ) -> io::Result<PreparedRun> {
     let request = Start::decode(fs::read(session.join("start.pb"))?.as_slice())?;
-    let runner_lock = lock_session(root, session, &request)?;
-    timer.locked();
+    let action_name = Action::try_from(request.action).map_or("unknown", Action::stats_name);
+    let live_guard = live.begin_session(id, action_name, &request.args);
+    let runner_lock = match lock_session(root, session, &request) {
+        Ok(lock) => lock,
+        Err(error) => {
+            live_guard.fail(&error.to_string());
+            return Err(error);
+        }
+    };
+    let lock_ms = timer.locked();
+    live.set_stage(id, Stage::Prepare, Some(lock_ms));
     let manifest = manifest::decode(request.manifest_json.as_deref(), &request.commit)?;
     let lease = manifest
         .as_ref()
@@ -58,6 +71,7 @@ pub(super) fn prepare_run(
         source,
         build_output,
         changes,
+        live_guard,
     })
 }
 

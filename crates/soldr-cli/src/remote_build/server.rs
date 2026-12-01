@@ -9,6 +9,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use globset::{GlobBuilder, GlobSetBuilder};
 use prost::Message;
 
+use crate::attestation_stats::live::{LiveTracker, Stage};
 use crate::attestation_stats::{outbox, WorkerTimer};
 use crate::platform::{fs::permissions, wait};
 
@@ -219,6 +220,7 @@ fn run_session(
     slot_limit: Option<u32>,
     sink: Option<std::sync::Arc<control::Sink>>,
     archive: &retention::OutputDirectory,
+    live: &std::sync::Arc<LiveTracker>,
 ) -> io::Result<ResultFrame> {
     let result = run(
         root,
@@ -227,6 +229,7 @@ fn run_session(
         slot_limit,
         sink,
         archive,
+        live,
     );
     if result.is_err() {
         archive.discard();
@@ -241,15 +244,21 @@ fn run(
     slot_limit: Option<u32>,
     sink: Option<std::sync::Arc<control::Sink>>,
     archive: &retention::OutputDirectory,
+    live: &std::sync::Arc<LiveTracker>,
 ) -> io::Result<ResultFrame> {
     let mut timer = WorkerTimer::start();
     let output = &archive.path().join("output");
-    let build = execution::prepare_run(root, session, output, id, slot_limit, &mut timer)?;
+    let build = execution::prepare_run(root, session, output, id, slot_limit, &mut timer, live)?;
     let request = &build.request;
     let lease = build.lease;
     let soldr = std::env::current_exe()?;
-    let transcript = Transcript::new(parent(output)?, sink)?;
-    timer.command_started();
+    let transcript = Transcript::new(
+        parent(output)?,
+        sink,
+        Some((std::sync::Arc::clone(live), id.to_owned())),
+    )?;
+    let prep_ms = timer.command_started();
+    live.set_stage(id, Stage::Command, Some(prep_ms));
     let (result, action, full_lint) = execution::execute_action(
         &soldr,
         &build.cache_root,
@@ -259,61 +268,49 @@ fn run(
         &transcript,
         &session.join("test-runtime"),
     )?;
-    timer.command_finished();
+    let command_ms = timer.command_finished();
+    live.set_stage(id, Stage::Postprocess, Some(command_ms));
     let exit_code = result.status.code().unwrap_or(1);
     let mut stderr = result.stderr;
     let stderr_before_postprocessing = stderr.len();
-    let run_cook = lease.is_some() && exit_code == 0 && full_lint;
-    let mut cook_archive_sha256 = None;
-    if let (Some(lease), Some(changes)) = (&lease, build.changes) {
-        fs::create_dir(output)?;
-        changes.publish(output, exit_code == 0)?;
-        cook_archive_sha256 = cook_slot_output(root, lease, &soldr, output, run_cook, &mut stderr);
-    }
-    let cook_ready = run_cook.then_some(cook_archive_sha256.is_some());
-    fs::write(
-        output.join("manifest.json"),
-        serde_json::to_vec_pretty(&build.manifest)?,
-    )?;
-    let cache_saved = request.cache_zstd_level.map(|level| {
-        save_cache(
-            &soldr,
-            &build.cache_root,
-            &build.source,
-            &crate::core::SoldrPaths::with_root(build.cache_root.clone()).cache,
+    let (cook_ready, cook_archive_sha256, cache_saved) = postprocess_outputs(
+        PostprocessContext {
+            root,
+            soldr: &soldr,
             output,
-            level,
-            &mut stderr,
-        )
-    });
+            cache_root: &build.cache_root,
+            source: &build.source,
+            manifest: &build.manifest,
+            lease: lease.as_ref(),
+            changes: build.changes,
+            cache_zstd_level: request.cache_zstd_level,
+            exit_code,
+            full_lint,
+        },
+        &mut stderr,
+    )?;
     let result_code = match (exit_code, cache_saved, cook_ready) {
         (0, Some(false), _) | (0, _, Some(false)) => 1,
         _ => exit_code,
     };
     let mut timing = timer.finish();
+    live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
     let publication_started = Instant::now();
     let runner_name = kernal_api::platform::host::hostname();
-    let attestation = serde_json::to_vec_pretty(&serde_json::json!({
-        "schema_version": 1,
-        "session": id,
-        "timing": timing,
-        "commit": (!request.working_tree).then_some(&request.commit),
-        "base_commit": (request.working_tree && !request.commit.is_empty()).then_some(&request.commit),
-        "manifest": build.manifest,
-        "slot": lease.as_ref().map(|lease| lease.slot),
-        "action": action,
-        "args": request.args,
-        "work_dir": request.work_dir,
-        "exit_code": result_code,
-        "command_exit_code": exit_code,
-        "cache_saved": cache_saved,
-        "cook_ready": cook_ready,
-        "cook_archive_sha256": cook_archive_sha256,
-        "runner": runner_name,
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "source": request.files.iter().map(|file| (&file.path, &file.digest)).collect::<std::collections::BTreeMap<_, _>>(),
-    }))?;
+    let attestation = encode_attestation(&AttestationPayload {
+        id,
+        timing: &timing,
+        request,
+        manifest: &build.manifest,
+        slot: lease.as_ref().map(|lease| lease.slot),
+        action,
+        result_code,
+        exit_code,
+        cache_saved,
+        cook_ready,
+        cook_archive_sha256: cook_archive_sha256.as_deref(),
+        runner_name: runner_name.as_deref(),
+    })?;
     let result = ResultFrame {
         exit_code: result_code,
         stdout: result.stdout,
@@ -331,16 +328,106 @@ fn run(
     timing.publication_ms = Some(publication_started.elapsed().as_millis() as u64);
     drop(lease);
     drop(build.runner_lock);
+    build.live_guard.finish(result.exit_code, &timing);
     outbox::record(
         root,
-        runner_name,
-        id,
-        Action::try_from(request.action).map_or("unknown", Action::stats_name),
-        &request.args,
-        result.exit_code,
-        timing,
+        outbox::CompletionRecord {
+            worker: runner_name,
+            session: id,
+            action: Action::try_from(request.action).map_or("unknown", Action::stats_name),
+            args: &request.args,
+            exit_code: result.exit_code,
+            timing,
+        },
+        live,
     );
     Ok(result)
+}
+
+struct PostprocessContext<'a> {
+    root: &'a Path,
+    soldr: &'a Path,
+    output: &'a Path,
+    cache_root: &'a Path,
+    source: &'a Path,
+    manifest: &'a Option<manifest::Manifest>,
+    lease: Option<&'a slots::Lease>,
+    changes: Option<slots::OutputChanges>,
+    cache_zstd_level: Option<i32>,
+    exit_code: i32,
+    full_lint: bool,
+}
+
+fn postprocess_outputs(
+    ctx: PostprocessContext<'_>,
+    stderr: &mut Vec<u8>,
+) -> io::Result<(Option<bool>, Option<String>, Option<bool>)> {
+    let run_cook = ctx.lease.is_some() && ctx.exit_code == 0 && ctx.full_lint;
+    let mut cook_archive_sha256 = None;
+    if let (Some(lease), Some(changes)) = (ctx.lease, ctx.changes) {
+        fs::create_dir(ctx.output)?;
+        changes.publish(ctx.output, ctx.exit_code == 0)?;
+        cook_archive_sha256 =
+            cook_slot_output(ctx.root, lease, ctx.soldr, ctx.output, run_cook, stderr);
+    }
+    let cook_ready = run_cook.then_some(cook_archive_sha256.is_some());
+    fs::write(
+        ctx.output.join("manifest.json"),
+        serde_json::to_vec_pretty(ctx.manifest)?,
+    )?;
+    let cache_saved = ctx.cache_zstd_level.map(|level| {
+        save_cache(
+            ctx.soldr,
+            ctx.cache_root,
+            ctx.source,
+            &crate::core::SoldrPaths::with_root(ctx.cache_root.to_path_buf()).cache,
+            ctx.output,
+            level,
+            stderr,
+        )
+    });
+    Ok((cook_ready, cook_archive_sha256, cache_saved))
+}
+
+struct AttestationPayload<'a> {
+    id: &'a str,
+    timing: &'a crate::attestation_stats::Timing,
+    request: &'a Start,
+    manifest: &'a Option<manifest::Manifest>,
+    slot: Option<i64>,
+    action: &'a str,
+    result_code: i32,
+    exit_code: i32,
+    cache_saved: Option<bool>,
+    cook_ready: Option<bool>,
+    cook_archive_sha256: Option<&'a str>,
+    runner_name: Option<&'a str>,
+}
+
+fn encode_attestation(payload: &AttestationPayload<'_>) -> io::Result<Vec<u8>> {
+    let request = payload.request;
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "schema_version": 1,
+        "session": payload.id,
+        "timing": payload.timing,
+        "commit": (!request.working_tree).then_some(&request.commit),
+        "base_commit": (request.working_tree && !request.commit.is_empty()).then_some(&request.commit),
+        "manifest": payload.manifest,
+        "slot": payload.slot,
+        "action": payload.action,
+        "args": request.args,
+        "work_dir": request.work_dir,
+        "exit_code": payload.result_code,
+        "command_exit_code": payload.exit_code,
+        "cache_saved": payload.cache_saved,
+        "cook_ready": payload.cook_ready,
+        "cook_archive_sha256": payload.cook_archive_sha256,
+        "runner": payload.runner_name,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "source": request.files.iter().map(|file| (&file.path, &file.digest)).collect::<std::collections::BTreeMap<_, _>>(),
+    }))
+    .map_err(io::Error::other)
 }
 
 fn publish_result(
@@ -378,6 +465,7 @@ struct Transcript {
     file: tempfile::NamedTempFile,
     writer: std::sync::Arc<crate::platform::sync::Mutex<std::io::BufWriter<fs::File>>>,
     sink: Option<std::sync::Arc<control::Sink>>,
+    live: Option<(std::sync::Arc<LiveTracker>, String)>,
 }
 
 #[derive(serde::Serialize)]
@@ -389,7 +477,11 @@ struct OutputLine {
 }
 
 impl Transcript {
-    fn new(session: &Path, sink: Option<std::sync::Arc<control::Sink>>) -> io::Result<Self> {
+    fn new(
+        session: &Path,
+        sink: Option<std::sync::Arc<control::Sink>>,
+        live: Option<(std::sync::Arc<LiveTracker>, String)>,
+    ) -> io::Result<Self> {
         let file = tempfile::NamedTempFile::new_in(session)?;
         let writer = std::io::BufWriter::new(file.reopen()?);
         Ok(Self {
@@ -397,6 +489,7 @@ impl Transcript {
             file,
             writer: std::sync::Arc::new(crate::platform::sync::Mutex::new(writer)),
             sink,
+            live,
         })
     }
 
@@ -404,6 +497,7 @@ impl Transcript {
         let writer = self.writer.clone();
         let start = self.start;
         let sink = self.sink.clone();
+        let live = self.live.clone();
         let capture_limit = self.sink.is_none().then_some(wire::MAX_FRAME / 4);
         wait::output_for_observed(
             command,
@@ -416,6 +510,14 @@ impl Transcript {
                 if let Some(sink) = &sink {
                     sink.output(&record);
                 }
+                if let Some((tracker, session_id)) = &live {
+                    tracker.push_output(
+                        session_id,
+                        is_stderr,
+                        start.elapsed().as_millis() as u64,
+                        line,
+                    );
+                }
                 Ok(())
             },
         )
@@ -423,13 +525,15 @@ impl Transcript {
 
     fn record_stderr(&self, bytes: &[u8]) -> io::Result<()> {
         let mut writer = self.writer.lock();
-        for record in bytes
-            .split_inclusive(|&byte| byte == b'\n')
-            .map(|line| OutputLine::new(self.start, 'e', line))
-        {
+        let elapsed_ms = self.start.elapsed().as_millis() as u64;
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let record = OutputLine::new(self.start, 'e', line);
             write_json_line(&mut *writer, &record)?;
             if let Some(sink) = &self.sink {
                 sink.output(&record);
+            }
+            if let Some((tracker, session_id)) = &self.live {
+                tracker.push_output(session_id, true, elapsed_ms, line);
             }
         }
         Ok(())
