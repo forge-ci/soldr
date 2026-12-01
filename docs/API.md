@@ -3095,6 +3095,19 @@ Local uploads use Azure-compatible blob URLs, and only finalized entries
 are restorable. The store accounts for private Actions blobs under its
 default quota alongside the download cache.
 
+For GitHub-backed restores, the proxy obtains a fresh GitHub decision every
+time. It can reuse a previously downloaded Azure archive when its resource,
+strong ETag and size match. Archive fills are limited to 4 GiB. The proxy
+can fill smaller archives during lookup, with a 90-second budget and the
+original GitHub response as fallback. For archives of 128 MiB or more it
+issues a private download grant and fills 8 MiB blocks as clients request
+them. The completed archive becomes reusable after all blocks arrive. The
+frontend must allow at least 120 seconds for lookup. Verify lookup and
+download deadlines through the runner canary. Archive
+body bytes fetched by the proxy are reported under
+`actions-cache-origin-archive`; downloads that fall back directly to
+GitHub require runner-side egress accounting.
+
 **Proxy policy and quotas.** Pass `--routes <file.yaml>` to
 **Host mode.** Run `soldr proxy serve --host-mode --store <dir> --routes <policy.yaml>
 --ca-cert <node-ca.pem> --ca-key-fd <fd-or-key-file> --job-map <jobs.json>`

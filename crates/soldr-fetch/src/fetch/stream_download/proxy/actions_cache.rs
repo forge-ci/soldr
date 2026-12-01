@@ -11,6 +11,9 @@ use crate::fetch::stream_download::post_request;
 #[path = "actions_cache_blob.rs"]
 mod blob;
 
+#[path = "actions_cache_origin.rs"]
+mod origin;
+
 const TWIRP: &str = "/twirp/";
 const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
 const BLOBS: &str = "/_soldr/actions/";
@@ -75,6 +78,7 @@ pub(super) fn enabled(store: &Path) -> bool {
 }
 
 pub(super) fn prune_entries(store: &Path) {
+    origin::prune_index(store);
     let mut paths = Vec::new();
     store::files(&store.join("actions-entries"), &mut paths);
     for path in paths {
@@ -171,7 +175,7 @@ fn bearer(head: &Head) -> Option<&str> {
 
 pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) -> io::Result<()> {
     if let Some(path) = head.target.strip_prefix(BLOBS) {
-        return blob::handle(&inner.store, socket, &head, path).await;
+        return blob::handle(inner, socket, &head, path).await;
     }
     if head.method != "POST" {
         return respond_status(socket, 405).await;
@@ -179,12 +183,12 @@ pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) ->
     let Some(token) = bearer(&head) else {
         return respond_status(socket, 403).await;
     };
-    let delegated = inner.store.join(DELEGATED_CONFIG);
-    if delegated.exists() {
-        return delegated_lookup(inner, socket, &head, token, &delegated).await;
-    }
     let id = store::sha256_hex(token.as_bytes());
     let job = Job::load(&inner.store, &id);
+    let delegated = inner.store.join(DELEGATED_CONFIG);
+    if job.is_none() && delegated.exists() {
+        return delegated_lookup(inner, socket, &head, token, &delegated).await;
+    }
     let Ok(body) = blob::read_body(socket, &head, MAX_RPC).await else {
         return respond_status(socket, 400).await;
     };
@@ -389,6 +393,36 @@ fn load_entry(store: &Path, path: &Path) -> Option<Entry> {
         .then_some(entry)
 }
 
+fn grant_archive(store: &Path, id: &str, digest: &str) -> io::Result<()> {
+    let grants = store.join("tmp").join("actions-downloads").join(id);
+    store::write_atomic(store, &grants.join(digest), b"")?;
+    store::touch(&store::actions_blob_path(store, digest));
+    Ok(())
+}
+
+pub(super) fn live_archive_grants(store: &Path) -> std::collections::HashSet<String> {
+    let mut grants = std::collections::HashSet::new();
+    let Ok(jobs) = fs::read_dir(store.join("tmp").join("actions-downloads")) else {
+        return grants;
+    };
+    for job in jobs.flatten() {
+        let id = job.file_name();
+        if !id.to_str().is_some_and(|id| Job::load(store, id).is_some()) {
+            continue;
+        }
+        if let Ok(archives) = fs::read_dir(job.path()) {
+            grants.extend(archives.flatten().filter_map(|archive| {
+                archive
+                    .file_name()
+                    .into_string()
+                    .ok()
+                    .filter(|digest| is_sha256_hex(digest))
+            }));
+        }
+    }
+    grants
+}
+
 fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Result<Option<Value>> {
     for reference in job.refs() {
         let scope = job.scope(store, reference, &request.version);
@@ -398,9 +432,7 @@ fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Res
         )
         .or_else(|| prefix_entry(store, &scope, request));
         if let Some(entry) = entry {
-            let grants = store.join("tmp").join("actions-downloads").join(id);
-            store::write_atomic(store, &grants.join(&entry.digest), b"")?;
-            store::touch(&store::actions_blob_path(store, &entry.digest));
+            grant_archive(store, id, &entry.digest)?;
             return Ok(Some(json!({
                 "ok": true,
                 "matchedKey": entry.key,
@@ -486,6 +518,41 @@ async fn relay(
         return respond_status(socket, 502).await;
     };
     let status = response.status();
+    let mut bytes = Vec::new();
+    if let Some(job) = job.filter(|_| {
+        status == 200
+            && head
+                .target
+                .strip_prefix(TWIRP)
+                .and_then(|target| target.strip_prefix(SERVICE))
+                == Some("GetCacheEntryDownloadURL")
+            && header_str(&response, "content-encoding").is_none_or(|value| value == "identity")
+            && header_str(&response, "content-type").is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            })
+    }) {
+        const LOOKUP_MAX: usize = 64 << 10;
+        while bytes.len() <= LOOKUP_MAX {
+            let Some(chunk) = next_asset_chunk(&mut response).await? else {
+                break;
+            };
+            bytes.extend_from_slice(chunk.as_ref());
+        }
+        let id = store::sha256_hex(
+            head.header("authorization")
+                .unwrap_or_default()
+                .trim_start_matches("Bearer ")
+                .as_bytes(),
+        );
+        if bytes.len() <= LOOKUP_MAX {
+            if let Some(local) = origin::replace_url(inner, job, &id, &bytes).await {
+                return send_json(socket, local).await;
+            }
+        }
+    }
     let mut response_head = format!(
         "HTTP/1.1 {status} {}\r\nConnection: close\r\n",
         reason(status)
@@ -498,6 +565,7 @@ async fn relay(
     }
     response_head.push_str("\r\n");
     socket.write_all(response_head.as_bytes()).await?;
+    socket.write_all(&bytes).await?;
     while let Some(chunk) = next_asset_chunk(&mut response).await? {
         socket.write_all(chunk.as_ref()).await?;
     }
