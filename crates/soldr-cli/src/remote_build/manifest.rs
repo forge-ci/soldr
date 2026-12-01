@@ -60,6 +60,10 @@ impl Manifest {
             .collect()
     }
 
+    pub(super) fn branch(&self) -> Option<&str> {
+        self.parent_branch.as_deref()
+    }
+
     pub(super) fn commit(&self) -> &str {
         &self.last_commit
     }

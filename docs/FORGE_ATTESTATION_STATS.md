@@ -46,3 +46,9 @@ On every reporting worker set `SOLDR_ATTESTATION_STATS_ORIGIN` to the service's 
 The worker strips stats credentials from the environment of its build commands. If the worker accepts untrusted builds, isolate them from the worker service with the worker's OS or container boundary. A build that shares the worker's OS identity may be able to inspect its processes or private files.
 
 Set `FORGE_ATTESTATION_STATS_ORIGIN` and `FORGE_ATTESTATION_STATS_READ_TOKEN` on Forge CI. The signed-in dashboard's **Attestations** tab reads that API through the dashboard backend. Verify the route returns an empty window before enabling workers, run a real paired build, then refresh the tab and compare the remote session's timing with the reported counts. Stop the stats service during a test build to confirm the attestation still returns. Restart the service and verify the worker delivers the pending sample once.
+
+## Live pipeline and output snapshots
+
+`soldr remote serve` writes an atomic JSON snapshot of active sessions, their current pipeline stage (`lock`, `prepare`, `command`, `postprocess`, `publish`), outbox delivery status, recent completions, and a bounded, secret-scrubbed rolling tail of stdout and stderr lines. By default the snapshot lives at `<root>/attestation-live.json`; set `SOLDR_ATTESTATION_LIVE_SNAPSHOT` to an explicit path (for example `/run/forge-attestation/paired-worker.json`) to publish it with mode `0644` for a read-only host metrics agent. The worker strips `SOLDR_ATTESTATION_LIVE_SNAPSHOT` alongside the stats tokens before spawning build commands.
+
+`GET /v1/attestations/stats` preserves schema version 1 and also includes `lock_ms`, `preparation_ms`, and `postprocessing_ms` percentiles plus a bounded `recent` list of display-safe completion summaries from the window. Existing SQLite databases migrate in place on open.

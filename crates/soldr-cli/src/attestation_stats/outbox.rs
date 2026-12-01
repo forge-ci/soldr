@@ -1,34 +1,49 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use soldr_fetch::fetch::RemoteBuildHttpClient;
 
-use super::{Completion, Timing, ACK_HEADER};
+use super::live::{sanitize_origin, LiveTracker, LIVE_SNAPSHOT_ENV};
+use super::{unix_ms, Completion, Timing, ACK_HEADER};
 
 const MAX_PENDING: usize = 4096;
 const DIRECTORY: &str = "attestation-stats-outbox";
 const ORIGIN: &str = "SOLDR_ATTESTATION_STATS_ORIGIN";
 const TOKEN: &str = "SOLDR_ATTESTATION_WRITE_TOKEN";
+const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) fn remove_service_credentials(command: &mut std::process::Command) {
     command
         .env_remove(ORIGIN)
         .env_remove(TOKEN)
-        .env_remove("SOLDR_ATTESTATION_READ_TOKEN");
+        .env_remove("SOLDR_ATTESTATION_READ_TOKEN")
+        .env_remove(LIVE_SNAPSHOT_ENV);
 }
 
-pub(crate) fn start(root: &Path) {
-    if let Err(error) = start_sender(root) {
-        eprintln!("soldr remote: attestation stats sender unavailable: {error}");
+pub(crate) fn start(root: &Path, tracker: Arc<LiveTracker>) {
+    if let Err(error) = start_sender(root, Arc::clone(&tracker)) {
+        let message = format!("attestation stats sender unavailable: {error}");
+        eprintln!("soldr remote: {message}");
+        tracker.update_pipeline(|pipeline| {
+            pipeline.last_delivery_error = Some(message);
+        });
     }
 }
 
-fn start_sender(root: &Path) -> io::Result<()> {
+fn start_sender(root: &Path, tracker: Arc<LiveTracker>) -> io::Result<()> {
     let Ok(origin) = std::env::var(ORIGIN) else {
+        tracker.update_pipeline(|pipeline| {
+            pipeline.stats_configured = false;
+            pipeline.stats_origin = None;
+            pipeline.outbox_pending = 0;
+            pipeline.last_delivery_error = None;
+        });
         return Ok(());
     };
+    let origin_display = sanitize_origin(&origin);
     let token = std::env::var(TOKEN).map_err(io::Error::other)?;
     if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(io::Error::other("invalid attestation write token"));
@@ -39,45 +54,100 @@ fn start_sender(root: &Path) -> io::Result<()> {
     };
     let directory = root.join(DIRECTORY);
     fs::create_dir_all(&directory)?;
+    let initial_pending = pending_count(&directory);
+    tracker.update_pipeline(|pipeline| {
+        pipeline.stats_configured = true;
+        pipeline.stats_origin = origin_display;
+        pipeline.outbox_pending = initial_pending;
+        pipeline.last_delivery_error = None;
+    });
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_error_log: Option<(String, Instant)> = None;
         loop {
             interval.tick().await;
-            if let Err(error) = deliver(&directory, &client, &token).await {
-                tracing::debug!(%error, "attestation stats delivery deferred");
+            match deliver(&directory, &client, &token).await {
+                Ok(delivered) => {
+                    let remaining = pending_count(&directory);
+                    if delivered > 0 || last_error_log.is_some() {
+                        last_error_log = None;
+                        let now = unix_ms();
+                        tracker.update_pipeline(|pipeline| {
+                            pipeline.outbox_pending = remaining;
+                            if delivered > 0 {
+                                pipeline.last_delivery_ok_unix_ms = Some(now);
+                            }
+                            pipeline.last_delivery_error = None;
+                        });
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let remaining = pending_count(&directory);
+                    let should_log = last_error_log.as_ref().is_none_or(|(prev, at)| {
+                        prev != &message || at.elapsed() >= ERROR_LOG_INTERVAL
+                    });
+                    if should_log {
+                        eprintln!(
+                            "soldr remote: attestation stats delivery failed ({remaining} pending): {message}"
+                        );
+                        last_error_log = Some((message.clone(), Instant::now()));
+                    }
+                    tracker.update_pipeline(|pipeline| {
+                        pipeline.outbox_pending = remaining;
+                        pipeline.last_delivery_error = Some(message);
+                    });
+                }
             }
         }
     });
     Ok(())
 }
 
-pub(crate) fn record(
-    root: &Path,
-    worker: Option<String>,
-    session: &str,
-    action: &str,
-    args: &[String],
-    exit_code: i32,
-    timing: Timing,
-) {
+pub(crate) struct CompletionRecord<'a> {
+    pub worker: Option<String>,
+    pub session: &'a str,
+    pub action: &'a str,
+    pub args: &'a [String],
+    pub exit_code: i32,
+    pub timing: Timing,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+}
+
+pub(crate) fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTracker) {
     if std::env::var_os(ORIGIN).is_none() {
         return;
     }
-    let candidate = crate::cargo_front_door::cargo_target_triple(args, "");
+    let candidate = crate::cargo_front_door::cargo_target_triple(item.args, "");
     let event = Completion {
         version: 1,
-        worker: worker.unwrap_or_else(|| "unknown".into()),
-        session: session.into(),
-        action: action.into(),
+        worker: item.worker.unwrap_or_else(|| "unknown".into()),
+        session: item.session.into(),
+        action: item.action.into(),
         target: crate::core::TargetTriple::from_triple(&candidate)
             .ok()
             .map(|target| target.triple()),
-        exit_code,
-        timing,
+        exit_code: item.exit_code,
+        timing: item.timing,
+        repo: item.repo,
+        branch: item.branch,
+        commit: item.commit,
     };
-    if let Err(error) = enqueue(&root.join(DIRECTORY), &event) {
-        eprintln!("soldr remote: could not queue attestation stats: {error}");
+    let directory = root.join(DIRECTORY);
+    if let Err(error) = enqueue(&directory, &event) {
+        let message = format!("could not queue attestation stats: {error}");
+        eprintln!("soldr remote: {message}");
+        tracker.update_pipeline(|pipeline| {
+            pipeline.last_delivery_error = Some(message);
+        });
+    } else {
+        let remaining = pending_count(&directory);
+        tracker.update_pipeline(|pipeline| {
+            pipeline.outbox_pending = remaining;
+        });
     }
 }
 
@@ -117,11 +187,16 @@ fn pending(directory: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")))
 }
 
+fn pending_count(directory: &Path) -> usize {
+    pending(directory).map_or(0, |entries| entries.count())
+}
+
 pub(super) async fn deliver(
     directory: &Path,
     client: &RemoteBuildHttpClient,
     token: &str,
-) -> io::Result<()> {
+) -> io::Result<usize> {
+    let mut delivered = 0;
     for entry in pending(directory)?.take(64) {
         let body = fs::read(entry.path())?;
         let response = tokio::time::timeout(
@@ -139,16 +214,19 @@ pub(super) async fn deliver(
         let acknowledged = response.header(ACK_HEADER) == Some(b"1".as_slice());
         if acknowledged && matches!(status, 201 | 204 | 422) {
             if status == 422 {
-                tracing::warn!("attestation stats server discarded an invalid or expired event");
+                eprintln!(
+                    "soldr remote: attestation stats server discarded an invalid or expired event"
+                );
             }
             match fs::remove_file(entry.path()) {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error),
             }
+            delivered += 1;
         } else {
             return Err(io::Error::other(format!("attestation stats HTTP {status}")));
         }
     }
-    Ok(())
+    Ok(delivered)
 }
