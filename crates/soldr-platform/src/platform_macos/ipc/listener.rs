@@ -150,7 +150,8 @@ mod tests {
             .build()
             .expect("runtime");
         let _context = runtime.enter();
-        let temp = tempfile::tempdir().expect("tempdir");
+        // TMPDIR can be too long for a Unix socket path.
+        let temp = tempfile::tempdir_in("/tmp").expect("socket tempdir");
         let parent = temp.path().join("missing").join("runtime");
         let socket = parent.join("daemon.session");
         let listener = bind_owner_only_listener(&socket.display().to_string())
@@ -167,7 +168,7 @@ mod tests {
             .build()
             .expect("runtime");
         let _context = runtime.enter();
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = tempfile::tempdir_in("/tmp").expect("socket tempdir");
         let socket = temp.path().join("control.sock");
         let (old_listener, old_identity) = claim_control_endpoint_at(&socket).expect("old endpoint");
         std::fs::remove_file(&socket).expect("unlink old endpoint name");
