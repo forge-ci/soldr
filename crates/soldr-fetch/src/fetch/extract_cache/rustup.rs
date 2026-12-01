@@ -1,8 +1,8 @@
 //! Cache complete Rustup-registered lower images keyed by a verified distribution recipe.
 
 use super::{
-    acquire, existing, finish_publish, invalid, is_digest, lock_path, maintenance, prepare, stage,
-    update_stats, walk, Profile,
+    acquire, existing, invalid, is_digest, lock_path, maintenance, prepare, seal_tree, stage,
+    try_publish, update_stats, walk, Profile,
 };
 use crate::core::{scope::LOWER_TOOLCHAIN_STAMP, SoldrError};
 use crate::fetch::{stream_download, trust::sha256_of};
@@ -130,21 +130,17 @@ impl RustupImage {
                 fs::write(source.join(LOWER_TOOLCHAIN_STAMP), b"")?;
                 fs::rename(source, toolchains.join(name))?;
                 rustup.close()?;
-                finish_publish(&entry, self.profile, staging)?
+                let stamp = seal_tree(staging.path(), self.profile)?;
+                if !try_publish(staging.path(), &entry)? {
+                    return install_private(staging.path(), home, name);
+                }
+                stamp
             }
         };
 
-        let toolchains = home.join("toolchains");
-        fs::create_dir_all(&toolchains)?;
-        let destination = toolchains.join(name);
-        let staging = tempfile::tempdir_in(home)?;
-        let source = entry.join("tree/toolchains").join(name);
-        copy_private(&source, staging.path())?;
-        if let Err(error) = fs::rename(staging.path(), &destination) {
-            if destination.is_dir() {
-                return Ok(None);
-            }
-            return Err(error.into());
+        let result = install_private(&entry, home, name)?;
+        if result.is_none() {
+            return Ok(None);
         }
         if hit {
             stamp.last_access = stamp.last_access.max(super::now());
@@ -155,7 +151,21 @@ impl RustupImage {
             stats.extract_misses = stats.extract_misses.saturating_add(u64::from(!hit));
             stats.bytes_materialized = stats.bytes_materialized.saturating_add(stamp.bytes);
         });
-        Ok(Some(0))
+        Ok(result)
+    }
+}
+
+fn install_private(entry: &Path, home: &Path, name: &str) -> Result<Option<i32>, SoldrError> {
+    let toolchains = home.join("toolchains");
+    fs::create_dir_all(&toolchains)?;
+    let destination = toolchains.join(name);
+    let staging = tempfile::tempdir_in(home)?;
+    let source = entry.join("tree/toolchains").join(name);
+    copy_private(&source, staging.path())?;
+    match fs::rename(staging.path(), &destination) {
+        Ok(()) => Ok(Some(0)),
+        Err(_) if destination.is_dir() => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
