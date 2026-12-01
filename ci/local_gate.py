@@ -875,7 +875,10 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     if hosted_attestation:
         wanted = (*wanted, "rust")
-    available = checks(base_ref, strict_audit=args.lane == "dependency-policy")
+    if args.lane == "dependency-policy":
+        available = checks(base_ref, strict_audit=True)
+    else:
+        available = checks(base_ref) if base_ref else checks()
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]
