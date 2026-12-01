@@ -146,6 +146,7 @@ pub(crate) fn run_porcelain(
         .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
     let mut log = LintLog::create(&SoldrPaths::new()?, &cwd)?;
     let soldr = current_soldr_binary()?;
+    prepare_plan_targets(&steps)?;
     let mut outcomes = Vec::with_capacity(steps.len());
     let mut failure_output = None;
     let mut autofixed = Vec::new();
@@ -230,6 +231,7 @@ pub(crate) async fn run_compile_steps(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
+    prepare_arg_targets(&steps)?;
     for args in steps {
         let code = run_cargo_step(&args, cache_enabled, trust_inherited_soldr_env).await?;
         if code != 0 {
@@ -246,6 +248,7 @@ pub(crate) async fn run_planned_steps(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
+    prepare_plan_targets(&steps)?;
     for step in steps {
         let code = match &step {
             PlannedStep::Cargo { args, .. } => {
@@ -258,6 +261,45 @@ pub(crate) async fn run_planned_steps(
         }
     }
     Ok(0)
+}
+
+/// Batch-provision every unique non-Dylint `--target` in `steps` upfront in a
+/// single locked `rustup target add` call (soldr#4519). Already-installed
+/// targets hit the lock-free `libcore` fast path without spawning `rustup`.
+pub(crate) fn prepare_plan_targets(steps: &[PlannedStep]) -> Result<(), SoldrError> {
+    if crate::core::flag("CARGO_NET_OFFLINE") {
+        return Ok(());
+    }
+    let mut targets = Vec::new();
+    for step in steps {
+        if let PlannedStep::Cargo { args, .. } = step {
+            if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
+                if let Some(target) = target_arg_value(args) {
+                    if !targets.iter().any(|existing| existing == &target) {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+    }
+    crate::prepare_cmd::rustup_add_targets(&targets)
+}
+
+fn prepare_arg_targets(steps: &[Vec<String>]) -> Result<(), SoldrError> {
+    if crate::core::flag("CARGO_NET_OFFLINE") {
+        return Ok(());
+    }
+    let mut targets = Vec::new();
+    for args in steps {
+        if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
+            if let Some(target) = target_arg_value(args) {
+                if !targets.iter().any(|existing| existing == &target) {
+                    targets.push(target);
+                }
+            }
+        }
+    }
+    crate::prepare_cmd::rustup_add_targets(&targets)
 }
 
 /// Per-step preparation shared by every runner: a cross-target Clippy only

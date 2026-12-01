@@ -142,6 +142,36 @@ impl Store {
         found.into_iter().map(|(_, p, r)| (p, r)).collect()
     }
 
+    /// Fast-path bounded GC for hot write paths: skips reading/parsing record
+    /// files when the directory already holds at most `max` entries, and when
+    /// over capacity evicts the oldest files by mtime alone (soldr#4519).
+    pub fn gc_if_over_limit(&self, max: usize) -> usize {
+        let Ok(entries) = std::fs::read_dir(self.records_dir()) else {
+            return 0;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        if paths.len() <= max {
+            return 0;
+        }
+        let mut dated: Vec<(std::time::SystemTime, PathBuf)> = paths
+            .drain(..)
+            .map(|path| {
+                let mtime = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                (mtime, path)
+            })
+            .collect();
+        dated.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        let mut removed = 0;
+        for (_, path) in dated.into_iter().skip(max) {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// Keep the newest `max` records; drop the rest and any unreadable
     /// record file. Returns the number removed.
     pub fn gc(&self, max: usize) -> usize {

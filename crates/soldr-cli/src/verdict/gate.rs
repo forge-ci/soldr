@@ -301,7 +301,7 @@ impl Armed {
                 Err(err) => debug(|| format!("could not record {}: {err}", record.key)),
             }
         }
-        self.store.gc(DEFAULT_MAX_RECORDS);
+        self.store.gc_if_over_limit(DEFAULT_MAX_RECORDS);
     }
 
     fn record(&self, key: String, output: Option<&str>) -> Record {

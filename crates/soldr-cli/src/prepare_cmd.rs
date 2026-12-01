@@ -909,78 +909,32 @@ pub(crate) fn restore_prepare_state(archive: &Path, paths: &SoldrPaths) -> Resul
 }
 
 /// Run `rustup target add <triple>` for the active toolchain.
-/// Idempotent — already-installed targets are a no-op.
+/// Idempotent — already-installed targets hit the lock-free `libcore` fast path
+/// without spawning `rustup` (soldr#4414, soldr#4519).
 pub(crate) fn rustup_add_target(triple: &str) -> Result<(), SoldrError> {
-    // soldr#2612: the host's own std ships with the toolchain, so adding
-    // the host triple as a target is a no-op at best — and on a musl host
-    // (Alpine) it is a hard failure: rustup errors with "Missing manifest
-    // in toolchain '<channel>-x86_64-unknown-linux-musl'" for the
-    // musl-hosted distribution. Found by the soldr#2297 hermetic Alpine
-    // proof, where host-native `soldr build --target linux-x64-musl`
-    // could not get past this call.
-    if triple == crate::pyo3_detect::host_triple() {
-        return Ok(());
-    }
-    let paths = SoldrPaths::new()?;
-    let rustup = crate::binaries::rustup_binary();
-    let mut command = std::process::Command::new(rustup);
-    command.args(["target", "add", triple]);
-    let channel = pinned_toolchain_channel()?;
-    if let Some(channel) = channel.as_deref() {
-        command.args(["--toolchain", channel]);
-    }
-    command.env(
-        crate::core::CARGO_HOME_ENV_VAR,
-        std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
-            .unwrap_or_else(|| crate::fetch::managed_cargo_home(&paths).into_os_string()),
-    );
-    let caller_home =
-        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).filter(|home| !home.is_empty());
-    let caller_selected_home = caller_home.is_some();
-    let rustup_home = caller_home
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::fetch::managed_rustup_home(&paths));
-    command.env(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
-    crate::core::suppress_windows_console_window(&mut command);
-    let status = run_rustup_target_add(&mut command, triple)?;
-    if !status.success() {
-        return Err(SoldrError::Other(format!(
-            "rustup target add {triple} exited with {}",
-            status
-        )));
-    }
-    // soldr#3793: "up to date" is rustup's claim; check the files.
-    let channel = channel.or_else(|| {
-        std::env::var(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR)
-            .ok()
-            .filter(|value| !value.is_empty())
-    });
-    if let Some(channel) = channel {
-        crate::toolchain_std_libs::verify_added_target_std(
-            &rustup_home,
-            &channel,
-            triple,
-            caller_selected_home,
-            &mut |triple| crate::toolchain_std_libs::reinstall_rust_std(&channel, triple),
-        )?;
-    }
-    Ok(())
+    crate::toolchain_std_libs::ensure_rustup_targets_added(&[triple.to_string()])
 }
 
-fn run_rustup_target_add(
+/// Batch-ensure one or more targets are installed in the active toolchain with
+/// a single locked `rustup target add` call for all missing triples (soldr#4519).
+pub(crate) fn rustup_add_targets(triples: &[String]) -> Result<(), SoldrError> {
+    crate::toolchain_std_libs::ensure_rustup_targets_added(triples)
+}
+
+pub(crate) fn run_rustup_target_add(
     command: &mut std::process::Command,
-    triple: &str,
+    triples_label: &str,
 ) -> Result<std::process::ExitStatus, SoldrError> {
-    crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triple}"))?;
+    crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triples_label}"))?;
     crate::exit_guard::run_child_command(
         command,
-        &format!("rustup target add {triple}"),
+        &format!("rustup target add {triples_label}"),
         "target-install",
         InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR),
     )
 }
 
-fn pinned_toolchain_channel() -> Result<Option<String>, SoldrError> {
+pub(crate) fn pinned_toolchain_channel() -> Result<Option<String>, SoldrError> {
     let workspace_root = std::env::current_dir().map_err(SoldrError::from)?;
     // soldr#3633: nearest pin in cwd or ancestors, like cargo/rustup.
     Ok(crate::core::read_rust_toolchain_manifest_from_ancestors(&workspace_root)?.channel)
