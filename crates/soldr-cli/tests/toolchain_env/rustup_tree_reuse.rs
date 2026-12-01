@@ -6,6 +6,7 @@ use soldr_cli::fetch::proxy::store::sha256_hex;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -191,14 +192,14 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
         Arc::clone(&corrupt_response),
     );
 
-    let install = |scope: &str, expect_success: bool| {
+    let install = |scope: &str, expect_success: bool, tree_cache: &Path| {
         let destination = base.join("scopes").join(scope).join("rustup");
         let output = soldr_platform::wait::output_for(
             isolated_soldr_command()
                 .args(["toolchain", "prepare"])
                 .current_dir(&workspace)
                 .env("SOLDR_CACHE_DIR", &base)
-                .env("SOLDR_EXTRACT_CACHE_DIR", &cache)
+                .env("SOLDR_EXTRACT_CACHE_DIR", tree_cache)
                 .env("SOLDR_SCOPE", scope)
                 .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
                 .env("RUSTUP_HOME", &destination)
@@ -228,24 +229,17 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
         prefix
     };
 
-    let previous = install("cold", true);
+    let previous = install("cold", true, &cache);
     let cold = archives.load(Ordering::Relaxed);
     assert_eq!(cold, 5, "one request per component on a cold install");
-    install("warm", true);
-    assert_eq!(
-        archives.load(Ordering::Relaxed),
-        cold,
-        "warm component archive requests"
-    );
+    install("warm", true, &cache);
+    assert_eq!(archives.load(Ordering::Relaxed), cold);
 
-    let cached = fs::read_dir(cache.join("v1"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path()
-        .join("tree/toolchains")
-        .join(format!("{VERSION}-{HOST}"));
+    let entry = assert_warm_cache(&cache);
+    assert_cached_lower(&entry, &cache, &base, &workspace);
+    assert_eq!(archives.load(Ordering::Relaxed), cold);
+    let lower = entry.join("tree");
+    let cached = lower.join("toolchains").join(format!("{VERSION}-{HOST}"));
     let rustfmt = cached.join("bin/rustfmt");
     let mode = rustfmt.metadata().unwrap().permissions();
     let file = fs::File::open(&rustfmt).unwrap();
@@ -256,18 +250,90 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     fs::set_permissions(&rustfmt, mode).unwrap();
 
     corrupt_response.store(true, Ordering::Relaxed);
-    install("failed", false);
+    install("failed", false, &cache);
     assert_eq!(fs::read(previous.join("bin/rustfmt")).unwrap(), RUSTC);
 
     corrupt_response.store(false, Ordering::Relaxed);
     let failed = archives.load(Ordering::Relaxed);
-    install("repair", true);
+    install("repair", true, &cache);
     assert_eq!(archives.load(Ordering::Relaxed) - failed, 5);
     assert_eq!(fs::read(&rustfmt).unwrap(), RUSTC);
 
     fs::remove_file(&rustfmt).unwrap();
     let before_missing = archives.load(Ordering::Relaxed);
-    install("missing", true);
+    install("missing", true, &cache);
     assert_eq!(archives.load(Ordering::Relaxed) - before_missing, 5);
+
+    assert_cross_device_cache_fallback(fixture.path(), |cache| {
+        let before = archives.load(Ordering::Relaxed);
+        install("cross-device", true, cache);
+        assert_eq!(archives.load(Ordering::Relaxed) - before, cold);
+    });
     assert_eq!(fs::read(&rustfmt).unwrap(), RUSTC);
+}
+
+fn assert_cached_lower(entry: &Path, cache: &Path, base: &Path, workspace: &Path) {
+    let stamp = fs::read(entry.join("stamp.json")).unwrap();
+    let lower = entry.join("tree");
+    let private_home = base.join("unused-home");
+    let output = soldr_platform::wait::output_for(
+        isolated_soldr_command()
+            .args(["toolchain", "install"])
+            .current_dir(workspace)
+            .env("SOLDR_CACHE_DIR", base)
+            .env("SOLDR_SCOPE", "lower")
+            .env("SOLDR_TOOLCHAIN_LOWER", &lower)
+            .env("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "1")
+            .env("RUSTUP_HOME", &private_home)
+            .env_remove("SOLDR_TEST_RUSTUP_BIN")
+            .env_remove("RUSTUP_TOOLCHAIN"),
+        std::time::Duration::from_secs(60),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!private_home.join("toolchains").exists());
+    assert_eq!(fs::read(entry.join("stamp.json")).unwrap(), stamp);
+    assert!(soldr_cli::fetch::extract_cache::verify(cache)
+        .unwrap()
+        .is_empty());
+}
+
+fn assert_cross_device_cache_fallback(fixture: &Path, install: impl FnOnce(&Path)) {
+    if let Ok(staging) = tempfile::tempdir_in("/dev/shm") {
+        let probe = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+        let link = fs::hard_link(probe.path(), fixture.join("probe"));
+        if link.is_err_and(|error| error.kind() == std::io::ErrorKind::CrossesDevices) {
+            let cross_device_cache = fixture.join("cross-device");
+            fs::create_dir(&cross_device_cache).unwrap();
+            soldr_platform::fs::links::create(
+                staging.path().to_str().unwrap(),
+                &cross_device_cache.join("tmp"),
+                true,
+            )
+            .unwrap();
+            install(&cross_device_cache);
+            assert_eq!(
+                fs::read_dir(cross_device_cache.join("v1")).unwrap().count(),
+                0
+            );
+        }
+    }
+}
+
+fn assert_warm_cache(cache: &Path) -> std::path::PathBuf {
+    let stats: serde_json::Value =
+        serde_json::from_slice(&fs::read(cache.join("stats.json")).unwrap()).unwrap();
+    assert_eq!(stats["extract_misses"], 1);
+    assert_eq!(stats["extract_hits"], 1);
+
+    fs::read_dir(cache.join("v1"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
 }

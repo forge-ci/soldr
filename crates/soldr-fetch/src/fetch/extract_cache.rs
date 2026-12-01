@@ -182,7 +182,10 @@ pub(super) async fn materialize(
     let hit = stamp.is_some();
     let mut stamp = match stamp {
         Some(stamp) => stamp,
-        None => publish(root, &entry, profile, extract).await?,
+        None => match publish(root, &entry, profile, dest, extract).await? {
+            Some(stamp) => stamp,
+            None => return Ok(None),
+        },
     };
     copy_tree(&entry.join("tree"), dest)?;
     if hit {
@@ -217,7 +220,8 @@ pub(super) fn populate(
     let _staging_lease = super::proxy::quota::lease_blocking(root)?;
     let staging = stage(root)?;
     extract(&staging.path().join("tree"))?;
-    finish_publish(&entry, profile, staging)?;
+    seal_tree(staging.path(), profile)?;
+    fs::rename(staging.path(), &entry)?;
     update_stats(root, |stats| {
         stats.extract_misses = stats.extract_misses.saturating_add(1)
     });
@@ -278,12 +282,19 @@ async fn publish(
     root: &Path,
     entry: &Path,
     profile: Profile,
+    dest: &Path,
     extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
-) -> Result<Stamp, SoldrError> {
+) -> Result<Option<Stamp>, SoldrError> {
     let _staging_lease = super::proxy::quota::lease_blocking(root)?;
     let staging = stage(root)?;
-    extract(&staging.path().join("tree")).await?;
-    finish_publish(entry, profile, staging)
+    let tree = staging.path().join("tree");
+    extract(&tree).await?;
+    let stamp = seal_tree(staging.path(), profile)?;
+    if try_publish(staging.path(), entry)? {
+        return Ok(Some(stamp));
+    }
+    copy_tree(&tree, dest)?;
+    Ok(None)
 }
 
 fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
@@ -294,12 +305,27 @@ fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
     Ok(staging)
 }
 
-fn finish_publish(
-    entry: &Path,
-    profile: Profile,
-    staging: tempfile::TempDir,
-) -> Result<Stamp, SoldrError> {
-    let tree = staging.path().join("tree");
+fn try_publish(staging: &Path, entry: &Path) -> io::Result<bool> {
+    match fs::rename(staging, entry) {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported
+            ) =>
+        {
+            eprintln!(
+                "soldr: cannot publish extracted tree at {}: {error}",
+                entry.display()
+            );
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn seal_tree(staging: &Path, profile: Profile) -> Result<Stamp, SoldrError> {
+    let tree = staging.join("tree");
     let mut manifest = Vec::new();
     walk(&tree, &tree, &mut |relative, path, metadata| {
         if links::is_link_or_reparse(metadata) || metadata.is_dir() {
@@ -328,9 +354,8 @@ fn finish_publish(
         created_at: timestamp,
         last_access: timestamp,
     };
-    write_json(&staging.path().join("stamp.json"), &stamp)?;
-    permissions::restore_mode(staging.path(), Some(0o755))?;
-    fs::rename(staging.path(), entry)?;
+    write_json(&staging.join("stamp.json"), &stamp)?;
+    permissions::restore_mode(staging, Some(0o755))?;
     Ok(stamp)
 }
 
@@ -706,6 +731,8 @@ mod tests {
         assert!(!publishing.exists());
         assert!(!abandoned.exists());
         drop(live_lease);
+        assert!(!gc(&root, 0).unwrap().busy);
+        assert!(!live.exists());
     }
 
     async fn coexist(root: &Path, count: &AtomicUsize) {
@@ -751,11 +778,18 @@ mod tests {
         runtime.block_on(coexist(root.path(), &count));
         assert_eq!(count.load(Ordering::Relaxed), 4);
 
+        let key = profile("").key();
+        let mut stamp = read_valid_stamp(&entry, &key, None, false).unwrap();
+        stamp.profile.extractor = "fixture/0".into();
+        write_json(&entry.join("stamp.json"), &stamp).unwrap();
+        runtime.block_on(coexist(root.path(), &count));
+        assert_eq!(count.load(Ordering::Relaxed), 5);
+
         let stats: Stats =
             serde_json::from_reader(File::open(root.path().join("stats.json")).unwrap()).unwrap();
         assert_eq!(
             (stats.extract_misses, stats.extract_hits, stats.quarantined),
-            (4, 8, 3)
+            (5, 10, 4)
         );
     }
 
@@ -784,6 +818,25 @@ mod tests {
         let fresh = tempfile::tempdir().unwrap();
         runtime.block_on(install(Some(root.path()), fresh.path(), &count));
         assert_eq!(count.load(Ordering::Relaxed), 2);
-        assert_ne!(profile("").key(), profile("filtered").key());
+    }
+
+    #[test]
+    fn extract_options_and_version_publish_distinct_trees() {
+        let root = tempfile::tempdir().unwrap();
+        let mut updated = profile("");
+        updated.extractor = "fixture/2".into();
+        for recipe in [profile(""), profile("filtered"), updated] {
+            let key = recipe.key();
+            assert!(populate(root.path(), recipe, |tree| {
+                fs::write(tree.join("payload"), &key)?;
+                Ok(())
+            })
+            .unwrap());
+            let payload = root.path().join("v1").join(&key).join("tree/payload");
+            assert_eq!(fs::read_to_string(payload).unwrap(), key);
+        }
     }
 }
+
+#[cfg(test)]
+mod process_tests;
