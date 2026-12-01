@@ -110,7 +110,7 @@ def build_soldr_plan_command(
     report_path: Path,
     *,
     with_guards: bool = True,
-    with_python_tests: bool = False,
+    with_python_tests: bool = True,
     remote_only: bool = False,
 ) -> list[str]:
     """Construct the single `soldr lint attest-plan` command for `./push`."""
@@ -174,10 +174,10 @@ def _run_legacy_fanout(
     py_status = run_python_lint() if python_changed else 0
     if py_status:
         return py_status
-    rust_status = run_rust_lint()
-    if rust_status:
-        return rust_status
-    return run_python_tests() if run_py_tests else 0
+    py_tests_status = run_python_tests() if run_py_tests else 0
+    if py_tests_status:
+        return py_tests_status
+    return run_rust_lint()
 
 
 def run_lint(
@@ -192,8 +192,8 @@ def run_lint(
     run_py_tests = (
         with_python_tests
         if with_python_tests is not None
-        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "").strip()
-        in {"1", "true", "yes"}
+        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "1").strip().lower()
+        not in {"0", "false", "no"}
     )
     use_remote_only = (
         remote_only

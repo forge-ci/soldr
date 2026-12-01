@@ -14,7 +14,9 @@
 # and a release always ignores attestations.
 version: 1
 # The push lane proves Clippy and Dylint on every declared Rust target.
-# The same lane runs repository policy and records the GATE-020 Python decision.
+# Every gate mapped to this lane requires repository policy and the full
+# Python test suite to pass, even when Python inputs are unchanged. Hosted
+# Python tests also run on PRs. The lane records the GATE-020 lint decision.
 lanes:
   rust:
     stage: lint

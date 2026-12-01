@@ -72,7 +72,8 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         calls.append(cmd)
         report_path = Path(cmd[cmd.index("--report-out") + 1])
         required = push_lint.required_rust_gates(NINE_TARGETS) | {
-            "general/all/lint-policy"
+            "general/all/lint-policy",
+            "python/all/tests",
         }
         if python_changed:
             required.update(
@@ -92,6 +93,7 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
     assert len(calls) == 1
     assert calls[0][:3] == ["soldr", "lint", "attest-plan"]
     assert "--with-guards" in calls[0]
+    assert "--with-python-tests" in calls[0]
     assert "--base-ref" in calls[0]
     expected_py_flag = "--python-changed" if python_changed else "--python-unchanged"
     assert expected_py_flag in calls[0]
@@ -139,7 +141,7 @@ def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
     monkeypatch.setattr(
         push_lint.local_gate,
         "main",
-        lambda argv, *, base_ref=None: (events.append(f"guards:{base_ref}"), 0)[1],
+        lambda argv, *, base_ref=None: (events.append(f"{argv[1]}:{base_ref}"), 0)[1],
     )
     monkeypatch.setattr(
         push_lint, "run_python_lint", lambda: (events.append("py"), 0)[1]
@@ -149,7 +151,7 @@ def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
     )
 
     assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
-    assert events == ["guards:abc1234", "py", "rust"]
+    assert events == ["guards:abc1234", "py", "python-tests:None", "rust"]
 
 
 def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_gates(

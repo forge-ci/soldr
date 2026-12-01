@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Publish this branch through the prooft runner (forge-ci/ci.yml GATE-014/019/020).
 
-    ./push              # attest on a Dell (or local fallback), lease push, open/reuse PR
+    ./push              # validate and attest on a Dell (or local fallback), lease push, open/reuse PR
     ./push --no-pr      # same, push only
     ./push --local      # skip Dell offload and run locally
     ./push --dry-run    # print the steps and run nothing
@@ -18,9 +18,11 @@ without local fallback.
 Set `SOLDR_PUSH_LOCAL=1` (or pass `--local`) to force local execution, or
 `SOLDR_REMOTE_GATE_HOST=<host>` to target a specific fleet host instead of
 `auto`. `SOLDR_REMOTE_GATE=1` disables offload as a recursion guard inside
-remote gate units. prooft attests repository policy and Clippy and Dylint on
-all targets. Python lint runs concurrently when its inputs change. prooft
-pushes with a lease and opens the PR. CI runs the test suites.
+remote gate units. Prooft attests repository policy, Clippy and Dylint on all
+targets, and the Python test suite. The shared lane stamps its gates only after
+Python tests pass. Python lint runs concurrently when its inputs change. Prooft
+pushes with a lease and opens the PR. Hosted CI runs Python tests on PRs as well
+as the Rust test suites.
 """
 
 from __future__ import annotations
