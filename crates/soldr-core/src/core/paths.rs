@@ -11,6 +11,10 @@ use super::{home_dir, non_empty_env_path, soldr_root_from_env_var};
 use super::{SoldrError, CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR};
 
 pub const SOLDR_CACHE_DIR_ENV_VAR: &str = "SOLDR_CACHE_DIR";
+/// Optional override for the host-shared content-addressed toolchain store
+/// (soldr#4516). When unset or empty, [`SoldrPaths::toolchain_store`] anchors
+/// at `~/.soldr/toolchain-store` independent of `SOLDR_CACHE_DIR`.
+pub const SOLDR_TOOLCHAIN_STORE_ENV_VAR: &str = "SOLDR_TOOLCHAIN_STORE";
 const CARGO_ABORT_LOG_FILE: &str = "cargo-aborts.jsonl";
 /// Persistent record of every small-tool probe (soldr#3389).
 pub const SMALL_TOOL_LOG_FILE: &str = "small-tools.jsonl";
@@ -51,20 +55,38 @@ pub struct SoldrPaths {
     /// For synthetic-root construction (`SoldrPaths::with_root`, used by
     /// tests) this collapses into `bin` so test isolation is preserved.
     pub pinned_bin: PathBuf,
+    /// Directory holding the content-addressed toolchain store (soldr#4516).
+    /// Resolves to `$SOLDR_TOOLCHAIN_STORE` when set and non-empty, otherwise
+    /// anchored at the user's `~/.soldr/toolchain-store` independent of
+    /// `SOLDR_CACHE_DIR`, so builds across cache roots and scopes share
+    /// toolchain objects via hardlinks. Falls back to
+    /// `root.join("toolchain-store")` only when no home directory exists.
+    /// For synthetic-root construction (`SoldrPaths::with_root`, used by
+    /// tests) this collapses to `root.join("toolchain-store")` so unit tests
+    /// stay isolated and never touch the user's real store.
+    pub toolchain_store: PathBuf,
     pub cache: PathBuf,
     pub config_file: PathBuf,
 }
 
 impl SoldrPaths {
     pub fn new() -> Result<Self, SoldrError> {
-        Self::from_root_env_value(std::env::var_os(SOLDR_CACHE_DIR_ENV_VAR).as_deref())
+        Self::from_env_values(
+            std::env::var_os(SOLDR_CACHE_DIR_ENV_VAR).as_deref(),
+            std::env::var_os(SOLDR_TOOLCHAIN_STORE_ENV_VAR).as_deref(),
+        )
     }
 
-    fn from_root_env_value(value: Option<&OsStr>) -> Result<Self, SoldrError> {
-        let env_root = soldr_root_from_env_var(value).transpose()?;
-        let paths = Self::from_env_root_and_home(
+    fn from_env_values(
+        cache_dir_value: Option<&OsStr>,
+        toolchain_store_value: Option<&OsStr>,
+    ) -> Result<Self, SoldrError> {
+        let env_root = soldr_root_from_env_var(cache_dir_value).transpose()?;
+        let env_toolchain_store = non_empty_env_path(toolchain_store_value);
+        let paths = Self::from_env_root_and_home_with_store(
             env_root,
             home_dir().map(|h| h.join(default_home_dir_name())),
+            env_toolchain_store,
         )?;
         Ok(match super::scope::current_scope() {
             Some(scope) => paths.scoped(&scope),
@@ -75,10 +97,13 @@ impl SoldrPaths {
     /// soldr#4308: move every writable path under `<root>/scopes/<id>/`.
     /// The pinned bin follows the scope root: a scope never sees another
     /// scope's (or the unscoped user's) pins.
+    /// The toolchain store stays host-shared (soldr#4516) so scoped runs
+    /// share toolchain objects by hardlink with the host store.
     #[must_use]
     pub fn scoped(&self, scope: &super::scope::ScopeId) -> Self {
         let mut paths = Self::with_root(scope.apply_to_root(&self.root));
         paths.pinned_bin = paths.bin.clone();
+        paths.toolchain_store = self.toolchain_store.clone();
         paths.unscoped_root = self.unscoped_root.clone();
         paths
     }
@@ -89,12 +114,21 @@ impl SoldrPaths {
     }
 
     /// Inner constructor split out so tests can inject explicit `env_root`
-    /// + `home_root` values without mutating the process env. Other tests
-    ///   in this binary read HOME / USERPROFILE too, so global env mutation
-    ///   in a unit test races with parallel cases.
+    /// and `home_root` values without mutating the process env. Other tests
+    /// in this binary read HOME / USERPROFILE too, so global env mutation
+    /// in a unit test races with parallel cases.
+    #[cfg(test)]
     fn from_env_root_and_home(
         env_root: Option<PathBuf>,
         home_root: Result<PathBuf, SoldrError>,
+    ) -> Result<Self, SoldrError> {
+        Self::from_env_root_and_home_with_store(env_root, home_root, None)
+    }
+
+    fn from_env_root_and_home_with_store(
+        env_root: Option<PathBuf>,
+        home_root: Result<PathBuf, SoldrError>,
+        toolchain_store_override: Option<PathBuf>,
     ) -> Result<Self, SoldrError> {
         let root = match (&env_root, &home_root) {
             (Some(env), _) => env.clone(),
@@ -113,9 +147,17 @@ impl SoldrPaths {
             Ok(home) => home.join("bin"),
             Err(_) => root.join("bin"),
         };
+        // Same host-anchoring rule for the toolchain store (soldr#4516),
+        // with an explicit `SOLDR_TOOLCHAIN_STORE` override taking priority.
+        let toolchain_store = match (toolchain_store_override, &home_root) {
+            (Some(explicit), _) => explicit,
+            (None, Ok(home)) => home.join("toolchain-store"),
+            (None, Err(_)) => root.join("toolchain-store"),
+        };
         Ok(Self {
             bin: root.join("bin"),
             pinned_bin,
+            toolchain_store,
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
@@ -127,11 +169,12 @@ impl SoldrPaths {
         let bin = root.join("bin");
         Self {
             bin: bin.clone(),
-            // Tests use synthetic roots and rely on the pin landing inside
-            // the test workspace. Collapse pinned_bin into bin so isolation
-            // works; production goes through `from_root_env_value` which
-            // anchors pinned_bin at the user's home.
+            // Tests use synthetic roots and rely on the pin and toolchain
+            // store landing inside the test workspace. Collapse them into
+            // `root` so isolation works; production goes through
+            // `from_env_values` which anchors them at the user's home.
             pinned_bin: bin,
+            toolchain_store: root.join("toolchain-store"),
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
@@ -552,325 +595,5 @@ pub fn resolve_rustup_home() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scoped_paths_move_every_writable_path_under_the_scope_root() {
-        let base = SoldrPaths::from_env_root_and_home(
-            Some(PathBuf::from("/srv/soldr")),
-            Ok(PathBuf::from("/home/u/.soldr")),
-        )
-        .unwrap();
-        assert_eq!(base.pinned_bin, Path::new("/home/u/.soldr/bin"));
-        let scope = crate::core::scope::ScopeId::sanitize("job-1").unwrap();
-        let scoped = base.scoped(&scope);
-        let root = Path::new("/srv/soldr/scopes/job-1");
-        assert_eq!(scoped.root, root);
-        assert_eq!(scoped.bin, root.join("bin"));
-        assert_eq!(scoped.pinned_bin, root.join("bin"));
-        assert_eq!(scoped.cache, root.join("cache"));
-        assert_eq!(scoped.config_file, root.join("config.toml"));
-        assert_eq!(scoped.scoped(&scope).root, root);
-    }
-
-    #[test]
-    fn test_paths() {
-        let paths = SoldrPaths::from_root_env_value(None).unwrap();
-        // soldr#1597 Phase 1: the test binary is always a dev build, so
-        // this resolves to the dev-default root, not the official one.
-        assert!(paths.root.ends_with(default_home_dir_name()));
-        assert!(paths.bin.ends_with("bin"));
-        assert!(paths.cache.ends_with("cache"));
-    }
-
-    #[test]
-    fn pinned_bin_survives_soldr_cache_dir_override() {
-        // Issue #426: SOLDR_CACHE_DIR overrides the install root (and bin/
-        // and cache/ along with it), but the pin must keep living at the
-        // home-anchored ~/.soldr/bin/ so a pin registered against the
-        // default cache dir stays visible to builds that re-root the cache.
-        //
-        // We exercise `from_env_root_and_home` directly so the test
-        // doesn't have to mutate HOME / USERPROFILE — that would race with
-        // every other case in this binary that reads them.
-        let home_root = PathBuf::from("/synthetic-home/.soldr");
-        let env_root = PathBuf::from("/synthetic-cache-dir");
-        let paths =
-            SoldrPaths::from_env_root_and_home(Some(env_root.clone()), Ok(home_root.clone()))
-                .unwrap();
-
-        assert_eq!(paths.root, env_root, "root follows SOLDR_CACHE_DIR");
-        assert_eq!(
-            paths.bin,
-            env_root.join("bin"),
-            "bin/ follows SOLDR_CACHE_DIR (managed binaries stay per-cache-dir)"
-        );
-        assert_eq!(
-            paths.pinned_bin,
-            home_root.join("bin"),
-            "pinned_bin stays at $HOME/.soldr/bin/ regardless of SOLDR_CACHE_DIR"
-        );
-        assert_ne!(
-            paths.bin, paths.pinned_bin,
-            "the whole point of the fix: bin and pinned_bin diverge under env override"
-        );
-    }
-
-    #[test]
-    fn every_build_defaults_to_the_soldr_root() {
-        // Dev and release builds share `~/.soldr`; daemon generations are
-        // isolated by image hash, not by a second root.
-        assert_eq!(default_home_dir_name(), ".soldr");
-    }
-
-    #[test]
-    fn pinned_bin_equals_bin_when_no_cache_dir_override() {
-        // No SOLDR_CACHE_DIR → root falls back to home → bin == pinned_bin.
-        // No behavior change in the dominant case.
-        let home_root = PathBuf::from("/synthetic-home/.soldr");
-        let paths = SoldrPaths::from_env_root_and_home(None, Ok(home_root.clone())).unwrap();
-        assert_eq!(paths.root, home_root);
-        assert_eq!(paths.bin, home_root.join("bin"));
-        assert_eq!(paths.pinned_bin, paths.bin);
-    }
-
-    #[test]
-    fn pinned_bin_falls_back_to_env_root_when_no_home_available() {
-        // Headless sandbox case: SOLDR_CACHE_DIR set but no $HOME /
-        // USERPROFILE. pinned_bin must NOT panic — it falls back to the
-        // env-rooted bin/ (loses cross-SOLDR_CACHE_DIR survival, but
-        // matches today's behavior so nothing regresses).
-        let env_root = PathBuf::from("/sandbox/.soldr");
-        let paths =
-            SoldrPaths::from_env_root_and_home(Some(env_root.clone()), Err(SoldrError::NoHomeDir))
-                .unwrap();
-        assert_eq!(paths.pinned_bin, env_root.join("bin"));
-        assert_eq!(paths.pinned_bin, paths.bin);
-    }
-
-    #[test]
-    fn pinned_bin_collapses_into_bin_with_synthetic_root() {
-        // `SoldrPaths::with_root` is the test-construction path used by
-        // integration tests. The pin dir must live inside the synthetic
-        // root so test workspaces can register pins without escaping to
-        // the host's home dir.
-        let root = PathBuf::from("/tmp/synthetic-soldr-root");
-        let paths = SoldrPaths::with_root(root.clone());
-        assert_eq!(paths.bin, root.join("bin"));
-        assert_eq!(paths.pinned_bin, paths.bin);
-    }
-
-    #[test]
-    fn auto_gc_config_default_round_trip() {
-        let cfg: SoldrConfig = toml::from_str("[auto_gc]\n").unwrap();
-        assert_eq!(cfg.auto_gc, AutoGcConfig::default());
-        assert!(cfg.auto_gc.enabled);
-        assert_eq!(cfg.auto_gc.trigger_free_gb, 20);
-        assert_eq!(cfg.auto_gc.target_free_gb, 30);
-        assert_eq!(cfg.auto_gc.trigger_free_percent, None);
-        assert_eq!(cfg.auto_gc.target_free_percent, None);
-        assert_eq!(cfg.auto_gc.min_age_secs, 3600);
-    }
-
-    #[test]
-    fn auto_gc_percentage_overrides_parse_and_reject_negative_values() {
-        let cfg: SoldrConfig =
-            toml::from_str("[auto_gc]\ntrigger_free_percent = 0\ntarget_free_percent = 15\n")
-                .unwrap();
-        assert_eq!(cfg.auto_gc.trigger_free_percent, Some(0));
-        assert_eq!(cfg.auto_gc.target_free_percent, Some(15));
-        assert!(toml::from_str::<SoldrConfig>("[auto_gc]\ntrigger_free_percent = -1\n").is_err());
-    }
-
-    #[test]
-    fn install_config_defaults_and_custom_values_parse() {
-        // soldr#2310: [install] defaults to 2-day TTL / 5 GiB soft cap.
-        let empty: SoldrConfig = toml::from_str("").unwrap();
-        assert_eq!(empty.install, InstallConfig::default());
-        assert_eq!(empty.install.source_ttl_days, 2);
-        assert_eq!(empty.install.source_max_gb, 5);
-
-        let custom: SoldrConfig =
-            toml::from_str("[install]\nsource_ttl_days = 7\nsource_max_gb = 20\n").unwrap();
-        assert_eq!(custom.install.source_ttl_days, 7);
-        assert_eq!(custom.install.source_max_gb, 20);
-
-        // Unknown keys are rejected (deny_unknown_fields).
-        assert!(toml::from_str::<SoldrConfig>("[install]\nbogus = 1\n").is_err());
-    }
-
-    #[test]
-    fn auto_gc_config_custom_values_parse() {
-        let toml_text = r#"
-[auto_gc]
-enabled = false
-trigger_free_gb = 10
-target_free_gb = 50
-min_age_secs = 7200
-"#;
-        let cfg: SoldrConfig = toml::from_str(toml_text).unwrap();
-        assert!(!cfg.auto_gc.enabled);
-        assert_eq!(cfg.auto_gc.trigger_free_gb, 10);
-        assert_eq!(cfg.auto_gc.target_free_gb, 50);
-        assert_eq!(cfg.auto_gc.min_age_secs, 7200);
-    }
-
-    #[test]
-    fn missing_auto_gc_section_uses_defaults() {
-        let cfg: SoldrConfig = toml::from_str("").unwrap();
-        assert_eq!(cfg.auto_gc, AutoGcConfig::default());
-    }
-
-    #[test]
-    fn pins_section_parses_tool_versions() {
-        let toml_text = r#"
-[pins]
-zccache = "1.12.5"
-crgx    = "0.1.0"
-"#;
-        let cfg: SoldrConfig = toml::from_str(toml_text).unwrap();
-        assert_eq!(cfg.pins.pin_for("zccache"), Some("1.12.5"));
-        assert_eq!(cfg.pins.pin_for("crgx"), Some("0.1.0"));
-        assert_eq!(cfg.pins.pin_for("unpinned-tool"), None);
-    }
-
-    #[test]
-    fn pins_empty_pin_string_is_treated_as_unpinned() {
-        let toml_text = r#"
-[pins]
-zccache = ""
-"#;
-        let cfg: SoldrConfig = toml::from_str(toml_text).unwrap();
-        assert_eq!(cfg.pins.pin_for("zccache"), None);
-    }
-
-    #[test]
-    fn missing_pins_section_uses_defaults() {
-        let cfg: SoldrConfig = toml::from_str("").unwrap();
-        assert!(cfg.pins.is_empty());
-        assert_eq!(cfg.pins.pin_for("zccache"), None);
-    }
-
-    #[test]
-    fn soldr_root_override_uses_env_path() {
-        let root = soldr_root_from_env_var(Some(OsStr::new("C:\\temp\\soldr-cache-root")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(root, PathBuf::from("C:\\temp\\soldr-cache-root"));
-    }
-
-    #[test]
-    fn soldr_root_override_ignores_empty_env() {
-        assert!(soldr_root_from_env_var(Some(OsStr::new(""))).is_none());
-    }
-
-    // ---------------------------------------------------------------------
-    // Per-version layout helpers (zackees/soldr#743 Phase A).
-    //
-    // Tests covering the just-added accessors. Per-test timeouts come from
-    // cargo-nextest (`.config/nextest.toml`), not from anything declared here.
-    // ---------------------------------------------------------------------
-
-    #[test]
-    fn managed_shim_version_matches_cargo_pkg_version() {
-        // The const exists so callers can refer to it without duplicating
-        // the version string. If anyone changes its source away from
-        // `env!("CARGO_PKG_VERSION")`, this guard fires.
-        assert_eq!(
-            MANAGED_SHIM_VERSION,
-            env!("CARGO_PKG_VERSION"),
-            "MANAGED_SHIM_VERSION must equal the workspace package version"
-        );
-    }
-
-    #[test]
-    fn versioned_root_appends_v_prefix_and_pkg_version() {
-        let root = PathBuf::from("/tmp/synthetic-versioned-root");
-        let paths = SoldrPaths::with_root(root.clone());
-        let v_root = paths.versioned_root();
-
-        let expected_leaf = format!("v{}", MANAGED_SHIM_VERSION);
-        assert_eq!(
-            v_root,
-            root.join(&expected_leaf),
-            "versioned_root must be <root>/v<MANAGED_SHIM_VERSION>"
-        );
-        assert!(
-            v_root.starts_with(&root),
-            "versioned_root must live under root: {} not under {}",
-            v_root.display(),
-            root.display()
-        );
-        assert_eq!(
-            v_root.file_name().and_then(|s| s.to_str()),
-            Some(expected_leaf.as_str()),
-            "versioned_root leaf must be `v<MANAGED_SHIM_VERSION>`"
-        );
-    }
-
-    #[test]
-    fn versioned_shims_dir_is_under_versioned_root() {
-        let root = PathBuf::from("/tmp/synthetic-versioned-shims");
-        let paths = SoldrPaths::with_root(root.clone());
-
-        let v_root = paths.versioned_root();
-        let shims = paths.versioned_shims_dir();
-
-        assert_eq!(
-            shims.parent(),
-            Some(v_root.as_path()),
-            "versioned_shims_dir parent must be versioned_root"
-        );
-        assert_eq!(
-            shims.file_name().and_then(|s| s.to_str()),
-            Some("shims"),
-            "versioned_shims_dir leaf must be `shims`"
-        );
-        assert!(
-            shims.starts_with(&v_root),
-            "versioned_shims_dir must live under versioned_root"
-        );
-    }
-
-    #[test]
-    fn config_load_distinguishes_missing_and_invalid() {
-        let temp = tempfile::tempdir().unwrap();
-        let missing = temp.path().join("missing.toml");
-        assert!(SoldrConfig::load(&missing).unwrap().auto_gc.enabled);
-
-        let malformed = temp.path().join("malformed.toml");
-        std::fs::write(&malformed, "[auto_gc\nenabled = true").unwrap();
-        assert!(matches!(
-            SoldrConfig::load(&malformed),
-            Err(SoldrConfigLoadError::Parse { .. })
-        ));
-
-        let unreadable = temp.path().join("directory");
-        std::fs::create_dir(&unreadable).unwrap();
-        assert!(matches!(
-            SoldrConfig::load(&unreadable),
-            Err(SoldrConfigLoadError::Read { .. })
-        ));
-    }
-
-    #[test]
-    fn config_load_rejects_unknown_destructive_fields() {
-        let temp = tempfile::tempdir().unwrap();
-        for (name, text) in [
-            (
-                "gc.toml",
-                "[gc]\nallowlist_roots = [\"/tmp\"]\nunknown = true\n",
-            ),
-            ("auto.toml", "[auto_gc]\nenabled = true\nunknown = true\n"),
-            ("cook.toml", "[cook]\nauto_hydrate = true\nunknown = true\n"),
-        ] {
-            let path = temp.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            assert!(
-                SoldrConfig::load(&path).is_err(),
-                "{name} should reject unknown fields"
-            );
-        }
-    }
-}
+#[path = "paths_tests.rs"]
+mod tests;

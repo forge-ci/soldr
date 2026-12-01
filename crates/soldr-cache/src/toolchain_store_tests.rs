@@ -1,0 +1,189 @@
+use super::*;
+use std::time::{Duration, SystemTime};
+
+fn write(path: &Path, bytes: &[u8]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    crate::platform::fs::identity::same_file(a, b)
+}
+
+/// The #4027 shape: the same toolchain in a caller home, a managed home,
+/// and twice (bare + triple name) inside the managed home.
+#[test]
+fn duplicate_toolchains_across_homes_share_one_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let caller = root.path().join("caller");
+    let managed = root.path().join("managed");
+    let rustc = b"rustc-binary-bytes".repeat(64);
+    let dirs = [
+        caller.join("toolchains/1.95.0-x86_64-unknown-linux-gnu"),
+        managed.join("toolchains/nightly-2026-08-15"),
+        managed.join("toolchains/nightly-2026-08-15-x86_64-unknown-linux-gnu"),
+    ];
+    for dir in &dirs {
+        write(&dir.join("bin/rustc"), &rustc);
+        write(&dir.join("lib/libstd.rlib"), b"std");
+    }
+
+    let first = link_rustup_home(&store, &caller);
+    assert_eq!(first.files, 2);
+    assert_eq!(first.new_objects, 2);
+    assert_eq!(first.deduplicated_files, 0);
+
+    let second = link_rustup_home(&store, &managed);
+    assert_eq!(second.files, 4);
+    assert_eq!(second.deduplicated_files, 4);
+    assert_eq!(second.deduplicated_bytes, 2 * (rustc.len() as u64 + 3));
+    assert_eq!(second.skipped_files, 0);
+
+    for dir in &dirs {
+        assert_eq!(std::fs::read(dir.join("bin/rustc")).unwrap(), rustc);
+    }
+    assert!(same(&dirs[0].join("bin/rustc"), &dirs[1].join("bin/rustc")));
+    assert!(same(&dirs[1].join("bin/rustc"), &dirs[2].join("bin/rustc")));
+
+    // Idempotent: a second pass changes nothing.
+    let again = link_rustup_home(&store, &managed);
+    assert_eq!(again.deduplicated_files, 0);
+    assert_eq!(again.new_objects, 0);
+}
+
+#[test]
+fn already_linked_files_skip_hashing_via_inode_precheck() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("rustup");
+    let tc = home.join("toolchains/1.95.0-x86_64-unknown-linux-gnu");
+    let rustc_path = tc.join("bin/rustc");
+    let std_path = tc.join("lib/libstd.rlib");
+    write(&rustc_path, b"rustc-payload");
+    write(&std_path, b"std-payload");
+
+    let has_inode_identity = inode_key(&std::fs::metadata(&rustc_path).unwrap()).is_some();
+
+    let mut hash_calls = 0u64;
+    let first = link_rustup_home_with_hasher(&store, &home, |file| {
+        hash_calls += 1;
+        hash_file(file)
+    });
+    assert_eq!(first.files, 2);
+    assert_eq!(first.new_objects, 2);
+    assert_eq!(hash_calls, 2);
+
+    // Re-running on an already-linked home must skip BLAKE3 hashing for
+    // every file whose inode is already in the store.
+    hash_calls = 0;
+    let second = link_rustup_home_with_hasher(&store, &home, |file| {
+        hash_calls += 1;
+        hash_file(file)
+    });
+    assert_eq!(second.files, 2);
+    assert_eq!(second.new_objects, 0);
+    assert_eq!(second.deduplicated_files, 0);
+    assert_eq!(second.skipped_files, 0);
+    if has_inode_identity {
+        assert_eq!(
+            hash_calls, 0,
+            "already-linked files must be skipped before BLAKE3 hashing"
+        );
+    }
+
+    // Add one duplicate copy (unlinked) and one brand-new file; only the
+    // two unlinked files should be hashed while the already-linked files
+    // remain skipped.
+    let tc2 = home.join("toolchains/nightly-2026-08-15");
+    write(&tc2.join("bin/rustc"), b"rustc-payload");
+    write(&tc2.join("lib/libcore.rlib"), b"core-payload");
+
+    hash_calls = 0;
+    let third = link_rustup_home_with_hasher(&store, &home, |file| {
+        hash_calls += 1;
+        hash_file(file)
+    });
+    assert_eq!(third.files, 4);
+    assert_eq!(third.deduplicated_files, 1);
+    assert_eq!(third.new_objects, 1);
+    assert_eq!(third.skipped_files, 0);
+    if has_inode_identity {
+        assert_eq!(
+            hash_calls, 2,
+            "only the two newly added unlinked files should be hashed"
+        );
+    }
+
+    // A fourth pass across both toolchains hashes nothing at all.
+    hash_calls = 0;
+    let fourth = link_rustup_home_with_hasher(&store, &home, |file| {
+        hash_calls += 1;
+        hash_file(file)
+    });
+    assert_eq!(fourth.files, 4);
+    assert_eq!(fourth.deduplicated_files, 0);
+    assert_eq!(fourth.new_objects, 0);
+    if has_inode_identity {
+        assert_eq!(hash_calls, 0);
+    }
+}
+
+#[test]
+fn executable_bit_keeps_objects_apart() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let dir = root.path().join("toolchains/t");
+    write(&dir.join("a"), b"same");
+    write(&dir.join("b"), b"same");
+    crate::platform::fs::permissions::make_executable(&dir.join("b")).unwrap();
+    link_toolchain_dir(&store, &dir);
+    if crate::platform::fs::permissions::mode(&dir.join("b")).is_some() {
+        assert!(!same(&dir.join("a"), &dir.join("b")));
+    }
+}
+
+#[test]
+fn gc_drops_objects_no_toolchain_links() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("home");
+    write(&home.join("toolchains/old/bin/rustc"), b"old");
+    write(&home.join("toolchains/new/bin/rustc"), b"new");
+    link_rustup_home(&store, &home);
+    assert_eq!(gc_unreferenced_objects(&store), (0, 0));
+
+    std::fs::remove_dir_all(home.join("toolchains/old")).unwrap();
+    assert_eq!(gc_unreferenced_objects(&store), (1, 3));
+    assert_eq!(
+        std::fs::read(home.join("toolchains/new/bin/rustc")).unwrap(),
+        b"new"
+    );
+}
+
+#[test]
+fn use_stamps_share_bare_and_triple_names() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let host = crate::platform::host::facts::triple();
+    record_use(&store, "nightly-2026-08-15");
+    let missing = root.path().join("missing");
+    assert!(last_used(&store, &format!("nightly-2026-08-15-{host}"), &missing).is_some());
+    assert!(last_used(&store, "1.95.0", &missing).is_none());
+}
+
+#[test]
+fn unused_window() {
+    let now = SystemTime::now();
+    let day = Duration::from_secs(24 * 60 * 60);
+    assert!(unused_for(Some(now - day * 31), 30, now));
+    assert!(!unused_for(Some(now - day * 2), 30, now));
+    assert!(unused_for(None, 30, now));
+}
+
+#[test]
+fn store_root_reads_paths_toolchain_store() {
+    let root = PathBuf::from("/tmp/soldr-test-store-root");
+    let paths = SoldrPaths::with_root(root.clone());
+    assert_eq!(store_root(&paths), root.join("toolchain-store"));
+}
