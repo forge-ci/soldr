@@ -61,18 +61,35 @@ const MAX_ARCHIVE: u64 = 4 << 30;
 static FILLS: [tokio::sync::Semaphore; 64] = [const { tokio::sync::Semaphore::const_new(1) }; 64];
 static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-pub(super) async fn replace_url(inner: &Inner, job: &Job, id: &str, body: &[u8]) -> Option<Value> {
+pub(super) async fn replace_url(
+    inner: &Inner,
+    job: &Job,
+    id: &str,
+    body: &[u8],
+    bootstrap_artifact: bool,
+) -> Option<Value> {
     let mut message: Value = serde_json::from_slice(body).ok()?;
-    if !message.get("ok")?.as_bool()? {
-        return None;
-    }
-    let field = if message.get("signedDownloadUrl").is_some() {
-        "signedDownloadUrl"
+    let field = if bootstrap_artifact {
+        if message.get("signed_url").is_some() {
+            "signed_url"
+        } else {
+            "signedUrl"
+        }
     } else {
-        "signed_download_url"
+        if !message.get("ok")?.as_bool()? {
+            return None;
+        }
+        if message.get("signedDownloadUrl").is_some() {
+            "signedDownloadUrl"
+        } else {
+            "signed_download_url"
+        }
     };
     let grant = message.get(field)?.as_str()?;
     let resource = archive_resource(grant)?;
+    if bootstrap_artifact && !resource.path().ends_with(".zip") {
+        return None;
+    }
     let fixture_url;
     let download_url = if let Some(upstream) = inner.upstream.as_ref().filter(|_| cfg!(test)) {
         let parsed = Url::parse(grant).ok()?;
@@ -123,7 +140,13 @@ pub(super) async fn replace_url(inner: &Inner, job: &Job, id: &str, body: &[u8])
     let local = tokio::time::timeout(std::time::Duration::from_secs(90), work)
         .await
         .ok()??;
-    message[field] = Value::String(local);
+    if bootstrap_artifact {
+        let local = blob::artifact_url(&inner.store, job, &local)?;
+        message.as_object_mut()?.remove("signedUrl");
+        message["signed_url"] = Value::String(local);
+    } else {
+        message[field] = Value::String(local);
+    }
     Some(message)
 }
 

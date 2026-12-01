@@ -77,7 +77,8 @@ impl Fixture {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let head = super::super::read_head(&mut socket).await.unwrap();
-                if head.target.starts_with("/archive?") {
+                if head.target.starts_with("/archive?") || head.target.starts_with("/archive.zip?")
+                {
                     serve_fixture_archive(&mut socket, &head, &archive_reads).await;
                     continue;
                 }
@@ -94,6 +95,16 @@ impl Fixture {
                     ).as_bytes()).await.unwrap();
                     socket.write_all(bytes).await.unwrap();
                     socket.shutdown().await.unwrap();
+                    continue;
+                }
+                if head.target == ARTIFACT_LOOKUP {
+                    if head.header("authorization") == Some("Bearer denied") {
+                        respond_status(&mut socket, 403).await.unwrap();
+                    } else {
+                        send_json(&mut socket, json!({
+                            "signed_url": "https://fixture.blob.core.windows.net/archive.zip?versionid=large&sig=fixture"
+                        })).await.unwrap();
+                    }
                     continue;
                 }
                 let reply = if lookup["key"] == "broken" {
@@ -920,4 +931,69 @@ async fn delegated_proxy_down_leaves_github_restore_available() {
         .as_str()
         .unwrap()
         .starts_with(&f.upstream));
+}
+
+#[tokio::test]
+async fn bootstrap_artifact_streams_then_reuses_without_origin_gets() {
+    let fixture = Fixture::start().await;
+    for token in ["first", "second", "denied"] {
+        fixture.job(token, "forge-ci/soldr", MAIN, &[]);
+    }
+
+    let lookup = |token: &'static str| {
+        let fixture = &fixture;
+        async move {
+            fixture
+                .http(
+                    "POST",
+                    ARTIFACT_LOOKUP,
+                    &format!("Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"),
+                    br#"{"name":"soldr-ci-bootstrap-linux-gnu"}"#,
+                )
+                .await
+        }
+    };
+    assert_eq!(lookup("denied").await.0, 403);
+    let (status, body) = lookup("first").await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let cold_url = body["signed_url"].as_str().unwrap();
+    assert!(cold_url.contains("/_soldr/actions/artifact.zip?sig="));
+    let blob_secret = store::sha256_hex(b"first-blob");
+    assert!(!cold_url.contains(&blob_secret));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 0);
+    let (status, cold) = fixture.http("GET", cold_url, "", b"").await;
+    assert_eq!((status, cold.len()), (200, LARGE_ARCHIVE));
+    assert!(cold.iter().all(|byte| *byte == 7));
+    drop(cold);
+    let cold_gets = fixture.archive_gets.load(Ordering::Relaxed);
+    assert!(cold_gets > 0);
+    assert_eq!(
+        fixture.stats.route_bytes(origin::ROUTE).upstream,
+        LARGE_ARCHIVE as u64
+    );
+
+    let (status, body) = lookup("second").await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let warm_url = body["signed_url"].as_str().unwrap();
+    assert_ne!(cold_url, warm_url);
+    let (status, warm) = fixture.http("GET", warm_url, "", b"").await;
+    assert_eq!((status, warm.len()), (200, LARGE_ARCHIVE));
+    assert!(warm.iter().all(|byte| *byte == 7));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), cold_gets);
+    assert_eq!(
+        fixture.stats.route_bytes(origin::ROUTE).upstream,
+        LARGE_ARCHIVE as u64
+    );
+
+    fs::remove_file(
+        fixture
+            .store
+            .path()
+            .join("actions-jobs")
+            .join(store::sha256_hex(b"first")),
+    )
+    .unwrap();
+    assert_eq!(fixture.http("GET", cold_url, "", b"").await.0, 404);
 }

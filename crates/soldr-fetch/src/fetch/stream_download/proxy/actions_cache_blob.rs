@@ -55,6 +55,41 @@ async fn copy_body(
     Ok(())
 }
 
+const ARTIFACT_PATH: &str = "artifact.zip";
+const ARTIFACT_GRANTS_LIMIT: usize = 256;
+type ArtifactGrants = HashMap<String, (String, u64)>;
+static ARTIFACT_GRANTS: std::sync::LazyLock<crate::platform::sync::Mutex<ArtifactGrants>> =
+    std::sync::LazyLock::new(|| crate::platform::sync::Mutex::new(HashMap::new()));
+
+pub(super) fn artifact_url(store: &Path, job: &Job, url: &str) -> Option<String> {
+    let now = seconds();
+    let expires = job.expires_at.min(now.saturating_add(600));
+    if expires <= now {
+        return None;
+    }
+    let prefix = format!("{}{BLOBS}", job.public_url.trim_end_matches('/'));
+    let path = url.strip_prefix(&prefix)?;
+    let signature = hash_parts(["actions-artifact", path]);
+    let key = hash_parts([&store.to_string_lossy(), &signature]);
+    let mut grants = ARTIFACT_GRANTS.lock();
+    grants.retain(|_, (_, expires)| *expires > now);
+    if grants.len() >= ARTIFACT_GRANTS_LIMIT && !grants.contains_key(&key) {
+        return None;
+    }
+    grants.insert(key, (path.to_owned(), expires));
+    Some(format!("{prefix}{ARTIFACT_PATH}?sig={signature}"))
+}
+
+fn artifact_grant(store: &Path, signature: &str) -> Option<String> {
+    if !is_sha256_hex(signature) {
+        return None;
+    }
+    let key = hash_parts([&store.to_string_lossy(), signature]);
+    let mut grants = ARTIFACT_GRANTS.lock();
+    grants.retain(|_, (_, expires)| *expires > seconds());
+    grants.get(&key).map(|(path, _)| path.clone())
+}
+
 pub(super) async fn handle(
     inner: &Inner,
     socket: &mut TcpStream,
@@ -66,6 +101,19 @@ pub(super) async fn handle(
         return delegated_download(store, socket, head, capability).await;
     }
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let archive_path;
+    let path = if path == ARTIFACT_PATH && matches!(head.method.as_str(), "GET" | "HEAD") {
+        let Some(grant) = query
+            .strip_prefix("sig=")
+            .and_then(|sig| artifact_grant(store, sig))
+        else {
+            return respond_status(socket, 404).await;
+        };
+        archive_path = grant;
+        archive_path.as_str()
+    } else {
+        path
+    };
     let parts = path.split('/').collect::<Vec<_>>();
     let [id, secret, mode, value] = parts.as_slice() else {
         return respond_status(socket, 404).await;
