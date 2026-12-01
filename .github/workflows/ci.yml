@@ -151,6 +151,7 @@ jobs:
       # inside local-gate.toml's [gate.trust] policy. Never 'true' on
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
+      owner_unattested: ${{ needs.owner-attestation.outputs.verified == 'false' }}
       # Full coverage requires hosted Lint. Other tiers can use CI Pre's
       # exact-head PR proof or the merge-group local-gate verdict.
       skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) && 'true' || 'false' }}
@@ -249,7 +250,7 @@ jobs:
   lint-docs:
     name: Lint (docs no-op)
     needs: [ci-mode, path-selection]
-    if: ${{ needs.ci-mode.outputs.skip_lint == 'true' || (needs.ci-mode.outputs.mode != 'full' && needs.path-selection.outputs.docs_only == 'true') }}
+    if: ${{ needs.ci-mode.outputs.skip_lint == 'true' || (needs.ci-mode.outputs.owner_unattested != 'true' && needs.ci-mode.outputs.mode != 'full' && needs.path-selection.outputs.docs_only == 'true') }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
@@ -258,7 +259,7 @@ jobs:
   lint:
     name: Lint
     needs: [fleet, ci-mode, path-selection]
-    if: ${{ (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
+    if: ${{ (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
     # Run on every push to main AND on every PR — without this PRs slip
     # in unformatted code that breaks main's Lint job on merge. Repeated
     # 4 times in late 2026-06 (#1111/#1114/#1115/#1120 fallout), each
@@ -284,7 +285,8 @@ jobs:
     # 30 is ~3x the observed non-Rust maximum. `verify_ci_job_timeouts.py`
     # states the rule this restores: "a too-low timeout that kills a healthy
     # long build is worse than the 360-minute default".
-    timeout-minutes: 30
+    # Allow cold all-target lint when CI supplies the missing local proof.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -338,12 +340,25 @@ jobs:
       # standalone gate in sync.
       # The checks' history and rationale (soldr#1966, #2013, #2102, #2763,
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
+      - name: Set up Soldr for hosted attestation
+        if: ${{ needs.ci-mode.outputs.owner_unattested == 'true' }}
+        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        with:
+          cache: false
+          build-cache: false
+          target-cache: false
+          cargo-registry-cache: false
+          soldr-mini-cache: false
+          solo-toolchain-cache: false
+          cook-delta: false
+
       - name: Local gate (lint lane)
+        env:
+          SOLDR_HOSTED_LINT_ATTESTATION: ${{ needs.ci-mode.outputs.owner_unattested }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
 
-      # Rustfmt, Clippy, doctests, dependency policy, and all Dylint
-      # domains run once in build-linux-x64 through `soldr ci-test`
-      # (soldr#2868), preventing duplicate parallel compiler domains.
+      # Linux x64 runs the host test gate through `soldr ci-test`.
+      # An unattested owner PR also needs the all-target lint gate above.
 
   python-tests:
     name: Python tests
@@ -394,7 +409,7 @@ jobs:
     # An attested non-full run skips Lint. Use an explicit status check here
     # and in its test-tier descendants so that skip cannot suppress them.
     needs: [fleet, ci-mode, path-selection, lint]
-    if: ${{ !cancelled() && (needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
+    if: ${{ !cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
     permissions:
@@ -1410,7 +1425,7 @@ jobs:
       CI_MODE: ${{ needs.ci-mode.outputs.mode }}
       CI_TRUSTED: ${{ needs.ci-mode.outputs.trusted }}
       CI_SKIP_LINT: ${{ needs.ci-mode.outputs.skip_lint }}
-      DOCS_ONLY: ${{ needs.path-selection.outputs.docs_only }}
+      DOCS_ONLY: ${{ needs.path-selection.outputs.docs_only == 'true' && needs.ci-mode.outputs.owner_unattested != 'true' }}
       AUTHOR_PERMISSION: ${{ needs.ci-mode.outputs.author_permission }}
       GITHUB_TOKEN: ${{ github.token }}
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}

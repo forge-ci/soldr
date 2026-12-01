@@ -1,4 +1,4 @@
-"""Require tree-bound lint receipts on the owner's PR head."""
+"""Check whether the owner's PR head can reuse local lint receipts."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 
 STDLIB_PYTHON_FLOOR = (3, 11)
-ERROR = "This PR head is not attested. Run ./push (prooft) to lint and attest it."
+WARNING = "UNATTESTED: running hosted soldr lint"
 
 
 def verify(repo: Path, base: str, head: str) -> list[str]:
@@ -62,11 +62,15 @@ def main() -> int:
     except (KeyError, ValueError) as exc:
         failures = [str(exc)]
     if failures:
-        print("\n".join(failures))
-        print(f"::error::{ERROR}")
-        return 1
+        for failure in failures:
+            print(f"  {failure}")
+        print(f"::warning::{WARNING}")
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+            "a", encoding="utf-8"
+        ) as summary:
+            summary.write(f"### {WARNING}\n\n")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write("verified=true\n")
+        output.write(f"verified={'false' if failures else 'true'}\n")
     return 0
 
 
