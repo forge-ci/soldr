@@ -39,10 +39,26 @@ pub(crate) struct OutputSnapshotLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionContext<'a> {
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub args: &'a [String],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ActiveSession {
     pub session: String,
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<i64>,
     pub crate_name: Option<String>,
     pub target: Option<String>,
     pub stage: Stage,
@@ -61,6 +77,14 @@ pub(crate) struct ActiveSession {
 pub(crate) struct RecentSession {
     pub session: String,
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<i64>,
     pub crate_name: Option<String>,
     pub target: Option<String>,
     pub exit_code: i32,
@@ -152,11 +176,11 @@ impl LiveTracker {
         self: &Arc<Self>,
         session: &str,
         action: &str,
-        args: &[String],
+        context: SessionContext<'_>,
     ) -> ActiveSessionGuard {
         let now = unix_ms();
-        let crate_name = extract_crate_name(args);
-        let candidate = crate::cargo_front_door::cargo_target_triple(args, "");
+        let crate_name = extract_crate_name(context.args);
+        let candidate = crate::cargo_front_door::cargo_target_triple(context.args, "");
         let target = crate::core::TargetTriple::from_triple(&candidate)
             .ok()
             .map(|triple| triple.triple());
@@ -166,6 +190,10 @@ impl LiveTracker {
             state.active.push(ActiveSession {
                 session: session.to_string(),
                 action: action.to_string(),
+                repo: context.repo,
+                branch: context.branch,
+                commit: context.commit,
+                slot: None,
                 crate_name,
                 target,
                 stage: Stage::Lock,
@@ -188,6 +216,20 @@ impl LiveTracker {
             session: session.to_string(),
             completed: false,
         }
+    }
+
+    pub(crate) fn set_slot(&self, session: &str, slot: i64) {
+        let now = unix_ms();
+        let snapshot = {
+            let mut state = self.state.lock();
+            let Some(item) = state.active.iter_mut().find(|item| item.session == session) else {
+                return;
+            };
+            item.slot = Some(slot);
+            state.last_flush = Some(Instant::now());
+            self.snapshot_locked(&state, now)
+        };
+        self.write_snapshot(&snapshot);
     }
 
     pub(crate) fn set_stage(&self, session: &str, stage: Stage, previous_stage_ms: Option<u64>) {
@@ -268,6 +310,10 @@ impl LiveTracker {
             let recent = RecentSession {
                 session: active.session,
                 action: active.action,
+                repo: active.repo,
+                branch: active.branch,
+                commit: active.commit,
+                slot: active.slot,
                 crate_name: active.crate_name,
                 target: active.target,
                 exit_code,
@@ -315,6 +361,10 @@ impl LiveTracker {
             let recent = RecentSession {
                 session: active.session,
                 action: active.action,
+                repo: active.repo,
+                branch: active.branch,
+                commit: active.commit,
+                slot: active.slot,
                 crate_name: active.crate_name,
                 target: active.target,
                 exit_code: 1,
@@ -630,12 +680,17 @@ mod tests {
         let guard = tracker.begin_session(
             &session,
             "cargo-clippy",
-            &[
-                "-p".into(),
-                "soldr-cli".into(),
-                "--target".into(),
-                "x86_64-unknown-linux-gnu".into(),
-            ],
+            SessionContext {
+                repo: Some("forge-ci/soldr".into()),
+                branch: Some("feat/58".into()),
+                commit: Some("c".repeat(40)),
+                args: &[
+                    "-p".into(),
+                    "soldr-cli".into(),
+                    "--target".into(),
+                    "x86_64-unknown-linux-gnu".into(),
+                ],
+            },
         );
 
         let snap: LiveSnapshot =
@@ -700,7 +755,7 @@ mod tests {
         let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-jw22zc3");
         let session = "b".repeat(32);
         {
-            let guard = tracker.begin_session(&session, "build", &[]);
+            let guard = tracker.begin_session(&session, "build", SessionContext::default());
             guard.fail("build lease timed out");
         }
         let done: LiveSnapshot =

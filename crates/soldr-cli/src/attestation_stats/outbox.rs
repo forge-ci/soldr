@@ -112,6 +112,9 @@ pub(crate) struct CompletionRecord<'a> {
     pub args: &'a [String],
     pub exit_code: i32,
     pub timing: Timing,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
 }
 
 pub(crate) fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTracker) {
@@ -129,6 +132,9 @@ pub(crate) fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTrac
             .map(|target| target.triple()),
         exit_code: item.exit_code,
         timing: item.timing,
+        repo: item.repo,
+        branch: item.branch,
+        commit: item.commit,
     };
     let directory = root.join(DIRECTORY);
     if let Err(error) = enqueue(&directory, &event) {

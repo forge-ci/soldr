@@ -124,6 +124,27 @@ fn valid_identifier(value: &str, max: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+fn valid_repo(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/'))
+}
+
+fn valid_branch(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b'"' | b'\''))
+}
+
+fn valid_commit(value: &str) -> bool {
+    matches!(value.len(), 7..=64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn valid_event(event: &Completion, now: u64) -> bool {
     let timing = &event.timing;
     event.version == 1
@@ -136,6 +157,9 @@ fn valid_event(event: &Completion, now: u64) -> bool {
             .target
             .as_deref()
             .is_none_or(|target| valid_identifier(target, 128))
+        && event.repo.as_deref().is_none_or(valid_repo)
+        && event.branch.as_deref().is_none_or(valid_branch)
+        && event.commit.as_deref().is_none_or(valid_commit)
         && (now.saturating_sub(RETENTION_MS)..=now.saturating_add(300_000))
             .contains(&timing.started_unix_ms)
         && timing.worker_ms <= DAY_MS

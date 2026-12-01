@@ -6,7 +6,7 @@ use std::{
 
 use prost::Message;
 
-use crate::attestation_stats::live::{ActiveSessionGuard, LiveTracker, Stage};
+use crate::attestation_stats::live::{ActiveSessionGuard, LiveTracker, SessionContext, Stage};
 use crate::attestation_stats::WorkerTimer;
 
 use super::{
@@ -37,7 +37,23 @@ pub(super) fn prepare_run(
 ) -> io::Result<PreparedRun> {
     let request = Start::decode(fs::read(session.join("start.pb"))?.as_slice())?;
     let action_name = Action::try_from(request.action).map_or("unknown", Action::stats_name);
-    let live_guard = live.begin_session(id, action_name, &request.args);
+    let manifest_preview = manifest::decode(request.manifest_json.as_deref(), &request.commit)
+        .ok()
+        .flatten();
+    let live_guard = live.begin_session(
+        id,
+        action_name,
+        SessionContext {
+            repo: manifest_preview
+                .as_ref()
+                .map(manifest::Manifest::repository_slug),
+            branch: manifest_preview
+                .as_ref()
+                .and_then(|item| item.branch().map(str::to_owned)),
+            commit: (!request.commit.is_empty()).then(|| request.commit.clone()),
+            args: &request.args,
+        },
+    );
     let runner_lock = match lock_session(root, session, &request) {
         Ok(lock) => lock,
         Err(error) => {
@@ -53,6 +69,9 @@ pub(super) fn prepare_run(
         .filter(|_| slot_limit != Some(0))
         .map(|manifest| slots::Lease::acquire(root, id, manifest, slot_limit))
         .transpose()?;
+    if let Some(lease) = &lease {
+        live.set_slot(id, lease.slot);
+    }
     let workspace = lease
         .as_ref()
         .map_or(session, |lease| lease.workspace.as_path());

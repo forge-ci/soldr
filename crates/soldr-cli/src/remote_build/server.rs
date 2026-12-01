@@ -329,19 +329,45 @@ fn run(
     drop(lease);
     drop(build.runner_lock);
     build.live_guard.finish(result.exit_code, &timing);
-    outbox::record(
+    record_completion(
         root,
-        outbox::CompletionRecord {
-            worker: runner_name,
-            session: id,
-            action: Action::try_from(request.action).map_or("unknown", Action::stats_name),
-            args: &request.args,
-            exit_code: result.exit_code,
-            timing,
-        },
+        runner_name,
+        id,
+        request,
+        result.exit_code,
+        timing,
+        build.manifest.as_ref(),
         live,
     );
     Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_completion(
+    root: &Path,
+    worker: Option<String>,
+    session: &str,
+    request: &Start,
+    exit_code: i32,
+    timing: crate::attestation_stats::Timing,
+    manifest: Option<&manifest::Manifest>,
+    live: &LiveTracker,
+) {
+    outbox::record(
+        root,
+        outbox::CompletionRecord {
+            worker,
+            session,
+            action: Action::try_from(request.action).map_or("unknown", Action::stats_name),
+            args: &request.args,
+            exit_code,
+            timing,
+            repo: manifest.map(manifest::Manifest::repository_slug),
+            branch: manifest.and_then(|item| item.branch().map(str::to_owned)),
+            commit: (!request.commit.is_empty()).then(|| request.commit.clone()),
+        },
+        live,
+    );
 }
 
 struct PostprocessContext<'a> {

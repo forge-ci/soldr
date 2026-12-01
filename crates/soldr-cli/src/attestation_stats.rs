@@ -93,6 +93,12 @@ pub(crate) struct Completion {
     pub target: Option<String>,
     pub exit_code: i32,
     pub timing: Timing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,8 +107,15 @@ struct RecentCompletion {
     session: String,
     action: String,
     target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     exit_code: i32,
     started_unix_ms: u64,
+    finished_unix_ms: u64,
     worker_ms: u64,
     command_ms: u64,
     publication_ms: u64,
@@ -131,7 +144,7 @@ struct Stats {
     recent: Vec<RecentCompletion>,
 }
 
-const MAX_RECENT_COMPLETIONS: usize = 15;
+const MAX_RECENT_COMPLETIONS: usize = 25;
 
 #[derive(Debug, Serialize)]
 struct Distribution {
@@ -201,12 +214,20 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
              worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
              publication_ms INTEGER NOT NULL,
              lock_ms INTEGER, preparation_ms INTEGER, postprocessing_ms INTEGER,
+             repo TEXT, branch TEXT, commit_sha TEXT,
              PRIMARY KEY(worker, session)
          );
          CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
     )?;
-    for column in ["lock_ms", "preparation_ms", "postprocessing_ms"] {
-        let sql = format!("ALTER TABLE completions ADD COLUMN {column} INTEGER");
+    for (column, ty) in [
+        ("lock_ms", "INTEGER"),
+        ("preparation_ms", "INTEGER"),
+        ("postprocessing_ms", "INTEGER"),
+        ("repo", "TEXT"),
+        ("branch", "TEXT"),
+        ("commit_sha", "TEXT"),
+    ] {
+        let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
         if let Err(error) = database.execute(&sql, []) {
             if !error.to_string().contains("duplicate column name") {
                 return Err(error);
@@ -231,8 +252,9 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
         "INSERT INTO completions (
              worker, session, started_ms, exit_code, action, target,
              worker_ms, command_ms, publication_ms,
-             lock_ms, preparation_ms, postprocessing_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             lock_ms, preparation_ms, postprocessing_ms,
+             repo, branch, commit_sha
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(worker, session) DO NOTHING",
         params![
             event.worker,
@@ -247,6 +269,9 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
             event.timing.lock_ms,
             event.timing.preparation_ms,
             event.timing.postprocessing_ms,
+            event.repo,
+            event.branch,
+            event.commit,
         ],
     )?;
     transaction.commit()?;
@@ -269,7 +294,8 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
     let mut statement = database.prepare(
         "SELECT worker, session, started_ms, exit_code, action, target,
                 worker_ms, command_ms, publication_ms,
-                lock_ms, preparation_ms, postprocessing_ms
+                lock_ms, preparation_ms, postprocessing_ms,
+                repo, branch, commit_sha
          FROM completions
          WHERE started_ms >= ?1 AND started_ms < ?2
          ORDER BY started_ms DESC",
@@ -284,6 +310,7 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
     let mut postprocessing_ms = Vec::new();
     let mut recent = Vec::new();
     while let Some(row) = rows.next()? {
+        let started_unix_ms: u64 = row.get(2)?;
         let exit_code: i32 = row.get(3)?;
         let w_ms: u64 = row.get(6)?;
         let c_ms: u64 = row.get(7)?;
@@ -308,10 +335,14 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
             recent.push(RecentCompletion {
                 worker: row.get(0)?,
                 session: row.get(1)?,
-                started_unix_ms: row.get(2)?,
+                started_unix_ms,
+                finished_unix_ms: started_unix_ms.saturating_add(w_ms).saturating_add(p_ms),
                 exit_code,
                 action: row.get(4)?,
                 target: row.get(5)?,
+                repo: row.get(12)?,
+                branch: row.get(13)?,
+                commit: row.get(14)?,
                 worker_ms: w_ms,
                 command_ms: c_ms,
                 publication_ms: p_ms,
@@ -356,6 +387,9 @@ mod tests {
             action: "build".into(),
             target: Some("x86_64-unknown-linux-gnu".into()),
             exit_code: 0,
+            repo: Some("forge-ci/soldr".into()),
+            branch: Some("main".into()),
+            commit: Some("a".repeat(40)),
             timing: Timing {
                 version: 1,
                 started_unix_ms: start,
@@ -429,6 +463,9 @@ mod tests {
             action: "cargo-clippy".into(),
             target: Some("x86_64-unknown-linux-gnu".into()),
             exit_code: 0,
+            repo: Some("forge-ci/soldr".into()),
+            branch: Some("main".into()),
+            commit: Some("a".repeat(40)),
             timing: Timing {
                 version: 1,
                 started_unix_ms: now - 10,
