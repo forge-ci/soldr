@@ -67,6 +67,7 @@ pub(super) async fn replace_url(
     id: &str,
     body: &[u8],
     bootstrap_artifact: bool,
+    request: Option<&CacheRequest>,
 ) -> Option<Value> {
     let mut message: Value = serde_json::from_slice(body).ok()?;
     let field = if bootstrap_artifact {
@@ -109,11 +110,24 @@ pub(super) async fn replace_url(
             .await
             .ok()?;
         let (size, etag) = metadata(&head)?;
-        let size_key = size.to_string();
-        let key = hash_parts([&job.repository, resource.as_str(), etag, &size_key]);
+        let generation = hash_parts([&job.repository, resource.as_str(), etag, &size.to_string()]);
+        let key = match &job.peer_tenant {
+            Some(tenant) => hash_parts([tenant, &generation]),
+            None => generation,
+        };
+        let lookup = if bootstrap_artifact {
+            None
+        } else {
+            delegated_scope(job, request, &message, &key)
+        };
+        if let Some(lookup) = &lookup {
+            if let Some(url) = peer_url(inner, job, id, lookup.clone()).await {
+                return Some(url);
+            }
+        }
 
         if size >= 128 << 20 {
-            return issue_pending(inner, job, id, &key, size, etag, download_url).await;
+            return issue_pending(inner, job, id, &key, (size, etag, download_url), lookup).await;
         }
         let stripe = usize::from(u8::from_str_radix(&key[..2], 16).ok()?) % FILLS.len();
         let _fill = FILLS[stripe].acquire().await.ok()?;
@@ -131,6 +145,9 @@ pub(super) async fn replace_url(
                 inner.stats.request(ROUTE, false, "upstream");
                 let digest = fill(inner, client, download_url, etag, size).await.ok()?;
                 store::write_atomic(&inner.store, &index, digest.as_bytes()).ok()?;
+                if let Some(lookup) = &lookup {
+                    peer::record(inner, lookup, &digest, size).await;
+                }
                 digest
             }
         };
@@ -150,14 +167,33 @@ pub(super) async fn replace_url(
     Some(message)
 }
 
+async fn peer_url(inner: &Inner, job: &Job, id: &str, lookup: peer::Lookup) -> Option<String> {
+    let _quota = quota::lease(&inner.store).await.ok()?;
+    let record = peer::restore(inner, lookup).await?;
+    grant_archive(&inner.store, id, &record.digest).ok()?;
+    Some(job.blob_url(id, "get", &record.digest))
+}
+
+fn delegated_scope(
+    job: &Job,
+    request: Option<&CacheRequest>,
+    message: &Value,
+    generation: &str,
+) -> Option<peer::Lookup> {
+    let matched = message
+        .get("matchedKey")
+        .or_else(|| message.get("matched_key"))?
+        .as_str()?;
+    peer::Lookup::delegated(job, &request?.version, matched, generation)
+}
+
 async fn issue_pending(
     inner: &Inner,
     job: &Job,
     id: &str,
     key: &str,
-    size: u64,
-    etag: &str,
-    url: &str,
+    (size, etag, url): (u64, &str, &str),
+    lookup: Option<peer::Lookup>,
 ) -> Option<String> {
     let store = &inner.store;
     let index = store.join("actions-origin").join(key);
@@ -176,7 +212,14 @@ async fn issue_pending(
         + std::time::Duration::from_secs(job.expires_at.saturating_sub(seconds()).min(600));
     PENDING
         .lock()
-        .register(&owner, &generation, size, url.into(), etag.into(), expires)
+        .register(
+            &owner,
+            &generation,
+            size,
+            (url.into(), etag.into()),
+            expires,
+            lookup,
+        )
         .ok()?;
     inner.stats.request(ROUTE, false, "upstream");
     Some(job.blob_url(id, "origin", key))
@@ -239,7 +282,7 @@ pub(super) async fn serve_pending(
         socket.write_all(header.as_bytes()).await?;
         return socket.shutdown().await;
     }
-    let result = publish_completed(inner, key, &grant.archive).await;
+    let result = publish_completed(inner, key, &grant.archive, grant.lookup.as_ref()).await;
     socket.shutdown().await?;
     result
 }
@@ -248,6 +291,7 @@ async fn publish_completed(
     inner: &Inner,
     key: &str,
     archive: &async_fill::AsyncArchive,
+    lookup: Option<&peer::Lookup>,
 ) -> io::Result<()> {
     let stripe =
         usize::from(u8::from_str_radix(&key[..2], 16).expect("generation is hex")) % FILLS.len();
@@ -278,7 +322,11 @@ async fn publish_completed(
     drop(file);
     let digest = hash.finalize().to_hex();
     blob::publish_verified(store_dir, staged, &digest)?;
-    store::write_atomic(store_dir, &index, digest.as_bytes())
+    store::write_atomic(store_dir, &index, digest.as_bytes())?;
+    if let Some(lookup) = lookup {
+        peer::record(inner, lookup, &digest, archive.size()).await;
+    }
+    Ok(())
 }
 
 fn metadata(response: &kernal_api::http::Response) -> Option<(u64, &str)> {

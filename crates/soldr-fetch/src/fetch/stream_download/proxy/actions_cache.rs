@@ -14,6 +14,9 @@ mod blob;
 #[path = "actions_cache_origin.rs"]
 mod origin;
 
+#[path = "actions_cache_peer.rs"]
+mod peer;
+
 const TWIRP: &str = "/twirp/";
 const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
 const ARTIFACT_LOOKUP: &str =
@@ -35,6 +38,8 @@ struct Job {
     public_url: String,
     results_url: String,
     blob_secret: String,
+    // Set only by the trusted supervisor for house, non-fork assignments.
+    peer_tenant: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +87,7 @@ pub(super) fn enabled(store: &Path) -> bool {
 
 pub(super) fn prune_entries(store: &Path) {
     origin::prune_index(store);
+    peer::prune(store);
     let mut paths = Vec::new();
     store::files(&store.join("actions-entries"), &mut paths);
     for path in paths {
@@ -92,7 +98,7 @@ pub(super) fn prune_entries(store: &Path) {
 }
 
 pub(super) fn is_target(target: &str) -> bool {
-    target.starts_with(TWIRP) || target.starts_with(BLOBS)
+    target.starts_with(TWIRP) || target.starts_with(BLOBS) || target == peer::PATH
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -114,12 +120,7 @@ impl Job {
         let mut job: Self = read_json(&store.join("actions-jobs").join(id))?;
         job.repository.make_ascii_lowercase();
         let (owner, repo) = job.repository.split_once('/')?;
-        let policy: Fleet = read_json(&store.join("actions-policy.json"))?;
-        (policy.enabled
-            && policy
-                .org_class
-                .get(owner)
-                .is_some_and(|class| class == "house")
+        (house_org(store, owner)
             && !repo.is_empty()
             && !job.write_ref.is_empty()
             && job.expires_at > seconds()
@@ -141,9 +142,11 @@ impl Job {
     }
 
     fn scope(&self, store: &Path, reference: &str, version: &str) -> PathBuf {
-        store
-            .join("actions-entries")
-            .join(hash_parts([&self.repository, reference, version]))
+        let scope = match &self.peer_tenant {
+            Some(tenant) => hash_parts([tenant, &self.repository, reference, version]),
+            None => hash_parts([&self.repository, reference, version]),
+        };
+        store.join("actions-entries").join(scope)
     }
 
     fn blob_url(&self, id: &str, mode: &str, value: &str) -> String {
@@ -153,6 +156,16 @@ impl Job {
             self.blob_secret
         )
     }
+}
+
+fn house_org(store: &Path, owner: &str) -> bool {
+    read_json::<Fleet>(&store.join("actions-policy.json")).is_some_and(|policy| {
+        policy.enabled
+            && policy
+                .org_class
+                .get(owner)
+                .is_some_and(|class| class == "house")
+    })
 }
 
 fn valid_origin(value: &str, allow_http: bool) -> bool {
@@ -177,6 +190,9 @@ fn bearer(head: &Head) -> Option<&str> {
 }
 
 pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) -> io::Result<()> {
+    if head.target == peer::PATH {
+        return peer::serve(inner, socket, &head).await;
+    }
     if let Some(path) = head.target.strip_prefix(BLOBS) {
         return blob::handle(inner, socket, &head, path).await;
     }
@@ -220,7 +236,7 @@ pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: Head) ->
     ) {
         if !request.version.is_empty() && !request.key.is_empty() && request.key.len() <= 512 {
             if let Ok(_lease) = quota::lease(&inner.store).await {
-                if let Ok(Some(response)) = local(&inner.store, job, &id, method, &request).await {
+                if let Ok(Some(response)) = local(inner, job, &id, method, &request).await {
                     return send_json(socket, response).await;
                 }
             }
@@ -327,14 +343,26 @@ async fn delegated_lookup(
 }
 
 async fn local(
-    store: &Path,
+    inner: &Inner,
     job: &Job,
     id: &str,
     method: &str,
     request: &CacheRequest,
 ) -> io::Result<Option<Value>> {
+    let store = &inner.store;
     if method == "GetCacheEntryDownloadURL" {
-        return restore(store, job, id, request);
+        if let Some(hit) = restore(store, job, id, request)? {
+            return Ok(Some(hit));
+        }
+        if let Some(lookup) = peer::Lookup::from_job(job, request) {
+            return match peer::restore(inner, lookup).await {
+                Some(record) => {
+                    restore_response(store, job, id, &record.key, &record.digest).map(Some)
+                }
+                None => Ok(None),
+            };
+        }
+        return Ok(None);
     }
     let key_hash = store::sha256_hex(request.key.as_bytes());
     let entry_path = job
@@ -372,12 +400,17 @@ async fn local(
                 &mut entry,
                 &Entry {
                     key: request.key.clone(),
-                    digest,
+                    digest: digest.clone(),
                 },
             )?;
             entry.as_file().sync_all()?;
             let saved = match entry.persist_noclobber(&entry_path) {
-                Ok(_) => true,
+                Ok(_) => {
+                    if let Some(lookup) = peer::Lookup::from_job(job, request) {
+                        peer::record(inner, &lookup, &digest, size).await;
+                    }
+                    true
+                }
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                     load_entry(store, &entry_path).is_some()
                 }
@@ -435,15 +468,25 @@ fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Res
         )
         .or_else(|| prefix_entry(store, &scope, request));
         if let Some(entry) = entry {
-            grant_archive(store, id, &entry.digest)?;
-            return Ok(Some(json!({
-                "ok": true,
-                "matchedKey": entry.key,
-                "signedDownloadUrl": job.blob_url(id, "get", &entry.digest)
-            })));
+            return restore_response(store, job, id, &entry.key, &entry.digest).map(Some);
         }
     }
     Ok(None)
+}
+
+fn restore_response(
+    store: &Path,
+    job: &Job,
+    id: &str,
+    key: &str,
+    digest: &str,
+) -> io::Result<Value> {
+    grant_archive(store, id, digest)?;
+    Ok(json!({
+        "ok": true,
+        "matchedKey": key,
+        "signedDownloadUrl": job.blob_url(id, "get", digest)
+    }))
 }
 
 fn prefix_entry(store: &Path, scope: &Path, request: &CacheRequest) -> Option<Entry> {
@@ -556,8 +599,16 @@ async fn relay(
                 .as_bytes(),
         );
         if bytes.len() <= LOOKUP_MAX {
-            if let Some(local) =
-                origin::replace_url(inner, job, &id, &bytes, bootstrap_artifact).await
+            let request = serde_json::from_slice::<CacheRequest>(body).ok();
+            if let Some(local) = origin::replace_url(
+                inner,
+                job,
+                &id,
+                &bytes,
+                bootstrap_artifact,
+                request.as_ref(),
+            )
+            .await
             {
                 return send_json(socket, local).await;
             }

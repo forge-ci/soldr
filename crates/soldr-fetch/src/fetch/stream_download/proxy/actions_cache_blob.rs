@@ -249,13 +249,21 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
     let mut output = tokio::fs::File::from_std(temp.reopen()?);
     let mut hasher = Sha256Hasher::new();
     let mut buffer = vec![0; 256 << 10];
+    let mut remaining = size;
     loop {
         let read = input.read(&mut buffer).await?;
         if read == 0 {
             break;
         }
+        let Some(next) = remaining.checked_sub(read as u64) else {
+            return Ok(None);
+        };
+        remaining = next;
         hasher.update(&buffer[..read]);
         output.write_all(&buffer[..read]).await?;
+    }
+    if remaining != 0 {
+        return Ok(None);
     }
     output.sync_all().await?;
     drop(output);
@@ -269,17 +277,7 @@ pub(super) fn publish_verified(
     temp: tempfile::NamedTempFile,
     digest: &str,
 ) -> io::Result<()> {
-    let blob = store::actions_blob_path(store, digest);
-    if let Some(parent) = blob.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    match temp.persist_noclobber(&blob) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.error),
-    }
-    store::touch(&blob);
-    Ok(())
+    store::replace_actions_blob(store, temp, digest)
 }
 
 async fn download(
@@ -539,8 +537,26 @@ pub(super) async fn mirror(
 
 async fn save_verified(
     store: &Path,
+    response: kernal_api::http::Response,
+    size: u64,
+) -> io::Result<String> {
+    save_response(store, response, size, None).await
+}
+
+pub(super) async fn save_expected(
+    store: &Path,
+    response: kernal_api::http::Response,
+    size: u64,
+    digest: &str,
+) -> io::Result<String> {
+    save_response(store, response, size, Some(digest)).await
+}
+
+async fn save_response(
+    store: &Path,
     mut response: kernal_api::http::Response,
     size: u64,
+    expected: Option<&str>,
 ) -> io::Result<String> {
     let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
     let mut output = tokio::fs::File::from_std(temp.reopen()?);
@@ -561,6 +577,35 @@ async fn save_verified(
     output.sync_all().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    publish_verified(store, temp, &digest)?;
+    if let Some(expected) = expected {
+        if digest != expected {
+            return Err(io::Error::other("wrong Actions archive SHA-256"));
+        }
+        store::replace_actions_blob(store, temp, &digest)?;
+    } else {
+        publish_verified(store, temp, &digest)?;
+    }
     Ok(digest)
+}
+
+pub(super) async fn commit_expected(
+    store: &Path,
+    temp: tempfile::NamedTempFile,
+    digest: &str,
+) -> io::Result<()> {
+    let mut file = tokio::fs::File::from_std(temp.reopen()?);
+    let mut buffer = vec![0; 256 << 10];
+    let mut hash = Sha256Hasher::new();
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    drop(file);
+    if hash.finalize().to_hex() != digest {
+        return Err(io::Error::other("wrong Actions archive SHA-256"));
+    }
+    store::replace_actions_blob(store, temp, digest)
 }

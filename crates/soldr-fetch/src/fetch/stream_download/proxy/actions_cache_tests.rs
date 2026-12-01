@@ -64,8 +64,24 @@ async fn serve_fixture_archive(socket: &mut TcpStream, head: &Head, archive_read
     socket.shutdown().await.unwrap();
 }
 
+fn fixture_origin_entry(head: &Head, hit: u64) -> Value {
+    let generation = if head.header("authorization") == Some("Bearer new-generation") {
+        "v2"
+    } else {
+        "v1"
+    };
+    json!({
+        "ok": true, "matchedKey": "existing",
+        "signedDownloadUrl": format!("https://fixture.blob.core.windows.net/archive?versionid={generation}&sig={hit}")
+    })
+}
+
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_hdd(false).await
+    }
+
+    async fn start_with_hdd(hdd: bool) -> Self {
         let store = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = listener.local_addr().unwrap();
@@ -125,10 +141,7 @@ impl Fixture {
                 } else if lookup["key"] == "existing"
                     && head.header("authorization") != Some("Bearer denied")
                 {
-                    json!({
-                        "ok": true, "matchedKey": "existing",
-                        "signedDownloadUrl": format!("https://fixture.blob.core.windows.net/archive?versionid=v1&sig={}", hits.load(Ordering::Relaxed))
-                    })
+                    fixture_origin_entry(&head, hits.load(Ordering::Relaxed))
                 } else {
                     json!({"ok": false, "origin": true})
                 };
@@ -141,10 +154,15 @@ impl Fixture {
             r#"{"enabled":true,"org_class":{"forge-ci":"house","other":"third_party"}}"#,
         )
         .unwrap();
-        let proxy = Proxy::bind(
+        let mut routes = Routes::load(None, store.path()).unwrap();
+        if hdd {
+            routes.quotas.tiers.insert("hdd".into(), 1 << 20);
+        }
+        let proxy = Proxy::bind_with_routes(
             "127.0.0.1:0".parse().unwrap(),
             store.path().into(),
             Some(format!("http://{origin}")),
+            routes,
         )
         .await
         .unwrap();
@@ -996,4 +1014,151 @@ async fn bootstrap_artifact_streams_then_reuses_without_origin_gets() {
     )
     .unwrap();
     assert_eq!(fixture.http("GET", cold_url, "", b"").await.0, 404);
+}
+
+fn configure_peer(fixture: &Fixture, upstream: SocketAddr, allow_hdd: bool) {
+    let secret = store::sha256_hex(b"fixture peer secret");
+    fs::write(
+        fixture.store.path().join("actions-peers.json"),
+        json!({
+            "incoming": {store::sha256_hex(secret.as_bytes()): ["house"]},
+            "origin": format!("http://{upstream}"),
+            "secret": secret,
+            "allow_hdd": allow_hdd,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn peer_job(fixture: &Fixture, token: &str, repo: &str, reference: &str, tenant: &str) {
+    fixture.job(token, repo, reference, &[]);
+    let path = fixture
+        .store
+        .path()
+        .join("actions-jobs")
+        .join(store::sha256_hex(token.as_bytes()));
+    let mut grant: Value = read_json(&path).unwrap();
+    grant["peer_tenant"] = json!(tenant);
+    grant["expires_at"] = json!(seconds() + 600);
+    fs::write(path, grant.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn cache_v2_peer_restore_and_fallback() {
+    let source = Fixture::start().await;
+    let client = Fixture::start_with_hdd(true).await;
+    let unreachable = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let offline = unreachable.local_addr().unwrap();
+    drop(unreachable);
+    configure_peer(&source, client.address, false);
+    configure_peer(&client, source.address, true);
+    peer_job(&source, "save", "forge-ci/soldr", MAIN, "house");
+    peer_job(&client, "restore", "forge-ci/soldr", MAIN, "house");
+    source.save("save", "cross-node", b"archive", false).await;
+    for (token, repo, reference, tenant, version) in [
+        ("tenant", "forge-ci/soldr", MAIN, "other-tenant", VERSION),
+        ("repo", "forge-ci/other", MAIN, "house", VERSION),
+        ("ref", "forge-ci/soldr", PR_ONE, "house", VERSION),
+        ("version", "forge-ci/soldr", MAIN, "house", "wrong-version"),
+    ] {
+        peer_job(&client, token, repo, reference, tenant);
+        let result = client.restore(token, "cross-node", version, &[]).await;
+        assert_eq!(result["origin"], true, "{token}");
+    }
+    let result = client.restore("restore", "cross-", VERSION, &[]).await;
+    assert_eq!(result["matchedKey"], "cross-node");
+    let url = result["signedDownloadUrl"].as_str().unwrap();
+    assert_eq!(
+        client.http("GET", url, "", b"").await,
+        (200, b"archive".to_vec())
+    );
+    assert_eq!(client.upstream.load(Ordering::Relaxed), 4);
+    for (key, archive) in [
+        ("expired", b"expired".as_slice()),
+        ("evicted", b"evicted"),
+        ("corrupt", b"correct"),
+    ] {
+        source.save("save", key, archive, false).await;
+        let digest = store::sha256_hex(archive);
+        let blob = store::actions_blob_path(source.store.path(), &digest);
+        match key {
+            "expired" => {
+                let mut paths = Vec::new();
+                store::files(&source.store.path().join("actions-peer"), &mut paths);
+                let path = paths
+                    .into_iter()
+                    .find(|path| {
+                        path.file_name().unwrap() == store::sha256_hex(key.as_bytes()).as_str()
+                    })
+                    .unwrap();
+                let mut entry: Value = read_json(&path).unwrap();
+                entry["expires_at"] = json!(seconds());
+                fs::write(path, entry.to_string()).unwrap();
+            }
+            "evicted" => fs::remove_file(blob).unwrap(),
+            "corrupt" => fs::write(blob, b"corrupt").unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            client.restore("restore", key, VERSION, &[]).await["origin"],
+            true,
+            "{key}"
+        );
+        assert!(!store::actions_blob_path(client.store.path(), &digest).exists());
+    }
+
+    source.save("save", "tier-order", b"peer", false).await;
+    client.save("restore", "tier-order", b"local", false).await;
+    let local_digest = store::sha256_hex(b"local");
+    let hdd = client.store.path().join("tiers/hdd");
+    assert!(store::actions_blob_path(&hdd, &local_digest).is_file());
+    for (step, expected) in [b"local".as_slice(), b"local", b"peer"]
+        .into_iter()
+        .enumerate()
+    {
+        let result = client.restore("restore", "tier-order", VERSION, &[]).await;
+        let url = result["signedDownloadUrl"].as_str().unwrap();
+        assert_eq!(
+            client.http("GET", url, "", b"").await,
+            (200, expected.to_vec())
+        );
+        let path = store::actions_blob_path(client.store.path(), &local_digest);
+        if step < 2 {
+            fs::remove_file(path).unwrap();
+        }
+        if step == 1 {
+            // Even with the tier mounted and warm, SSD-only policy skips it.
+            configure_peer(&client, source.address, false);
+        }
+    }
+    check_peer_origin_generation(&source, &client).await;
+
+    configure_peer(&client, offline, false);
+    assert_eq!(
+        client.restore("restore", "miss", VERSION, &[]).await["origin"],
+        true
+    );
+}
+
+async fn check_peer_origin_generation(source: &Fixture, client: &Fixture) {
+    source.restore("save", "existing", VERSION, &[]).await;
+    assert_eq!(source.archive_gets.load(Ordering::Relaxed), 1);
+    let result = client.restore("restore", "existing", VERSION, &[]).await;
+    let url = result["signedDownloadUrl"].as_str().unwrap();
+    assert_eq!(
+        client.http("GET", url, "", b"").await,
+        (200, b"archive".to_vec())
+    );
+    assert_eq!(client.archive_gets.load(Ordering::Relaxed), 0);
+    peer_job(client, "denied", "forge-ci/soldr", MAIN, "house");
+    assert_eq!(
+        client.restore("denied", "existing", VERSION, &[]).await["ok"],
+        false
+    );
+    peer_job(client, "new-generation", "forge-ci/soldr", MAIN, "house");
+    client
+        .restore("new-generation", "existing", VERSION, &[])
+        .await;
+    assert_eq!(client.archive_gets.load(Ordering::Relaxed), 1);
 }

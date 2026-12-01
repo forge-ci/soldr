@@ -41,6 +41,20 @@ pub(super) fn actions_blob_path(store: &Path, digest: &str) -> PathBuf {
     sharded(store, "actions-blobs", digest)
 }
 
+/// Commit an already verified Actions blob, replacing any damaged local copy.
+pub(super) fn replace_actions_blob(
+    store: &Path,
+    temp: tempfile::NamedTempFile,
+    digest: &str,
+) -> io::Result<()> {
+    let path = actions_blob_path(store, digest);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn url_key(url: &str) -> String {
     sha256_hex(url.as_bytes())
 }

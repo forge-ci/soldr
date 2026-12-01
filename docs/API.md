@@ -3083,6 +3083,7 @@ for `pull_request`. The job record is JSON.
 | `public_url` | HTTPS origin of this proxy |
 | `results_url` | Original GitHub Actions results origin |
 | `blob_secret` | Random 32-byte capability encoded as lowercase hex |
+| `peer_tenant` | Optional tenant ID from the trusted assignment. Set only for eligible house jobs without fork involvement. |
 
 Set `ACTIONS_RESULTS_URL` to the proxy origin only after provisioning succeeds
 and the endpoint is reachable. Remove the job record at teardown to revoke its
@@ -3107,6 +3108,25 @@ download deadlines through the runner canary. Archive
 body bytes fetched by the proxy are reported under
 `actions-cache-origin-archive`; downloads that fall back directly to
 GitHub require runner-side egress accounting.
+
+For the Actions peer pilot, place `actions-peers.json` in the protected proxy
+store. Its optional `origin` is the other proxy's HTTPS origin and `secret` is
+that proxy's incoming host credential. Generate an independent random 32-byte
+credential per direction, encoded as lowercase hex. Set `incoming` to a map
+from SHA-256 of the credential's hexadecimal string to the tenant IDs that
+host may attest. Expose `/_soldr/actions-peer/v1` only through the peer HTTPS
+listener on the fleet tailnet and restrict it to trusted fleet hosts.
+
+The proxy checks the credential and scope at lookup and again at transfer.
+It verifies size and SHA-256 before publishing a peer archive locally.
+Metadata expires after 24 hours. For GitHub-backed archives, each receiver
+obtains its own GitHub authorization for the same archive generation before
+requesting bytes from the peer. Peer requests carry neither the runtime token
+nor the signed GitHub URL. The proxy tries the local store, then the optional
+HDD tier, then the peer with a 10-second budget, and falls back to GitHub.
+The local HDD tier requires `allow_hdd: true` in `actions-peers.json` and a
+configured `hdd` storage quota. Mount the HDD at `<store>/tiers/hdd` before
+enabling it. Leave `allow_hdd` unset on SSD-only hosts.
 
 **Proxy policy and quotas.** Pass `--routes <file.yaml>` to
 **Host mode.** Run `soldr proxy serve --host-mode --store <dir> --routes <policy.yaml>

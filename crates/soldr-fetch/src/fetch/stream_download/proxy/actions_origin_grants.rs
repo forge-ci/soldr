@@ -11,6 +11,7 @@ pub struct Grant {
     pub signed_url: String,
     pub etag: String,
     pub transfer: Arc<super::response_mode::ResponseMode>,
+    pub(super) lookup: Option<super::peer::Lookup>,
     expires: Instant,
 }
 
@@ -36,9 +37,9 @@ impl Grants {
         job: &str,
         generation: &str,
         size: u64,
-        signed_url: String,
-        etag: String,
+        (signed_url, etag): (String, String),
         expires: Instant,
+        lookup: Option<super::peer::Lookup>,
     ) -> io::Result<()> {
         let now = Instant::now();
         self.jobs.retain(|_, grant| grant.expires > now);
@@ -85,6 +86,7 @@ impl Grants {
                 signed_url,
                 etag,
                 transfer,
+                lookup,
                 expires,
             },
         );
