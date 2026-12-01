@@ -126,6 +126,8 @@ pub struct Routes {
     pub routes: Vec<Route>,
     #[serde(skip)]
     pub quotas: Quotas,
+    #[serde(skip)]
+    pub hosts: std::collections::BTreeSet<String>,
 }
 
 impl Routes {
@@ -171,10 +173,10 @@ impl Routes {
                     )
                 },
                 digest("github.com/", Some("/releases/download/")),
-                // Go: the sumdb `h1:` hash covers the extracted module tree,
-                // not the `.zip` bytes, so nothing here can verify a module
-                // before it is shared. Stream-only; `go` checks GOSUMDB.
-                route("proxy.golang.org/", Mode::Immutable, Verifier::None, 0),
+                Route {
+                    max_stale_secs: 3600,
+                    ..route("proxy.golang.org/", Mode::Mutable, Verifier::None, 300)
+                },
                 route(
                     "static.rust-lang.org/dist/channel-",
                     Mode::Mutable,
@@ -208,6 +210,7 @@ impl Routes {
                 ),
             ],
             quotas: Quotas::default(),
+            hosts: Default::default(),
         };
         for &(host, root) in super::archive_indexes::APT_ARCHIVES {
             builtins.routes.push(index(

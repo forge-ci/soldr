@@ -29,12 +29,8 @@
 //! artifact's index itself where the index location follows from the URL
 //! (crates, npm, GitHub); a PyPI file whose index was never seen streams.
 //!
-//! **Go modules are stream-only.** The go.sum / sumdb `h1:` hash is a hash
-//! of the module's extracted file tree (dirhash), not of the `.zip` bytes,
-//! and `.mod`/`.info` files have no byte digest at all. Verifying a zip
-//! would mean unzipping it and trusting an unsigned sumdb lookup, so the
-//! proxy does not share Go objects across clients; `go` itself still checks
-//! GOSUMDB.
+//! Go artifacts are verified against a trusted, operator-provisioned
+//! `go.sum`. Requests without a pin stream through to the Go client.
 
 use base64::Engine;
 use sha2::Digest;
@@ -95,6 +91,10 @@ pub enum Expect {
     Sha256(String),
     /// Standard base64 of the sha512 (npm `integrity`).
     Sha512(String),
+    GoH1 {
+        digest: String,
+        module_file: bool,
+    },
 }
 
 impl Expect {
@@ -102,6 +102,10 @@ impl Expect {
         match self {
             Self::Sha256(hex) => format!("sha256 {hex}"),
             Self::Sha512(b64) => format!("sha512 {b64}"),
+            Self::GoH1 {
+                digest,
+                module_file,
+            } => format!("h1 {module_file} {digest}"),
         }
     }
 
