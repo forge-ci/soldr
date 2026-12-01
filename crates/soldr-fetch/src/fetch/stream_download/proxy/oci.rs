@@ -17,6 +17,9 @@ use super::{
 };
 use crate::fetch::stream_download::head_request;
 
+#[path = "oci/hosts.rs"]
+pub(super) mod hosts;
+
 const HUB: &str = "registry-1.docker.io";
 const TTL: Duration = Duration::from_secs(60);
 
@@ -140,8 +143,8 @@ pub(super) async fn handle(inner: &Inner, socket: &mut TcpStream, head: &Head) -
         .iter()
         .any(|name| head.header(name).is_some())
     {
-        let anonymous_hub = (host == HUB && !credentialed).then_some(pull.repository);
-        let response = upstream(inner, &url, head, head_only, anonymous_hub, None).await;
+        let anonymous_pull = (!credentialed).then_some(&pull);
+        let response = upstream(inner, &url, head, head_only, anonymous_pull, None).await;
         return relay(inner, socket, head_only, response).await;
     }
 
@@ -158,7 +161,7 @@ async fn upstream(
     url: &str,
     head: &Head,
     head_only: bool,
-    anonymous_hub: Option<&str>,
+    anonymous_pull: Option<&Pull<'_>>,
     etag: Option<&str>,
 ) -> io::Result<Response> {
     let mut request = if head_only {
@@ -187,26 +190,33 @@ async fn upstream(
     }
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
     let response = request.execute(url, &[]).await?;
-    let Some(repository) = anonymous_hub.filter(|_| hub_challenge(&response)) else {
+    let Some(pull) = anonymous_pull.filter(|_| bearer_challenge(&response)) else {
         return Ok(response);
     };
-    let Some(token) = hub_token(inner, repository).await else {
+    let Some(token) = anonymous_token(inner, pull).await else {
         return Ok(response);
     };
     request.bearer_auth(&token).execute(url, &[]).await
 }
 
-fn hub_challenge(response: &Response) -> bool {
+fn bearer_challenge(response: &Response) -> bool {
     response.status() == 401
         && header_str(response, "www-authenticate")
             .is_some_and(|value| value.to_ascii_lowercase().starts_with("bearer "))
 }
 
-async fn hub_token(inner: &Inner, repository: &str) -> Option<String> {
+async fn anonymous_token(inner: &Inner, pull: &Pull<'_>) -> Option<String> {
     // The token authority and pull scope are fixed by the route. Client
     // credentials and upstream-provided token URLs are never used here.
-    let path = format!("/token?service=registry.docker.io&scope=repository:{repository}:pull");
-    let url = origin_url(inner, "auth.docker.io", &path);
+    let (authority, endpoint, service) = match pull.host {
+        HUB => ("auth.docker.io", "/token", "registry.docker.io"),
+        "ghcr.io" => ("ghcr.io", "/token", "ghcr.io"),
+        "public.ecr.aws" => ("public.ecr.aws", "/token/", "public.ecr.aws"),
+        _ => return None,
+    };
+    let repository = pull.repository;
+    let path = format!("{endpoint}?service={service}&scope=repository:{repository}:pull");
+    let url = origin_url(inner, authority, &path);
     let mut response = get_request(&inner.client, &url)
         .execute(&url, &[])
         .await
@@ -239,7 +249,7 @@ async fn blob(
             return cached_file(inner, socket, head_only, file, &path, digest, None).await;
         }
     }
-    let response = upstream(inner, url, head, head_only, hub_repository(pull), None).await;
+    let response = upstream(inner, url, head, head_only, Some(pull), None).await;
     let mut response = match response {
         Ok(response) if !head_only && response.status() == 200 => response,
         response => return relay(inner, socket, head_only, response).await,
@@ -295,10 +305,6 @@ async fn fill_blob(
     Ok((file, size, verified))
 }
 
-fn hub_repository<'a>(pull: &Pull<'a>) -> Option<&'a str> {
-    (pull.host == HUB).then_some(pull.repository)
-}
-
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Manifest {
     digest: String,
@@ -345,17 +351,7 @@ async fn manifest(
             let refresh = if fresh || pull.digest().is_some() {
                 None
             } else {
-                Some(
-                    upstream(
-                        inner,
-                        url,
-                        head,
-                        false,
-                        hub_repository(pull),
-                        stored.etag.as_deref(),
-                    )
-                    .await,
-                )
+                Some(upstream(inner, url, head, false, Some(pull), stored.etag.as_deref()).await)
             };
             match refresh {
                 Some(response) if !response.as_ref().is_ok_and(|res| res.status() == 304) => {
@@ -380,7 +376,7 @@ async fn manifest(
                 }
             }
         }
-        None => upstream(inner, url, head, upstream_head, hub_repository(pull), None).await,
+        None => upstream(inner, url, head, upstream_head, Some(pull), None).await,
     };
     match response {
         Ok(response) if !upstream_head && response.status() == 200 => {

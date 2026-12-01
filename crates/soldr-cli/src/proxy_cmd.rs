@@ -42,6 +42,15 @@ pub(crate) enum ProxyCommand {
         #[arg(long, requires = "host_mode")]
         upstream_resolver: Option<SocketAddr>,
     },
+    /// Print a containerd hosts.toml for a supported non-Hub OCI registry.
+    ContainerdHosts {
+        /// Registry namespace (ghcr.io, quay.io, mcr.microsoft.com, public.ecr.aws).
+        #[arg(long)]
+        registry: String,
+        /// Base HTTP(S) URL of the Soldr proxy.
+        #[arg(long)]
+        mirror: String,
+    },
     /// Print store size, entry counts and the last server's counters.
     Stats {
         #[arg(long)]
@@ -148,6 +157,13 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                 proxy.local_addr()?
             );
             proxy.serve().await?;
+            Ok(0)
+        }
+        ProxyCommand::ContainerdHosts { registry, mirror } => {
+            print!(
+                "{}",
+                crate::fetch::proxy::containerd_hosts_toml(&mirror, &registry)?
+            );
             Ok(0)
         }
         ProxyCommand::Stats { store, json, job } => run_stats(store, json, job),
