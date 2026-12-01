@@ -850,6 +850,12 @@ def report_results(
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
+def _checks_for_lane(lane: str, base_ref: str | None) -> list[Check]:
+    if lane == "dependency-policy":
+        return checks(base_ref, strict_audit=True)
+    return checks(base_ref) if base_ref else checks()
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -875,10 +881,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     if hosted_attestation:
         wanted = (*wanted, "rust")
-    if args.lane == "dependency-policy":
-        available = checks(base_ref, strict_audit=True)
-    else:
-        available = checks(base_ref) if base_ref else checks()
+    available = _checks_for_lane(args.lane, base_ref)
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]
