@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use kernal_api::{hash::Sha256Hasher, http::Client};
@@ -47,9 +47,11 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{is_mirrored_host, MIRROR_SHA256_HEADER};
 use crate::fetch::stream_download::{
-    asset_http_client, get_request, next_asset_chunk, safe_asset_url,
+    asset_http_client, asset_http_client_no_redirect, get_request, next_asset_chunk,
+    safe_asset_url, MAX_REDIRECT_HOPS,
 };
 use crate::platform::sync::Mutex;
+use download::{passthrough, relay_private_redirect, revalidate_index, signed_url, upstream_get};
 use ecosystems::Expect;
 use routes::{IndexKind, Mode, Route, Routes, Verifier};
 
@@ -57,6 +59,8 @@ use routes::{IndexKind, Mode, Route, Routes, Verifier};
 mod actions_cache;
 #[path = "proxy/archive_indexes.rs"]
 mod archive_indexes;
+#[path = "proxy/download.rs"]
+mod download;
 #[path = "proxy/ecosystems.rs"]
 pub mod ecosystems;
 #[path = "proxy/go_sum.rs"]
@@ -97,6 +101,7 @@ struct Inner {
     upstream: Option<String>,
     routes: Routes,
     client: Client,
+    download_client: Client,
     actions_client: Option<Client>,
     inflight: Mutex<HashMap<(String, String), Fetch>>,
     stats: Arc<ProxyStats>,
@@ -179,8 +184,14 @@ impl Proxy {
             }
         }
         let client = match upstream_resolver {
-            Some(server) => host::upstream_client(server)?,
+            Some(server) => host::upstream_client(server, MAX_REDIRECT_HOPS)?,
             None => asset_http_client("soldr proxy upstream").map_err(io::Error::other)?,
+        };
+        let download_client = match upstream_resolver {
+            Some(server) => host::upstream_client(server, 0)?,
+            None => {
+                asset_http_client_no_redirect("soldr proxy downloads").map_err(io::Error::other)?
+            }
         };
         let upstream = upstream.map(|base| base.trim_end_matches('/').to_owned());
         let listener = TcpListener::bind(listen).await?;
@@ -213,6 +224,7 @@ impl Proxy {
                 upstream,
                 routes,
                 client,
+                download_client,
                 inflight: Mutex::new(HashMap::new()),
                 stats,
                 tree_root,
@@ -261,11 +273,14 @@ impl Proxy {
             let inner = Arc::clone(&self.inner);
             let host = self.host_mode.as_ref().map(host::HostMode::context);
             tokio::spawn(async move {
+                let private = AtomicBool::new(false);
                 let _ = match host {
-                    Some(host) => host.handle(&inner, socket, source, tls).await,
-                    None => handle(&inner, socket).await,
+                    Some(host) => host.handle(&inner, socket, source, tls, &private).await,
+                    None => handle(&inner, socket, &private).await,
                 };
-                inner.stats.persist(&inner.store);
+                if !private.into_inner() {
+                    inner.stats.persist(&inner.store);
+                }
             });
         }
     }
@@ -399,6 +414,7 @@ struct Req<'a> {
     head_only: bool,
     cache_available: bool,
     bypass_headers: Vec<(&'static str, String)>,
+    private: &'a AtomicBool,
 }
 
 impl Req<'_> {
@@ -464,7 +480,7 @@ async fn tree_hit(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Res
     respond_status(socket, 204).await
 }
 
-async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
+async fn handle(inner: &Inner, mut socket: TcpStream, private: &AtomicBool) -> io::Result<()> {
     let head = read_head(&mut socket).await?;
     if inner.actions_client.is_some() && actions_cache::is_target(&head.target) {
         return actions_cache::handle(inner, &mut socket, head).await;
@@ -478,27 +494,25 @@ async fn handle(inner: &Inner, mut socket: TcpStream) -> io::Result<()> {
         let _lease = quota::lease(&inner.store).await?;
         return oci::handle(inner, &mut socket, &head).await;
     }
-    // Credentials are never relayed or cached on download routes.
-    if head.header("authorization").is_some() || head.header("cookie").is_some() {
-        return respond_status(&mut socket, 403).await;
-    }
     if head.method == "POST" {
+        if head.header("authorization").is_some() || head.header("cookie").is_some() {
+            return respond_status(&mut socket, 403).await;
+        }
         return tree_hit(inner, &mut socket, &head).await;
     }
-    let Some((host, path, named)) = split_target(&head.target) else {
+    let Some(target) = split_target(&head.target) else {
         return respond_status(&mut socket, 400).await;
     };
-    handle_download(inner, &mut socket, &head, host, path, named, false).await
+    handle_download(inner, &mut socket, &head, target, false, private).await
 }
 
 async fn handle_download(
     inner: &Inner,
     socket: &mut impl DownloadSocket,
     head: &Head,
-    host: String,
-    path: String,
-    named: bool,
+    (host, path, named): (String, String, bool),
     host_mode: bool,
+    private: &AtomicBool,
 ) -> io::Result<()> {
     let route = inner.routes.matching(&host, &path);
     let req = Req {
@@ -516,10 +530,11 @@ async fn handle_download(
             .into_iter()
             .filter_map(|key| head.header(key).map(|value| (key, value.to_owned())))
             .collect(),
+        private,
     };
-    if !req.bypass_headers.is_empty() {
-        let mut req = req;
-        req.cache_available = false;
+    if !req.bypass_headers.is_empty() || url::Url::parse(&req.url).is_ok_and(|url| signed_url(&url))
+    {
+        private.store(true, Ordering::Relaxed);
         return stream_only(inner, socket, &req, head.header("range")).await;
     }
     // Host-mode requests do not authenticate a caller-supplied digest.
@@ -626,7 +641,7 @@ async fn stream_only(
     range: Option<&str>,
 ) -> io::Result<()> {
     inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
-    let reason = if !req.bypass_headers.is_empty() {
+    let reason = if req.private.load(Ordering::Relaxed) {
         "credentials"
     } else if range.is_some() {
         "range"
@@ -654,8 +669,8 @@ async fn route_digest(inner: &Inner, route: &Route, req: &Req<'_>) -> Option<Exp
             }
             let sidecar = format!("{}.sha256", req.url);
             inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-            let mut response = upstream_get(inner, &sidecar, &[]).await.ok()?;
-            if response.status() != 200 {
+            let (mut response, signed) = upstream_get(inner, &sidecar, &[]).await.ok()?;
+            if signed || response.status() != 200 {
                 return None;
             }
             let body = read_body(&mut response, 4096).await.ok()?;
@@ -684,8 +699,8 @@ async fn index_digest(inner: &Inner, req: &Req<'_>) -> Option<Expect> {
     let (host, path, kind) = ecosystems::index_for(&req.host, &req.path)?;
     let url = origin_url(inner, host, &path);
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let mut response = upstream_get(inner, &url, &[]).await.ok()?;
-    if response.status() != 200 {
+    let (mut response, signed) = upstream_get(inner, &url, &[]).await.ok()?;
+    if signed || response.status() != 200 {
         return None;
     }
     let body = read_body(&mut response, MAX_MUTABLE_BYTES).await.ok()?;
@@ -763,7 +778,13 @@ async fn serve_mutable(
         inner.stats.request(req.label(), true, "fresh");
         return serve_cached_index(inner, socket, req, route, entry, body).await;
     }
-    let response = get_index(inner, req, cached.as_ref().map(|(entry, _)| entry)).await;
+    let response = match revalidate_index(inner, req, cached.as_ref().map(|(entry, _)| entry)).await
+    {
+        Ok((response, true)) => {
+            return relay_private_redirect(inner, socket, req, response).await;
+        }
+        other => other.map(|(response, _)| response),
+    };
     let status = response.as_ref().map_or(502, |response| response.status());
     if status >= 500 || response.is_err() {
         let stale_ms = ttl_ms + u128::from(route.max_stale_secs) * 1000;
@@ -838,25 +859,6 @@ async fn serve_mutable(
     }
 }
 
-async fn get_index(
-    inner: &Inner,
-    req: &Req<'_>,
-    cached: Option<&store::MutableEntry>,
-) -> io::Result<kernal_api::http::Response> {
-    let mut conditional = req.accept_header();
-    if let Some(entry) = cached {
-        inner.stats.revalidations.fetch_add(1, Ordering::Relaxed);
-        if let Some(etag) = &entry.etag {
-            conditional.push(("if-none-match", etag.as_str()));
-        }
-        if let Some(modified) = &entry.last_modified {
-            conditional.push(("if-modified-since", modified.as_str()));
-        }
-    }
-    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    upstream_get(inner, &req.url, &conditional).await
-}
-
 async fn serve_new_index(
     inner: &Inner,
     socket: &mut impl DownloadSocket,
@@ -876,76 +878,4 @@ async fn serve_new_index(
         let _ = store::mutable_store(&req.cache, key, Some(&body), meta);
     }
     serve_index(inner, socket, req, rewrite, body, meta.content_type, false).await
-}
-
-async fn upstream_get(
-    inner: &Inner,
-    url: &str,
-    extra: &[(&'static str, &str)],
-) -> io::Result<kernal_api::http::Response> {
-    let mut request = get_request(&inner.client, url).header("accept-encoding", "identity");
-    for (name, value) in extra {
-        request = request.header(name, (*value).to_owned());
-    }
-    // Straight to the origin: never re-enter `SOLDR_DOWNLOAD_MIRROR` (which
-    // may name this proxy).
-    request.execute(url, &[]).await
-}
-
-/// Relay an upstream response without storing it.
-async fn passthrough(
-    inner: &Inner,
-    socket: &mut impl DownloadSocket,
-    req: &Req<'_>,
-    range: Option<&str>,
-) -> io::Result<()> {
-    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let mut extra = req.accept_header();
-    extra.extend(range.map(|range| ("range", range)));
-    extra.extend(
-        req.bypass_headers
-            .iter()
-            .map(|(key, value)| (*key, value.as_str())),
-    );
-    let Ok(mut response) = upstream_get(inner, &req.url, &extra).await else {
-        return respond_status(socket, 502).await;
-    };
-    let status = response.status();
-    note_status(req, status);
-    let mut head = format!(
-        "HTTP/1.1 {status} {}\r\nConnection: close\r\n",
-        reason(status)
-    );
-    if let Some(length) = response.content_length() {
-        head.push_str(&format!("Content-Length: {length}\r\n"));
-    }
-    for name in [
-        "content-type",
-        "content-range",
-        "accept-ranges",
-        "etag",
-        "last-modified",
-    ] {
-        if let Some(value) = header_str(&response, name) {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-    }
-    head.push_str("\r\n");
-    socket.write_all(head.as_bytes()).await?;
-    let mut relayed = 0u64;
-    if !req.head_only {
-        while let Some(chunk) = next_asset_chunk(&mut response).await? {
-            socket.write_all(chunk.as_ref()).await?;
-            relayed += chunk.as_ref().len() as u64;
-        }
-    }
-    inner.stats.account(
-        req.label(),
-        RouteBytes {
-            served: relayed,
-            upstream: relayed,
-            ..RouteBytes::default()
-        },
-    );
-    socket.shutdown().await
 }

@@ -143,7 +143,7 @@ async fn fixture_proxy(
     .await
     .unwrap();
     let limits = Limits::default();
-    Arc::get_mut(&mut proxy.inner).unwrap().client =
+    Arc::get_mut(&mut proxy.inner).unwrap().download_client =
         Client::with_test_root(limits, origin_ca.pem().as_bytes()).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(node_ca.der().clone()).unwrap();

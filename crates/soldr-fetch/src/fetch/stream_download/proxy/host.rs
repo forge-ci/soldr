@@ -103,7 +103,10 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
-pub(super) fn upstream_client(server: SocketAddr) -> io::Result<kernal_api::http::Client> {
+pub(super) fn upstream_client(
+    server: SocketAddr,
+    max_redirects: u8,
+) -> io::Result<kernal_api::http::Client> {
     use crate::fetch::stream_download as assets;
     use n0_dns_resolver::{DnsProtocol, DnsResolver, Nameserver};
     crate::fetch::net_guard::ensure_network_allowed("soldr proxy upstream")
@@ -114,7 +117,7 @@ pub(super) fn upstream_client(server: SocketAddr) -> io::Result<kernal_api::http
             .build(),
     );
     let limits = kernal_api::http::Limits {
-        max_redirects: assets::MAX_REDIRECT_HOPS,
+        max_redirects,
         max_body_bytes: u64::MAX,
         read_timeout: assets::ASSET_SAFETY_TIMEOUT + assets::ASSET_IDLE_TIMEOUT,
         total_timeout: assets::ASSET_SAFETY_TIMEOUT
@@ -196,6 +199,7 @@ impl Context {
         mut socket: TcpStream,
         source: IpAddr,
         tls: bool,
+        private: &std::sync::atomic::AtomicBool,
     ) -> io::Result<()> {
         if tls {
             let mut socket =
@@ -207,9 +211,11 @@ impl Context {
                 .server_name()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            self.download(inner, &mut socket, source, Some(host)).await
+            self.download(inner, &mut socket, source, Some(host), private)
+                .await
         } else {
-            self.download(inner, &mut socket, source, None).await
+            self.download(inner, &mut socket, source, None, private)
+                .await
         }
     }
 
@@ -219,6 +225,7 @@ impl Context {
         socket: &mut impl DownloadSocket,
         source: IpAddr,
         sni: Option<String>,
+        private: &std::sync::atomic::AtomicBool,
     ) -> io::Result<()> {
         let head = tokio::time::timeout(Duration::from_secs(10), read_head(socket)).await??;
         let authority = head.header("host").unwrap_or_default();
@@ -254,14 +261,14 @@ impl Context {
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|data| serde_json::from_slice::<BTreeMap<IpAddr, String>>(&data).ok())
             .and_then(|mut jobs| jobs.remove(&source));
+        let request_host = host.clone();
         let request = handle_download(
             inner,
             socket,
             &head,
-            host.clone(),
-            head.target.clone(),
-            false,
+            (request_host, head.target.clone(), false),
             true,
+            private,
         );
         match job {
             Some(job) => stats::JOB.scope((job, host), request).await,
