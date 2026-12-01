@@ -37,12 +37,7 @@ fn emit_indexed_line(
 ) {
     eprintln!(
         "{}",
-        format_indexed_line(
-            packed,
-            origin,
-            compile_duration_ms,
-            save_elapsed_ms
-        )
+        format_indexed_line(packed, origin, compile_duration_ms, save_elapsed_ms)
     );
 }
 
@@ -92,16 +87,18 @@ struct RecipeSanitizeReport {
     plugin_keys_removed: usize,
     path_dependencies_rewritten: usize,
     patches_removed: usize,
+    has_local_workspace_paths: bool,
 }
 
 impl RecipeSanitizeReport {
-    fn needs_exact_build(self) -> bool {
+    fn needs_exact_supplement(self) -> bool {
         self.path_dependencies_rewritten > 0 || self.patches_removed > 0
     }
 }
 
 fn sanitize_cargo_chef_recipe(
     recipe_path: &Path,
+    manifest_dir: &Path,
 ) -> Result<RecipeSanitizeReport, SoldrError> {
     let raw = std::fs::read_to_string(recipe_path).map_err(|e| {
         SoldrError::Other(format!(
@@ -117,8 +114,15 @@ fn sanitize_cargo_chef_recipe(
     })?;
 
     let mut report = RecipeSanitizeReport::default();
-    let excluded = recipe_excluded_paths(&recipe);
-    let locked_versions = recipe_locked_path_versions(&recipe);
+    let repo_root =
+        find_git_worktree_root(manifest_dir).unwrap_or_else(|| manifest_dir.to_path_buf());
+    let paths = RecipePathSources {
+        manifest_dir,
+        repo_root: repo_root.canonicalize().unwrap_or(repo_root),
+        excluded: recipe_excluded_paths(&recipe),
+        present: recipe_manifest_dirs(&recipe),
+        locked_versions: recipe_locked_path_versions(&recipe),
+    };
     let Some(manifests) = recipe
         .get_mut("skeleton")
         .and_then(|value| value.get_mut("manifests"))
@@ -142,20 +146,14 @@ fn sanitize_cargo_chef_recipe(
         let (sanitized, count) = strip_generated_plugin_lines(contents);
         report.plugin_keys_removed += count;
         let owner = manifest_dir_of(&relative);
-        let (sanitized, rewritten, patches_removed) = rewrite_excluded_paths_to_registry(
-            &sanitized,
-            &owner,
-            &excluded,
-            &locked_versions,
-        );
-        report.path_dependencies_rewritten += rewritten;
-        report.patches_removed += patches_removed;
-        if count + rewritten + patches_removed > 0 {
-            *contents_value = serde_json::Value::String(sanitized);
+        let rewritten = rewrite_excluded_paths_to_registry(&sanitized, &owner, &paths, &mut report);
+        if let Some(contents) = rewritten.or_else(|| (count > 0).then_some(sanitized)) {
+            *contents_value = serde_json::Value::String(contents);
         }
     }
 
-    if report != RecipeSanitizeReport::default() {
+    if report.plugin_keys_removed + report.path_dependencies_rewritten + report.patches_removed > 0
+    {
         let encoded = serde_json::to_vec(&recipe).map_err(|e| {
             SoldrError::Other(format!(
                 "soldr cook: failed to serialize sanitized recipe {}: {e}",
@@ -214,7 +212,10 @@ fn recipe_excluded_paths(recipe: &serde_json::Value) -> Vec<String> {
         return Vec::new();
     };
     let Some(root) = manifests.iter().find(|manifest| {
-        manifest.get("relative_path").and_then(|value| value.as_str()) == Some("Cargo.toml")
+        manifest
+            .get("relative_path")
+            .and_then(|value| value.as_str())
+            == Some("Cargo.toml")
     }) else {
         return Vec::new();
     };
@@ -230,23 +231,53 @@ fn recipe_excluded_paths(recipe: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+struct RecipePathSources<'a> {
+    manifest_dir: &'a Path,
+    repo_root: std::path::PathBuf,
+    excluded: Vec<String>,
+    present: std::collections::HashSet<String>,
+    locked_versions: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl RecipePathSources<'_> {
+    /// Only a resolved path outside the repo may be replaced by a published
+    /// package. An in-tree crate omitted by chef needs the real workspace.
+    fn should_redirect(
+        &self,
+        owner: &str,
+        path: &str,
+        has_local_workspace_paths: &mut bool,
+    ) -> bool {
+        let relative = join_manifest_relative(owner, path);
+        let excluded = self
+            .excluded
+            .iter()
+            .any(|prefix| relative == *prefix || relative.starts_with(&format!("{prefix}/")));
+        if !excluded && self.present.contains(&relative) {
+            return false;
+        }
+        let Ok(source) = self.manifest_dir.join(owner).join(path).canonicalize() else {
+            return false;
+        };
+        if source.starts_with(&self.repo_root) {
+            *has_local_workspace_paths = true;
+            return false;
+        }
+        excluded
+    }
+}
+
 fn rewrite_excluded_paths_to_registry(
     contents: &str,
     owner: &str,
-    excluded: &[String],
-    locked_versions: &std::collections::BTreeMap<String, Vec<String>>,
-) -> (String, usize, usize) {
+    paths: &RecipePathSources<'_>,
+    report: &mut RecipeSanitizeReport,
+) -> Option<String> {
     let Ok(mut doc) = toml::from_str::<toml::Value>(contents) else {
-        return (contents.to_string(), 0, 0);
+        return None;
     };
-    let mut rewritten = 0usize;
-    rewrite_dependency_tables(
-        &mut doc,
-        owner,
-        excluded,
-        locked_versions,
-        &mut rewritten,
-    );
+    let before = report.path_dependencies_rewritten;
+    rewrite_dependency_tables(&mut doc, owner, paths, report);
 
     let mut patches_removed = 0usize;
     if let Some(patches) = doc.get_mut("patch").and_then(|value| value.as_table_mut()) {
@@ -256,56 +287,53 @@ fn rewrite_excluded_paths_to_registry(
         {
             let before = source.len();
             source.retain(|_, spec| {
-                let excluded_patch = spec
-                    .get("path")
-                    .and_then(toml::Value::as_str)
-                    .is_some_and(|path| path_is_excluded(owner, path, excluded));
+                let excluded_patch =
+                    spec.get("path")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|path| {
+                            paths.should_redirect(
+                                owner,
+                                path,
+                                &mut report.has_local_workspace_paths,
+                            )
+                        });
                 !excluded_patch
             });
             patches_removed += before - source.len();
         }
     }
-    let encoded = toml::to_string(&doc).unwrap_or_else(|_| contents.to_string());
-    (encoded, rewritten, patches_removed)
+    report.patches_removed += patches_removed;
+    if report.path_dependencies_rewritten != before || patches_removed > 0 {
+        return toml::to_string(&doc).ok();
+    }
+    None
 }
 
 fn rewrite_dependency_tables(
     doc: &mut toml::Value,
     owner: &str,
-    excluded: &[String],
-    locked_versions: &std::collections::BTreeMap<String, Vec<String>>,
-    rewritten: &mut usize,
+    paths: &RecipePathSources<'_>,
+    report: &mut RecipeSanitizeReport,
 ) {
-    let Some(table) = doc.as_table_mut() else { return };
+    let Some(table) = doc.as_table_mut() else {
+        return;
+    };
     for name in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        rewrite_dependency_table(
-            table.get_mut(name),
-            owner,
-            excluded,
-            locked_versions,
-            rewritten,
-        );
+        rewrite_dependency_table(table.get_mut(name), owner, paths, report);
     }
-    if let Some(workspace) = table.get_mut("workspace").and_then(toml::Value::as_table_mut) {
-        rewrite_dependency_table(
-            workspace.get_mut("dependencies"),
-            owner,
-            excluded,
-            locked_versions,
-            rewritten,
-        );
+    if let Some(workspace) = table
+        .get_mut("workspace")
+        .and_then(toml::Value::as_table_mut)
+    {
+        rewrite_dependency_table(workspace.get_mut("dependencies"), owner, paths, report);
     }
     if let Some(targets) = table.get_mut("target").and_then(toml::Value::as_table_mut) {
         for (_, target) in targets.iter_mut() {
-            let Some(target) = target.as_table_mut() else { continue };
+            let Some(target) = target.as_table_mut() else {
+                continue;
+            };
             for name in ["dependencies", "dev-dependencies", "build-dependencies"] {
-                rewrite_dependency_table(
-                    target.get_mut(name),
-                    owner,
-                    excluded,
-                    locked_versions,
-                    rewritten,
-                );
+                rewrite_dependency_table(target.get_mut(name), owner, paths, report);
             }
         }
     }
@@ -314,17 +342,20 @@ fn rewrite_dependency_tables(
 fn rewrite_dependency_table(
     value: Option<&mut toml::Value>,
     owner: &str,
-    excluded: &[String],
-    locked_versions: &std::collections::BTreeMap<String, Vec<String>>,
-    rewritten: &mut usize,
+    paths: &RecipePathSources<'_>,
+    report: &mut RecipeSanitizeReport,
 ) {
-    let Some(dependencies) = value.and_then(toml::Value::as_table_mut) else { return };
+    let Some(dependencies) = value.and_then(toml::Value::as_table_mut) else {
+        return;
+    };
     for (name, value) in dependencies.iter_mut() {
         let Some(spec) = value.as_table_mut() else {
             continue;
         };
-        let Some(path) = spec.get("path").and_then(toml::Value::as_str) else { continue };
-        if path_is_excluded(owner, path, excluded) {
+        let Some(path) = spec.get("path").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if paths.should_redirect(owner, path, &mut report.has_local_workspace_paths) {
             let package_name = spec
                 .get("package")
                 .and_then(toml::Value::as_str)
@@ -336,7 +367,8 @@ fn rewrite_dependency_table(
             else {
                 continue;
             };
-            let candidates: Vec<&str> = locked_versions
+            let candidates: Vec<&str> = paths
+                .locked_versions
                 .get(package_name)
                 .into_iter()
                 .flatten()
@@ -355,16 +387,47 @@ fn rewrite_dependency_table(
                 "version".to_string(),
                 toml::Value::String(format!("={version}")),
             );
-            *rewritten += 1;
+            report.path_dependencies_rewritten += 1;
         }
     }
 }
 
-fn path_is_excluded(owner: &str, path: &str, excluded: &[String]) -> bool {
-    let resolved = join_manifest_relative(owner, path);
-    excluded
+fn recipe_manifest_dirs(recipe: &serde_json::Value) -> std::collections::HashSet<String> {
+    recipe
+        .pointer("/skeleton/manifests")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("relative_path").and_then(serde_json::Value::as_str))
+        .map(manifest_dir_of)
+        .collect()
+}
+
+fn report_uncookable_recipe(recipe_path: &Path) -> bool {
+    let Some(recipe) = std::fs::read(recipe_path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+    else {
+        return false;
+    };
+    let blocked = unmaterializable_path_deps(&recipe);
+    if blocked.is_empty() {
+        return false;
+    }
+
+    let parts: Vec<String> = blocked
         .iter()
-        .any(|prefix| resolved == *prefix || resolved.starts_with(&format!("{prefix}/")))
+        .map(|(dep, owner)| format!("{dep} (required by {owner})"))
+        .collect();
+    let detail = parts.join(", ");
+    let plural = if blocked.len() == 1 { "y" } else { "ies" };
+    let count = blocked.len();
+    eprintln!(
+        "soldr cook: skipped - workspace depends on {count} path dependenc{plural} the cargo-chef recipe cannot materialize: {detail}. \
+Dependencies were NOT prebuilt and no cache layer was saved; the build proceeds uncached. \
+See https://github.com/zackees/soldr/issues/2791"
+    );
+    true
 }
 
 /// Path dependencies the recipe skeleton never materializes (soldr#2788).
@@ -396,11 +459,7 @@ pub(crate) fn unmaterializable_path_deps(recipe: &serde_json::Value) -> Vec<(Str
         return Vec::new();
     };
 
-    let present: std::collections::HashSet<String> = manifests
-        .iter()
-        .filter_map(|m| m.get("relative_path").and_then(|p| p.as_str()))
-        .map(manifest_dir_of)
-        .collect();
+    let present = recipe_manifest_dirs(recipe);
 
     let mut found = Vec::new();
     for manifest in manifests {
@@ -455,7 +514,7 @@ fn join_manifest_relative(owner_dir: &str, path: &str) -> String {
     for segment in unified_path.split('/') {
         match segment {
             "" | "." => {}
-            ".." => {
+            ".." if parts.last().is_some_and(|part| *part != "..") => {
                 parts.pop();
             }
             other => parts.push(other),
