@@ -3,13 +3,111 @@
 use std::io;
 use std::sync::atomic::Ordering;
 
-use kernal_api::http::Response;
+use kernal_api::http::{Limits, Response};
 use url::Url;
 
 use super::{
-    header_str, note_status, reason, respond_status, store, DownloadSocket, Inner, Req, RouteBytes,
+    header_str, note_status, reason, respond_status, store, DownloadSocket, Head, Inner, Req,
+    RouteBytes,
 };
-use crate::fetch::stream_download::{get_request, next_asset_chunk, MAX_REDIRECT_HOPS};
+use crate::fetch::stream_download::{
+    get_request, next_asset_chunk, ASSET_HEADER_TIMEOUT, MAX_REDIRECT_HOPS,
+};
+
+/// Forward an application request once. Its response can never enter a store.
+pub(super) async fn relay_method(
+    inner: &Inner,
+    socket: &mut impl DownloadSocket,
+    req: &Req<'_>,
+    head: &Head,
+) -> io::Result<()> {
+    if head.method == "CONNECT" {
+        return respond_status(socket, 405).await;
+    }
+    let mut lengths = head
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "content-length");
+    let length = lengths
+        .next()
+        .map_or(Ok(0), |(_, value)| value.parse::<usize>());
+    let Ok(length) = length else {
+        return respond_status(socket, 400).await;
+    };
+    if lengths.next().is_some() || head.header("transfer-encoding").is_some() {
+        return respond_status(socket, 400).await;
+    }
+    if length > Limits::default().max_request_bytes {
+        return respond_status(socket, 413).await;
+    }
+    if head.body.len() > length {
+        return respond_status(socket, 400).await;
+    }
+    if let Some(expect) = head.header("expect") {
+        if !expect.eq_ignore_ascii_case("100-continue") {
+            return respond_status(socket, 417).await;
+        }
+        socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+    let mut body = vec![0; length];
+    let received = head.body.len();
+    body[..received].copy_from_slice(&head.body);
+    match tokio::time::timeout(
+        ASSET_HEADER_TIMEOUT,
+        socket.read_exact(&mut body[received..]),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) => return respond_status(socket, 400).await,
+        Err(_) => return respond_status(socket, 408).await,
+    }
+
+    let headers: Vec<_> = head
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "host"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "upgrade"
+                    | "trailer"
+                    | "te"
+                    | "expect"
+                    | "proxy-authorization"
+                    | "accept-encoding"
+            ) && !head
+                .headers
+                .iter()
+                .filter(|(key, _)| key == "connection")
+                .flat_map(|(_, value)| value.split(','))
+                .any(|token| token.trim().eq_ignore_ascii_case(name))
+        })
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .chain([("accept-encoding", "identity")])
+        .collect();
+    inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
+    let Ok(response) = inner
+        .download_client
+        .execute_unredirected(&head.method, &req.url, &headers, &body)
+        .await
+    else {
+        return respond_status(socket, 502).await;
+    };
+    relay_response(
+        inner,
+        socket,
+        req,
+        response,
+        &["location", "content-encoding", "allow", "www-authenticate"],
+    )
+    .await
+}
 
 pub(super) fn signed_url(url: &Url) -> bool {
     url.query_pairs().any(|(name, _)| {
@@ -110,7 +208,7 @@ pub(super) async fn passthrough(
     } else {
         note_status(req, response.status());
     }
-    relay_response(inner, socket, req, response).await
+    relay_response(inner, socket, req, response, &[]).await
 }
 
 pub(super) async fn relay_private_redirect(
@@ -122,7 +220,7 @@ pub(super) async fn relay_private_redirect(
     req.private.store(true, Ordering::Relaxed);
     inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
     inner.stats.request(req.label(), false, "credentials");
-    relay_response(inner, socket, req, response).await
+    relay_response(inner, socket, req, response, &[]).await
 }
 
 async fn relay_response(
@@ -130,6 +228,7 @@ async fn relay_response(
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     mut response: Response,
+    extra_headers: &[&str],
 ) -> io::Result<()> {
     let status = response.status();
     let mut head = format!(
@@ -145,7 +244,10 @@ async fn relay_response(
         "accept-ranges",
         "etag",
         "last-modified",
-    ] {
+    ]
+    .into_iter()
+    .chain(extra_headers.iter().copied())
+    {
         if let Some(value) = header_str(&response, name) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }

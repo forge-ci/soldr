@@ -55,6 +55,21 @@ async fn fixture_origin() -> (String, rcgen::Certificate, Arc<AtomicUsize>) {
                     .target
                     .starts_with("/static.rust-lang.org/rustup/dist/"));
                 requests.fetch_add(1, Ordering::Relaxed);
+                if head.method == "PATCH" {
+                    let length = head.header("content-length").unwrap().parse().unwrap();
+                    let mut body = head.body;
+                    let received = body.len();
+                    body.resize(length, 0);
+                    tls.read_exact(&mut body[received..]).await.unwrap();
+                    assert_eq!(body, b"fixture patch");
+                    tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\npatched",
+                    )
+                    .await
+                    .unwrap();
+                    tls.shutdown().await.unwrap();
+                    return;
+                }
                 let payload = if head.target.contains("fresh-installer") {
                     FRESH_BODY
                 } else {
@@ -220,6 +235,17 @@ fn sni_host_mode_miss_hit_job_counters_and_fail_open() {
             );
             assert_eq!(store::stats(&store).blobs, 1);
             assert_eq!(origin_requests.load(Ordering::Relaxed), 2);
+
+            let patch = format!(
+                "PATCH /rustup/dist/linux/rustup-init HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 13\r\n\r\nfixture patch"
+            );
+            let reply = request(addr, &client, [127, 0, 0, 1], HOST, &patch)
+                .await
+                .unwrap();
+            assert!(reply.starts_with(b"HTTP/1.1 200 "), "{reply:?}");
+            assert!(reply.ends_with(b"patched"));
+            assert_eq!(store::stats(&store).blobs, 1);
+            assert_eq!(origin_requests.load(Ordering::Relaxed), 3);
 
             assert!(
                 request(addr, &client, [127, 0, 0, 1], "unknown.example", &input)

@@ -252,9 +252,6 @@ impl Context {
         {
             return respond_status(socket, 400).await;
         }
-        if !matches!(head.method.as_str(), "GET" | "HEAD") {
-            return respond_status(socket, 405).await;
-        }
         let job = self
             .job_map
             .as_deref()

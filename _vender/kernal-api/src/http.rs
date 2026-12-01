@@ -474,13 +474,12 @@ impl Client {
         }
         let target = Target::parse(url)?;
         let mut request = client.build_request(
-            &Request {
-                headers: &[
-                    (SEC_WEBSOCKET_KEY.as_str(), key),
-                    (SEC_WEBSOCKET_VERSION.as_str(), "13"),
-                ],
-                ..Request::get(url)
-            },
+            hyper::Method::GET,
+            &[
+                (SEC_WEBSOCKET_KEY.as_str(), key),
+                (SEC_WEBSOCKET_VERSION.as_str(), "13"),
+            ],
+            &[],
             &target,
         )?;
         request.headers_mut().insert(
@@ -581,12 +580,14 @@ impl Client {
         for hop in 0..=self.limits.max_redirects {
             let response = self
                 .execute_once(
-                    Request {
-                        method,
-                        url: &url,
-                        headers: &headers,
-                        body,
+                    match method {
+                        Method::Get => hyper::Method::GET,
+                        Method::Head => hyper::Method::HEAD,
+                        Method::Post => hyper::Method::POST,
                     },
+                    &url,
+                    &headers,
+                    body,
                     deadline,
                 )
                 .await?;
@@ -635,19 +636,36 @@ impl Client {
         Err(invalid("HTTP redirect limit exceeded"))
     }
 
+    /// Send an application method once, leaving redirects to the caller.
+    pub async fn execute_unredirected(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> io::Result<Response> {
+        let method = hyper::Method::from_bytes(method.as_bytes())
+            .map_err(|_| invalid("invalid HTTP method"))?;
+        if method == hyper::Method::CONNECT {
+            return Err(invalid("HTTP tunnels are unsupported"));
+        }
+        let deadline = std::time::Instant::now()
+            .checked_add(self.limits.total_timeout)
+            .ok_or_else(|| invalid("HTTP deadline cannot be represented"))?;
+        self.execute_once(method, url, headers, body, deadline)
+            .await
+    }
+
     fn build_request(
         &self,
-        request: &Request<'_>,
+        method: hyper::Method,
+        application_headers: &[(&str, &str)],
+        body: &[u8],
         target: &Target,
     ) -> io::Result<hyper::Request<RequestBody>> {
-        let method = match request.method {
-            Method::Get => hyper::Method::GET,
-            Method::Head => hyper::Method::HEAD,
-            Method::Post => hyper::Method::POST,
-        };
         let mut headers = hyper::HeaderMap::new();
         let mut remaining_request_headers = self.limits.max_header_bytes;
-        for (name, value) in request.headers {
+        for (name, value) in application_headers {
             remaining_request_headers = remaining_request_headers
                 .checked_sub(name.len())
                 .and_then(|remaining| remaining.checked_sub(value.len()))
@@ -679,11 +697,7 @@ impl Client {
         headers
             .entry(hyper::header::ACCEPT)
             .or_insert(hyper::header::HeaderValue::from_static("*/*"));
-        let body = if request.method == Method::Post {
-            bytes::Bytes::copy_from_slice(request.body)
-        } else {
-            bytes::Bytes::new()
-        };
+        let body = bytes::Bytes::copy_from_slice(body);
         let mut built = hyper::Request::new(http_body_util::Full::new(body));
         *built.method_mut() = method;
         *built.uri_mut() = target.request_uri()?;
@@ -733,24 +747,28 @@ impl Client {
 
     async fn execute_once(
         &self,
-        request: Request<'_>,
+        method: hyper::Method,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
         deadline: std::time::Instant,
     ) -> io::Result<Response> {
-        if request.url.len() > self.limits.max_url_bytes
-            || request.body.len() > self.limits.max_request_bytes
-            || request.headers.len() > self.limits.max_header_count
+        if url.len() > self.limits.max_url_bytes
+            || body.len() > self.limits.max_request_bytes
+            || headers.len() > self.limits.max_header_count
         {
             return Err(invalid("HTTP request exceeds limit"));
         }
-        if request.method != Method::Post && !request.body.is_empty() {
-            return Err(invalid("only POST supports a request body"));
+        if matches!(method, hyper::Method::GET | hyper::Method::HEAD) && !body.is_empty() {
+            return Err(invalid("GET and HEAD do not support a request body"));
         }
-        let target = Target::parse(request.url)?;
-        let built = self.build_request(&request, &target)?;
+        let head_only = method == hyper::Method::HEAD;
+        let target = Target::parse(url)?;
+        let built = self.build_request(method, headers, body, &target)?;
         let inner = self.send(built, deadline).await?;
         let (parts, body) = inner.into_parts();
         self.validate_response_headers(&parts.headers)?;
-        if request.method != Method::Head
+        if !head_only
             && hyper::body::Body::size_hint(&body)
                 .exact()
                 .is_some_and(|size| size > self.limits.max_body_bytes)
