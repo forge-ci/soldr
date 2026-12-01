@@ -837,8 +837,17 @@ def report_results(
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
             "a", encoding="utf-8"
         ) as summary:
-            summary.write("Hosted Soldr lint passed for the checked-out PR head.\n")
+            summary.write("Hosted Soldr lint passed for the checked-out commit.\n")
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
+
+
+def lint_base(base_ref: str | None, *, signed_main: bool) -> str | None:
+    if not signed_main:
+        return base_ref
+    parent = run_captured(["git", "rev-parse", "HEAD^"])
+    if parent.returncode:
+        raise ValueError(parent.output.strip())
+    return parent.output.strip()
 
 
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
@@ -861,8 +870,12 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         args.lane == "lint"
         and os.environ.get("SOLDR_HOSTED_LINT_ATTESTATION") == "true"
     )
-    if hosted_attestation:
+    signed_main = (
+        args.lane == "lint" and os.environ.get("SOLDR_SIGNED_MAIN_LINT") == "true"
+    )
+    if hosted_attestation or signed_main:
         wanted = (*wanted, "rust")
+    base_ref = lint_base(base_ref, signed_main=signed_main)
     available = checks(base_ref) if base_ref else checks()
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
@@ -910,7 +923,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
                 f"      {result.output.strip().splitlines()[-1] if result.output.strip() else ''}"
             )
 
-    return report_results(results, args.lane, start, hosted_attestation)
+    return report_results(results, args.lane, start, hosted_attestation or signed_main)
 
 
 if __name__ == "__main__":

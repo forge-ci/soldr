@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_push_execs_prooft_from_one_pin() -> None:
     text = (ROOT / "push").read_text(encoding="utf-8")
     assert len(re.findall(r"forge-ci/prooft@[0-9a-f]{40}", text)) == 1
-    assert '"prooft", "--push", *forwarded' in text
+    assert '"ci/push_prooft.py"' in text
 
 
 def test_push_defaults_both_prooft_and_python_lint_to_main() -> None:
