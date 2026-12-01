@@ -63,10 +63,7 @@ const COMMAND_TYPES: &[&[&str]] = &[
 ];
 
 const SPAWN_STDIO_STRUCTS: &[&str] = &["SpawnStdio", "DaemonStdio"];
-const NULL_SOURCES: &[&[&str]] = &[
-    &["StdioSource", "Null"],
-    &["DaemonStdioSource", "Null"],
-];
+const NULL_SOURCES: &[&[&str]] = &[&["StdioSource", "Null"], &["DaemonStdioSource", "Null"]];
 const OUTPUT_STREAMS: &[&str] = &["stdout", "stderr"];
 
 impl<'tcx> LateLintPass<'tcx> for BanSwallowedChildStdio {
@@ -201,8 +198,7 @@ fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
     if cx.sess().is_test_crate() {
         return false;
     }
-    let is_crate_source =
-        normalized.contains("/crates/") || normalized.starts_with("crates/");
+    let is_crate_source = normalized.contains("/crates/") || normalized.starts_with("crates/");
     let in_src = normalized.contains("/src/");
     let is_test_fixture = normalized.contains("/tests/") || normalized.contains("/examples/");
     is_crate_source && in_src && !is_test_fixture
