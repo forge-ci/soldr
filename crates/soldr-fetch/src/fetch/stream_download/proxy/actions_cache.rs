@@ -16,6 +16,9 @@ mod origin;
 
 const TWIRP: &str = "/twirp/";
 const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
+const ARTIFACT_LOOKUP: &str =
+    "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL";
+const BOOTSTRAP_ARTIFACT: &str = "soldr-ci-bootstrap-linux-gnu";
 const BLOBS: &str = "/_soldr/actions/";
 const RESULTS: &str = "https://results-receiver.actions.githubusercontent.com";
 const DELEGATED_CONFIG: &str = "actions-delegated.json";
@@ -519,13 +522,18 @@ async fn relay(
     };
     let status = response.status();
     let mut bytes = Vec::new();
+    let bootstrap_artifact = head.target == ARTIFACT_LOOKUP
+        && serde_json::from_slice::<Value>(body)
+            .ok()
+            .is_some_and(|request| request["name"] == BOOTSTRAP_ARTIFACT);
     if let Some(job) = job.filter(|_| {
         status == 200
-            && head
-                .target
-                .strip_prefix(TWIRP)
-                .and_then(|target| target.strip_prefix(SERVICE))
-                == Some("GetCacheEntryDownloadURL")
+            && (bootstrap_artifact
+                || head
+                    .target
+                    .strip_prefix(TWIRP)
+                    .and_then(|target| target.strip_prefix(SERVICE))
+                    == Some("GetCacheEntryDownloadURL"))
             && header_str(&response, "content-encoding").is_none_or(|value| value == "identity")
             && header_str(&response, "content-type").is_some_and(|value| {
                 value
@@ -548,7 +556,9 @@ async fn relay(
                 .as_bytes(),
         );
         if bytes.len() <= LOOKUP_MAX {
-            if let Some(local) = origin::replace_url(inner, job, &id, &bytes).await {
+            if let Some(local) =
+                origin::replace_url(inner, job, &id, &bytes, bootstrap_artifact).await
+            {
                 return send_json(socket, local).await;
             }
         }
