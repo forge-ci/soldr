@@ -29,6 +29,8 @@ def rust_lint_commands(root: Path) -> Iterator[RustLintCheck]:
     # feature set. CI still links the wheels for its artifact and ABI checks.
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     wheel_features = ",".join(config["tool"]["maturin"]["features"])
+    # Keep stable wheel builds separate from the nightly Dylint build outputs.
+    wheel_target = root / "target/push-wheel-check"
     for target in (
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
@@ -46,6 +48,8 @@ def rust_lint_commands(root: Path) -> Iterator[RustLintCheck]:
                 wheel_features,
                 "--target",
                 target,
+                "--target-dir",
+                str(wheel_target),
             ),
             root,
         )
