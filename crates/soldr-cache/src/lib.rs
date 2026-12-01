@@ -18,3 +18,4 @@ pub(crate) use soldr_platform as platform;
 pub use soldr_core::{core, defender};
 
 pub mod cache_lib;
+pub mod toolchain_store;

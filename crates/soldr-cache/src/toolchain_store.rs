@@ -1,0 +1,374 @@
+//! Central content-addressed toolchain store (soldr#4027, soldr#4516).
+//!
+//! The same Rust toolchain used to sit on disk as full copies in several
+//! places: the caller's `~/.rustup/toolchains`, soldr's managed
+//! `<root>/rustup/toolchains`, and sometimes twice inside one home (a bare
+//! `nightly-2026-08-15` next to `nightly-2026-08-15-<triple>`). Every copy
+//! is gigabytes.
+//!
+//! The store keeps one copy of every distinct file under
+//! `<store>/objects/<aa>/<blake3>[-x]` and makes each toolchain file a
+//! hardlink to it. rustup still sees ordinary files in ordinary directories,
+//! so nothing that reads a toolchain changes; only the duplicate bytes go
+//! away. A file on another filesystem cannot be hardlinked and is left as it
+//! is, and counted.
+//!
+//! Hardlinks are safe here because rustup never edits an installed file
+//! in place: install, update and uninstall each create or remove whole
+//! files, which leaves the other links untouched.
+//!
+//! The store also keeps a last-use stamp per toolchain under
+//! `<store>/used/<name>`, which
+//! `soldr gc purge --kind rustup_toolchain --unused-days N` reads to pick
+//! only toolchains no pin has used within N days. An object whose only
+//! remaining link is the store's own is unreferenced and
+//! [`gc_unreferenced_objects`] deletes it.
+
+use serde::Serialize;
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use crate::core::SoldrPaths;
+
+/// Stamps newer than this are not rewritten, so recording use on every
+/// cargo invocation costs a `stat`, not a write.
+const USE_STAMP_REFRESH: Duration = Duration::from_secs(60 * 60);
+
+/// `(dev, index)` pair identifying a filesystem inode independently of its
+/// current hardlink count (which changes as new links are created).
+type InodeKey = (u64, u64);
+
+/// The store root for a soldr home.
+pub fn store_root(paths: &SoldrPaths) -> PathBuf {
+    paths.toolchain_store.clone()
+}
+
+/// What linking one or more toolchain directories into the store did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkStats {
+    /// Regular files examined.
+    pub files: u64,
+    /// Files that were replaced by a link to an existing object.
+    pub deduplicated_files: u64,
+    /// Bytes those replaced files held, now freed.
+    pub deduplicated_bytes: u64,
+    /// Files that became new objects in the store.
+    pub new_objects: u64,
+    /// Files that could not be linked (another filesystem, a file in use).
+    pub skipped_files: u64,
+}
+
+impl LinkStats {
+    pub fn add(&mut self, other: &LinkStats) {
+        self.files += other.files;
+        self.deduplicated_files += other.deduplicated_files;
+        self.deduplicated_bytes += other.deduplicated_bytes;
+        self.new_objects += other.new_objects;
+        self.skipped_files += other.skipped_files;
+    }
+}
+
+/// Link every real toolchain directory of `rustup_home` into the store.
+/// Symlinked entries (`rustup toolchain link`) are not rustup's copies and
+/// are left alone.
+pub fn link_rustup_home(store: &Path, rustup_home: &Path) -> LinkStats {
+    link_rustup_home_with_hasher(store, rustup_home, hash_file)
+}
+
+fn link_rustup_home_with_hasher<F>(store: &Path, rustup_home: &Path, mut hasher: F) -> LinkStats
+where
+    F: FnMut(&Path) -> io::Result<String>,
+{
+    let mut stats = LinkStats::default();
+    let Ok(entries) = std::fs::read_dir(rustup_home.join("toolchains")) else {
+        return stats;
+    };
+    let mut known_inodes = collect_store_inodes(store);
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            stats.add(&link_toolchain_dir_with_inodes(
+                store,
+                &entry.path(),
+                &mut known_inodes,
+                &mut hasher,
+            ));
+        }
+    }
+    stats
+}
+
+/// Link every regular file under `toolchain_dir` into the store.
+pub fn link_toolchain_dir(store: &Path, toolchain_dir: &Path) -> LinkStats {
+    let mut known_inodes = collect_store_inodes(store);
+    let mut hasher = hash_file;
+    link_toolchain_dir_with_inodes(store, toolchain_dir, &mut known_inodes, &mut hasher)
+}
+
+fn link_toolchain_dir_with_inodes<F>(
+    store: &Path,
+    toolchain_dir: &Path,
+    known_inodes: &mut HashSet<InodeKey>,
+    hasher: &mut F,
+) -> LinkStats
+where
+    F: FnMut(&Path) -> io::Result<String>,
+{
+    let mut stats = LinkStats::default();
+    let mut pending = vec![toolchain_dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                stats.files += 1;
+                match link_file_with_hasher(store, &path, known_inodes, hasher) {
+                    Ok(LinkOutcome::Deduplicated(bytes)) => {
+                        stats.deduplicated_files += 1;
+                        stats.deduplicated_bytes += bytes;
+                    }
+                    Ok(LinkOutcome::NewObject) => stats.new_objects += 1,
+                    Ok(LinkOutcome::AlreadyLinked) => {}
+                    Err(_) => stats.skipped_files += 1,
+                }
+            }
+        }
+    }
+    stats
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LinkOutcome {
+    AlreadyLinked,
+    NewObject,
+    Deduplicated(u64),
+}
+
+fn inode_key(metadata: &std::fs::Metadata) -> Option<InodeKey> {
+    crate::platform::fs::identity::hardlink_identity(metadata).map(|id| (id.dev, id.index))
+}
+
+/// Collect the `(dev, index)` of every existing object under
+/// `<store>/objects/<aa>/*` via stat-only `metadata()` calls (no file reads).
+fn collect_store_inodes(store: &Path) -> HashSet<InodeKey> {
+    let mut inodes = HashSet::new();
+    let Ok(shards) = std::fs::read_dir(store.join("objects")) else {
+        return inodes;
+    };
+    for shard in shards.flatten() {
+        let Ok(objects) = std::fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for object in objects.flatten() {
+            let Ok(metadata) = object.metadata() else {
+                continue;
+            };
+            if let Some(key) = inode_key(&metadata) {
+                inodes.insert(key);
+            }
+        }
+    }
+    inodes
+}
+
+fn link_file_with_hasher<F>(
+    store: &Path,
+    file: &Path,
+    known_inodes: &mut HashSet<InodeKey>,
+    hasher: &mut F,
+) -> io::Result<LinkOutcome>
+where
+    F: FnMut(&Path) -> io::Result<String>,
+{
+    let metadata = std::fs::metadata(file)?;
+    let key = inode_key(&metadata);
+    if let Some(key) = key {
+        if known_inodes.contains(&key) {
+            return Ok(LinkOutcome::AlreadyLinked);
+        }
+    }
+    let object = object_path(store, &hasher(file)?, is_executable(file));
+    if let Some(parent) = object.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::metadata(&object) {
+        Ok(existing) => {
+            if let Some(existing_key) = inode_key(&existing) {
+                known_inodes.insert(existing_key);
+            }
+            if same_inode(&metadata, &existing) {
+                return Ok(LinkOutcome::AlreadyLinked);
+            }
+            replace_with_hardlink(&object, file)?;
+            Ok(LinkOutcome::Deduplicated(metadata.len()))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::hard_link(file, &object)?;
+            if let Some(key) = key {
+                known_inodes.insert(key);
+            }
+            Ok(LinkOutcome::NewObject)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Link `object` next to `file`, then rename over `file` so the path is never
+/// missing.
+fn replace_with_hardlink(object: &Path, file: &Path) -> io::Result<()> {
+    let temp = file.with_file_name(format!(
+        ".{}.soldr-store-{}",
+        file.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&temp);
+    std::fs::hard_link(object, &temp)?;
+    if let Err(error) = std::fs::rename(&temp, file) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn object_path(store: &Path, hash: &str, executable: bool) -> PathBuf {
+    let name = if executable {
+        format!("{hash}-x")
+    } else {
+        hash.to_string()
+    };
+    store.join("objects").join(&hash[..2]).join(name)
+}
+
+fn hash_file(file: &Path) -> io::Result<String> {
+    let mut hasher = kernal_api::hash::Blake3Hasher::new();
+    io::copy(&mut std::fs::File::open(file)?, &mut hasher)?;
+    Ok(hasher.finalize().to_hex())
+}
+
+/// The executable bit is part of the object key: hardlinks share
+/// permissions, so a script and a data file with the same bytes must not
+/// become one inode. Hosts without mode bits never set it.
+fn is_executable(path: &Path) -> bool {
+    crate::platform::fs::permissions::mode(path).is_some_and(|mode| mode & 0o111 != 0)
+}
+
+fn same_inode(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    match (inode_key(a), inode_key(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Delete objects nothing links to any more. Returns `(objects, bytes)`.
+pub fn gc_unreferenced_objects(store: &Path) -> (u64, u64) {
+    let mut removed = (0, 0);
+    let Ok(shards) = std::fs::read_dir(store.join("objects")) else {
+        return removed;
+    };
+    for shard in shards.flatten() {
+        let Ok(objects) = std::fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for object in objects.flatten() {
+            let Ok(metadata) = object.metadata() else {
+                continue;
+            };
+            if link_count(&object.path()) == Some(1) && std::fs::remove_file(object.path()).is_ok()
+            {
+                removed.0 += 1;
+                removed.1 += metadata.len();
+            }
+        }
+        let _ = std::fs::remove_dir(shard.path());
+    }
+    removed
+}
+
+fn link_count(path: &Path) -> Option<u64> {
+    let file = std::fs::File::open(path).ok()?;
+    crate::platform::fs::links::hard_link_count(&file).ok()
+}
+
+/// The stamp name for a toolchain: the channel without a host-triple
+/// suffix, so `nightly-2026-08-15` and `nightly-2026-08-15-<triple>`
+/// share one stamp.
+fn stamp_name(toolchain: &str) -> String {
+    let host = crate::platform::host::facts::triple();
+    let stripped = if host.is_empty() {
+        None
+    } else {
+        toolchain
+            .strip_suffix(host)
+            .and_then(|rest| rest.strip_suffix('-'))
+    };
+    stripped.unwrap_or(toolchain).replace(['/', '\\'], "_")
+}
+
+/// Record a use of `toolchain` in the soldr home's store and return the
+/// store root.
+pub fn note_use(paths: &SoldrPaths, toolchain: &str) -> PathBuf {
+    let store = store_root(paths);
+    record_use(&store, toolchain);
+    store
+}
+
+/// Link a freshly installed toolchain into the store so a copy already on
+/// disk under another rustup home is shared. No-op when not `fresh`.
+pub fn link_fresh(store: &Path, fresh: bool, toolchain_dir: &Path) {
+    if fresh {
+        link_toolchain_dir(store, toolchain_dir);
+    }
+}
+
+/// Record that `toolchain` was used now. Best effort.
+pub fn record_use(store: &Path, toolchain: &str) {
+    if toolchain.is_empty() {
+        return;
+    }
+    let stamp = store.join("used").join(stamp_name(toolchain));
+    let fresh = std::fs::metadata(&stamp)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age < USE_STAMP_REFRESH);
+    if fresh {
+        return;
+    }
+    if let Some(parent) = stamp.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&stamp, []);
+}
+
+/// When `toolchain` was last used: its stamp, or, for a toolchain installed
+/// before stamps existed, the modification time of its directory.
+pub fn last_used(store: &Path, toolchain: &str, toolchain_dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(store.join("used").join(stamp_name(toolchain)))
+        .or_else(|_| std::fs::metadata(toolchain_dir))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// Whether a toolchain last used at `last_used` is older than `days`.
+/// An unknown time counts as unused.
+pub fn unused_for(last_used: Option<SystemTime>, days: u64, now: SystemTime) -> bool {
+    let window = Duration::from_secs(days.saturating_mul(24 * 60 * 60));
+    match last_used {
+        Some(time) => now.duration_since(time).is_ok_and(|age| age >= window),
+        None => true,
+    }
+}
+
+#[cfg(test)]
+#[path = "toolchain_store_tests.rs"]
+mod tests;

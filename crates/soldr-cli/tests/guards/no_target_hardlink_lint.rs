@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "capability probe on scratch files it removes",
     ),
     (
-        "crates/soldr-cli/src/toolchain_store.rs",
+        "crates/soldr-cache/src/toolchain_store.rs",
         "toolchain CAS under the soldr root",
     ),
     (
