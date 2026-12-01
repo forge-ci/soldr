@@ -447,7 +447,7 @@ fn sanitize_cargo_chef_recipe_removes_generated_plugin_lines_from_manifests() {
     });
     std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
 
-    let report = sanitize_cargo_chef_recipe(&recipe_path).unwrap();
+    let report = sanitize_cargo_chef_recipe(&recipe_path, tmp.path()).unwrap();
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&recipe_path).unwrap()).unwrap();
     let manifests = updated["skeleton"]["manifests"].as_array().unwrap();
@@ -465,19 +465,27 @@ fn sanitize_cargo_chef_recipe_removes_generated_plugin_lines_from_manifests() {
 #[test]
 fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
     let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("crates/a")).unwrap();
+    for path in [
+        "zccache/crates/zccache",
+        "running-process/crates/running-process",
+    ] {
+        std::fs::create_dir_all(tmp.path().join("_vender").join(path)).unwrap();
+    }
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
           "lock_file": "version = 4\n[[package]]\nname=\"zccache\"\nversion=\"1.13.5\"\n",
           "manifests": [
-            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"_vender/zccache\",\"_vender/running-process\"]\n[patch.crates-io.running-process]\npath=\"_vender/running-process/crates/running-process\"\n[patch.crates-io.notify]\npath=\"_vender/notify\"\n" },
-            { "relative_path": "crates/a/Cargo.toml", "contents": "[package]\nname=\"a\"\nversion=\"0.0.1\"\n[dependencies.zccache]\nversion=\"1.13\"\npath=\"../../_vender/zccache/crates/zccache\"\n[dependencies.local]\npath=\"../local\"\n" },
+            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"../_vender/zccache\",\"../_vender/running-process\"]\n[patch.crates-io.running-process]\npath=\"../_vender/running-process/crates/running-process\"\n[patch.crates-io.notify]\npath=\"_vender/notify\"\n" },
+            { "relative_path": "crates/a/Cargo.toml", "contents": "[package]\nname=\"a\"\nversion=\"0.0.1\"\n[dependencies.zccache]\nversion=\"1.13\"\npath=\"../../../_vender/zccache/crates/zccache\"\n[dependencies.local]\npath=\"../local\"\n" },
             { "relative_path": "crates/local/Cargo.toml", "contents": "[package]\nname=\"local\"\nversion=\"0.0.1\"\n" }
         ]}
     });
     std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
 
-    let report = sanitize_cargo_chef_recipe(&recipe_path).unwrap();
+    let report = sanitize_cargo_chef_recipe(&recipe_path, &workspace).unwrap();
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&recipe_path).unwrap()).unwrap();
     let root = updated["skeleton"]["manifests"][0]["contents"]
@@ -504,20 +512,57 @@ fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
 }
 
 #[test]
+fn sanitize_cargo_chef_recipe_preserves_unpublished_vendored_dependency() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vendored = tmp.path().join("_vender/x/crates/x");
+    std::fs::create_dir_all(&vendored).unwrap();
+    std::fs::write(
+        vendored.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"99.0.0\"\n",
+    )
+    .unwrap();
+    let recipe_path = tmp.path().join("recipe.json");
+    let recipe = serde_json::json!({
+        "skeleton": {
+            "lock_file": "version = 4\n[[package]]\nname = \"x\"\nversion = \"99.0.0\"\n",
+            "manifests": [{
+                "relative_path": "Cargo.toml",
+                "contents": "[workspace]\nexclude = [\"_vender/x\"]\n[workspace.dependencies]\nx = { path = \"_vender/x/crates/x\", version = \"=99.0.0\" }\n"
+            }]
+        }
+    });
+    std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+
+    let report = sanitize_cargo_chef_recipe(&recipe_path, tmp.path()).unwrap();
+
+    assert_eq!(report.path_dependencies_rewritten, 0);
+    assert!(report.has_local_workspace_paths);
+    assert_eq!(
+        std::fs::read(&recipe_path).unwrap(),
+        serde_json::to_vec(&recipe).unwrap()
+    );
+}
+
+#[test]
 fn sanitize_recipe_handles_aliases_and_rejects_ambiguous_or_missing_locks() {
     let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("crates/a")).unwrap();
+    for path in ["actual", "duplicate", "missing"] {
+        std::fs::create_dir_all(tmp.path().join("vendor").join(path)).unwrap();
+    }
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
           "lock_file": "version = 4\n[[package]]\nname=\"actual-name\"\nversion=\"1.2.3\"\n[[package]]\nname=\"duplicate\"\nversion=\"2.0.0\"\n[[package]]\nname=\"duplicate\"\nversion=\"2.1.0\"\n",
           "manifests": [
-            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"vendor\"]\n" },
-            { "relative_path": "crates/a/Cargo.toml", "contents": "[package]\nname=\"a\"\nversion=\"0.0.1\"\n[dependencies.alias]\npackage=\"actual-name\"\nversion=\"1\"\npath=\"../../vendor/actual\"\n[dependencies.duplicate]\nversion=\"2\"\npath=\"../../vendor/duplicate\"\n[dependencies.missing]\nversion=\"3\"\npath=\"../../vendor/missing\"\n" }
+            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"../vendor\"]\n" },
+            { "relative_path": "crates/a/Cargo.toml", "contents": "[package]\nname=\"a\"\nversion=\"0.0.1\"\n[dependencies.alias]\npackage=\"actual-name\"\nversion=\"1\"\npath=\"../../../vendor/actual\"\n[dependencies.duplicate]\nversion=\"2\"\npath=\"../../../vendor/duplicate\"\n[dependencies.missing]\nversion=\"3\"\npath=\"../../../vendor/missing\"\n" }
         ]}
     });
     std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
 
-    let report = sanitize_cargo_chef_recipe(&recipe_path).unwrap();
+    let report = sanitize_cargo_chef_recipe(&recipe_path, &workspace).unwrap();
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&recipe_path).unwrap()).unwrap();
     let member = updated["skeleton"]["manifests"][1]["contents"]
@@ -535,22 +580,25 @@ fn sanitize_recipe_handles_aliases_and_rejects_ambiguous_or_missing_locks() {
 #[test]
 fn patch_only_recipe_still_requires_the_exact_supplemental_build() {
     let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("crates/a")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("vendor/patched")).unwrap();
     let recipe_path = tmp.path().join("recipe.json");
     let recipe = serde_json::json!({
         "skeleton": {
           "lock_file": "version = 4\n",
           "manifests": [
-            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"vendor/patched\"]\n[patch.crates-io.patched]\npath=\"vendor/patched\"\n" },
+            { "relative_path": "Cargo.toml", "contents": "[workspace]\nmembers=[\"crates/a\"]\nexclude=[\"../vendor/patched\"]\n[patch.crates-io.patched]\npath=\"../vendor/patched\"\n" },
             { "relative_path": "crates/a/Cargo.toml", "contents": "[package]\nname=\"a\"\nversion=\"0.0.1\"\n[dependencies]\npatched=\"1\"\n" }
         ]}
     });
     std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
 
-    let report = sanitize_cargo_chef_recipe(&recipe_path).unwrap();
+    let report = sanitize_cargo_chef_recipe(&recipe_path, &workspace).unwrap();
 
     assert_eq!(report.path_dependencies_rewritten, 0);
     assert_eq!(report.patches_removed, 1);
-    assert!(report.needs_exact_build());
+    assert!(report.needs_exact_supplement());
 }
 
 // #693 once quarantined this test: `git` failed to spawn (NotFound) on the

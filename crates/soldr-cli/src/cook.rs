@@ -327,7 +327,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         }
     }
 
-    let sanitized = sanitize_cargo_chef_recipe(&ctx.recipe_path)?;
+    let sanitized = sanitize_cargo_chef_recipe(&ctx.recipe_path, &ctx.manifest_dir)?;
     if sanitized.plugin_keys_removed > 0 {
         eprintln!(
             "soldr cook: removed {} generated cargo-chef plugin manifest keys from recipe",
@@ -349,69 +349,15 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         return Ok(0);
     }
 
-    // soldr#2788: refuse a cook that still cannot succeed, instead of spending
-    // ~190s discovering it. A crate depending on a path outside the
-    // skeleton (a sibling repo vendored as a submodule with its own
-    // `[workspace]`, so it lands in `exclude` rather than `members`) is
-    // compiled against an `--extern` nothing produced. Cook then degrades
-    // with "continuing without cooked deps" -- the build passes, no layer
-    // is saved, and every later run repeats the full cold build. Silent.
-    //
-    // Skipping with a named reason keeps the loss visible. Actually
-    // cooking these workspaces is soldr#2791.
-    if let Ok(raw) = std::fs::read_to_string(&ctx.recipe_path) {
-        if let Ok(recipe) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let blocked = unmaterializable_path_deps(&recipe);
-            if !blocked.is_empty() {
-                let parts: Vec<String> = blocked
-                    .iter()
-                    .map(|(dep, owner)| format!("{dep} (required by {owner})"))
-                    .collect();
-                let detail = parts.join(", ");
-                let plural = if blocked.len() == 1 { "y" } else { "ies" };
-                let count = blocked.len();
-                eprintln!(
-                        "soldr cook: skipped - workspace depends on {count} path dependenc{plural} the cargo-chef recipe cannot materialize: {detail}. \
-Dependencies were NOT prebuilt and no cache layer was saved; the build \
-proceeds uncached. See https://github.com/zackees/soldr/issues/2791"
-                    );
-                // soldr#2802: the same code the layout preflight returns.
-                //
-                // This used to be `Ok(0)`, which contradicted the line
-                // directly above it. `setup-soldr/cook` derives the save
-                // decision from the exit code --
-                //
-                //   cookRan   = runRes.exitCode === 0;
-                //   saveLayer = cookRan ? (baseReady ? "delta" : "base") : "none";
-                //
-                // -- so exit 0 saves a layer holding nothing cooked and
-                // poisons that key for every later run, while the message
-                // claims no layer was saved. Non-zero yields `saveLayer =
-                // "none"`, which is what the message describes.
-                //
-                // `fail-on-error` defaults to false in that action, so this
-                // does not fail the step; a consumer who opts into it gets a
-                // hard failure on a deliberate skip, which is the same trade
-                // the layout preflight already makes.
-                crate::exit_guard::mark_spoke();
-                return Ok(COOK_SKIPPED_UNCOOKABLE_WORKSPACE);
-            }
-        }
+    // The preflight is specific to the chef skeleton. The exact build uses
+    // the real manifests, including any workspaces omitted from the recipe.
+    let exact_only = sanitized.has_local_workspace_paths;
+    if !exact_only && report_uncookable_recipe(&ctx.recipe_path) {
+        // Remote cache consumers treat exit 0 as permission to save a layer.
+        // A skip must never publish a layer containing no cooked dependencies.
+        crate::exit_guard::mark_spoke();
+        return Ok(COOK_SKIPPED_UNCOOKABLE_WORKSPACE);
     }
-
-    // Snapshot the project's source-defining files (manifests + Rust sources)
-    // before the cook compile. `cargo chef cook` reconstructs the cargo-chef
-    // skeleton IN PLACE — it stubs every crate root (`fn main() {}` / empty
-    // lib) and normalizes every crate version to `0.0.1` — and does NOT
-    // restore the real project. Left unrestored, any build run after
-    // `soldr cook` in the same job compiles the stub source under the wrong
-    // (`0.0.1`) version, which silently breaks correctness AND churns the
-    // compile-cache key for first-party crates (different `-C metadata` than a
-    // warm run where cook's cache hits and the tree is pristine) — see
-    // zackees/soldr#566, zackees/zccache#448.
-    // soldr#3518: the snapshot is journaled to disk (fsync) before chef
-    // mutates anything, so a killed cook is undone by the next invocation.
-    let source_guard = crate::cook_source_journal::CookSourceGuard::begin(&ctx.manifest_dir)?;
 
     // #621: skip-cook-when-warm. After Phase 1 (prepare) the recipe is
     // fully resolved. If a previous successful cook left a marker file
@@ -434,10 +380,6 @@ proceeds uncached. See https://github.com/zackees/soldr/issues/2791"
             "soldr cook: warm-cook detected (recipe + rustc match the prior cook marker at {}) — skipping Phase 2 (cargo chef cook). Estimated savings: ~5 min on Coverage-shape workloads. See soldr#621.",
             cook_marker_path.display()
         );
-        // Restore source before returning — same invariant as the
-        // normal post-cook path (project tree must be pristine for
-        // downstream cargo build).
-        source_guard.restore()?;
         return Ok(0);
     }
 
@@ -455,12 +397,39 @@ proceeds uncached. See https://github.com/zackees/soldr/issues/2791"
         );
     }
 
-    // Phase 2: cook. Heavy — compiles every transitive dep against a stub
-    // project. Output lands in `target/`.
+    // Snapshot the project's source-defining files (manifests + Rust sources)
+    // before the cook compile. `cargo chef cook` reconstructs the cargo-chef
+    // skeleton IN PLACE — it stubs every crate root (`fn main() {}` / empty
+    // lib) and normalizes every crate version to `0.0.1` — and does NOT
+    // restore the real project. Left unrestored, any build run after
+    // `soldr cook` in the same job compiles the stub source under the wrong
+    // (`0.0.1`) version, which silently breaks correctness AND churns the
+    // compile-cache key for first-party crates (different `-C metadata` than a
+    // warm run where cook's cache hits and the tree is pristine) — see
+    // zackees/soldr#566, zackees/zccache#448.
+    // soldr#3518: the snapshot is journaled to disk (fsync) before chef
+    // mutates anything, so a killed cook is undone by the next invocation.
+    let source_guard = (!exact_only)
+        .then(|| crate::cook_source_journal::CookSourceGuard::begin(&ctx.manifest_dir))
+        .transpose()?;
+
+    // Phase 2: cook into the same target tree regardless of source layout.
     let compile_started = Instant::now();
-    let cook_args = build_chef_cook_args(&ctx, &parsed);
+    let exact_args = || {
+        let args = build_exact_cook_args(&parsed);
+        match &target_prep {
+            Some(prep) => crate::cli_dispatch::insert_cargo_config_args(args, &prep.cargo_args),
+            None => args,
+        }
+    };
+    let (stage, cook_args) = if exact_only {
+        eprintln!("soldr cook: building the exact dependency graph for in-tree path dependencies omitted by cargo-chef");
+        ("exact", exact_args())
+    } else {
+        ("cook", build_chef_cook_args(&ctx, &parsed))
+    };
     let cook_result = crate::cook_watchdog::run_with_watchdog(
-        "cook",
+        stage,
         cook_target_dir.clone(),
         &watchdog_paths,
         watchdog_config,
@@ -472,7 +441,9 @@ proceeds uncached. See https://github.com/zackees/soldr/issues/2791"
     // so the tree is pristine for every subsequent build step (#566).
     // Restoration is a correctness boundary: never run the exact build or
     // persist/index a successful cook against cargo-chef's synthetic source.
-    source_guard.restore()?;
+    if let Some(guard) = source_guard {
+        guard.restore()?;
+    }
 
     let code = cook_result?;
     if code != 0 {
@@ -483,21 +454,16 @@ proceeds uncached. See https://github.com/zackees/soldr/issues/2791"
     // workspaces. A vendored checkout can still have local patches or unit
     // variants that do not exist in that package, so populate those exact
     // units after restoring the user's real manifests and sources.
-    if sanitized.needs_exact_build() {
+    if !exact_only && sanitized.needs_exact_supplement() {
         eprintln!(
             "soldr cook: supplementing portable dependency cook with the exact vendored dependency graph"
         );
-        let mut exact_args = build_exact_cook_args(&parsed);
-        if let Some(prep) = &target_prep {
-            exact_args =
-                crate::cli_dispatch::insert_cargo_config_args(exact_args, &prep.cargo_args);
-        }
         let exact_code = crate::cook_watchdog::run_with_watchdog(
             "exact",
             cook_target_dir.clone(),
             &watchdog_paths,
             watchdog_config,
-            cargo_front_door::run_cargo_front_door(&exact_args, cache_enabled, false),
+            cargo_front_door::run_cargo_front_door(&exact_args(), cache_enabled, false),
         )
         .await?;
         if exact_code != 0 {
