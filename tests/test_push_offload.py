@@ -121,13 +121,15 @@ def test_remote_offload_success_hands_off_to_prooft_push(
     assert len(execed) == 1
     call = execed[0]
     assert call.cmd == [
-        "uvx",
+        "uv",
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         push.PROOFT,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--no-pr",
         "--base",
         "main",
@@ -174,13 +176,15 @@ def test_remote_offload_preserves_explicit_base_and_remote(
     assert len(execed) == 1
     call = execed[0]
     assert call.cmd == [
-        "uvx",
+        "uv",
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         push.PROOFT,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--no-pr",
         "--base",
         "release",
@@ -223,13 +227,15 @@ def test_remote_offload_exit_75_falls_back_to_local_prooft_push(
     assert len(execed) == 1
     call = execed[0]
     assert call.cmd == [
-        "uvx",
+        "uv",
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         push.PROOFT,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--remote",
         "upstream",
         "--base",
@@ -300,13 +306,15 @@ def test_local_flag_bypasses_remote_and_is_stripped(tmp_path: Path) -> None:
     assert len(execed) == 1
     call = execed[0]
     assert call.cmd == [
-        "uvx",
+        "uv",
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         push.PROOFT,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--no-pr",
         "--base",
         "main",
@@ -342,13 +350,15 @@ def test_env_guards_bypass_remote_offload(tmp_path: Path, env: dict[str, str]) -
     assert ran == []
     assert execed == [
         [
-            "uvx",
+            "uv",
+            "run",
+            "--no-project",
             "--with",
             f"git+https://github.com/{TEST_LINTER_PIN}",
-            "--from",
+            "--with",
             push.PROOFT,
-            "prooft",
-            "--push",
+            "python",
+            "ci/push_prooft.py",
             "--no-pr",
             "--base",
             "main",
@@ -387,13 +397,15 @@ def test_help_and_dry_run_bypass_remote_offload(
     assert ran == []
     assert execed == [
         [
-            "uvx",
+            "uv",
+            "run",
+            "--no-project",
             "--with",
             f"git+https://github.com/{TEST_LINTER_PIN}",
-            "--from",
+            "--with",
             push.PROOFT,
-            "prooft",
-            "--push",
+            "python",
+            "ci/push_prooft.py",
             *argv,
             "--base",
             "main",
@@ -420,13 +432,15 @@ def test_missing_remote_gate_bypasses_remote_offload(tmp_path: Path) -> None:
     assert ran == []
     assert execed == [
         [
-            "uvx",
+            "uv",
+            "run",
+            "--no-project",
             "--with",
             f"git+https://github.com/{TEST_LINTER_PIN}",
-            "--from",
+            "--with",
             push.PROOFT,
-            "prooft",
-            "--push",
+            "python",
+            "ci/push_prooft.py",
             "--no-pr",
             "--base",
             "main",
@@ -491,7 +505,7 @@ def test_missing_ci_toml_linter_pin_raises_system_exit(tmp_path: Path) -> None:
     ran: list[list[str]] = []
     execed: list[list[str]] = []
 
-    with pytest.raises(SystemExit, match="missing ci.toml linter pin"):
+    with pytest.raises(SystemExit, match=r"missing ci\.toml linter pin"):
         push.main(
             [],
             env={},
@@ -504,18 +518,18 @@ def test_missing_ci_toml_linter_pin_raises_system_exit(tmp_path: Path) -> None:
     assert execed == []
 
 
-def _write_fake_tool(path: Path, name: str) -> None:
+def _write_fake_tool(path: Path) -> None:
     path.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         'with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:\n'
         "    fh.write(json.dumps({\n"
-        f'        "tool": {name!r},\n'
+        '        "tool": "push" if "ci/push_prooft.py" in sys.argv else "uv",\n'
         '        "argv": sys.argv[1:],\n'
         '        "base": os.environ.get("SOLDR_PUSH_BASE"),\n'
         '        "remote": os.environ.get("SOLDR_PUSH_REMOTE"),\n'
         '    }) + "\\n")\n'
-        f'sys.exit(int(os.environ.get("FAKE_{name.upper()}_RC", "0")))\n',
+        'sys.exit(0 if "ci/push_prooft.py" in sys.argv else int(os.environ.get("FAKE_UV_RC", "0")))\n',
         encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -530,8 +544,7 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    _write_fake_tool(fake_bin / "uv", "uv")
-    _write_fake_tool(fake_bin / "uvx", "uvx")
+    _write_fake_tool(fake_bin / "uv")
 
     def run_push(argv: list[str], extra_env: dict[str, str]) -> PushRun:
         log_file = tmp_path / f"log-{len(list(tmp_path.glob('log-*')))}.jsonl"
@@ -562,7 +575,7 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
     run = run_push(["--no-pr"], {"FAKE_UV_RC": "0"})
     assert run.proc.returncode == 0
     assert run.proc.stderr == ""
-    assert [e.tool for e in run.events] == ["uv", "uvx"]
+    assert [e.tool for e in run.events] == ["uv", "push"]
     assert run.events[0].argv == [
         "run",
         "--no-project",
@@ -573,12 +586,14 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
         "--prooft",
     ]
     assert run.events[1].argv == [
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         prooft_pin,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--no-pr",
         "--base",
         "main",
@@ -589,14 +604,16 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
     # Explicit --base and --remote are forwarded and exported to prooft env.
     run = run_push(["--base", "release", "--remote", "upstream"], {"FAKE_UV_RC": "0"})
     assert run.proc.returncode == 0
-    assert [e.tool for e in run.events] == ["uv", "uvx"]
+    assert [e.tool for e in run.events] == ["uv", "push"]
     assert run.events[1].argv == [
+        "run",
+        "--no-project",
         "--with",
         f"git+https://github.com/{TEST_LINTER_PIN}",
-        "--from",
+        "--with",
         prooft_pin,
-        "prooft",
-        "--push",
+        "python",
+        "ci/push_prooft.py",
         "--base",
         "release",
         "--remote",
@@ -611,7 +628,7 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
     assert (
         "Dells unavailable or draining; falling back to local ./push" in run.proc.stderr
     )
-    assert [e.tool for e in run.events] == ["uv", "uvx"]
+    assert [e.tool for e in run.events] == ["uv", "push"]
 
     # Exit 1: propagates failure immediately without calling uvx/prooft.
     run = run_push([], {"FAKE_UV_RC": "1"})
@@ -621,11 +638,17 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
     # --local strips flag and skips remote-gate.
     run = run_push(["--local", "--no-pr"], {"FAKE_UV_RC": "1"})
     assert run.proc.returncode == 0
-    assert [e.tool for e in run.events] == ["uvx"]
-    assert run.events[0].argv[-5:] == ["prooft", "--push", "--no-pr", "--base", "main"]
+    assert [e.tool for e in run.events] == ["push"]
+    assert run.events[0].argv[-5:] == [
+        "python",
+        "ci/push_prooft.py",
+        "--no-pr",
+        "--base",
+        "main",
+    ]
 
     # SOLDR_PUSH_LOCAL=1 and SOLDR_REMOTE_GATE=1 skip remote-gate.
     for guard in ({"SOLDR_PUSH_LOCAL": "1"}, {"SOLDR_REMOTE_GATE": "1"}):
         run = run_push([], {**guard, "FAKE_UV_RC": "1"})
         assert run.proc.returncode == 0
-        assert [e.tool for e in run.events] == ["uvx"]
+        assert [e.tool for e in run.events] == ["push"]

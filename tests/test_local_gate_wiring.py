@@ -261,7 +261,7 @@ def test_the_push_gate_is_lint_only() -> None:
     text = (ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
     assert "/test:" not in text and "fidelity" not in text and "stage: test" not in text
     push = (ROOT / "push").read_text(encoding="utf-8")
-    assert '"prooft", "--push"' in push and "--test" not in push
+    assert '"ci/push_prooft.py"' in push and "--test" not in push
 
 
 def test_pull_requests_run_the_tests_on_the_pool() -> None:

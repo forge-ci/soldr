@@ -49,6 +49,8 @@ EXPECTED = {
     },
 }
 
+HOSTED_SIGNING = {("ci.yml", "signed-lint")}
+
 
 def _jobs(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
@@ -56,6 +58,7 @@ def _jobs(name: str) -> dict:
 
 def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
     hosted_jobs = {
+        "ci.yml": {"signed-lint"},
         "benchmark-stats.yml": {"benchmark", "deploy-pages"},
         "macos-universal2-probe.yml": {"run-on-macos-x64"},
         "windows-guest-probe.yml": {"guest", "restore"},
@@ -74,6 +77,8 @@ def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
 @pytest.mark.parametrize("workflow", sorted(EXPECTED))
 def test_no_linux_job_is_pinned_to_a_hosted_runner(workflow: str) -> None:
     for job_id, job in _jobs(workflow).items():
+        if (workflow, job_id) in HOSTED_SIGNING:
+            continue
         runs_on = job.get("runs-on")
         if isinstance(runs_on, str) and runs_on.startswith("ubuntu-"):
             pytest.fail(f"{workflow}:{job_id} is pinned to hosted {runs_on}")
