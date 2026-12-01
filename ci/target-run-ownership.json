@@ -334,6 +334,13 @@
       ],
       "disposition": "native-linux-once",
       "reason": "Spawns a stub cargo to assert warn/refuse argv decisions and the unification flag; the observable is the argument vector, not host behaviour, so canonical Linux validation covers it."
+    },
+    {
+      "id": "proxy-auth-linux-once",
+      "package": "soldr-cli",
+      "binary": "proxy_auth",
+      "disposition": "native-linux-once",
+      "reason": "Runs the proxy against a loopback HTTP origin and checks portable credential and cache behavior."
     }
   ],
   "replay_selectors": [
