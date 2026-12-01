@@ -149,6 +149,10 @@ impl CodegenOptions {
     pub(crate) fn units(&self) -> u32 {
         effective_codegen_units(self.units, self.incremental)
     }
+
+    pub(crate) fn lto(&self) -> LtoMode {
+        self.lto
+    }
 }
 
 fn effective_codegen_units(units: Option<u32>, incremental: bool) -> u32 {
@@ -164,7 +168,9 @@ pub(crate) fn codegen_options(args: &[String]) -> CodegenOptions {
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        let Some(value) = flag_value(arg, "-C", &mut iter) else {
+        let Some(value) = flag_value(arg, "-C", &mut iter)
+            .or_else(|| long_flag_value(arg, "--codegen", &mut iter))
+        else {
             continue;
         };
         if value == "lto" {

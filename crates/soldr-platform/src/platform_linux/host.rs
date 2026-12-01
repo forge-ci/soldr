@@ -8,4 +8,6 @@ pub(crate) mod user;
 
 pub use network::interface_addresses;
 
-pub(crate) use pressure::{read_pressure, PRESSURE_SUPPORTED};
+pub(crate) use pressure::{
+    read_cpu_ticks, read_memory_headroom, read_pressure, PRESSURE_SUPPORTED,
+};

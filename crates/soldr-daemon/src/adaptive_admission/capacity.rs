@@ -1,7 +1,7 @@
 //! FIFO admission for compiler and resident leases sharing a resizable budget.
 
 use super::Target;
-use crate::platform::host::pressure::{HostPressure, PressureSampler};
+use crate::platform::host::pressure::{HostPressure, MemoryHeadroom, PressureSampler};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,15 +49,27 @@ impl Capacity {
         }
     }
 
+    pub(crate) fn apply_initial_memory_cap(&self, headroom: MemoryHeadroom) {
+        if let Some((slots, reason)) = super::startup_memory_cap(self.target, headroom) {
+            let mut state = self.state.lock();
+            if slots < state.limit {
+                state.limit = slots;
+                state.reason = reason;
+                state.changed = Instant::now();
+            }
+        }
+    }
+
     pub(crate) fn start_sampling(capacity: &Arc<Self>) {
         if !capacity.target.adaptive() {
             return;
         }
+        capacity.apply_initial_memory_cap(PressureSampler::sample_memory_headroom());
         let capacity = Arc::downgrade(capacity);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut sampler = PressureSampler::default();
+            let mut sampler = PressureSampler::primed();
             loop {
                 tick.tick().await;
                 let Some(capacity) = capacity.upgrade() else {
@@ -102,7 +114,9 @@ impl Capacity {
         // Evaluate after taking our turn: a resident lease or shrink may have
         // changed what fits since this request was classified.
         let units = if resident {
-            if requested >= self.target.floor * per_slot - state.resident {
+            if requested
+                >= (self.target.floor.min(state.limit) * per_slot).saturating_sub(state.resident)
+            {
                 return None;
             }
             requested
@@ -166,17 +180,33 @@ impl Capacity {
                 dwell: state.changed.elapsed(),
             },
         );
-        // Grow only when requests are contending for admission. Do not
-        // raise an idle daemon to its ceiling before the first compile.
-        if (decision.slots > state.limit && state.held > 0 && self.turn.available_permits() == 0)
-            || decision.slots < state.limit
-        {
-            state.limit = decision.slots;
+        // Never shrink below what active resident leases need plus one compiler
+        // slot, so a live resident workload cannot deadlock its own compilers.
+        let min_slots = if state.resident > 0 {
+            (state.resident.div_ceil(self.units_per_slot()) + 1).min(self.target.floor)
+        } else {
+            1
+        };
+        let desired = decision.slots.max(min_slots);
+        let contended = state.held > 0 && self.turn.available_permits() == 0;
+        // Grow above the floor only when requests are contending for admission
+        // so an idle daemon does not climb to its ceiling before the first
+        // compile. Recovery from memory throttling back toward the floor is
+        // allowed even while idle.
+        let next_limit = if desired < state.limit || (desired > state.limit && contended) {
+            Some(desired)
+        } else if desired > state.limit && state.limit < self.target.floor {
+            Some(desired.min(self.target.floor))
+        } else {
+            None
+        };
+        if let Some(limit) = next_limit {
+            state.limit = limit;
             state.changed = Instant::now();
             state.reason = decision.reason;
             self.released.notify_one();
             self.resident_released.notify_one();
-        } else if decision.report_constraint && decision.slots == state.limit {
+        } else if decision.report_constraint && desired == state.limit {
             state.reason = decision.reason;
         }
     }
@@ -235,5 +265,59 @@ mod tests {
         assert!(capacity.try_acquire(1, false).is_some());
         drop(third);
         assert_eq!(capacity.status().unwrap().held_units, 0);
+    }
+
+    #[tokio::test]
+    async fn memory_throttle_below_floor_preserves_resident_compiler_slot_and_recovers_when_idle() {
+        use crate::platform::host::pressure::Pressure;
+
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 4,
+            ceiling: 8,
+            memory: Default::default(),
+            logical_cpus: 16,
+        }));
+        let resident = capacity.acquire(4, true).await;
+        // Critical memory headroom wants 1 slot, but resident holds 2 slots
+        // (4 units), so the budget stops at 3 slots to keep 1 compiler slot.
+        let critical = HostPressure {
+            cpu_busy: 10.0,
+            cpu: Pressure::default(),
+            memory: Pressure::default(),
+            io: Pressure::default(),
+            cgroup_memory: None,
+            available_bytes: Some(512 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(8 * 1024 * 1024 * 1024),
+            available_is_cgroup: true,
+        };
+        capacity.update(Some(critical));
+        assert_eq!(capacity.status().unwrap().limit, 3);
+        let compiler = capacity.acquire(2, false).await;
+        drop((compiler, resident));
+
+        // Now with no resident leases, critical headroom drops all the way to 1.
+        capacity.update(Some(critical));
+        assert_eq!(capacity.status().unwrap().limit, 1);
+
+        // Once memory recovers, an idle daemon recovers back toward floor (4)
+        // without climbing above floor.
+        capacity.state.lock().changed = Instant::now() - Duration::from_secs(10);
+        let roomy = HostPressure {
+            available_bytes: Some(64 * 1024 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(64 * 1024 * 1024 * 1024),
+            available_is_cgroup: false,
+            ..critical
+        };
+        capacity.update(Some(roomy));
+        assert_eq!(capacity.status().unwrap().limit, 2);
+
+        // At floor while idle, roomy telemetry must not climb above floor.
+        {
+            let mut state = capacity.state.lock();
+            state.limit = 4;
+            state.changed = Instant::now() - Duration::from_secs(10);
+        }
+        capacity.update(Some(roomy));
+        assert_eq!(capacity.status().unwrap().limit, 4);
     }
 }

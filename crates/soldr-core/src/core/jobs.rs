@@ -50,13 +50,13 @@ pub struct JobsConfig {
     /// `None` falls through to the next precedence tier.
     #[serde(default)]
     pub max_parallel_compiles: Option<usize>,
-    /// Resize the default compile budget using host pressure. Defaults to true on Linux.
+    /// Resize the default compile budget using host pressure and memory headroom. Defaults to true.
     pub adaptive: Option<bool>,
     /// Maximum adaptive budget in codegen-equivalent slots. Defaults to four times logical CPUs.
     pub adaptive_ceiling: Option<usize>,
-    /// Bytes reserved before adaptive admission can add slots.
+    /// Bytes reserved before assigning adaptive slots.
     pub adaptive_memory_reserve_bytes: Option<u64>,
-    /// Available bytes required per extra adaptive slot.
+    /// Available bytes required per adaptive slot.
     pub adaptive_memory_per_slot_bytes: Option<u64>,
 }
 
