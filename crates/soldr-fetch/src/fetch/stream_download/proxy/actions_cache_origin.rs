@@ -106,12 +106,12 @@ pub(super) async fn replace_url(inner: &Inner, job: &Job, id: &str, body: &[u8])
             is_sha256_hex(digest) && store::actions_blob_path(&inner.store, digest).is_file()
         }) {
             Some(digest) => {
-                inner.stats.request(ROUTE, true);
+                inner.stats.request(ROUTE, true, "blob");
                 digest
             }
             None => {
                 let _permit = ACTIVE.try_acquire().ok()?;
-                inner.stats.request(ROUTE, false);
+                inner.stats.request(ROUTE, false, "upstream");
                 let digest = fill(inner, client, download_url, etag, size).await.ok()?;
                 store::write_atomic(&inner.store, &index, digest.as_bytes()).ok()?;
                 digest
@@ -142,7 +142,7 @@ async fn issue_pending(
     if let Ok(digest) = fs::read_to_string(&index) {
         if is_sha256_hex(&digest) && store::actions_blob_path(store, &digest).is_file() {
             grant_archive(store, id, &digest).ok()?;
-            inner.stats.request(ROUTE, true);
+            inner.stats.request(ROUTE, true, "blob");
             return Some(job.blob_url(id, "get", &digest));
         }
     }
@@ -155,7 +155,7 @@ async fn issue_pending(
         .lock()
         .register(&owner, &generation, size, url.into(), etag.into(), expires)
         .ok()?;
-    inner.stats.request(ROUTE, false);
+    inner.stats.request(ROUTE, false, "upstream");
     Some(job.blob_url(id, "origin", key))
 }
 
