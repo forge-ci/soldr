@@ -2,6 +2,7 @@
 
 use super::Target;
 use crate::platform::host::pressure::{HostPressure, PressureSampler};
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ struct State {
     held: usize,
     running: usize,
     resident: usize,
-    reason: &'static str,
+    reason: Cow<'static, str>,
     changed: Instant,
 }
 
@@ -38,7 +39,7 @@ impl Capacity {
                 held: 0,
                 running: 0,
                 resident: 0,
-                reason: "startup floor",
+                reason: Cow::Borrowed("startup floor"),
                 changed: Instant::now(),
             }),
             turn: Semaphore::new(1),
@@ -175,6 +176,8 @@ impl Capacity {
             state.reason = decision.reason;
             self.released.notify_one();
             self.resident_released.notify_one();
+        } else if decision.report_constraint && decision.slots == state.limit {
+            state.reason = decision.reason;
         }
     }
 }
@@ -214,6 +217,8 @@ mod tests {
         let capacity = Arc::new(Capacity::new(Target {
             floor: 2,
             ceiling: 4,
+            memory: Default::default(),
+            logical_cpus: 16,
         }));
         capacity.state.lock().limit = 4;
         let first = capacity.acquire(2, false).await;

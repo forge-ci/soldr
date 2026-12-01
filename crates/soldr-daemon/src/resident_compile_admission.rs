@@ -1,7 +1,7 @@
 //! Shared compiler capacity for cache misses and resident compiler processes.
 use crate::adaptive_admission::{
     capacity::{Capacity, Permit},
-    compile_cost, metadata_only, Target,
+    codegen_cost, compile_cost, metadata_only, Target,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -28,6 +28,8 @@ impl ResidentCompileAdmission {
         Self::with_target(Target {
             floor: max,
             ceiling: max,
+            memory: Default::default(),
+            logical_cpus: 16,
         })
     }
 
@@ -67,7 +69,7 @@ impl ResidentCompileAdmission {
 
     #[cfg(test)]
     pub(crate) async fn acquire_compiler(&self) -> Result<Permit, HostAdmissionError> {
-        self.acquire_weighted(1, false).await
+        self.acquire_weighted(1, false, 2).await
     }
 
     /// Reserve whole slots while leaving at least one floor slot for compilers.
@@ -91,13 +93,6 @@ impl ResidentCompileAdmission {
                 .acquire(permits as usize * self.capacity.units_per_slot(), true)
                 .await,
         })
-    }
-
-    fn weight_for(&self, request: &HostCompilerRequest<'_>) -> (u32, bool) {
-        let weighable =
-            request.family() == zccache::compiler::CompilerFamily::Rustc && !request.is_exclusive();
-        let metadata = weighable && metadata_only(request.args());
-        (self.weight_for_args(weighable, request.args()), metadata)
     }
 
     /// Estimate against a share of the ceiling. That keeps a slot's memory
@@ -145,8 +140,9 @@ impl ResidentCompileAdmission {
         &self,
         weight: u32,
         metadata: bool,
+        codegen: usize,
     ) -> Result<Permit, HostAdmissionError> {
-        let units = compile_cost(weight, metadata, self.capacity.target.adaptive());
+        let units = compile_cost(weight, metadata, self.capacity.target.adaptive(), codegen);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
         let mut permit = self.capacity.acquire(units, false).await;
         permit.request = crate::admission_progress::acquired(
@@ -189,9 +185,19 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
         request: HostCompilerRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<HostAdmissionPermit, HostAdmissionError>> + Send + 'a>>
     {
-        let (weight, metadata) = self.weight_for(&request);
+        let rust =
+            request.family() == zccache::compiler::CompilerFamily::Rustc && !request.is_exclusive();
+        let args = request.args();
+        let weight = self.weight_for_args(rust, args);
+        let metadata = rust && metadata_only(args);
+        let target = self.capacity.target;
+        let codegen = if target.adaptive() && rust && !metadata {
+            codegen_cost(args, target.logical_cpus)
+        } else {
+            2
+        };
         Box::pin(async move {
-            self.acquire_weighted(weight, metadata)
+            self.acquire_weighted(weight, metadata, codegen)
                 .await
                 .map(HostAdmissionPermit::new)
         })
@@ -273,7 +279,7 @@ mod tests {
         // soldr#4331: a heavy unit takes 3 of 10 slots, not the whole daemon.
         let admission = ResidentCompileAdmission::new(10);
         let heavy = admission
-            .acquire_weighted(3, false)
+            .acquire_weighted(3, false, 2)
             .await
             .expect("weighted permit");
         assert_eq!(admission.available_permits(), 7);
@@ -310,7 +316,7 @@ mod tests {
         let _lease = admission.acquire_resident(8).await.expect("lease");
         assert!(
             admission
-                .acquire_weighted(weight, false)
+                .acquire_weighted(weight, false, 2)
                 .await
                 .unwrap()
                 .units

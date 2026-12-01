@@ -57,13 +57,30 @@ pub(crate) fn resolve_and_announce(
         .unwrap_or_default();
     let resolved = crate::core::jobs::resolve_compile_jobs(config.max_parallel_compiles);
     let logical = std::thread::available_parallelism().map_or(1, usize::from);
-    let target = crate::adaptive_admission::Target::new(
+    let mut target = crate::adaptive_admission::Target::new(
         resolved,
-        config.adaptive.unwrap_or(true),
+        crate::adaptive_admission::adaptive_enabled(
+            std::env::var("SOLDR_ADAPTIVE_ADMISSION").ok().as_deref(),
+            config.adaptive,
+        ),
         crate::platform::host::pressure::PressureSampler::supported(),
         logical,
         config.adaptive_ceiling,
     );
+    let memory_bytes = |name| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    };
+    target.memory.reserve_bytes = memory_bytes("SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES")
+        .or(config.adaptive_memory_reserve_bytes)
+        .unwrap_or(target.memory.reserve_bytes);
+    target.memory.per_slot_bytes = memory_bytes("SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES")
+        .filter(|bytes| *bytes > 0)
+        .or(config
+            .adaptive_memory_per_slot_bytes
+            .filter(|bytes| *bytes > 0))
+        .unwrap_or(target.memory.per_slot_bytes);
     eprintln!(
         "soldr-daemon: compile concurrency = {} (from {}), ceiling = {}",
         resolved.jobs,

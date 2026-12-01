@@ -27,6 +27,14 @@ pub struct HostPressure {
     pub memory: Pressure,
     /// I/O pressure.
     pub io: Pressure,
+    /// Cgroup memory PSI when available.
+    pub cgroup_memory: Option<Pressure>,
+    /// Effective host and cgroup memory headroom.
+    pub available_bytes: Option<u64>,
+    /// Minimum of host physical memory and the governing cgroup limit.
+    pub effective_memory_limit_bytes: Option<u64>,
+    /// Whether the cgroup is the tighter memory boundary.
+    pub available_is_cgroup: bool,
 }
 
 pub(crate) type CpuTicks = (u64, u64);

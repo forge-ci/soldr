@@ -20,6 +20,10 @@ fn idle() -> HostPressure {
         },
         memory: Pressure::default(),
         io: Pressure::default(),
+        cgroup_memory: None,
+        available_bytes: Some(128 * GIB),
+        effective_memory_limit_bytes: None,
+        available_is_cgroup: false,
     }
 }
 
@@ -133,11 +137,11 @@ fn opt_out_and_unsupported_hosts_use_the_floor() {
 
 #[test]
 fn metadata_is_cheaper_without_discarding_memory_weight() {
-    assert_eq!(compile_cost(1, true, true), 1);
-    assert_eq!(compile_cost(1, false, true), 2);
-    assert_eq!(compile_cost(3, true, true), 3);
-    assert_eq!(compile_cost(3, false, true), 3);
-    assert_eq!(compile_cost(1, true, false), 1);
+    assert_eq!(compile_cost(1, true, true, 2), 1);
+    assert_eq!(compile_cost(1, false, true, 2), 2);
+    assert_eq!(compile_cost(3, true, true, 2), 3);
+    assert_eq!(compile_cost(3, false, true, 2), 3);
+    assert_eq!(compile_cost(1, true, false, 2), 1);
 }
 
 #[test]
@@ -162,6 +166,8 @@ async fn metadata_fits_two_per_slot_and_running_count_respects_ceiling() {
     let capacity = Arc::new(capacity::Capacity::new(Target {
         floor: 2,
         ceiling: 3,
+        memory: Default::default(),
+        logical_cpus: 16,
     }));
     let codegen = capacity.acquire(2, false).await;
     let check = capacity.acquire(1, false).await;
@@ -188,6 +194,8 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
     let capacity = Arc::new(capacity::Capacity::new(Target {
         floor: 4,
         ceiling: 4,
+        memory: Default::default(),
+        logical_cpus: 16,
     }));
     let resident = capacity.acquire(3, true).await;
     let mut waiting_lease = std::pin::pin!(capacity.acquire(2, true));
@@ -205,4 +213,95 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
     assert_eq!(compiler.units, 1);
     drop((compiler, resident));
     assert_eq!(waiting_lease.await.units, 2);
+}
+
+#[test]
+fn cgroup_headroom_blocks_growth_with_idle_host() {
+    let mut signals = idle();
+    signals.available_bytes = Some(3 * GIB);
+    signals.effective_memory_limit_bytes = Some(32 * GIB);
+    signals.available_is_cgroup = true;
+    let blocked = decide(target(), Some(signals), 10, 5);
+    assert_eq!(blocked.slots, 10);
+    assert!(blocked.reason.contains("cgroup memory headroom 3.0 GiB"));
+}
+
+#[test]
+fn critical_cgroup_headroom_bypasses_dwell() {
+    let signals = HostPressure {
+        available_bytes: Some(GIB),
+        effective_memory_limit_bytes: Some(32 * GIB),
+        available_is_cgroup: true,
+        ..idle()
+    };
+    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 10);
+}
+
+#[test]
+fn headroom_caps_growth_and_existing_capacity() {
+    let mut signals = idle();
+    signals.available_bytes = Some(5 * GIB);
+    assert_eq!(decide(target(), Some(signals), 11, 5).slots, 13);
+    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 13);
+}
+
+#[test]
+fn host_memory_limit_also_sets_the_growth_threshold() {
+    let signals = HostPressure {
+        available_bytes: Some(4 * GIB),
+        effective_memory_limit_bytes: Some(32 * GIB),
+        ..idle()
+    };
+    let decision = decide(target(), Some(signals), 10, 5);
+    assert_eq!(decision.slots, 10);
+    assert!(decision.reason.contains("host memory headroom"));
+}
+
+#[test]
+fn llvm_fanout_costs_more_without_charging_metadata() {
+    let one = ["-C".into(), "codegen-units=1".into()];
+    let many = ["-Ccodegen-units=256".into()];
+    assert!(codegen_cost(&many, 16) > codegen_cost(&one, 16));
+    assert_eq!(codegen_cost(&many, 1), codegen_cost(&one, 1));
+    let release = ["-Copt-level=3".into()];
+    let incremental = ["-C".into(), "incremental=/tmp/incremental".into()];
+    assert_eq!(
+        crate::memory_estimate::codegen_options(&release).units(),
+        16
+    );
+    assert_eq!(
+        crate::memory_estimate::codegen_options(&incremental).units(),
+        256
+    );
+    assert_eq!(compile_cost(1, true, true, codegen_cost(&many, 16)), 1);
+    assert_eq!(compile_cost(1, false, false, codegen_cost(&many, 16)), 1);
+}
+
+#[test]
+fn adaptive_env_opt_out_pins_default_floor() {
+    let jobs = soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, 10);
+    let disabled = Target::new(
+        jobs,
+        adaptive_enabled(Some("0"), Some(true)),
+        true,
+        16,
+        None,
+    );
+    assert_eq!(decide(disabled, Some(idle()), 20, 5).slots, 10);
+}
+
+#[test]
+fn cgroup_memory_psi_is_named_in_the_decision() {
+    let memory = Pressure {
+        some: 5.0,
+        full: 0.0,
+    };
+    let signals = HostPressure {
+        memory,
+        cgroup_memory: Some(memory),
+        ..idle()
+    };
+    let shrink = decide(target(), Some(signals), 20, 5);
+    assert_eq!(shrink.slots, 15);
+    assert_eq!(shrink.reason, "cgroup memory PSI");
 }

@@ -21,6 +21,21 @@ pub use crate::platform_imp::host::resources::{
 };
 
 const PROC_MEMINFO: &str = "/proc/meminfo";
+pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
+
+/// Available memory for this process, accounting for nested cgroup v2 limits
+/// and host availability. On other platforms, use the native memory probe.
+pub fn effective_available_memory_bytes() -> Option<u64> {
+    available_physical_memory_bytes().or_else(|| {
+        let meminfo = read_text(PROC_MEMINFO);
+        HostResourceSnapshot::read_admission_memory_at(
+            cgroup_v2_dir().as_deref(),
+            Path::new(CGROUP_V2_ROOT),
+            meminfo.as_deref(),
+        )
+        .effective_available_memory_bytes()
+    })
+}
 
 /// One best-effort, portable observation of the resource boundary containing
 /// Soldr. Cgroup fields are `None` off Linux or when the controller is not
@@ -63,7 +78,7 @@ impl HostResourceSnapshot {
         let meminfo = Path::new(PROC_MEMINFO);
         cgroup_v2_dir().map_or_else(
             || Self {
-                system_available_bytes: read_text(meminfo).as_deref().and_then(mem_available),
+                system_available_bytes: Self::read_available_memory(meminfo),
                 ..Self::default()
             },
             |cgroup_dir| Self::read_at(&cgroup_dir, meminfo),
@@ -74,20 +89,19 @@ impl HostResourceSnapshot {
     /// callers observing a delegated cgroup rather than their own.
     pub fn read_at(cgroup_dir: &Path, meminfo_path: &Path) -> Self {
         let events = read_text(cgroup_dir.join("memory.events"));
-        let (cgroup_limit_bytes, cgroup_limit_unbounded) =
-            read_limit(cgroup_dir.join("memory.max"));
+        let memory = CgroupMemory::read_at(cgroup_dir);
         let (cgroup_swap_limit_bytes, cgroup_swap_limit_unbounded) =
             read_limit(cgroup_dir.join("memory.swap.max"));
         let (cgroup_pids_limit, cgroup_pids_limit_unbounded) =
             read_limit(cgroup_dir.join("pids.max"));
         Self {
-            cgroup_current_bytes: read_u64(cgroup_dir.join("memory.current")),
+            cgroup_current_bytes: memory.current,
             cgroup_inactive_file_bytes: read_text(cgroup_dir.join("memory.stat"))
                 .as_deref()
                 .and_then(inactive_file),
             cgroup_peak_bytes: read_u64(cgroup_dir.join("memory.peak")),
-            cgroup_limit_bytes,
-            cgroup_limit_unbounded,
+            cgroup_limit_bytes: memory.limit,
+            cgroup_limit_unbounded: memory.unbounded,
             cgroup_swap_current_bytes: read_u64(cgroup_dir.join("memory.swap.current")),
             cgroup_swap_limit_bytes,
             cgroup_swap_limit_unbounded,
@@ -95,8 +109,64 @@ impl HostResourceSnapshot {
             cgroup_pids_current: read_u64(cgroup_dir.join("pids.current")),
             cgroup_pids_limit,
             cgroup_pids_limit_unbounded,
-            system_available_bytes: read_text(meminfo_path).as_deref().and_then(mem_available),
+            system_available_bytes: Self::read_available_memory(meminfo_path),
         }
+    }
+
+    /// Strict bytes remaining under a finite cgroup limit, including page cache
+    /// in the usage charged by the kernel.
+    pub fn cgroup_memory_remaining_bytes(&self) -> Option<u64> {
+        Some(
+            self.cgroup_limit_bytes?
+                .saturating_sub(self.cgroup_current_bytes?),
+        )
+    }
+
+    /// Available memory constrained by both the host and the cgroup.
+    /// An unbounded or unavailable cgroup boundary falls back to the host.
+    pub fn effective_available_memory_bytes(&self) -> Option<u64> {
+        match (
+            self.system_available_bytes,
+            self.cgroup_memory_remaining_bytes(),
+        ) {
+            (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
+            (host, cgroup) => host.or(cgroup),
+        }
+    }
+
+    /// Sample only the memory fields used by adaptive admission. A parent
+    /// cgroup may run out of memory even when the leaf has no limit of its own.
+    pub(crate) fn read_admission_memory_at(
+        cgroup_dir: Option<&Path>,
+        cgroup_root: &Path,
+        meminfo: Option<&str>,
+    ) -> Self {
+        let mut snapshot = Self {
+            system_available_bytes: meminfo.and_then(mem_available),
+            ..Self::default()
+        };
+        if let Some(dir) = cgroup_dir {
+            for ancestor in dir
+                .ancestors()
+                .take_while(|path| path.starts_with(cgroup_root))
+            {
+                let memory = CgroupMemory::read_at(ancestor);
+                if let Some((limit, current)) = memory.limit.zip(memory.current) {
+                    if snapshot
+                        .cgroup_memory_remaining_bytes()
+                        .is_none_or(|remaining| limit.saturating_sub(current) < remaining)
+                    {
+                        snapshot.cgroup_limit_bytes = Some(limit);
+                        snapshot.cgroup_current_bytes = Some(current);
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
+    fn read_available_memory(meminfo_path: &Path) -> Option<u64> {
+        read_text(meminfo_path).as_deref().and_then(mem_available)
     }
 
     /// Return finite cgroup memory headroom, saturating at zero.
@@ -108,6 +178,23 @@ impl HostResourceSnapshot {
         let current = self.cgroup_current_bytes?;
         let used = current.saturating_sub(self.cgroup_inactive_file_bytes.unwrap_or(0));
         Some(self.cgroup_limit_bytes?.saturating_sub(used))
+    }
+}
+
+struct CgroupMemory {
+    current: Option<u64>,
+    limit: Option<u64>,
+    unbounded: bool,
+}
+
+impl CgroupMemory {
+    fn read_at(dir: &Path) -> Self {
+        let (limit, unbounded) = read_limit(dir.join("memory.max"));
+        Self {
+            current: read_u64(dir.join("memory.current")),
+            limit,
+            unbounded,
+        }
     }
 }
 
@@ -130,8 +217,12 @@ fn read_limit(path: impl AsRef<Path>) -> (Option<u64>, bool) {
 }
 
 fn mem_available(raw: &str) -> Option<u64> {
+    meminfo_bytes(raw, "MemAvailable:")
+}
+
+pub(crate) fn meminfo_bytes(raw: &str, field: &str) -> Option<u64> {
     raw.lines().find_map(|line| {
-        let value = line.strip_prefix("MemAvailable:")?;
+        let value = line.strip_prefix(field)?;
         value
             .split_whitespace()
             .next()?

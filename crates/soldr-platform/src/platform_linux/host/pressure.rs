@@ -1,7 +1,10 @@
 //! Linux host utilization and PSI from procfs.
 
+use super::resources::cgroup_v2_dir_from;
 use crate::host::pressure::{CpuTicks, HostPressure, Pressure};
+use crate::host::resources::{meminfo_bytes, HostResourceSnapshot, CGROUP_V2_ROOT};
 use std::fs;
+use std::path::Path;
 
 pub(crate) const PRESSURE_SUPPORTED: bool = true;
 
@@ -10,11 +13,45 @@ pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPress
         .ok()
         .and_then(|stat| cpu_ticks(&stat));
     let last = std::mem::replace(previous, current)?;
+    sample_at(
+        cpu_percent(last, current?)?,
+        Path::new("/proc"),
+        Path::new(CGROUP_V2_ROOT),
+    )
+}
+
+fn sample_at(cpu_busy: f64, proc: &Path, cgroup_root: &Path) -> Option<HostPressure> {
+    let cgroup = fs::read_to_string(proc.join("self/cgroup"))
+        .ok()
+        .and_then(|membership| cgroup_v2_dir_from(&membership, cgroup_root));
+    let cgroup_psi = |resource, cpu| {
+        let path = cgroup.as_ref()?.join(format!("{resource}.pressure"));
+        pressure(&path, cpu)
+    };
+    let host_psi = |resource, cpu| pressure(&proc.join("pressure").join(resource), cpu);
+    let cgroup_memory = cgroup_psi("memory", false);
+    let meminfo = fs::read_to_string(proc.join("meminfo")).ok();
+    let resources = HostResourceSnapshot::read_admission_memory_at(
+        cgroup.as_deref(),
+        cgroup_root,
+        meminfo.as_deref(),
+    );
+    let host_total = meminfo.as_deref().and_then(|raw| meminfo_bytes(raw, "MemTotal:"));
+    let effective_memory_limit_bytes = match (host_total, resources.cgroup_limit_bytes) {
+        (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
+        (host, cgroup) => host.or(cgroup),
+    };
+    let available_bytes = resources.effective_available_memory_bytes();
     Some(HostPressure {
-        cpu_busy: cpu_percent(last, current?)?,
-        cpu: pressure("/proc/pressure/cpu")?,
-        memory: pressure("/proc/pressure/memory")?,
-        io: pressure("/proc/pressure/io")?,
+        cpu_busy,
+        cpu: cgroup_psi("cpu", true).or_else(|| host_psi("cpu", true))?,
+        memory: cgroup_memory.or_else(|| host_psi("memory", false))?,
+        io: cgroup_psi("io", false).or_else(|| host_psi("io", false))?,
+        cgroup_memory,
+        available_bytes,
+        effective_memory_limit_bytes,
+        available_is_cgroup: available_bytes.is_some()
+            && available_bytes == resources.cgroup_memory_remaining_bytes(),
     })
 }
 
@@ -42,8 +79,8 @@ fn cpu_percent(last: CpuTicks, now: CpuTicks) -> Option<f64> {
     (total > 0 && busy <= total).then(|| 100.0 * busy as f64 / total as f64)
 }
 
-fn pressure(path: &str) -> Option<Pressure> {
-    parse_pressure(&fs::read_to_string(path).ok()?, path.ends_with("/cpu"))
+fn pressure(path: &Path, cpu: bool) -> Option<Pressure> {
+    parse_pressure(&fs::read_to_string(path).ok()?, cpu)
 }
 
 fn parse_pressure(input: &str, cpu: bool) -> Option<Pressure> {
@@ -96,5 +133,54 @@ mod tests {
                 .full,
             0.0
         );
+    }
+}
+
+#[cfg(test)]
+mod cgroup_tests {
+    use super::*;
+
+    #[test]
+    fn reads_cgroup_pressure_and_headroom_with_host_fallback() {
+        let fixture = tempfile::tempdir().unwrap();
+        let proc = fixture.path().join("proc");
+        let root = fixture.path().join("cgroup");
+        let cgroup = root.join("job");
+        fs::create_dir_all(proc.join("self")).unwrap();
+        fs::create_dir_all(proc.join("pressure")).unwrap();
+        fs::create_dir_all(&cgroup).unwrap();
+        fs::write(proc.join("self/cgroup"), "0::/job\n").unwrap();
+        fs::write(proc.join("meminfo"), "MemTotal: 16000 kB\nMemAvailable: 8000 kB\n").unwrap();
+        let psi = |some, full| format!("some avg10={some}\nfull avg10={full}\n");
+        fs::write(proc.join("pressure/cpu"), psi(1, 0)).unwrap();
+        fs::write(proc.join("pressure/memory"), psi(2, 1)).unwrap();
+        fs::write(proc.join("pressure/io"), psi(3, 0)).unwrap();
+        fs::write(cgroup.join("memory.pressure"), psi(5, 0)).unwrap();
+        fs::write(cgroup.join("cpu.pressure"), psi(0, 2)).unwrap();
+        fs::write(cgroup.join("memory.current"), "9500").unwrap();
+        fs::write(cgroup.join("memory.max"), "10000").unwrap();
+
+        let sample = sample_at(20.0, &proc, &root).unwrap();
+        assert_eq!(sample.available_bytes, Some(500));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(10000));
+        assert!(sample.available_is_cgroup);
+        assert_eq!(sample.memory.some, 5.0);
+        assert_eq!(sample.memory.full, 0.0);
+        assert_eq!(sample.cgroup_memory.unwrap().some, 5.0);
+        assert_eq!(sample.cpu.some, 0.0);
+        assert_eq!(sample.cpu.full, 2.0);
+        assert_eq!(sample.io.some, 3.0);
+
+        fs::write(cgroup.join("memory.max"), "max").unwrap();
+        let sample = sample_at(20.0, &proc, &root).unwrap();
+        assert_eq!(sample.available_bytes, Some(8192000));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(16384000));
+        assert!(!sample.available_is_cgroup);
+
+        fs::write(root.join("memory.max"), "90000").unwrap();
+        fs::write(root.join("memory.current"), "88000").unwrap();
+        let sample = sample_at(20.0, &proc, &root).unwrap();
+        assert_eq!(sample.available_bytes, Some(2000));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(90000));
     }
 }

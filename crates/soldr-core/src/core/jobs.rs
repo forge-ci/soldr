@@ -54,6 +54,10 @@ pub struct JobsConfig {
     pub adaptive: Option<bool>,
     /// Maximum adaptive budget in codegen-equivalent slots. Defaults to four times logical CPUs.
     pub adaptive_ceiling: Option<usize>,
+    /// Bytes reserved before adaptive admission can add slots.
+    pub adaptive_memory_reserve_bytes: Option<u64>,
+    /// Available bytes required per extra adaptive slot.
+    pub adaptive_memory_per_slot_bytes: Option<u64>,
 }
 
 /// Where a resolved limit came from. Surfaced so diagnostics can say
