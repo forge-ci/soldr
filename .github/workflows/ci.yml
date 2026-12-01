@@ -340,7 +340,7 @@ jobs:
       # standalone gate in sync.
       # The checks' history and rationale (soldr#1966, #2013, #2102, #2763,
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
-      - name: Set up Soldr for hosted attestation
+      - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ needs.ci-mode.outputs.owner_unattested == 'true' }}
         uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
         with:
@@ -351,6 +351,20 @@ jobs:
           soldr-mini-cache: false
           solo-toolchain-cache: false
           cook-delta: false
+
+      # The bootstrap release predates the cross-Clippy compiler fixes.
+      # Use the checked-out Soldr for the hosted attestation, as Linux x64
+      # does for its ci-test driver.
+      - name: Build Soldr for hosted attestation
+        if: ${{ needs.ci-mode.outputs.owner_unattested == 'true' }}
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
+          install -D "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
+          printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"
+          printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
 
       - name: Local gate (lint lane)
         env:
