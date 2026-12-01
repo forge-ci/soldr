@@ -1,40 +1,179 @@
 #!/usr/bin/env python
 """Publish this branch through the prooft runner (forge-ci/ci.yml GATE-014/019/020).
 
-    ./push              # lint, attest, lease push, open or reuse the PR
+    ./push              # attest on a Dell (or local fallback), lease push, open/reuse PR
     ./push --no-pr      # same, push only
+    ./push --local      # skip Dell offload and run locally
     ./push --dry-run    # print the steps and run nothing
 
-prooft attests repository policy and Clippy and Dylint on all targets.
-Python lint runs concurrently when its inputs change. prooft pushes with a
-lease and opens the PR. CI runs the test suites.
+When `remote-gate.py` is available, `./push` offloads attestation to the Dell
+fleet (`remote-gate.py auto <repo> --prooft`), which verifies the returned
+owner receipts and resets HEAD to the attested commit before handing off to
+`prooft --push` (which sees HEAD is already attested and runs only the push
+and PR steps). On exit 75 (all Dells unreachable or draining), `./push` falls
+back to local `prooft --push`. Any other remote failure exits immediately
+without local fallback.
+
+Set `SOLDR_PUSH_LOCAL=1` (or pass `--local`) to force local execution, or
+`SOLDR_REMOTE_GATE_HOST=<host>` to target a specific fleet host instead of
+`auto`. `SOLDR_REMOTE_GATE=1` disables offload as a recursion guard inside
+remote gate units. prooft attests repository policy and Clippy and Dylint on
+all targets. Python lint runs concurrently when its inputs change. prooft
+pushes with a lease and opens the PR. CI runs the test suites.
 """
+
+from __future__ import annotations
 
 import argparse
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 PROOFT = (
     "git+https://github.com/forge-ci/prooft@ffd3decbbac1bba85d7349040ade48acdae4130f"
 )
-pin = re.search(
-    r'^linter\s*=\s*"([^"]+)"',
-    Path(__file__).with_name("ci.toml").read_text(encoding="utf-8"),
-    re.MULTILINE,
-)
-if pin is None:
-    raise SystemExit("missing ci.toml linter pin")
-parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-parser.add_argument("--base", default="")
-parser.add_argument("--remote", default="origin")
-target, _ = parser.parse_known_args()
-base = target.base or "main"
-os.environ.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=target.remote)
-default_base = [] if target.base else ["--base", base]
-os.execvp(
-    "uvx",
-    ["uvx", "--with", f"git+https://github.com/{pin[1]}", "--from", PROOFT,
-     "prooft", "--push", *sys.argv[1:], *default_base],
-)
+EX_TEMPFAIL = 75
+BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
+
+
+def linter_pin(repo_root: Path) -> str:
+    """Read the immutable `linter` pin from `ci.toml`."""
+    pin = re.search(
+        r'^linter\s*=\s*"([^"]+)"',
+        (repo_root / "ci.toml").read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if pin is None:
+        raise SystemExit("missing ci.toml linter pin")
+    return pin[1]
+
+
+def find_remote_gate(
+    repo_root: Path,
+    env: Mapping[str, str],
+) -> Path | None:
+    """Locate `gh-runner/scripts/remote-gate.py` via `GH_RUNNER_ROOT` or sibling checkout."""
+    candidates: list[Path] = []
+    gh_runner_root = env.get("GH_RUNNER_ROOT", "").strip()
+    if gh_runner_root:
+        candidates.append(Path(gh_runner_root) / "scripts" / "remote-gate.py")
+    candidates.append(repo_root.parent / "gh-runner" / "scripts" / "remote-gate.py")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def parse_target(argv: Sequence[str]) -> tuple[str, str, list[str]]:
+    """Resolve `--base` / `--remote` defaults for prooft and `ci/push_lint.py`."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--base", default="")
+    parser.add_argument("--remote", default="origin")
+    target, _ = parser.parse_known_args(argv)
+    base = target.base or "main"
+    default_base = [] if target.base else ["--base", base]
+    return base, target.remote, default_base
+
+
+def prooft_argv(
+    pin: str,
+    forwarded: Sequence[str],
+    default_base: Sequence[str],
+) -> list[str]:
+    cmd = ["uvx", "--with", f"git+https://github.com/{pin}", "--from", PROOFT]
+    return [*cmd, "prooft", "--push", *forwarded, *default_base]
+
+
+def remote_gate_argv(
+    remote_gate: Path,
+    repo_root: Path,
+    env: Mapping[str, str],
+) -> list[str]:
+    host = env.get("SOLDR_REMOTE_GATE_HOST", "").strip() or "auto"
+    return [
+        "uv",
+        "run",
+        "--no-project",
+        "python",
+        str(remote_gate),
+        host,
+        str(repo_root),
+        "--prooft",
+    ]
+
+
+def should_bypass_remote(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+) -> bool:
+    return (
+        "--local" in argv
+        or env.get("SOLDR_PUSH_LOCAL") == "1"
+        or env.get("SOLDR_REMOTE_GATE") == "1"
+        or any(arg in BYPASS_FLAGS for arg in argv)
+    )
+
+
+def _default_run(cmd: list[str]) -> int:
+    return subprocess.run(cmd, check=False).returncode
+
+
+def _default_exec(cmd: list[str], child_env: Mapping[str, str]) -> int:
+    os.execvpe(cmd[0], cmd, dict(child_env))
+
+
+def _offload_remote(
+    raw_argv: Sequence[str],
+    root: Path,
+    environ: Mapping[str, str],
+    runner: Callable[[list[str]], int],
+) -> int | None:
+    if should_bypass_remote(raw_argv, environ):
+        return None
+    remote_gate = find_remote_gate(root, environ)
+    if remote_gate is None:
+        return None
+    code = runner(remote_gate_argv(remote_gate, root, environ))
+    if code == EX_TEMPFAIL:
+        print(
+            "Dells unavailable or draining; falling back to local ./push",
+            file=sys.stderr,
+        )
+        return None
+    if code != 0:
+        return code
+    return None
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    repo_root: Path | None = None,
+    run_cmd: Callable[[list[str]], int] | None = None,
+    exec_prooft: Callable[[list[str], Mapping[str, str]], int] | None = None,
+) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if env is None else env
+    root = Path(__file__).resolve().parent if repo_root is None else repo_root
+    pin = linter_pin(root)
+    forwarded = [arg for arg in raw_argv if arg != "--local"]
+    base, remote, default_base = parse_target(forwarded)
+    prooft_env = dict(environ)
+    prooft_env.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=remote)
+
+    abort_code = _offload_remote(
+        raw_argv, root, environ, _default_run if run_cmd is None else run_cmd
+    )
+    if abort_code is not None:
+        return abort_code
+
+    handoff = _default_exec if exec_prooft is None else exec_prooft
+    return handoff(prooft_argv(pin, forwarded, default_base), prooft_env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
