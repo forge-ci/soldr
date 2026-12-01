@@ -847,11 +847,12 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
         }
     }
     if let Some(targets) = manifest.targets.as_deref() {
-        for target in targets {
-            let code = rustup_target_add(channel, target)?;
+        if !targets.is_empty() {
+            let code = crate::toolchain_lower::rustup_targets_add(channel, targets)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
-                    "target add {target} exited with code {code}"
+                    "target add {} exited with code {code}",
+                    targets.join(" ")
                 )));
             }
         }

@@ -568,6 +568,106 @@ fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
 }
 
 #[test]
+fn rustup_add_target_skips_spawn_when_std_libcore_already_present() {
+    let _lock = ENV_LOCK.lock();
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let soldr_root = tmp.path().join("soldr-root");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(
+        project.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.1\"\n",
+    )
+    .expect("write toolchain");
+    let log = tmp.path().join("rustup.log");
+    let fake_rustup = tmp.path().join(
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            "rustup.cmd"
+        } else {
+            "rustup"
+        },
+    );
+    write_host_script(
+        &fake_rustup,
+        "@echo off\r\necho args=%* >> \"%SOLDR_RUSTUP_LOG%\"\r\n",
+        "#!/bin/sh\nprintf 'args=%s\\n' \"$*\" >> \"$SOLDR_RUSTUP_LOG\"\n",
+    );
+    let rustup_home = tmp.path().join("rustup-home");
+    let host = crate::pyo3_detect::host_triple();
+    let std_dir = rustup_home
+        .join("toolchains")
+        .join(format!("1.94.1-{host}"))
+        .join("lib/rustlib/x86_64-pc-windows-gnu/lib");
+    std::fs::create_dir_all(&std_dir).expect("std dir");
+    std::fs::write(std_dir.join("libcore-test.rlib"), b"rlib").expect("libcore");
+
+    let _cwd_guard = CwdGuard::enter(&project);
+    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
+    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
+    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
+
+    rustup_add_target("x86_64-pc-windows-gnu").expect("warm target must skip rustup");
+    assert!(
+        !log.exists(),
+        "warm target with libcore on disk must not spawn rustup (soldr#4414)"
+    );
+}
+
+#[test]
+fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
+    let _lock = ENV_LOCK.lock();
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let soldr_root = tmp.path().join("soldr-root");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(
+        project.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.1\"\n",
+    )
+    .expect("write toolchain");
+    let log = tmp.path().join("rustup.log");
+    let fake_rustup = tmp.path().join(
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            "rustup.cmd"
+        } else {
+            "rustup"
+        },
+    );
+    write_host_script(
+        &fake_rustup,
+        "@echo off\r\necho args=%* >> \"%SOLDR_RUSTUP_LOG%\"\r\n",
+        "#!/bin/sh\nprintf 'args=%s\\n' \"$*\" >> \"$SOLDR_RUSTUP_LOG\"\n",
+    );
+    let rustup_home = tmp.path().join("rustup-home");
+
+    let _cwd_guard = CwdGuard::enter(&project);
+    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
+    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
+    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
+
+    rustup_add_targets(&[
+        "x86_64-pc-windows-gnu".to_string(),
+        "aarch64-apple-darwin".to_string(),
+        "x86_64-pc-windows-gnu".to_string(),
+    ])
+    .expect("batched rustup target add");
+
+    let body = std::fs::read_to_string(&log).expect("read fake rustup log");
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected 1 batched rustup call, got: {body}"
+    );
+    assert_eq!(
+        lines[0],
+        "args=target add x86_64-pc-windows-gnu aarch64-apple-darwin --toolchain 1.94.1"
+    );
+}
+
+#[test]
 fn rustup_target_add_timeout_is_an_explicit_safety_ceiling() {
     let _lock = ENV_LOCK.lock();
     {

@@ -54,21 +54,41 @@ pub(crate) fn rustup_component_add(channel: &str, component: &str) -> Result<i32
 }
 
 pub(crate) fn rustup_target_add(channel: &str, target: &str) -> Result<i32, SoldrError> {
-    if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
-        crate::core::scope::lower_toolchain_has_target(dir, target)
-    }) {
-        return result;
+    rustup_targets_add(channel, &[target.to_string()])
+}
+
+/// Batch one or more `rustup target add --toolchain <channel> <t1> <t2> ...`
+/// requests into a single rustup invocation so rustup downloads and unpacks
+/// all missing targets concurrently (soldr#4519).
+pub(crate) fn rustup_targets_add(channel: &str, targets: &[String]) -> Result<i32, SoldrError> {
+    if targets.is_empty() {
+        return Ok(0);
     }
+    for target in targets {
+        if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
+            crate::core::scope::lower_toolchain_has_target(dir, target)
+        }) {
+            let code = result?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+    }
+    if lower_toolchain_dir(channel).is_some() {
+        return Ok(0);
+    }
+    let joined = targets.join(" ");
     crate::core::forbid_toolchain_install_tripwire(&format!(
-        "rustup target add {target} --toolchain {channel}"
+        "rustup target add {joined} --toolchain {channel}"
     ))?;
     let mut command = std::process::Command::new(rustup_binary());
-    command.args(["target", "add", "--toolchain", channel, target]);
+    command.args(["target", "add", "--toolchain", channel]);
+    command.args(targets);
     apply_implicit_toolchain_homes(&mut command);
     suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(
         &mut command,
-        &format!("rustup target add {target} --toolchain {channel}"),
+        &format!("rustup target add {joined} --toolchain {channel}"),
     )?;
     Ok(status.code().unwrap_or(1))
 }

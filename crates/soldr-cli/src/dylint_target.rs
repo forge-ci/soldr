@@ -65,15 +65,87 @@ pub(crate) fn ensure_targets(channel: &str, targets: &[String]) -> Result<(), So
     }
     // The Dylint child is pinned to this same home (soldr#3567).
     let home = crate::dylint_rustup_home::dylint_rustup_home()?;
+    ensure_targets_at(&home, channel, targets, |missing| {
+        crate::toolchain_lower::rustup_targets_add(channel, missing)
+    })
+}
+
+fn ensure_targets_at<F>(
+    home: &Path,
+    channel: &str,
+    targets: &[String],
+    install_batch: F,
+) -> Result<(), SoldrError>
+where
+    F: FnOnce(&[String]) -> Result<i32, SoldrError>,
+{
+    let host = crate::pyo3_detect::host_triple();
+    let mut missing = Vec::new();
+    let ready_dir = ready_toolchain_dir(home, channel, "").ok();
     for target in targets {
-        if target == crate::pyo3_detect::host_triple() {
+        if target == host || missing.iter().any(|existing| existing == target) {
             continue;
         }
-        ensure_target_at(&home, channel, target, || {
-            crate::toolchain::rustup_target_add(channel, target)
-        })?;
+        if let Some(dir) = ready_dir.as_deref() {
+            if target_std_complete(dir, target) {
+                continue;
+            }
+        }
+        missing.push(target.clone());
     }
-    Ok(())
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if missing.len() == 1 {
+        let single = &missing[0];
+        return ensure_target_at(home, channel, single, || {
+            install_batch(std::slice::from_ref(single))
+        });
+    }
+    // Multiple targets missing: acquire the home-wide rustup lock once and
+    // install all still-missing targets in a single `rustup target add` call
+    // so rustup downloads and unpacks them concurrently (soldr#4519).
+    let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
+    crate::platform::wait::lock_exclusive_announced(
+        &rustup_lock,
+        crate::platform::wait::LONG_LOCK,
+        "another Dylint rustup target install",
+    )?;
+    let result = (|| -> Result<(), SoldrError> {
+        let toolchain_dir = ready_toolchain_dir(home, channel, &missing[0])?;
+        let to_install: Vec<String> = missing
+            .iter()
+            .filter(|target| !target_std_installed(&toolchain_dir, target))
+            .cloned()
+            .collect();
+        if !to_install.is_empty() {
+            eprintln!(
+                "soldr: installing Dylint rust-std for {} on {channel}",
+                to_install.join(", ")
+            );
+            let code = install_batch(&to_install)?;
+            if code != 0 {
+                return Err(SoldrError::Other(format!(
+                    "rustup failed to install rust-std for Dylint targets {} on {channel} (exit {code})",
+                    to_install.join(", ")
+                )));
+            }
+            for target in &to_install {
+                if !target_std_installed(&toolchain_dir, target) {
+                    return Err(SoldrError::Other(format!(
+                        "rustup reported success but rust-std for Dylint target {target} is missing from {} ({channel})",
+                        toolchain_dir.display()
+                    )));
+                }
+            }
+        }
+        for target in &missing {
+            publish_complete_marker(&toolchain_dir, target)?;
+        }
+        Ok(())
+    })();
+    kernal_api::fs_unlock(&rustup_lock)?;
+    result
 }
 
 fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
@@ -428,5 +500,36 @@ mod tests {
         let error = ensure_target_at(home.path(), channel, target, || Ok(1)).unwrap_err();
         assert!(error.to_string().contains(channel));
         assert!(error.to_string().contains(target));
+    }
+
+    #[test]
+    fn batches_multiple_missing_targets_into_one_install_call() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-05-28";
+        let toolchain = stub_toolchain(home.path(), channel);
+        let calls = std::cell::Cell::new(0usize);
+        let targets = args(&[
+            "x86_64-pc-windows-msvc",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ]);
+        ensure_targets_at(home.path(), channel, &targets, |batch| {
+            calls.set(calls.get() + 1);
+            assert_eq!(batch, &["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]);
+            for target in batch {
+                fake_install(&toolchain, target);
+            }
+            Ok(0)
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(target_std_complete(&toolchain, "x86_64-pc-windows-msvc"));
+        assert!(target_std_complete(&toolchain, "aarch64-apple-darwin"));
+
+        // Second call must hit the lock-free fast path with zero installs.
+        ensure_targets_at(home.path(), channel, &targets, |_| {
+            panic!("warm targets must not invoke installer")
+        })
+        .unwrap();
     }
 }

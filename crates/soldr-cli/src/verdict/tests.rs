@@ -269,9 +269,11 @@ fn store_round_trips_and_gc_keeps_newest() {
     }
     assert!(store.lookup("k1").is_some());
     assert!(store.spool_dir().join("k1.json").is_file());
-    assert_eq!(store.gc(2), 1);
+    assert_eq!(store.gc_if_over_limit(3), 0);
+    assert_eq!(store.gc_if_over_limit(2), 1);
     assert!(store.lookup("k0").is_none(), "oldest dropped");
     assert!(store.lookup("k2").is_some());
+    assert_eq!(store.gc(2), 0);
     store
         .note_seen(&Seen {
             tool: "clippy".into(),

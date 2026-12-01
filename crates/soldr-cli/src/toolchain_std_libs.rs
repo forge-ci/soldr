@@ -225,6 +225,166 @@ pub(crate) fn reinstall_rust_std(channel: &str, triple: &str) -> Result<(), Sold
     }
 }
 
+/// Lock-free readiness check for `triple`'s `libcore` under `rustup_home` for
+/// `channel` (soldr#4414, soldr#4519).
+pub(crate) fn target_std_present(rustup_home: &Path, channel: &str, triple: &str) -> bool {
+    let host = crate::pyo3_detect::host_triple();
+    let Some(toolchain_dir) = installed_toolchain_dir(rustup_home, channel, host) else {
+        return false;
+    };
+    missing_std_triples(&toolchain_dir, None, &[triple.to_string()]).is_empty()
+}
+
+fn rustup_targets_lock_path(
+    paths: &crate::core::SoldrPaths,
+    rustup_home: &Path,
+    caller_selected_home: bool,
+) -> Result<PathBuf, SoldrError> {
+    if caller_selected_home || crate::core::current_scope().is_some() {
+        let locks = paths.root.join("locks");
+        std::fs::create_dir_all(&locks)?;
+        return Ok(locks.join("rustup-targets.lock"));
+    }
+    if let Some(parent) = rustup_home.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::create_dir_all(rustup_home)?;
+    Ok(rustup_home.join(".soldr-rustup-targets.lock"))
+}
+
+fn open_targets_lock(path: &Path) -> Result<std::fs::File, SoldrError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?)
+}
+
+/// Filter `triples` to the non-host, deduplicated subset whose `libcore` is
+/// absent from `rustup_home` for `channel` (when `channel` is known).
+fn missing_targets_for_add(
+    rustup_home: &Path,
+    channel: Option<&str>,
+    triples: &[String],
+) -> Vec<String> {
+    let host = crate::pyo3_detect::host_triple();
+    let mut unique = Vec::with_capacity(triples.len());
+    for triple in triples {
+        if triple == host || unique.iter().any(|existing| existing == triple) {
+            continue;
+        }
+        if let Some(ch) = channel {
+            if target_std_present(rustup_home, ch, triple) {
+                continue;
+            }
+        }
+        unique.push(triple.clone());
+    }
+    unique
+}
+
+/// Ensure every non-host target in `triples` has its `rust-std` installed in
+/// the active toolchain. Already-installed targets return via the lock-free
+/// `libcore` filesystem check without spawning `rustup` (soldr#4414); any
+/// missing targets are installed in a single locked `rustup target add` call
+/// so rustup downloads and unpacks them concurrently (soldr#4519).
+pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), SoldrError> {
+    let host = crate::pyo3_detect::host_triple();
+    let requested: Vec<String> = {
+        let mut unique = Vec::with_capacity(triples.len());
+        for triple in triples {
+            if triple != host && !unique.iter().any(|existing| existing == triple) {
+                unique.push(triple.clone());
+            }
+        }
+        unique
+    };
+    if requested.is_empty() {
+        return Ok(());
+    }
+
+    let paths = crate::core::SoldrPaths::new()?;
+    let pinned_channel = crate::prepare_cmd::pinned_toolchain_channel()?;
+    let effective_channel = pinned_channel.clone().or_else(|| {
+        std::env::var(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR)
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+
+    let caller_home =
+        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).filter(|home| !home.is_empty());
+    let caller_selected_home = caller_home.is_some();
+    let rustup_home = caller_home
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::fetch::managed_rustup_home(&paths));
+
+    // Lock-free fast path: every requested target already has libcore on disk.
+    let missing = missing_targets_for_add(&rustup_home, effective_channel.as_deref(), &requested);
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    // Serialize rustup mutation per home (rustup does not lock its own home
+    // against concurrent target/component mutations).
+    let lock_path = rustup_targets_lock_path(&paths, &rustup_home, caller_selected_home)?;
+    let lock = open_targets_lock(&lock_path)?;
+    crate::platform::wait::lock_exclusive_announced(
+        &lock,
+        crate::platform::wait::LONG_LOCK,
+        "another rustup target install",
+    )?;
+    let result = (|| -> Result<Vec<String>, SoldrError> {
+        // Re-check under the lock in case a sibling process just installed them.
+        let still_missing =
+            missing_targets_for_add(&rustup_home, effective_channel.as_deref(), &missing);
+        if still_missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rustup = crate::binaries::rustup_binary();
+        let mut command = std::process::Command::new(rustup);
+        command.args(["target", "add"]);
+        command.args(&still_missing);
+        if let Some(channel) = pinned_channel.as_deref() {
+            command.args(["--toolchain", channel]);
+        }
+        command.env(
+            crate::core::CARGO_HOME_ENV_VAR,
+            std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
+                .unwrap_or_else(|| crate::fetch::managed_cargo_home(&paths).into_os_string()),
+        );
+        command.env(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
+        crate::core::suppress_windows_console_window(&mut command);
+        let label = still_missing.join(" ");
+        let status = crate::prepare_cmd::run_rustup_target_add(&mut command, &label)?;
+        if !status.success() {
+            return Err(SoldrError::Other(format!(
+                "rustup target add {label} exited with {status}"
+            )));
+        }
+        Ok(still_missing)
+    })();
+    kernal_api::fs_unlock(&lock)?;
+    let installed = result?;
+
+    // soldr#3793: "up to date" is rustup's claim; verify the files for every
+    // newly added triple.
+    if let Some(channel) = effective_channel {
+        for triple in &installed {
+            verify_added_target_std(
+                &rustup_home,
+                &channel,
+                triple,
+                caller_selected_home,
+                &mut |triple| reinstall_rust_std(&channel, triple),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
