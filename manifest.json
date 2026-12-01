@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T13:42:15Z",
-  "git_sha": "fd073f190c0b09f34a97429d3fca87b2fdbb1cbe",
+  "generated_at": "2026-12-01T21:13:06Z",
+  "git_sha": "a7f886787b2daafbb8a5339b424086b6eb0ee066",
   "branch": "benchmark-stats",
   "repository": "forge-ci/soldr",
   "artifacts": {
