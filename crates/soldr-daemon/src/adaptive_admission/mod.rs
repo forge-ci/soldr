@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 const GIB: u64 = 1024 * 1024 * 1024;
+// Extra codegen-equivalent slots each need about 1 GiB above the reserve.
+const PER_SLOT_BYTES: u64 = GIB;
 
 pub(crate) mod capacity;
 #[cfg(test)]
@@ -21,7 +23,7 @@ impl Default for MemoryBudget {
     fn default() -> Self {
         Self {
             reserve_bytes: 2 * GIB,
-            per_slot_bytes: 3 * GIB / 2,
+            per_slot_bytes: PER_SLOT_BYTES,
         }
     }
 }
@@ -93,7 +95,7 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     let Some(available) = signals.available_bytes else {
         return keep(target.floor, "memory headroom unavailable");
     };
-    let memory_limit = signals.cgroup_limit_bytes.unwrap_or(0);
+    let memory_limit = signals.effective_memory_limit_bytes.unwrap_or(0);
     let critical = GIB.max(memory_limit / 20);
     let growth_min = (2 * GIB).max(memory_limit.saturating_mul(15) / 100);
     let extra_slots =

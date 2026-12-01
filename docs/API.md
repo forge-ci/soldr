@@ -893,16 +893,17 @@ With no explicit cap, a Linux Soldr daemon starts at the existing
 topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
 on SMT hosts. It can grow the budget when compiles are waiting and CPU,
 memory, and I/O telemetry show headroom. For each pressure stall average
-(`avg10`), it uses the higher of host and daemon cgroup v2 PSI when both
-are available. Available memory is the smaller of host `MemAvailable`
+(`avg10`), it prefers the daemon's cgroup v2 PSI and falls back to host
+PSI for any unavailable metric. Available memory is the smaller of host `MemAvailable`
 and the remaining bytes under the tightest finite cgroup memory limit.
 Other operating systems use the floor as a fixed budget.
 
-Growth requires at least 2 GiB available and at least 15% of the limiting
-cgroup's memory cap when it has one. Every extra slot requires available
+Growth requires at least 2 GiB available and at least 15% of the effective
+memory limit, the smaller of host `MemTotal` and the governing cgroup cap.
+Every extra slot requires available
 memory beyond the reserve. Ordinary PSI-driven changes wait at least five
 seconds. Headroom caps take effect immediately, and a drop below 1 GiB
-or 5% of the limiting cgroup's cap returns the budget to the floor.
+or 5% of the effective memory limit returns the budget to the floor.
 Shrinking lets current compiles finish and delays new grants until the
 budget has room.
 
@@ -912,7 +913,7 @@ adaptive = true
 # Defaults to four times the logical CPU count and is clamped to the floor.
 adaptive_ceiling = 64
 adaptive_memory_reserve_bytes = 2147483648  # 2 GiB
-adaptive_memory_per_slot_bytes = 1610612736 # 1.5 GiB
+adaptive_memory_per_slot_bytes = 1073741824 # 1 GiB
 ```
 
 `SOLDR_JOBS` (including `soldr --jobs`), `[jobs].max_parallel_compiles`,

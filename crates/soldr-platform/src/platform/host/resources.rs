@@ -27,10 +27,11 @@ pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
 /// and host availability. On other platforms, use the native memory probe.
 pub fn effective_available_memory_bytes() -> Option<u64> {
     available_physical_memory_bytes().or_else(|| {
+        let meminfo = read_text(PROC_MEMINFO);
         HostResourceSnapshot::read_admission_memory_at(
             cgroup_v2_dir().as_deref(),
             Path::new(CGROUP_V2_ROOT),
-            Path::new(PROC_MEMINFO),
+            meminfo.as_deref(),
         )
         .effective_available_memory_bytes()
     })
@@ -138,10 +139,10 @@ impl HostResourceSnapshot {
     pub(crate) fn read_admission_memory_at(
         cgroup_dir: Option<&Path>,
         cgroup_root: &Path,
-        meminfo: &Path,
+        meminfo: Option<&str>,
     ) -> Self {
         let mut snapshot = Self {
-            system_available_bytes: Self::read_available_memory(meminfo),
+            system_available_bytes: meminfo.and_then(mem_available),
             ..Self::default()
         };
         if let Some(dir) = cgroup_dir {
@@ -216,8 +217,12 @@ fn read_limit(path: impl AsRef<Path>) -> (Option<u64>, bool) {
 }
 
 fn mem_available(raw: &str) -> Option<u64> {
+    meminfo_bytes(raw, "MemAvailable:")
+}
+
+pub(crate) fn meminfo_bytes(raw: &str, field: &str) -> Option<u64> {
     raw.lines().find_map(|line| {
-        let value = line.strip_prefix("MemAvailable:")?;
+        let value = line.strip_prefix(field)?;
         value
             .split_whitespace()
             .next()?

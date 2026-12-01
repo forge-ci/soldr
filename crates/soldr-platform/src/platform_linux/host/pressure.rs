@@ -2,7 +2,7 @@
 
 use super::resources::cgroup_v2_dir_from;
 use crate::host::pressure::{CpuTicks, HostPressure, Pressure};
-use crate::host::resources::{HostResourceSnapshot, CGROUP_V2_ROOT};
+use crate::host::resources::{meminfo_bytes, HostResourceSnapshot, CGROUP_V2_ROOT};
 use std::fs;
 use std::path::Path;
 
@@ -30,33 +30,29 @@ fn sample_at(cpu_busy: f64, proc: &Path, cgroup_root: &Path) -> Option<HostPress
     };
     let host_psi = |resource, cpu| pressure(&proc.join("pressure").join(resource), cpu);
     let cgroup_memory = cgroup_psi("memory", false);
+    let meminfo = fs::read_to_string(proc.join("meminfo")).ok();
     let resources = HostResourceSnapshot::read_admission_memory_at(
         cgroup.as_deref(),
         cgroup_root,
-        &proc.join("meminfo"),
+        meminfo.as_deref(),
     );
+    let host_total = meminfo.as_deref().and_then(|raw| meminfo_bytes(raw, "MemTotal:"));
+    let effective_memory_limit_bytes = match (host_total, resources.cgroup_limit_bytes) {
+        (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
+        (host, cgroup) => host.or(cgroup),
+    };
     let available_bytes = resources.effective_available_memory_bytes();
     Some(HostPressure {
         cpu_busy,
-        cpu: worse(cgroup_psi("cpu", true), host_psi("cpu", true))?,
-        memory: worse(cgroup_memory, host_psi("memory", false))?,
-        io: worse(cgroup_psi("io", false), host_psi("io", false))?,
+        cpu: cgroup_psi("cpu", true).or_else(|| host_psi("cpu", true))?,
+        memory: cgroup_memory.or_else(|| host_psi("memory", false))?,
+        io: cgroup_psi("io", false).or_else(|| host_psi("io", false))?,
         cgroup_memory,
         available_bytes,
-        cgroup_limit_bytes: resources.cgroup_limit_bytes,
+        effective_memory_limit_bytes,
         available_is_cgroup: available_bytes.is_some()
             && available_bytes == resources.cgroup_memory_remaining_bytes(),
     })
-}
-
-fn worse(cgroup: Option<Pressure>, host: Option<Pressure>) -> Option<Pressure> {
-    match (cgroup, host) {
-        (Some(cgroup), Some(host)) => Some(Pressure {
-            some: cgroup.some.max(host.some),
-            full: cgroup.full.max(host.full),
-        }),
-        (cgroup, host) => cgroup.or(host),
-    }
 }
 
 fn cpu_ticks(stat: &str) -> Option<CpuTicks> {
@@ -154,7 +150,7 @@ mod cgroup_tests {
         fs::create_dir_all(proc.join("pressure")).unwrap();
         fs::create_dir_all(&cgroup).unwrap();
         fs::write(proc.join("self/cgroup"), "0::/job\n").unwrap();
-        fs::write(proc.join("meminfo"), "MemAvailable: 8000 kB\n").unwrap();
+        fs::write(proc.join("meminfo"), "MemTotal: 16000 kB\nMemAvailable: 8000 kB\n").unwrap();
         let psi = |some, full| format!("some avg10={some}\nfull avg10={full}\n");
         fs::write(proc.join("pressure/cpu"), psi(1, 0)).unwrap();
         fs::write(proc.join("pressure/memory"), psi(2, 1)).unwrap();
@@ -166,25 +162,25 @@ mod cgroup_tests {
 
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(500));
-        assert_eq!(sample.cgroup_limit_bytes, Some(10000));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(10000));
         assert!(sample.available_is_cgroup);
         assert_eq!(sample.memory.some, 5.0);
-        assert_eq!(sample.memory.full, 1.0);
+        assert_eq!(sample.memory.full, 0.0);
         assert_eq!(sample.cgroup_memory.unwrap().some, 5.0);
-        assert_eq!(sample.cpu.some, 1.0);
+        assert_eq!(sample.cpu.some, 0.0);
         assert_eq!(sample.cpu.full, 2.0);
         assert_eq!(sample.io.some, 3.0);
 
         fs::write(cgroup.join("memory.max"), "max").unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(8192000));
-        assert_eq!(sample.cgroup_limit_bytes, None);
+        assert_eq!(sample.effective_memory_limit_bytes, Some(16384000));
         assert!(!sample.available_is_cgroup);
 
         fs::write(root.join("memory.max"), "90000").unwrap();
         fs::write(root.join("memory.current"), "88000").unwrap();
         let sample = sample_at(20.0, &proc, &root).unwrap();
         assert_eq!(sample.available_bytes, Some(2000));
-        assert_eq!(sample.cgroup_limit_bytes, Some(90000));
+        assert_eq!(sample.effective_memory_limit_bytes, Some(90000));
     }
 }

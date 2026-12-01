@@ -22,7 +22,7 @@ fn idle() -> HostPressure {
         io: Pressure::default(),
         cgroup_memory: None,
         available_bytes: Some(128 * GIB),
-        cgroup_limit_bytes: None,
+        effective_memory_limit_bytes: None,
         available_is_cgroup: false,
     }
 }
@@ -219,7 +219,7 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
 fn cgroup_headroom_blocks_growth_with_idle_host() {
     let mut signals = idle();
     signals.available_bytes = Some(3 * GIB);
-    signals.cgroup_limit_bytes = Some(32 * GIB);
+    signals.effective_memory_limit_bytes = Some(32 * GIB);
     signals.available_is_cgroup = true;
     let blocked = decide(target(), Some(signals), 10, 5);
     assert_eq!(blocked.slots, 10);
@@ -230,7 +230,7 @@ fn cgroup_headroom_blocks_growth_with_idle_host() {
 fn critical_cgroup_headroom_bypasses_dwell() {
     let signals = HostPressure {
         available_bytes: Some(GIB),
-        cgroup_limit_bytes: Some(32 * GIB),
+        effective_memory_limit_bytes: Some(32 * GIB),
         available_is_cgroup: true,
         ..idle()
     };
@@ -241,8 +241,20 @@ fn critical_cgroup_headroom_bypasses_dwell() {
 fn headroom_caps_growth_and_existing_capacity() {
     let mut signals = idle();
     signals.available_bytes = Some(5 * GIB);
-    assert_eq!(decide(target(), Some(signals), 11, 5).slots, 12);
-    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 12);
+    assert_eq!(decide(target(), Some(signals), 11, 5).slots, 13);
+    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 13);
+}
+
+#[test]
+fn host_memory_limit_also_sets_the_growth_threshold() {
+    let signals = HostPressure {
+        available_bytes: Some(4 * GIB),
+        effective_memory_limit_bytes: Some(32 * GIB),
+        ..idle()
+    };
+    let decision = decide(target(), Some(signals), 10, 5);
+    assert_eq!(decision.slots, 10);
+    assert!(decision.reason.contains("host memory headroom"));
 }
 
 #[test]
