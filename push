@@ -33,7 +33,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 PROOFT = (
-    "git+https://github.com/forge-ci/prooft@ffd3decbbac1bba85d7349040ade48acdae4130f"
+    "git+https://github.com/forge-ci/prooft@bfac97a5d4b6e7c096375b3ffaf703c1d041e68e"
 )
 EX_TEMPFAIL = 75
 BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
