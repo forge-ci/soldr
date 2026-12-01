@@ -331,19 +331,39 @@ fn cargo_toml_pins_the_exact_cargo_dylint_version() {
     assert!(manifest.contains(DRIVER_BUILD_PACKAGE_NAME));
 }
 
-/// soldr#4002: an ambient stable `RUSTUP_TOOLCHAIN` must not reach the
-/// driver build, or rustup's `rustc` proxy compiles `#![feature]` crates on
-/// stable (E0554).
+/// soldr#4002 / gh-runner#488: an ambient stable `RUSTUP_TOOLCHAIN` must not
+/// reach the driver build, or rustup's `rustc` proxy compiles `#![feature]`
+/// crates on stable (E0554). Furthermore, `dylint_driver`'s `build.rs`
+/// requires the host-qualified `<nightly>-<host_triple>` form in
+/// `RUSTUP_TOOLCHAIN` — a bare `nightly-YYYY-MM-DD` fails its build script.
 #[test]
 fn driver_build_is_pinned_to_the_plan_nightly() {
+    let bare_plan = DylintToolchainPlan::identity(
+        "nightly-2026-05-28".to_string(),
+        "1.96.0-nightly".to_string(),
+        "0123456789abcdef".to_string(),
+    );
+    assert!(
+        !is_fully_qualified_nightly(&bare_plan.channel),
+        "test fixture starts from a bare nightly channel"
+    );
+    let qualified = qualified_driver_channel(&bare_plan).expect("qualify bare nightly");
+    assert!(
+        is_fully_qualified_nightly(&qualified),
+        "bare nightly must be host-qualified before setting RUSTUP_TOOLCHAIN: {qualified}"
+    );
     let rustc = Path::new("/toolchains/nightly-2026-05-28/bin/rustc");
     let mut command = std::process::Command::new("cargo");
     command.env("RUSTUP_TOOLCHAIN", "1.95.0");
-    pin_driver_build_toolchain(&mut command, "nightly-2026-05-28", rustc);
+    pin_driver_build_toolchain(&mut command, &qualified, rustc);
     let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
     assert_eq!(
         envs[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")],
-        Some(std::ffi::OsStr::new("nightly-2026-05-28"))
+        Some(std::ffi::OsStr::new(&qualified))
+    );
+    assert_ne!(
+        envs[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")],
+        Some(std::ffi::OsStr::new(bare_plan.channel.as_str()))
     );
     assert_eq!(envs[std::ffi::OsStr::new("RUSTC")], Some(rustc.as_os_str()));
 }
@@ -502,6 +522,72 @@ fn timed_out_probe_verdict_refuses_the_local_build_fallback() {
     assert!(!local_build_fallback_applies(
         DriverProbeVerdict::ProbeTimedOut
     ));
+}
+
+#[test]
+fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
+    assert!(should_evict_cached_driver(
+        DriverProbeVerdict::NoUsableDriver
+    ));
+    let temp = tempfile::tempdir().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    std::fs::write(cached_dir.join("dylint-driver"), b"abi-mismatch").unwrap();
+    let probe_err = SoldrError::Other("version probe exited with exit status: 127".into());
+
+    assert!(
+        evict_cached_driver_if_unusable(
+            &paths,
+            "6.2.0",
+            "nightly-2026-05-28-x86_64-unknown-linux-gnu",
+            DriverProbeVerdict::NoUsableDriver,
+            &probe_err,
+        ),
+        "eviction of a present cached driver on NoUsableDriver must signal a retry"
+    );
+    assert!(
+        !cached_dir.exists(),
+        "stale cached driver directory must be removed"
+    );
+    assert!(
+        !evict_cached_driver_if_unusable(
+            &paths,
+            "6.2.0",
+            "nightly-2026-05-28-x86_64-unknown-linux-gnu",
+            DriverProbeVerdict::NoUsableDriver,
+            &probe_err,
+        ),
+        "when nothing was evicted, caller must not retry"
+    );
+}
+
+#[test]
+fn timed_out_probe_verdict_never_evicts_cached_driver() {
+    assert!(!should_evict_cached_driver(
+        DriverProbeVerdict::ProbeTimedOut
+    ));
+    let temp = tempfile::tempdir().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    std::fs::write(cached_dir.join("dylint-driver"), b"slow-host").unwrap();
+    let probe_err = SoldrError::Other("version probe exceeded the 10-second deadline".into());
+
+    assert!(
+        !evict_cached_driver_if_unusable(
+            &paths,
+            "6.2.0",
+            "nightly-2026-05-28-x86_64-unknown-linux-gnu",
+            DriverProbeVerdict::ProbeTimedOut,
+            &probe_err,
+        ),
+        "a timed-out probe must not evict or retry"
+    );
+    assert!(
+        cached_dir.exists(),
+        "cached driver directory must remain intact on ProbeTimedOut"
+    );
 }
 
 #[test]

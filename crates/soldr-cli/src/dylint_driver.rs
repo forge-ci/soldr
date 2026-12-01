@@ -109,6 +109,55 @@ pub(crate) fn local_build_fallback_applies(verdict: DriverProbeVerdict) -> bool 
     }
 }
 
+/// Whether a failed post-fetch `-V` probe should evict the cached
+/// `dylint-driver` from `paths.bin` and retry the catalogue fetch once
+/// (gh-runner#488).
+///
+/// Only `NoUsableDriver` warrants eviction (for example an ABI-mismatched or
+/// corrupt cached binary whose `-V` exits non-zero or reports the wrong
+/// version). `ProbeTimedOut` means the host failed to answer within the
+/// deadline — evicting and re-fetching would only add latency to a failure
+/// that soldr#2436 requires to remain bounded.
+pub(crate) fn should_evict_cached_driver(verdict: DriverProbeVerdict) -> bool {
+    match verdict {
+        DriverProbeVerdict::NoUsableDriver => true,
+        DriverProbeVerdict::ProbeTimedOut => false,
+    }
+}
+
+/// Evict a stale cached `dylint-driver` when the post-fetch probe returned a
+/// verdict that warrants a single catalogue retry.
+///
+/// Returns `true` only when `verdict` permits eviction and a cached driver
+/// directory was actually removed from `paths.bin`, signalling the caller to
+/// retry `ensure_dylint_driver` + `probe_prebuilt_driver` once. Never evicts
+/// on `ProbeTimedOut` (soldr#2436).
+pub(crate) fn evict_cached_driver_if_unusable(
+    paths: &SoldrPaths,
+    version: &str,
+    channel: &str,
+    verdict: DriverProbeVerdict,
+    probe_error: &SoldrError,
+) -> bool {
+    if !should_evict_cached_driver(verdict) {
+        return false;
+    }
+    match crate::fetch::evict_cached_dylint_driver(paths, version, channel) {
+        Ok(true) => {
+            eprintln!(
+                "soldr: evicted stale/ABI-mismatched cached Dylint driver for {channel} \
+                 (probe failed: {probe_error}); retrying catalogue fetch once",
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(evict_error) => {
+            eprintln!("soldr: failed to evict cached Dylint driver for {channel}: {evict_error}");
+            false
+        }
+    }
+}
+
 /// Overrides the Dylint driver `-V` probe deadline, in whole seconds (> 0).
 pub(crate) const DYLINT_PROBE_TIMEOUT_ENV_VAR: &str = "SOLDR_DYLINT_PROBE_TIMEOUT_SECS";
 
@@ -405,18 +454,37 @@ pub(crate) async fn ensure_prebuilt_driver(
         .and_then(|spec| spec.pinned_version)
         .ok_or_else(|| SoldrError::Other("cargo-dylint must have a registry pin".into()))?;
     let root = driver_root(paths);
-    let fetched = crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await;
-    let catalogue_outcome = match fetched {
-        Ok(_) => probe_prebuilt_driver(plan, paths).map(|_| ()),
-        // A catalogue/transport failure is just as much "no driver" as a
-        // catalogue miss, and both fall through to the local-build fallback
-        // below the same way they used to fall straight through to the
-        // opt-in.
-        Err(error) => Err((DriverProbeVerdict::NoUsableDriver, error)),
-    };
+    let (installed_from_catalogue, catalogue_outcome) =
+        match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await {
+            Ok(Some(_)) => (true, probe_prebuilt_driver(plan, paths).map(|_| ())),
+            Ok(None) => (false, probe_prebuilt_driver(plan, paths).map(|_| ())),
+            // A catalogue/transport failure is just as much "no driver" as a
+            // catalogue miss, and both fall through to the local-build fallback
+            // below the same way they used to fall straight through to the
+            // opt-in.
+            Err(error) => (false, Err((DriverProbeVerdict::NoUsableDriver, error))),
+        };
     let (verdict, catalogue_error) = match catalogue_outcome {
         Ok(()) => return Ok(()),
-        Err(failure) => failure,
+        Err((verdict, error)) => {
+            if installed_from_catalogue
+                && evict_cached_driver_if_unusable(paths, version, &plan.channel, verdict, &error)
+            {
+                let retry_outcome =
+                    match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root)
+                        .await
+                    {
+                        Ok(_) => probe_prebuilt_driver(plan, paths).map(|_| ()),
+                        Err(retry_error) => Err((DriverProbeVerdict::NoUsableDriver, retry_error)),
+                    };
+                match retry_outcome {
+                    Ok(()) => return Ok(()),
+                    Err(failure) => failure,
+                }
+            } else {
+                (verdict, error)
+            }
+        }
     };
     // Same terminal verdict, now for a driver the catalogue just installed:
     // a freshly staged binary that hangs its own probe is still a hung

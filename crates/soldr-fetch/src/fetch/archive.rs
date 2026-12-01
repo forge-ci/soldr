@@ -134,6 +134,20 @@ pub(super) async fn download_and_extract_with_policy_as(
     .await
 }
 
+/// Sidecar recording the lowercase SHA-256 of the catalogue archive that
+/// populated a cached tool directory.
+pub(crate) const CATALOGUE_SHA256_STAMP: &str = ".catalogue-sha256";
+
+/// Returns `true` when `tool_dir/.catalogue-sha256` exists and matches
+/// `expected_sha256` case-insensitively (ignoring surrounding whitespace).
+pub(crate) fn catalogue_stamp_matches(tool_dir: &Path, expected_sha256: &str) -> bool {
+    let Ok(recorded) = std::fs::read_to_string(tool_dir.join(CATALOGUE_SHA256_STAMP)) else {
+        return false;
+    };
+    let expected = expected_sha256.trim();
+    !expected.is_empty() && recorded.trim().eq_ignore_ascii_case(expected)
+}
+
 /// Extract an already verified catalogue object.  Keeping extraction here
 /// ensures direct and multipart transports share the exact same archive and
 /// trust path; only transport materialization differs.
@@ -157,7 +171,12 @@ pub(super) async fn extract_catalogue_asset_with_pin(
     })
     .await
     .map_err(std::io::Error::other)??;
-    if binaries.iter().all(|name| tool_dir.join(name).is_file()) {
+    // gh-runner#488: a republished `dylint-driver` asset shares the same
+    // `<dylint_version>-<dated_nightly>` directory key, so require the
+    // recorded catalogue SHA-256 stamp to match before reusing `tool_dir`.
+    let stamp_ok =
+        cache_name != "dylint-driver" || catalogue_stamp_matches(&tool_dir, &entry.sha256);
+    if stamp_ok && binaries.iter().all(|name| tool_dir.join(name).is_file()) {
         return Ok(tool_dir.join(main));
     }
     let staging = tempfile::Builder::new()
@@ -176,6 +195,10 @@ pub(super) async fn extract_catalogue_asset_with_pin(
         |archive, dest| extract_tool_asset(archive, dest, format, cache_name, &binaries),
     )
     .await?;
+    std::fs::write(
+        staging.path().join(CATALOGUE_SHA256_STAMP),
+        entry.sha256.trim().to_ascii_lowercase(),
+    )?;
     eprintln!(
         "soldr: trust: manifest-verified {cache_name} v{version} {} sha256={}",
         entry.asset, entry.sha256
@@ -628,6 +651,57 @@ mod tests {
         .unwrap();
         assert_eq!(stats["extract_misses"], 1);
         assert_eq!(stats["extract_hits"], 1);
+    }
+
+    #[test]
+    fn republished_dylint_driver_replaces_stale_cached_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(root.path().to_path_buf());
+        let target = TargetTriple::host().unwrap();
+        let version = "6.2.0-nightly-2026-08-15";
+        let tool_dir = paths.bin.join(format!("dylint-driver-{version}"));
+        let bin_name = desired_binary_names(&["dylint-driver"], &target)[0].clone();
+
+        // Seed a legacy cached binary with no `.catalogue-sha256` stamp.
+        std::fs::create_dir_all(&tool_dir).unwrap();
+        std::fs::write(tool_dir.join(&bin_name), b"stale-pre-stamp-driver").unwrap();
+
+        let bytes_v1 = xz_compress(&build_tarball("dylint-driver", b"driver-v1"));
+        let entry_v1 = catalogue_fixture(&paths, "dylint-driver.tar.xz", &bytes_v1);
+        let bytes_v2 = xz_compress(&build_tarball("dylint-driver", b"driver-v2"));
+        let entry_v2 = catalogue_fixture(&paths, "dylint-driver.tar.xz", &bytes_v2);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let binary = runtime
+            .block_on(extract_catalogue_asset_with_pin(
+                &paths,
+                "dylint-driver",
+                version,
+                &entry_v1,
+                &target,
+                &["dylint-driver"],
+            ))
+            .unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"driver-v1");
+        assert!(catalogue_stamp_matches(&tool_dir, &entry_v1.sha256));
+
+        // Republished catalogue entry with a different SHA-256 replaces the
+        // cached binary in place.
+        let binary = runtime
+            .block_on(extract_catalogue_asset_with_pin(
+                &paths,
+                "dylint-driver",
+                version,
+                &entry_v2,
+                &target,
+                &["dylint-driver"],
+            ))
+            .unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"driver-v2");
+        assert!(catalogue_stamp_matches(&tool_dir, &entry_v2.sha256));
     }
 
     // Regression guard for #809. cargo-zigbuild's binary tarball is

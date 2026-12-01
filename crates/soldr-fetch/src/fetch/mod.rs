@@ -75,7 +75,7 @@ pub mod openssl_sysroot;
 /// not fetch this bundle (soldr#1610).
 pub mod python_sysroot;
 mod toolchain_packaged;
-pub use toolchain_packaged::ensure_dylint_driver;
+pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
 /// soldr#1012 PR 5 — xwin-cache catalogue for blessed `*-pc-windows-msvc` cross.
 pub mod xwin_cache;
 pub mod xwin_case_overlay;
