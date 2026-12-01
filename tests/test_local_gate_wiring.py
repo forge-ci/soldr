@@ -82,6 +82,19 @@ def test_lint_job_uses_the_standalone_lint_entrypoint() -> None:
     )
 
 
+def test_hosted_attestation_lints_with_source_built_soldr() -> None:
+    workflow = ROOT / ".github" / "workflows" / "ci.yml"
+    lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
+    steps = {step.get("name"): step for step in lint["steps"]}
+    build = steps["Build Soldr for hosted attestation"]
+    assert build["if"] == steps["Set up Soldr bootstrap for hosted attestation"]["if"]
+    assert "soldr cargo build --locked" in build["run"]
+    assert '>> "$GITHUB_PATH"' in build["run"]
+    assert lint["steps"].index(build) < lint["steps"].index(
+        steps["Local gate (lint lane)"]
+    )
+
+
 @pytest.mark.parametrize("failures", [[], ["missing"], ["bad-stamp"], ["malformed"]])
 def test_owner_lint_receipt_falls_back_to_hosted_lint(
     failures: list[str],
