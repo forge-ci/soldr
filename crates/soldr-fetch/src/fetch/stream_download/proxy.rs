@@ -535,6 +535,13 @@ async fn handle_download(
     if !req.bypass_headers.is_empty() || url::Url::parse(&req.url).is_ok_and(|url| signed_url(&url))
     {
         private.store(true, Ordering::Relaxed);
+    }
+    if host_mode && !matches!(head.method.as_str(), "GET" | "HEAD") {
+        inner.stats.passthrough.fetch_add(1, Ordering::Relaxed);
+        inner.stats.request(req.label(), false, "method");
+        return download::relay_method(inner, socket, &req, head).await;
+    }
+    if private.load(Ordering::Relaxed) {
         return stream_only(inner, socket, &req, head.header("range")).await;
     }
     // Host-mode requests do not authenticate a caller-supplied digest.
