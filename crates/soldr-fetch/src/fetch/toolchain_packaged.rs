@@ -69,7 +69,17 @@ pub(super) async fn try_binary(
     let entry = matches[0];
     let bare_version = version.trim_start_matches('v');
     if let Some(result) = check_cache(paths, cache_name, bare_version, binary_names, target)? {
-        return Ok(Some(result));
+        let tool_dir = paths.bin.join(format!("{cache_name}-{bare_version}"));
+        if cache_name != "dylint-driver"
+            || archive::catalogue_stamp_matches(&tool_dir, &entry.sha256)
+        {
+            return Ok(Some(result));
+        }
+        eprintln!(
+            "soldr: cached {cache_name} v{bare_version} does not match catalogue sha256 {}; \
+             refreshing",
+            entry.sha256
+        );
     }
 
     eprintln!(
@@ -162,6 +172,29 @@ pub async fn ensure_dylint_driver(
         destination.display()
     );
     Ok(Some(destination))
+}
+
+/// Remove a cached `dylint-driver` directory from `paths.bin` so the next
+/// [`ensure_dylint_driver`] fetches a fresh manifest-verified binary.
+///
+/// Returns `Ok(true)` if a cached directory existed and was removed, or
+/// `Ok(false)` when no matching directory was present (or `channel` does not
+/// carry a dated nightly prefix).
+pub fn evict_cached_dylint_driver(
+    paths: &SoldrPaths,
+    dylint_version: &str,
+    channel: &str,
+) -> Result<bool, SoldrError> {
+    let Some(dated_channel) = dated_nightly_prefix(channel) else {
+        return Ok(false);
+    };
+    let asset_version = format!("{}-{dated_channel}", dylint_version.trim_start_matches('v'));
+    let tool_dir = paths.bin.join(format!("dylint-driver-{asset_version}"));
+    match std::fs::remove_dir_all(&tool_dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `directory` is the `$DYLINT_DRIVER_PATH` entry to stage into;
@@ -705,5 +738,75 @@ mod tests {
 
         assert!(error.to_string().contains("smoke test failed"));
         assert!(!bogus.exists(), "failed catalogue binary must be evicted");
+    }
+
+    #[test]
+    fn catalogue_stamp_matches_requires_exact_case_insensitive_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let stamp = dir.path().join(archive::CATALOGUE_SHA256_STAMP);
+
+        assert!(
+            !archive::catalogue_stamp_matches(dir.path(), expected),
+            "missing stamp must not match"
+        );
+
+        std::fs::write(&stamp, "deadbeef").unwrap();
+        assert!(
+            !archive::catalogue_stamp_matches(dir.path(), expected),
+            "mismatched stamp must not match"
+        );
+
+        std::fs::write(&stamp, format!("  {}\n", expected.to_ascii_uppercase())).unwrap();
+        assert!(
+            archive::catalogue_stamp_matches(dir.path(), expected),
+            "matching stamp must succeed case-insensitively"
+        );
+        assert!(
+            archive::catalogue_stamp_matches(dir.path(), &expected.to_ascii_uppercase()),
+            "uppercase expected digest must match case-insensitively"
+        );
+    }
+
+    #[test]
+    fn evict_cached_dylint_driver_removes_present_cache_and_reports_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(root.path().to_path_buf());
+        let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-08-15");
+
+        assert!(
+            !evict_cached_dylint_driver(&paths, "6.2.0", "nightly-2026-08-15").unwrap(),
+            "absent cache dir must return Ok(false)"
+        );
+
+        std::fs::create_dir_all(&cached_dir).unwrap();
+        std::fs::write(cached_dir.join("dylint-driver"), b"stale").unwrap();
+        assert!(
+            evict_cached_dylint_driver(&paths, "v6.2.0", "nightly-2026-08-15").unwrap(),
+            "eviction with bare channel must remove cached dir and return Ok(true)"
+        );
+        assert!(!cached_dir.exists());
+
+        std::fs::create_dir_all(&cached_dir).unwrap();
+        std::fs::write(cached_dir.join("dylint-driver"), b"stale").unwrap();
+        assert!(
+            evict_cached_dylint_driver(
+                &paths,
+                "6.2.0",
+                "nightly-2026-08-15-x86_64-unknown-linux-gnu"
+            )
+            .unwrap(),
+            "eviction with host-qualified channel must remove cached dir and return Ok(true)"
+        );
+        assert!(!cached_dir.exists());
+        assert!(
+            !evict_cached_dylint_driver(
+                &paths,
+                "6.2.0",
+                "nightly-2026-08-15-x86_64-unknown-linux-gnu"
+            )
+            .unwrap(),
+            "second eviction after removal must return Ok(false)"
+        );
     }
 }
