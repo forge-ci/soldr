@@ -94,13 +94,14 @@ def test_rust_runner_checks_workspace_and_standalone_lint_tests() -> None:
         strict=True,
     ):
         assert check.cwd == ROOT
+        assert check.command[:3] == ("soldr", "--no-cache", "check")
         assert check.command[-6:] == (
             "--features",
             "tokio-console",
             "--target",
             target,
             "--target-dir",
-            str(ROOT / "target/push-wheel-check"),
+            str(ROOT / "target/push-stable-wheel-check"),
         )
     for manifest, fmt, check in zip(
         manifests, plan[: len(manifests)], ui_check, strict=True
