@@ -474,13 +474,9 @@ fn write_snapshot_atomic(
     serde_json::to_writer(&mut temp, snapshot)?;
     temp.write_all(b"\n")?;
     temp.flush()?;
-    #[cfg(unix)]
     if world_readable {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o644));
+        let _ = crate::platform::fs::permissions::restore_mode(temp.path(), Some(0o644));
     }
-    #[cfg(not(unix))]
-    let _ = world_readable;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
