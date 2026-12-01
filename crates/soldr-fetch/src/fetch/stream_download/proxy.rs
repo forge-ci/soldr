@@ -68,6 +68,7 @@ pub use host::HostOptions;
 mod index_response;
 #[path = "proxy/oci.rs"]
 mod oci;
+pub use oci::hosts::containerd_hosts_toml;
 #[path = "proxy/policy.rs"]
 pub mod policy;
 #[path = "proxy/quota.rs"]

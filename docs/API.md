@@ -3027,6 +3027,36 @@ Commands:
 
 The proxy uses a low-priority worker to publish known, catalogue-verified archives in the v1 extracted-tree cache. Multipart archives are checked as a whole after all parts are present. The tree root defaults to `<dir>/trees`. Set `SOLDR_EXTRACT_CACHE_DIR` to share an explicit path or set it to `off` to disable the tree cache. Queue overflow and extraction failures leave archive delivery intact. `soldr proxy stats --json --store <dir>` reports `tree_extracted`, `tree_extract_failed`, `tree_extract_dropped`, and `tree_hits` under `counters`. Read-only consumers can report a hit with a bodyless `POST /_soldr/tree-hit/<key>`.
 
+### OCI mirrors for containerd
+
+Generate a `hosts.toml` for each registry under your containerd registry configuration
+directory. Use a trusted mirror, since it can resolve tags and receive registry
+credentials. Use HTTPS when the mirror is across an untrusted network.
+
+```bash
+mirror=http://127.0.0.1:3128
+hosts_dir=/etc/containerd/certs.d
+for registry in ghcr.io quay.io mcr.microsoft.com public.ecr.aws; do
+    mkdir -p "$hosts_dir/$registry"
+    soldr proxy containerd-hosts --mirror "$mirror" --registry "$registry" \
+        > "$hosts_dir/$registry/hosts.toml"
+done
+```
+
+Use `ctr images pull --hosts-dir "$hosts_dir"` or set the containerd CRI
+registry `config_path` to the same directory. Merge the generated settings into
+any existing per-registry configuration. The client tries Soldr's
+`/oci/<registry>/v2` endpoint first and can reach the HTTPS origin directly if
+the mirror is unavailable. Soldr verifies digests before writing to the
+content-addressed store and streams requests carrying authorization or cookies
+without caching them.
+[Containerd registry configuration](https://github.com/containerd/containerd/blob/main/docs/hosts.md)
+
+Docker Engine 29.7.2 with the containerd image store reads the generated files
+from Docker's registry directory (`/etc/docker/certs.d` for rootful Linux).
+Set `hosts_dir` to that path for `docker pull`. Docker's `registry-mirrors`
+setting remains the Docker Hub configuration.
+
 ### GitHub Actions cache v2
 
 The node operator enables the Twirp listener by placing the rendered gh-runner

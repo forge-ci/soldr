@@ -172,7 +172,8 @@ fn oci_tag_move_is_picked_up_after_ttl() {
 #[test]
 fn oci_credentialed_pull_streams_without_caching() {
     runtime().block_on(async {
-        let (addr, dir) = start(|_, authorization| {
+        let (addr, dir) = start(|path, authorization| {
+            assert!(path.starts_with("/ghcr.io/v2/"));
             if authorization == "Bearer private-token" {
                 return (200, vec![], BLOB.to_vec());
             }
@@ -184,7 +185,7 @@ fn oci_credentialed_pull_streams_without_caching() {
         })
         .await;
         let digest = sha256_hex(BLOB);
-        let target = blob_target(&digest);
+        let target = format!("/oci/ghcr.io{}?ns=ghcr.io", blob_target(&digest));
         let (status, _, body) = request(
             &addr,
             "GET",
@@ -199,5 +200,54 @@ fn oci_credentialed_pull_streams_without_caching() {
         assert_eq!(status, 401);
         assert!(head.contains("www-authenticate: basic"));
         assert_eq!(request(&addr, "PUT", &target, "").await.0, 405);
+    });
+}
+
+#[test]
+fn oci_ghcr_digest_pull_verifies_and_caches_anonymous_content() {
+    runtime().block_on(async {
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let origin_fetches = Arc::clone(&fetches);
+        let digest = sha256_hex(BLOB);
+        let valid = blob_target(&digest);
+        let origin_valid = format!("/ghcr.io{valid}");
+        let (addr, dir) = start(move |path, authorization| {
+            if path == "/ghcr.io/token?service=ghcr.io&scope=repository:library/demo:pull" {
+                assert!(authorization.is_empty());
+                return (200, vec![], br#"{"token":"anonymous"}"#.to_vec());
+            }
+            if authorization != "Bearer anonymous" {
+                return (
+                    401,
+                    vec![(
+                        "www-authenticate",
+                        "Bearer realm=\"https://ghcr.io/token\"".into(),
+                    )],
+                    vec![],
+                );
+            }
+            origin_fetches.fetch_add(1, Ordering::Relaxed);
+            assert!(!path.contains('?'));
+            let body = if path == origin_valid {
+                BLOB
+            } else {
+                b"corrupt"
+            };
+            (200, vec![], body.to_vec())
+        })
+        .await;
+
+        let target = format!("/oci/ghcr.io{valid}?ns=ghcr.io");
+        for _ in 0..2 {
+            let (status, _, body) = request(&addr, "GET", &target, "").await;
+            assert_eq!(status, 200);
+            assert_eq!(sha256_hex(&body), digest);
+        }
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+        assert_eq!(std::fs::read(blob_path(dir.path(), &digest)).unwrap(), BLOB);
+        let bad_digest = sha256_hex(b"expected");
+        let target = format!("/oci/ghcr.io{}?ns=ghcr.io", blob_target(&bad_digest));
+        assert_eq!(request(&addr, "GET", &target, "").await.0, 502);
+        assert!(!blob_path(dir.path(), &bad_digest).exists());
     });
 }
