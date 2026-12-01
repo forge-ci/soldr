@@ -93,11 +93,19 @@ impl EarlyLintPass for BanPlatformCfgOutsideBoundary {
                 emit(cx, item.span, format!("host cfg `{invocation}`"));
             }
             for reference in native_platform_references(&source) {
-                emit(cx, item.span, format!("direct native-platform reference `{reference}`"));
+                emit(
+                    cx,
+                    item.span,
+                    format!("direct native-platform reference `{reference}`"),
+                );
             }
             if outside_platform_crate(&current_file) {
                 for reference in concrete_tree_references(&source) {
-                    emit(cx, item.span, format!("direct concrete-tree reference `{reference}`"));
+                    emit(
+                        cx,
+                        item.span,
+                        format!("direct concrete-tree reference `{reference}`"),
+                    );
                 }
             }
         }
@@ -178,7 +186,12 @@ fn platform_cfg_invocations(source: &str) -> Vec<String> {
 fn concrete_tree_references(source: &str) -> Vec<String> {
     let code = code_without_comments_or_strings(source);
     let mut references = Vec::new();
-    for name in ["platform_imp", "platform_win", "platform_linux", "platform_macos"] {
+    for name in [
+        "platform_imp",
+        "platform_win",
+        "platform_linux",
+        "platform_macos",
+    ] {
         // Word-boundary scan: the identifier must stand alone.
         for (offset, _) in code.match_indices(name) {
             let before = code[..offset].chars().next_back();

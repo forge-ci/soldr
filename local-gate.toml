@@ -76,7 +76,8 @@ run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate
 weight = "light"
 tools = ["soldr"]
 
-# rustfmt, Clippy, Dylint: the Rust world.
+# Formatting, workspace Clippy (including test targets), cross Dylint,
+# and compilation of the standalone Dylint UI test targets.
 [gate.lanes.rust]
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py", "--lane", "rust"]
 tools = ["soldr"]
@@ -99,8 +100,9 @@ keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/local_gate.py", "c
 # (the post-merge catch); the release candidate's full run is the last.
 [gate.trust]
 mode = "enforce"
-# Lint only (GATE-019): Linux x64 runs nextest + doctests, so it always runs,
-# on the self-hosted pool (_build-and-test.yml `pool`).
+# Only Lint is a whole-job skip (GATE-019). The exact-tree rust/all/ci-static
+# receipt also gates individual static steps inside the testing workflows.
+# Linux x64 still runs Nextest, doctests, and the Dylint UI tests.
 skip = ["ci.yml:lint"]
 # Scripts only the skipped jobs run: a change to one can only be validated
 # remotely.

@@ -20,6 +20,7 @@ lanes:
     stage: lint
     run: [python3, ci/push_lint.py]
 gates:
+  rust/all/ci-static: {lane: rust}          # fmt, all-target Check/Clippy/Dylint, lint workspaces
   general/all/lint-policy: {lane: rust}    # static guards and PY-002/PY-003
   python/all/basedpyright: {lane: py-static}
   python/all/ruff-check: {lane: py-static}

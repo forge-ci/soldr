@@ -99,6 +99,7 @@ LANES = (
     "py-static",
     "guards",
     "ci-lint",
+    "dependency-policy",
     "rust",
     "cross",
     "wine",
@@ -194,7 +195,7 @@ def script(name: str, *extra: str) -> tuple[str, ...]:
     return (*PY, *extra, "python", f".github/scripts/{name}")
 
 
-def checks(base: str | None = None) -> list[Check]:
+def checks(base: str | None = None, *, strict_audit: bool = False) -> list[Check]:
     base = base or _base_ref()
     lint = [
         # Must compare against the MERGE BASE, not the base tip. A branch
@@ -458,14 +459,15 @@ def checks(base: str | None = None) -> list[Check]:
     # license/advisory policy CI does not enforce, and a gate main cannot
     # pass attests nothing.
     rust = [
-        Check("rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), "rust"),
         # soldr#4340: plain `soldr lint` now runs this scan, but it also runs
         # Clippy/Dylint (the `rust` lane's job). The light ci-lint lane keeps
         # the scan-only form until the host soldr ships `soldr lint --ci-only`
         # (soldr#4347); it prints a one-line deprecation notice on stderr.
         Check("CI policy scan", ("soldr", "lint", "ci"), "ci-lint"),
         Check(
-            "cargo deny (bans)", ("soldr", "cargo", "deny", "check", "bans"), "ci-lint"
+            "cargo deny (bans)",
+            ("soldr", "cargo", "deny", "check", "bans"),
+            "dependency-policy",
         ),
         # soldr#3785: a third-party advisory must not turn unrelated PRs red.
         # The wrapper always reports; it blocks off pull requests (main,
@@ -473,16 +475,23 @@ def checks(base: str | None = None) -> list[Check]:
         # Cargo.lock/Cargo.toml, and fails closed when it cannot diff.
         Check(
             "cargo audit",
-            (*script("audit_policy.py"), "--base-ref", base),
-            "ci-lint",
+            ("soldr", "cargo", "audit")
+            if strict_audit
+            else (*script("audit_policy.py"), "--base-ref", base),
+            "dependency-policy",
         ),
         Check(
             "cargo machete",
             ("soldr", "cargo", "machete", "--skip", "./_vender/zccache"),
-            "ci-lint",
+            "dependency-policy",
         ),
         Check(
-            "Clippy and Dylint for all declared targets",
+            "Embedded zccache feature graph",
+            (*PY, "python", "ci/check_zccache_feature_graph.py"),
+            "dependency-policy",
+        ),
+        Check(
+            "Rust formatting, compilation and lint for all declared targets",
             (*PY, "python", "ci/push_rust_lint.py"),
             "rust",
             exclusive=True,
@@ -841,6 +850,12 @@ def report_results(
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
+def _checks_for_lane(lane: str, base_ref: str | None) -> list[Check]:
+    if lane == "dependency-policy":
+        return checks(base_ref, strict_audit=True)
+    return checks(base_ref) if base_ref else checks()
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -856,14 +871,17 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     args = parser.parse_args(argv)
 
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)
+    wanted = {
+        "lint": LINT_ALIAS,
+        "ci-lint": ("ci-lint", "dependency-policy"),
+    }.get(args.lane, (args.lane,))
     hosted_attestation = (
         args.lane == "lint"
         and os.environ.get("SOLDR_HOSTED_LINT_ATTESTATION") == "true"
     )
     if hosted_attestation:
         wanted = (*wanted, "rust")
-    available = checks(base_ref) if base_ref else checks()
+    available = _checks_for_lane(args.lane, base_ref)
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]

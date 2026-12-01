@@ -43,7 +43,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"
     } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
-    } | {"general/all/lint-policy"}
+    } | {"general/all/lint-policy", "rust/all/ci-static"}
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
     for check in ("basedpyright", "ruff-check", "ruff-format"):
@@ -76,25 +76,41 @@ def test_hosted_lint_fallback_and_python_tests_are_separate_jobs() -> None:
     assert install < suite
 
 
-def test_all_target_runner_checks_the_native_host_and_each_cross_target(
-    monkeypatch,
-) -> None:
-    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+def test_rust_runner_checks_workspace_and_standalone_lint_tests() -> None:
     runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
-    host = "x86_64-unknown-linux-gnu"
-    windows = "aarch64-pc-windows-msvc"
-    mac = "aarch64-apple-darwin"
-    plan = list(runner.rust_lint_commands([windows, host, mac], host))
-    assert [(check.tool, check.target) for check in plan] == [
-        (tool, target)
-        for tool in ("clippy", "dylint")
-        for target in (host, windows, mac)
-    ]
-    for check in plan:
-        args = check.command
-        assert args[:3] == ("soldr", "cargo", check.tool)
-        if check.target == host:
-            assert "--target" not in args
-        else:
-            index = args.index("--target")
-            assert args[index + 1] == check.target
+    manifests = sorted((ROOT / "dylints").glob("*/Cargo.toml"))
+    assert manifests
+    plan = list(runner.rust_lint_commands(ROOT))
+    workspace, linux_x64, linux_arm64, windows_x64, *ui_check = plan[len(manifests) :]
+    assert workspace.command == ("soldr", "lint", "rust", "--check", "--cross-dylint")
+    assert workspace.cwd == ROOT
+    for check, target in zip(
+        (linux_x64, linux_arm64, windows_x64),
+        (
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+        ),
+        strict=True,
+    ):
+        assert check.cwd == ROOT
+        assert check.command[:3] == ("soldr", "--no-cache", "check")
+        assert check.command[-6:] == (
+            "--features",
+            "tokio-console",
+            "--target",
+            target,
+            "--target-dir",
+            str(ROOT / "target/push-stable-wheel-check"),
+        )
+    for manifest, fmt, check in zip(
+        manifests, plan[: len(manifests)], ui_check, strict=True
+    ):
+        assert fmt.command == ("soldr", "fmt", "--all", "--", "--check")
+        assert fmt.cwd == manifest.parent
+        assert check.command[:4] == ("soldr", "check", "--locked", "--tests")
+        assert check.command[4:] == (
+            "--target-dir",
+            str(ROOT / "target/dylint/push-ui-check"),
+        )
+        assert check.cwd == manifest.parent
