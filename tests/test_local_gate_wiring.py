@@ -72,7 +72,7 @@ def test_ci_lint_ref_rejects_malformed_linter(tmp_path: Path) -> None:
         GATE.ci_lint_ref(bad)
 
 
-def test_lint_job_runs_only_the_lint_lane() -> None:
+def test_lint_job_uses_the_standalone_lint_entrypoint() -> None:
     gate = tomllib.loads((ROOT / "local-gate.toml").read_text(encoding="utf-8"))["gate"]
     assert gate["mirrors"] == ["ci.yml:lint"]
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -80,6 +80,47 @@ def test_lint_job_runs_only_the_lint_lane() -> None:
         "run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint"
         in workflow
     )
+
+
+@pytest.mark.parametrize("failures", [[], ["missing"], ["bad-stamp"], ["malformed"]])
+def test_owner_lint_receipt_falls_back_to_hosted_lint(
+    failures: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = ROOT / ".github" / "scripts" / "verify_owner_attestation.py"
+    verifier = load_script_module(script, "soldr_owner_attestation")
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("BASE_SHA", "base")
+    monkeypatch.setenv("HEAD_SHA", "head")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(verifier, "verify", lambda *_: failures)
+    assert verifier.main() == 0
+    log = capsys.readouterr().out
+    if failures:
+        assert output.read_text(encoding="utf-8") == "verified=false\n"
+        warning = "UNATTESTED: running hosted soldr lint"
+        assert f"::warning::{warning}" in log
+        assert warning in summary.read_text(encoding="utf-8")
+    else:
+        assert output.read_text(encoding="utf-8") == "verified=true\n"
+        assert "::warning::" not in log
+        assert not summary.exists()
+
+
+@pytest.mark.parametrize("unattested", ["true", "false"])
+def test_hosted_attestation_adds_all_target_lint(
+    unattested: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SOLDR_HOSTED_LINT_ATTESTATION", unattested)
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    log = capsys.readouterr().out
+    assert ("ci/push_rust_lint.py" in log) == (unattested == "true")
+    assert "[py-static]" in log
+    assert "[guards]" in log
 
 
 def test_contributor_entrypoints_use_soldr_lint_gate() -> None:
@@ -657,8 +698,7 @@ TIMED_OUT_RUN = [
     " cli_cargo_trampoline_workspace::legacy_no_trampoline_flag_is_not_forwarded\n",
     "  \x1b[33mTIMEOUT\x1b[0m [ 123.271s] (2820/2846) soldr-cli::toolchain_env"
     " source_mtime_freshness::default_build_script_stays_fresh\n",
-    "     Summary [1639.844s] 2846 tests run: 2844 passed (2 slow),"
-    " 2 timed out, 24 skipped\n",
+    "     Summary [1639.844s] 2846 tests run: 2844 passed (2 slow), 2 timed out, 24 skipped\n",
     "  TIMEOUT [ 124.919s] (2605/2846) soldr-cli::cargo_front_door"
     " cli_cargo_trampoline_workspace::legacy_no_trampoline_flag_is_not_forwarded\n",
 ]

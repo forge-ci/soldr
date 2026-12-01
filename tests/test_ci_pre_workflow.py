@@ -310,6 +310,7 @@ def test_queue_traffic_is_still_swept_after_the_run_completes() -> None:
         ("target-added", False),
         ("target-removed", False),
         ("bad-stamp", False),
+        ("malformed", False),
         ("stale", False),
         ("wrong-tree", False),
         ("python-changed", True),
@@ -389,6 +390,8 @@ def test_owner_attestation_checks_the_exact_head(
         ]
         if proof == "bad-stamp":
             trailers[0] = trailers[0].replace('"via":"run"', '"via":"reused"')
+        if proof == "malformed":
+            trailers[0] = "Ci-Attestation: {"
         git("commit", "--amend", "-qm", "Change\n\n" + "\n".join(trailers))
     if proof == "wrong-tree":
         path.write_text("version = 2\n", encoding="utf-8")
@@ -396,6 +399,7 @@ def test_owner_attestation_checks_the_exact_head(
         git("commit", "--amend", "--no-edit", "-q")
 
     output = tmp_path / "output"
+    summary = tmp_path / "summary"
     result = run_captured(
         [sys.executable, str(script)],
         cwd=tmp_path,
@@ -405,15 +409,18 @@ def test_owner_attestation_checks_the_exact_head(
             "BASE_SHA": base,
             "HEAD_SHA": git("rev-parse", "HEAD"),
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
         },
         capture_output=True,
         text=True,
     )
-    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     if accepted:
         assert output.read_text(encoding="utf-8") == "verified=true\n"
+        assert "::warning::" not in result.stdout
+        assert not summary.exists()
     else:
-        assert (
-            "This PR head is not attested. Run ./push (prooft) to lint and attest it."
-            in result.stdout + result.stderr
-        )
+        assert output.read_text(encoding="utf-8") == "verified=false\n"
+        warning = "UNATTESTED: running hosted soldr lint"
+        assert f"::warning::{warning}" in result.stdout
+        assert warning in summary.read_text(encoding="utf-8")

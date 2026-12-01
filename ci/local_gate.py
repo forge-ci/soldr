@@ -820,6 +820,27 @@ def _fetch_base() -> None:
         print(proc.output.rstrip(), file=sys.stderr)
 
 
+def report_results(
+    results: list[Result], lane: str, start: float, hosted_attestation: bool
+) -> int:
+    skipped = [r for r in results if _not_applicable(r)]
+    failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
+    _print_failures(failed)
+    total = time.monotonic() - start
+    print(
+        f"\nlocal gate ({lane}): {len(results) - len(failed) - len(skipped)}/{len(results)} passed"
+        f"{f', {len(skipped)} not applicable here' if skipped else ''} in {total:.0f}s"
+    )
+    if failed or (hosted_attestation and skipped):
+        return 1
+    if hosted_attestation:
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+            "a", encoding="utf-8"
+        ) as summary:
+            summary.write("Hosted Soldr lint passed for the checked-out PR head.\n")
+    return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -836,6 +857,12 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
 
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)
+    hosted_attestation = (
+        args.lane == "lint"
+        and os.environ.get("SOLDR_HOSTED_LINT_ATTESTATION") == "true"
+    )
+    if hosted_attestation:
+        wanted = (*wanted, "rust")
     available = checks(base_ref) if base_ref else checks()
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
@@ -844,6 +871,13 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         for check in selected:
             print(f"[{check.lane}] {check.name}: {' '.join(check.argv)}")
         return 0
+    if hosted_attestation:
+        message = "UNATTESTED: running hosted soldr lint"
+        print(f"::warning::{message}", flush=True)
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+            "a", encoding="utf-8"
+        ) as summary:
+            summary.write(f"### {message}\n\n")
     if base_ref is None and any(c.needs_base for c in selected):
         _fetch_base()
 
@@ -876,17 +910,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
                 f"      {result.output.strip().splitlines()[-1] if result.output.strip() else ''}"
             )
 
-    skipped = [r for r in results if _not_applicable(r)]
-    failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
-    _print_failures(failed)
-    total = time.monotonic() - start
-    print(
-        f"\nlocal gate ({args.lane}): {len(results) - len(failed) - len(skipped)}/{len(results)} passed"
-        f"{f', {len(skipped)} not applicable here' if skipped else ''} in {total:.0f}s"
-    )
-    if failed:
-        return 1
-    return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
+    return report_results(results, args.lane, start, hosted_attestation)
 
 
 if __name__ == "__main__":
