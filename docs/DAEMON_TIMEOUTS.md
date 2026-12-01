@@ -9,6 +9,12 @@ broker places and starts the daemon. A wrapper re-entry never starts a broker
 or daemon, and an infrastructure failure never silently switches to another
 compiler path.
 
+The embedded lock watchdog reports overdue lock holders and waiters. Essential
+acquisitions keep their queue position after a warning. Fallible cache lookups
+can still handle a timeout by compiling uncached. Set `SOLDR_LOCK_WATCHDOG=off`
+(or `ZCCACHE_LOCK_WATCHDOG=off`) in the environment that starts the daemon to
+disable these diagnostics. The setting is read once per daemon process.
+
 ## First checks
 
 Use these read-only commands before changing process state:
