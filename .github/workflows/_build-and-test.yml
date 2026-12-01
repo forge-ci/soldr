@@ -96,7 +96,11 @@ jobs:
       # threads=2 sample faster than every baseline sample and zero TIMEOUT
       # lines. soldr#3024 now measures 4 threads after compiler-admission and
       # Cargo-orchestration OOM fixes; an OOM is a Soldr scheduling defect.
-      NEXTEST_TEST_THREADS: "4"
+      # soldr#4519: 64-CPU Dell self-hosted runners have ~81+ GiB MemAvailable
+      # during nextest and ran at 4 threads (422s). Use 12 threads on
+      # self-hosted runners while keeping 4 on 4-vCPU hosted runners; nested
+      # compilers remain bounded by Soldr's canonical admission gate.
+      NEXTEST_TEST_THREADS: ${{ runner.environment == 'self-hosted' && '12' || '4' }}
       # soldr#3138 -- paired with `[test-groups.soldr-cold-start-linux]
       # max-threads = 2` in `.config/nextest.toml`. The two must move together.
       #
@@ -219,7 +223,7 @@ jobs:
       # bootstrap-embeds-zccache: 1.15.0
       # bootstrap-zccache-pending: 1.15.26
       - name: Setup pinned soldr toolchain
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false

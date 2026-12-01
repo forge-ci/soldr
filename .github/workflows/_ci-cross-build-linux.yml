@@ -233,7 +233,7 @@ jobs:
       # lane's target-specific compiler/SDK setup and passes the real
       # target/profile shape.
       - name: Setup soldr build cache (Rust toolchain only)
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -509,7 +509,7 @@ jobs:
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
-        uses: zackees/setup-soldr/cook@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr/cook@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           cache: ${{ (inputs.target == 'x86_64-pc-windows-gnu' || inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-pc-windows-msvc' || inputs.target == 'x86_64-pc-windows-msvc' || inputs.target == 'aarch64-unknown-linux-gnu') && 'true' || 'false' }}
           # soldr#3019: fatal on `main`, a warning on pull requests.
@@ -959,7 +959,10 @@ jobs:
             dist/${{ inputs.artifact_name }}-tests.tar.zst
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+          # soldr#4519: fast level-1 compression shrinks the raw ~176 MiB
+          # `dist/package/soldr` binary ~3x while adding negligible CPU overhead
+          # over the already-zstd nextest archive.
+          compression-level: 1
 
       # soldr#1799 — surface build XML logs + JSONL compile journals so
       # toolchain-home leakage and warm-run recompile storms are
