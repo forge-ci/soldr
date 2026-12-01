@@ -2,6 +2,9 @@ use std::sync::atomic::AtomicU64;
 
 use super::*;
 
+#[path = "actions_cache_v4_tests.rs"]
+mod actions_cache_v4_tests;
+
 const PR_ONE: &str = "refs/pull/1/merge";
 const PR_TWO: &str = "refs/pull/2/merge";
 const MAIN: &str = "refs/heads/main";
