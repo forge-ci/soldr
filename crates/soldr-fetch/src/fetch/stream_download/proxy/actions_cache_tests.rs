@@ -510,7 +510,8 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
     );
     fixture.stats.persist(fixture.store.path());
     let snapshot: Value =
-        serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap())
+            .unwrap();
     assert_eq!(snapshot["actions_archive_upstream_gets"], 17);
 }
 
