@@ -103,11 +103,17 @@ mod fixture {
         Server { addr, task }
     }
 
-    async fn proxy(store: &Path, ip: &str, port: u16, localapi: &Path, origin: String) -> Proxy {
+    async fn proxy(
+        store: &Path,
+        ip: &str,
+        dial_port: Option<u16>,
+        localapi: &Path,
+        origin: String,
+    ) -> Proxy {
         let routes = Routes::parse(
             "[[route]]\nprefix = \"files.pythonhosted.org/\"\nmode = \"immutable\"\nverifier = \"index-digest\"\n",
         ).unwrap();
-        Proxy::bind_with_routes(
+        let mut proxy = Proxy::bind_with_routes(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             store.into(),
             Some(origin),
@@ -116,13 +122,24 @@ mod fixture {
         .await
         .unwrap()
         .with_peer_listener(PeerOptions {
-            listen: format!("{ip}:{port}").parse().unwrap(),
+            listen: format!("{ip}:0").parse().unwrap(),
             localapi: localapi.into(),
             allow_canary: false,
             hedge_ms: 300,
         })
         .await
-        .unwrap()
+        .unwrap();
+        // The fixtures share a host. The kernel can allocate each listener
+        // independently while the peer client dials the same remote port.
+        if let Some(port) = dial_port {
+            std::sync::Arc::get_mut(&mut proxy.inner)
+                .unwrap()
+                .peer
+                .as_mut()
+                .unwrap()
+                .set_fixture_dial_port(port);
+        }
+        proxy
     }
 
     fn run(proxy: Proxy) -> Server<SocketAddr> {
@@ -145,6 +162,32 @@ mod fixture {
 
     fn hits(stats: &ProxyStats) -> u64 {
         stats.peer_hits.load(Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn peer_fixture_can_dial_a_port_occupied_on_its_own_address() {
+        if os() == HostOs::Windows {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let localapi = api(scratch.path(), "b.sock", RECEIVER, true, true);
+        let occupied = TcpListener::bind((RECEIVER, 0)).await.unwrap();
+        let dial_port = occupied.local_addr().unwrap().port();
+        let receiver = proxy(
+            scratch.path(),
+            RECEIVER,
+            Some(dial_port),
+            &localapi.addr,
+            "http://127.0.0.1:0".into(),
+        )
+        .await;
+        let bound = receiver
+            .peer_listener
+            .as_ref()
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert_ne!(bound.port(), dial_port);
     }
 
     #[tokio::test]
@@ -183,7 +226,7 @@ mod fixture {
         let receiver = proxy(
             &receiver_root,
             RECEIVER,
-            peer_addr.port(),
+            Some(peer_addr.port()),
             &localapi.addr,
             format!("http://{}", upstream.addr),
         )
@@ -221,7 +264,14 @@ mod fixture {
             let digest = store::sha256_hex(&body);
             let origin = origin(body.clone()).await;
             let upstream = format!("http://{}", origin.addr);
-            let source = proxy(&source_root, SOURCE, 0, &source_api.addr, upstream.clone()).await;
+            let source = proxy(
+                &source_root,
+                SOURCE,
+                None,
+                &source_api.addr,
+                upstream.clone(),
+            )
+            .await;
             let addr = source.peer_listener.as_ref().unwrap().local_addr().unwrap();
             let path = blob_path(&source_root, &digest);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -243,7 +293,7 @@ mod fixture {
             let receiver = proxy(
                 &receiver_root,
                 RECEIVER,
-                addr.port(),
+                Some(addr.port()),
                 &receiver_api.addr,
                 upstream,
             )

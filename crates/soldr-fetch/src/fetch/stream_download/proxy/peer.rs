@@ -36,6 +36,8 @@ pub struct PeerOptions {
 pub(super) struct Peer {
     options: PeerOptions,
     quarantined: Mutex<HashMap<IpAddr, Instant>>,
+    #[cfg(test)]
+    fixture_dial_port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +110,8 @@ impl Peer {
             Self {
                 options,
                 quarantined: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                fixture_dial_port: None,
             },
         ))
     }
@@ -291,6 +295,11 @@ async fn write_head(
 }
 
 impl Peer {
+    #[cfg(test)]
+    pub(super) fn set_fixture_dial_port(&mut self, port: u16) {
+        self.fixture_dial_port = Some(port);
+    }
+
     pub fn hedge_delay(&self) -> Duration {
         Duration::from_millis(self.options.hedge_ms)
     }
@@ -329,8 +338,11 @@ impl Peer {
         }
         candidates.sort_unstable();
         let mut probes = tokio::task::JoinSet::new();
+        let port = self.options.listen.port();
+        #[cfg(test)]
+        let port = self.fixture_dial_port.unwrap_or(port);
         for (derp, ip) in candidates.into_iter().take(3) {
-            let addr = SocketAddr::new(ip, self.options.listen.port());
+            let addr = SocketAddr::new(ip, port);
             let target = format!("{PREFIX}{digest}");
             probes.spawn(async move {
                 let (_, head) = timeout(PROBE, request(addr, "HEAD", &target))
