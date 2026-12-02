@@ -642,9 +642,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Clear setup-soldr's bootstrap-only legacy caps at the source-owned
-          # boundary. Explicit overrides remain untouched outside this lane.
-          unset CARGO_BUILD_JOBS SOLDR_JOBS
+          # Clear setup-soldr's bootstrap-only legacy caps (including its
+          # NEXTEST_TEST_THREADS=1 default) so source Soldr's own memory-and-CPU
+          # admission owns both compiler and Nextest concurrency.
+          unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           real_cargo=$("$source_soldr" rustup which cargo)
           cargo_guard="${RUNNER_TEMP}/soldr-ci-cargo-guard"
