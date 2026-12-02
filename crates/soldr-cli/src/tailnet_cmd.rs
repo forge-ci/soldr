@@ -206,7 +206,7 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
     daemon
         .args(daemon_args(dir, socks5, args.ephemeral_canary))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(log.try_clone()?)
         .stderr(log);
     let mut child = spawn::spawn_detached(&mut daemon)?;
     let joined = async {
