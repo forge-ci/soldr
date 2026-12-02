@@ -98,6 +98,10 @@ on:
           JSON matrix of nextest partition labels and values. Multiple shards
           run on fresh workers so fixture-local caches stay disk-bounded while
           the union still replays the complete archive.
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN:
+        required: false
+        description: Optional Bearer download token for artifacts.forge-ci.com (gh-runner#568).
 
 permissions:
   contents: read
@@ -176,7 +180,31 @@ jobs:
         shell: bash
         run: python ci/reclaim_runner_disk.py --require-gib 20
 
+      # gh-runner#568: opt-in fast-path fetch from artifacts.forge-ci.com
+      # (presigned Cloudflare R2 direct download OR live cut-through stalled
+      # HTTP stream). Falls back transparently to actions/download-artifact.
+      - name: Fetch cross-build artifact from Forge artifact cache
+        id: forge_artifact_fetch
+        if: vars.FORGE_ARTIFACT_CACHE_URL != ''
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${{ inputs.artifact_name }}.tar"
+          if python .github/scripts/forge_artifact_transfer.py fetch \
+            --key "$key" \
+            --out artifact \
+            --extract; then
+            echo "fetched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
+            echo "fetched=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Download cross-build artifact
+        if: steps.forge_artifact_fetch.outputs.fetched != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.artifact_name }}
