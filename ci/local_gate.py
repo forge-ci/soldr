@@ -850,6 +850,33 @@ def lint_base(base_ref: str | None, *, signed_main: bool) -> str | None:
     return parent.output.strip()
 
 
+def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None:
+    if not exclusive:
+        return
+    if any(r.code != 0 and not _not_applicable(r) for r in results):
+        names = ", ".join(c.name for c in exclusive)
+        print(
+            f"skip {len(exclusive)} exclusive check(s) after parallel failure: {names}",
+            flush=True,
+        )
+        return
+    for check in exclusive:
+        result = _run(check)
+        results.append(result)
+        status = (
+            "n/a "
+            if _not_applicable(result)
+            else "ok  "
+            if result.code == 0
+            else "FAIL"
+        )
+        print(f"{status} {result.seconds:6.1f}s  {check.name}", flush=True)
+        if _not_applicable(result):
+            print(
+                f"      {result.output.strip().splitlines()[-1] if result.output.strip() else ''}"
+            )
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -907,21 +934,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
                 f"{'ok  ' if result.code == 0 else 'FAIL'} {result.seconds:6.1f}s  {result.check.name}",
                 flush=True,
             )
-    for check in (c for c in selected if c.exclusive):
-        result = _run(check)
-        results.append(result)
-        status = (
-            "n/a "
-            if _not_applicable(result)
-            else "ok  "
-            if result.code == 0
-            else "FAIL"
-        )
-        print(f"{status} {result.seconds:6.1f}s  {check.name}", flush=True)
-        if _not_applicable(result):
-            print(
-                f"      {result.output.strip().splitlines()[-1] if result.output.strip() else ''}"
-            )
+    _run_exclusive_checks([c for c in selected if c.exclusive], results)
 
     return report_results(results, args.lane, start, hosted_attestation or signed_main)
 
