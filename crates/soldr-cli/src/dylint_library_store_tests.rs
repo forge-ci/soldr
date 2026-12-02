@@ -192,22 +192,55 @@ fn target_aware_sharing_links_host_and_each_triple() {
     .map(str::to_string);
     share_library_build(&paths, &root, Some(&target), "nightly", &args);
     let store = paths.root.join("dylint/libraries").canonicalize().unwrap();
+    let host_store = store_dir(&store, &root, "nightly").unwrap();
     assert_eq!(
         target.join("dylint/libraries").canonicalize().unwrap(),
-        store_dir(&store, &root, "nightly").unwrap()
+        host_store
     );
+    // Dylint lint libraries are host-native compiler plugins, so cross-target
+    // link directories all share the single host-triple library store
+    // (soldr#4519 P0.0 S3).
     for triple in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
-        let key = store_dir_for_target(&store, &root, "nightly", triple).unwrap();
-        assert!(key.file_name().unwrap().to_string_lossy().contains(triple));
         assert_eq!(
             target
                 .join(triple)
                 .join("dylint/libraries")
                 .canonicalize()
                 .unwrap(),
-            key
+            host_store
         );
     }
+}
+
+#[test]
+fn closure_fingerprint_ignores_target_specific_env_vars() {
+    let _guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let library = root.join("one");
+    std::fs::create_dir_all(library.join("src")).unwrap();
+    let manifest = library.join(KEY_FILES[0]);
+    std::fs::write(
+        &manifest,
+        "[package]\nname = \"one\"\nversion = \"0.1.0\"\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        manifest.with_extension("lock"),
+        "version = 3\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let libraries = vec![library];
+    let before = closure_fingerprint(root, &libraries).expect("fingerprint");
+
+    let _linker =
+        crate::EnvVarGuard::set("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "/bin/ld");
+    let _rustflags =
+        crate::EnvVarGuard::set("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static");
+    let _target = crate::EnvVarGuard::set("CARGO_BUILD_TARGET", "aarch64-unknown-linux-gnu");
+    let after = closure_fingerprint(root, &libraries).expect("fingerprint");
+
+    assert_eq!(before, after);
 }
 
 #[test]

@@ -210,12 +210,22 @@ pub(crate) fn probe_prebuilt_driver(
             ))
         })?;
 
+    let expected = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .ok_or_else(|| {
+            unusable(SoldrError::Other(
+                "cargo-dylint must have a registry pin".into(),
+            ))
+        })?;
     let mut command = std::process::Command::new(&driver);
     command
         .arg("-V")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     apply_driver_runtime_environment(&mut command, plan).map_err(unusable)?;
+    if cached_driver_probe_matches(&driver_dir, &driver, plan, expected) {
+        return Ok(driver);
+    }
     suppress_windows_console_window(&mut command);
     let (mut child, status) = run_version_probe(&mut command, plan, &driver_dir)?;
     let mut stdout = String::new();
@@ -235,13 +245,6 @@ pub(crate) fn probe_prebuilt_driver(
             &format!("version probe exited with {status}"),
         )));
     }
-    let expected = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
-        .and_then(|spec| spec.pinned_version)
-        .ok_or_else(|| {
-            unusable(SoldrError::Other(
-                "cargo-dylint must have a registry pin".into(),
-            ))
-        })?;
     let actual = dylint_driver_version(&stdout);
     if actual != Some(expected) {
         return Err(unusable(unavailable_driver_error(
@@ -250,7 +253,70 @@ pub(crate) fn probe_prebuilt_driver(
             &format!("driver version is {actual:?}, expected {expected:?}"),
         )));
     }
+    write_cached_driver_probe(&driver_dir, &driver, plan, expected);
     Ok(driver)
+}
+
+const DRIVER_PROBE_CACHE_NAME: &str = ".probe-v1.json";
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct DriverProbeCache {
+    file_name: String,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    compiler_commit: String,
+    version: String,
+}
+
+fn driver_probe_stamp(
+    driver: &Path,
+    plan: &DylintToolchainPlan,
+    version: &str,
+) -> Option<DriverProbeCache> {
+    let meta = std::fs::metadata(driver).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(DriverProbeCache {
+        file_name: driver.file_name()?.to_string_lossy().into_owned(),
+        len: meta.len(),
+        mtime_secs: modified.as_secs(),
+        mtime_nanos: modified.subsec_nanos(),
+        compiler_commit: plan.compiler_commit.clone(),
+        version: version.to_string(),
+    })
+}
+
+fn cached_driver_probe_matches(
+    driver_dir: &Path,
+    driver: &Path,
+    plan: &DylintToolchainPlan,
+    expected_version: &str,
+) -> bool {
+    let Some(expected) = driver_probe_stamp(driver, plan, expected_version) else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(driver_dir.join(DRIVER_PROBE_CACHE_NAME)) else {
+        return false;
+    };
+    serde_json::from_slice::<DriverProbeCache>(&bytes).is_ok_and(|cached| cached == expected)
+}
+
+fn write_cached_driver_probe(
+    driver_dir: &Path,
+    driver: &Path,
+    plan: &DylintToolchainPlan,
+    version: &str,
+) {
+    let Some(stamp) = driver_probe_stamp(driver, plan, version) else {
+        return;
+    };
+    if let Ok(bytes) = serde_json::to_vec(&stamp) {
+        let _ = std::fs::write(driver_dir.join(DRIVER_PROBE_CACHE_NAME), bytes);
+    }
 }
 
 /// Spawn the driver's `-V` probe and wait for it under [`probe_deadline`].

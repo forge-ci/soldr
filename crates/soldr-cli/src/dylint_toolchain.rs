@@ -431,15 +431,22 @@ pub(crate) fn prepare_resolved(
     let prepared_identity = plan.cache_identity();
     let inherited =
         non_empty_env(PREPARED_IDENTITY_ENV_VAR).as_deref() == Some(prepared_identity.as_str());
+    let mut observed_host = None;
     if !inherited {
         ensure_installed(&plan)?;
-        verify_installed_identity(&plan)?;
+        observed_host = Some(verify_installed_identity_and_host(&plan)?);
     }
     // An inherited identity covers the toolchain but does not guarantee that
     // the marker exists in this invocation's cache root.
     let preserve_marker = inherited && is_fully_qualified_nightly(&plan.channel);
     if !preserve_marker {
-        plan.channel = qualify_toolchain_name(&plan.channel)?;
+        plan.channel = if is_fully_qualified_nightly(&plan.channel) {
+            plan.channel
+        } else if let Some(host) = observed_host {
+            format!("{}-{host}", plan.channel)
+        } else {
+            qualify_toolchain_name(&plan.channel)?
+        };
     }
     if let Some(version) = major_minor(&plan.compiler_release) {
         if let Err(error) = write_prepared_marker(&version, &plan, preserve_marker) {
@@ -847,6 +854,13 @@ fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     ensure_dylint_toolchain_ready_at(&manager_home, &plan.channel, || {
         crate::toolchain::rustup_toolchain_install_with_profile(&plan.channel, Some("minimal"))
     })?;
+    if crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+        &manager_home,
+        &plan.channel,
+        REQUIRED_COMPONENTS,
+    ) {
+        return Ok(());
+    }
     let installed = installed_components(&plan.channel).unwrap_or_default();
     for component in REQUIRED_COMPONENTS {
         if !installed.iter().any(|line| line.starts_with(component)) {
@@ -880,14 +894,20 @@ fn installed_components(channel: &str) -> Result<Vec<String>, SoldrError> {
 }
 
 fn verify_installed_identity(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
-    let observed = observe_compiler(&plan.channel)?;
+    verify_installed_identity_and_host(plan).map(|_| ())
+}
+
+fn verify_installed_identity_and_host(plan: &DylintToolchainPlan) -> Result<String, SoldrError> {
+    let binary = resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(&plan.channel))?;
+    let verbose = observe_compiler_verbose_output(&binary, &plan.channel)?;
+    let observed = parse_compiler_verbose(&verbose)?;
     if observed.0 != plan.compiler_release || observed.1 != plan.compiler_commit {
         return Err(SoldrError::Other(format!(
             "installed {} differs from catalogue: expected {} {}, got {} {}",
             plan.channel, plan.compiler_release, plan.compiler_commit, observed.0, observed.1
         )));
     }
-    Ok(())
+    parse_compiler_host(&verbose)
 }
 
 fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
@@ -895,10 +915,7 @@ fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
     observe_compiler_binary(&binary, channel)
 }
 
-fn observe_compiler_binary(
-    binary: &Path,
-    description: &str,
-) -> Result<(String, String), SoldrError> {
+fn observe_compiler_verbose_output(binary: &Path, description: &str) -> Result<String, SoldrError> {
     let mut command = std::process::Command::new(binary);
     command.arg("-vV");
     apply_implicit_toolchain_homes(&mut command);
@@ -910,22 +927,18 @@ fn observe_compiler_binary(
             output.status
         )));
     }
-    parse_compiler_verbose(&String::from_utf8_lossy(&output.stdout))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn observe_compiler_binary(
+    binary: &Path,
+    description: &str,
+) -> Result<(String, String), SoldrError> {
+    parse_compiler_verbose(&observe_compiler_verbose_output(binary, description)?)
 }
 
 fn observe_compiler_host(binary: &Path, description: &str) -> Result<String, SoldrError> {
-    let mut command = std::process::Command::new(binary);
-    command.arg("-vV");
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let output = command_output_with_timeout(&mut command, "Dylint compiler host identity")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "{description} host identity probe failed with {}",
-            output.status
-        )));
-    }
-    parse_compiler_host(&String::from_utf8_lossy(&output.stdout))
+    parse_compiler_host(&observe_compiler_verbose_output(binary, description)?)
 }
 
 fn parse_compiler_verbose(output: &str) -> Result<(String, String), SoldrError> {
