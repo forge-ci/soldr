@@ -337,7 +337,7 @@ fn project_config_needs_dylint_link(args: &[String]) -> bool {
         return false;
     };
     let root = crate::linker::project_root(&cwd);
-    let lint_roots = if std::env::var_os(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR).is_some() {
+    let lint_roots = if crate::dylint_toolchain::active_scope_channel().is_some() {
         crate::dylint_libraries::library_directories(&root).unwrap_or_default()
     } else {
         Vec::new()

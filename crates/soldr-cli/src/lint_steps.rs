@@ -259,6 +259,13 @@ pub(crate) fn cargo_step_command(
     cargo_front_door::configure_cargo_child_for_timeout(&mut command);
     command.env(cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV, "1");
     porcelain_lint::scrub_child_env(&mut command);
+    // soldr#4537: never let an ambient/inherited Dylint scope hijack non-Dylint
+    // lint steps (`fmt`, `clippy`) onto nightly.
+    if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
+        command.env_remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
+        command.env_remove(crate::dylint_toolchain::PREPARED_IDENTITY_ENV_VAR);
+        command.env_remove(crate::dylint_toolchain::CACHE_IDENTITY_ENV_VAR);
+    }
     command
 }
 
@@ -537,6 +544,42 @@ mod tests {
         assert_eq!(
             argv,
             ["cargo", "clippy", "--target", "x86_64-pc-windows-msvc"]
+        );
+    }
+
+    #[test]
+    fn clippy_step_scrubs_dylint_scope_env_while_dylint_step_preserves_override() {
+        let clippy = cargo_step_command(
+            Path::new("/bin/soldr"),
+            &["clippy".to_string(), "--workspace".into()],
+            true,
+            false,
+        );
+        let clippy_envs: std::collections::HashMap<_, _> = clippy.get_envs().collect();
+        for key in [
+            crate::dylint_toolchain::TOOLCHAIN_ENV_VAR,
+            crate::dylint_toolchain::PREPARED_IDENTITY_ENV_VAR,
+            crate::dylint_toolchain::CACHE_IDENTITY_ENV_VAR,
+        ] {
+            assert_eq!(
+                clippy_envs.get(std::ffi::OsStr::new(key)),
+                Some(&None),
+                "clippy step must remove {key}"
+            );
+        }
+
+        let dylint = cargo_step_command(
+            Path::new("/bin/soldr"),
+            &["dylint".to_string(), "--all".into()],
+            true,
+            false,
+        );
+        let dylint_envs: std::collections::HashMap<_, _> = dylint.get_envs().collect();
+        assert!(
+            !dylint_envs.contains_key(std::ffi::OsStr::new(
+                crate::dylint_toolchain::TOOLCHAIN_ENV_VAR
+            )),
+            "dylint step must preserve caller SOLDR_DYLINT_TOOLCHAIN"
         );
     }
 }

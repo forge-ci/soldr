@@ -46,29 +46,17 @@ pub(crate) const CONFIGURED_COMPILER_RELEASE_ENV_VAR: &str =
 pub(crate) const CONFIGURED_COMPILER_COMMIT_ENV_VAR: &str =
     "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH";
 
-/// Overrides the freshness window (seconds) for the warm-run prepared-plan
-/// marker consulted by [`prepare`]. `0` means "never trust the marker" —
-/// every run pays the full catalogue-fetch + rustup-probe path. Unset
-/// falls back to [`DEFAULT_PREPARE_TTL`].
+/// Freshness window override (seconds) for the prepared-plan marker; `0` disables caching.
 pub(crate) const PREPARE_TTL_ENV_VAR: &str = "SOLDR_DYLINT_PREPARE_TTL_SECS";
-/// When truthy (`1` / `true`, case-insensitive), skips the prepared-plan
-/// marker entirely and always re-runs the full catalogue-fetch + rustup
-/// verification path, even if a fresh marker exists on disk.
+/// When truthy, skips the prepared-plan marker and re-runs full verification.
 pub(crate) const REVERIFY_ENV_VAR: &str = "SOLDR_DYLINT_REVERIFY";
 
 const MAP_ASSET: &str = "rust-nightly-versions.v1.json";
 pub(crate) const REQUIRED_COMPONENTS: &[&str] = &["rustc-dev", "rust-src", "llvm-tools-preview"];
 
-/// Default freshness window for the warm-run prepared-plan marker: 24
-/// hours. Long enough that a normal dev inner loop (many `soldr cargo
-/// dylint` invocations across a day) skips the network + subprocess
-/// probes entirely, short enough that a stale marker is naturally
-/// reclaimed without operator intervention.
+/// Default freshness window for the warm-run prepared-plan marker (24 hours).
 const DEFAULT_PREPARE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Schema tag for the on-disk marker layout
-/// (`<soldr_root>/dylint/prepared/<PREPARE_MARKER_SCHEMA>/<version>.identity`).
-/// Bump this if the marker file format ever changes shape so stale
-/// markers from an older soldr build are never misread.
+/// Schema tag for `<soldr_root>/dylint/prepared/<schema>/<version>.identity`.
 const PREPARE_MARKER_SCHEMA: &str = "v1";
 
 /// Which tier of the precedence chain chose the Dylint channel (soldr#2945).
@@ -348,7 +336,7 @@ fn plan_from_environment_identity(
                 == crate::dylint_libraries::canonical_channel(channel)
         })
     };
-    if let Some(channel) = non_empty_env(TOOLCHAIN_ENV_VAR) {
+    if let Some(channel) = active_scope_channel() {
         if !names_selected(&channel) {
             return Ok(None);
         }
@@ -414,9 +402,20 @@ fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchain
     })
 }
 
+/// Active nested Dylint scope stamped by a parent `soldr cargo dylint` (soldr#4537).
+///
+/// Setting `SOLDR_DYLINT_TOOLCHAIN` alone configures which nightly Dylint uses
+/// without hijacking unrelated commands (`cargo clippy`, `cargo fmt`, `rustup`);
+/// an active scope also carries `SOLDR_DYLINT_PREPARED_IDENTITY` from `apply_to_command`.
+pub(crate) fn active_scope_channel() -> Option<String> {
+    let channel = non_empty_env(TOOLCHAIN_ENV_VAR)?;
+    non_empty_env(PREPARED_IDENTITY_ENV_VAR)?;
+    Some(channel)
+}
+
 /// Whether a nested Cargo shim can reuse the parent's prepared nightly.
 pub(crate) fn prepared_scope_is_inherited() -> bool {
-    let Some(channel) = non_empty_env(TOOLCHAIN_ENV_VAR) else {
+    let Some(channel) = active_scope_channel() else {
         return false;
     };
     let Some(prepared) = non_empty_env(PREPARED_IDENTITY_ENV_VAR) else {
@@ -685,25 +684,16 @@ struct RequestedChannel {
     provenance: ChannelProvenance,
 }
 
-/// The Dylint channel precedence chain (soldr#2945):
+/// Dylint channel precedence (soldr#2945, #4136, #4537):
+/// 1. Explicit `+toolchain` / `--toolchain` argument.
+/// 2. Dylint-specific env (`SOLDR_DYLINT_TOOLCHAIN`, `SOLDR_DYLINT_CONFIGURED_TOOLCHAIN`),
+///    or an explicit dated-nightly `RUSTUP_TOOLCHAIN`.
+/// 3. Workspace Dylint lint libraries (shared pin, or dated-nightly root inheritance).
+/// 4. Non-dated `RUSTUP_TOOLCHAIN` (when no lint libraries exist).
+/// 5. Workspace root `rust-toolchain.toml`, then the version -> nightly map.
 ///
-/// 1. an explicit `+toolchain` / `--toolchain` argument,
-/// 2. the environment (`SOLDR_DYLINT_TOOLCHAIN`, the
-///    `SOLDR_DYLINT_CONFIGURED_*` identity triple, `RUSTUP_TOOLCHAIN`),
-/// 3. **the workspace's Dylint lint libraries** (their shared pin, or a dated
-///    nightly deliberately inherited from the root),
-/// 4. the workspace root `rust-toolchain.toml` when no lint libraries exist,
-/// 5. the version -> nightly map.
-///
-/// Tier 3 is the fix. Dylint builds one driver per *library* toolchain, so
-/// when a workspace has lint libraries they are the authority — deriving a
-/// nightly from the root's stable channel (tiers 4 + 5) produced a channel for
-/// which no driver had ever been published, and the run died at the driver
-/// gate. Libraries that all inherit may use a dated-nightly root, but a stable,
-/// undated, or missing root is rejected before map/catalogue access because no
-/// driver can be published for it. Tiers 4 and 5 otherwise survive only for a
-/// workspace with no lint libraries to read, where derivation remains the best
-/// available guess.
+/// A stable or undated `RUSTUP_TOOLCHAIN` (e.g. `1.98.1` exported by `setup-soldr`)
+/// must never displace lint-library nightly pins.
 fn requested_toolchain_channel(
     requested_channel: Option<&str>,
     workspace_root: &Path,
@@ -717,17 +707,20 @@ fn requested_toolchain_channel(
             provenance: ChannelProvenance::Explicit,
         });
     }
-    for key in [
-        TOOLCHAIN_ENV_VAR,
-        CONFIGURED_TOOLCHAIN_ENV_VAR,
-        "RUSTUP_TOOLCHAIN",
-    ] {
+    for key in [TOOLCHAIN_ENV_VAR, CONFIGURED_TOOLCHAIN_ENV_VAR] {
         if let Some(channel) = non_empty_env(key) {
             return Ok(RequestedChannel {
                 channel: Some(channel),
                 provenance: ChannelProvenance::Environment,
             });
         }
+    }
+    let rustup_toolchain = non_empty_env("RUSTUP_TOOLCHAIN");
+    if let Some(channel) = rustup_toolchain.as_ref().filter(|c| is_dated_nightly(c)) {
+        return Ok(RequestedChannel {
+            channel: Some(channel.clone()),
+            provenance: ChannelProvenance::Environment,
+        });
     }
     match crate::dylint_libraries::toolchain_state(workspace_root)? {
         crate::dylint_libraries::LibraryToolchainState::Pinned { channel, .. } => {
@@ -746,6 +739,12 @@ fn requested_toolchain_channel(
             });
         }
         crate::dylint_libraries::LibraryToolchainState::NoLibraries => {}
+    }
+    if let Some(channel) = rustup_toolchain {
+        return Ok(RequestedChannel {
+            channel: Some(channel),
+            provenance: ChannelProvenance::Environment,
+        });
     }
     let manifest = crate::core::read_rust_toolchain_manifest(workspace_root)?;
     Ok(match manifest.channel {

@@ -893,3 +893,98 @@ fn prepared_library_child_leaves_parent_marker_untouched() {
     assert_eq!(prepare_resolved(plan.clone()).unwrap(), plan);
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "parent marker\n");
 }
+
+// -----------------------------------------------------------------
+// soldr#4136 & soldr#4537 S1 — stable RUSTUP_TOOLCHAIN precedence and
+// decoupling SOLDR_DYLINT_TOOLCHAIN from active nested scope.
+// -----------------------------------------------------------------
+
+#[test]
+fn stable_or_undated_rustup_toolchain_never_overrides_library_nightly_pin() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _retained = EnvVarGuard::unset(TOOLCHAIN_ENV_VAR);
+    let _configured = EnvVarGuard::unset(CONFIGURED_TOOLCHAIN_ENV_VAR);
+    let workspace = library_workspace("nightly-2026-08-15");
+
+    for ambient in [
+        "1.98.1",
+        "1.95.0",
+        "1.98.1-x86_64-unknown-linux-gnu",
+        "stable",
+        "beta",
+        "nightly",
+    ] {
+        let _rustup = EnvVarGuard::set("RUSTUP_TOOLCHAIN", ambient);
+        let requested = requested_toolchain_channel(None, workspace.path())
+            .expect("library nightly pin must win over non-dated RUSTUP_TOOLCHAIN");
+        assert_eq!(
+            requested.channel.as_deref(),
+            Some("nightly-2026-08-15"),
+            "ambient RUSTUP_TOOLCHAIN={ambient} must not displace library pin"
+        );
+        assert_eq!(requested.provenance, ChannelProvenance::LintLibraries);
+    }
+
+    // An explicit dated-nightly RUSTUP_TOOLCHAIN still overrides libraries.
+    {
+        let _rustup = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "nightly-2026-09-01");
+        let requested = requested_toolchain_channel(None, workspace.path())
+            .expect("dated nightly RUSTUP_TOOLCHAIN must resolve");
+        assert_eq!(requested.channel.as_deref(), Some("nightly-2026-09-01"));
+        assert_eq!(requested.provenance, ChannelProvenance::Environment);
+    }
+
+    // Explicit SOLDR_DYLINT_TOOLCHAIN outranks both RUSTUP_TOOLCHAIN and libraries.
+    {
+        let _rustup = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "1.98.1");
+        let _dylint = EnvVarGuard::set(TOOLCHAIN_ENV_VAR, "nightly-2026-01-18");
+        let requested = requested_toolchain_channel(None, workspace.path())
+            .expect("SOLDR_DYLINT_TOOLCHAIN must win");
+        assert_eq!(requested.channel.as_deref(), Some("nightly-2026-01-18"));
+        assert_eq!(requested.provenance, ChannelProvenance::Environment);
+    }
+}
+
+#[test]
+fn non_dated_rustup_toolchain_still_applies_when_workspace_has_no_lint_libraries() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _retained = EnvVarGuard::unset(TOOLCHAIN_ENV_VAR);
+    let _configured = EnvVarGuard::unset(CONFIGURED_TOOLCHAIN_ENV_VAR);
+    let _rustup = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "1.98.1");
+
+    let temp = tempfile::tempdir().expect("workspace tempdir");
+    std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n")
+        .expect("write workspace manifest");
+    std::fs::write(
+        temp.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel='1.95.0'\n",
+    )
+    .expect("write root manifest");
+
+    let requested = requested_toolchain_channel(None, temp.path())
+        .expect("RUSTUP_TOOLCHAIN must still override root manifest without libraries");
+    assert_eq!(requested.channel.as_deref(), Some("1.98.1"));
+    assert_eq!(requested.provenance, ChannelProvenance::Environment);
+}
+
+#[test]
+fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _toolchain = EnvVarGuard::set(TOOLCHAIN_ENV_VAR, "nightly-2026-08-15");
+    let _prepared = EnvVarGuard::unset(PREPARED_IDENTITY_ENV_VAR);
+
+    // Caller setting SOLDR_DYLINT_TOOLCHAIN alone configures Dylint without
+    // hijacking non-Dylint cargo commands (e.g. `cargo clippy`) onto nightly.
+    assert_eq!(active_scope_channel(), None);
+
+    // Only once a parent `soldr cargo dylint` stamps the prepared identity is
+    // the nested scope active.
+    let _prepared = EnvVarGuard::set(
+        PREPARED_IDENTITY_ENV_VAR,
+        format!("nightly-2026-08-15|1.94.0-nightly|{COMMIT}"),
+    );
+    assert_eq!(
+        active_scope_channel().as_deref(),
+        Some("nightly-2026-08-15")
+    );
+}

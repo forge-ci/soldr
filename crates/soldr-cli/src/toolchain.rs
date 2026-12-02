@@ -361,10 +361,7 @@ fn resolve_dylint_scoped_binary(tool: &str) -> Result<std::path::PathBuf, SoldrE
 }
 
 fn dylint_scoped_channel() -> Option<String> {
-    std::env::var(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    crate::dylint_toolchain::active_scope_channel()
 }
 
 fn scope_rustup_args_to_pin(args: &[String]) -> Result<Vec<String>, SoldrError> {

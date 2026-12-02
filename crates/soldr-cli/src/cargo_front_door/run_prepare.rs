@@ -315,8 +315,7 @@ async fn prepare_dylint_scope(
 ) -> Result<DylintScope, SoldrError> {
     let dylint_requested = first_cargo_subcommand(args) == Some("dylint");
     let dylint_targets = crate::dylint_target::requested_targets_for_cargo(args)?;
-    let dylint_scope_already_active =
-        std::env::var_os(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR).is_some();
+    let dylint_scope_already_active = crate::dylint_toolchain::active_scope_channel().is_some();
     // Only the process that introduces the Dylint scope owns the setup-soldr
     // success signal. Recursive cargo-dylint invocations inherit the scope but
     // must never publish completion for their parent.
