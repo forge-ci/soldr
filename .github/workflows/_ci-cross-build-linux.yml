@@ -68,6 +68,11 @@ on:
           catches target-incompatible test code, and it is the only such
           coverage on a lane with no replay.
 
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN:
+        required: false
+        description: Optional Bearer upload token for artifacts.forge-ci.com (gh-runner#568).
+
     outputs:
       pool-unavailable:
         value: ${{ jobs.fleet.outputs.pool-unavailable || 'false' }}
@@ -949,8 +954,33 @@ jobs:
           fi
           ls -la dist/
 
+      # gh-runner#568: opt-in fast-path handoff to per-runner async uploader /
+      # artifacts.forge-ci.com (Render.com + R2). Exits in <2s on self-hosted
+      # runners with `forge-artifact daemon` running; falls back transparently
+      # to standard `actions/upload-artifact` whenever unset or unreachable.
+      - name: Handoff cross-build artifact to Forge artifact cache
+        id: forge_artifact_handoff
+        if: inputs.upload_test_archive && vars.FORGE_ARTIFACT_CACHE_URL != ''
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${{ inputs.artifact_name }}.tar"
+          if python3 .github/scripts/forge_artifact_transfer.py handoff \
+            --key "$key" \
+            --base-dir dist \
+            --path dist/package \
+            --path "dist/${{ inputs.artifact_name }}-tests.tar.zst"; then
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Forge artifact cache handoff failed for $key; falling back to actions/upload-artifact"
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload artifact
-        if: inputs.upload_test_archive
+        if: inputs.upload_test_archive && steps.forge_artifact_handoff.outputs.uploaded != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ inputs.artifact_name }}

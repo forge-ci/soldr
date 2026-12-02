@@ -702,6 +702,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-gnu
@@ -715,6 +717,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-gnu
@@ -727,6 +731,8 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: ubuntu-24.04-arm
@@ -748,6 +754,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-musl
@@ -760,6 +768,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -781,6 +791,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-musl
@@ -793,6 +805,8 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: ubuntu-24.04-arm
@@ -808,6 +822,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-apple-darwin
@@ -821,6 +837,8 @@ jobs:
     needs: [ci-mode, e2e-macos-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-x64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       target: x86_64-apple-darwin
       runs_on: macos-15-intel
@@ -836,6 +854,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-apple-darwin
@@ -849,6 +869,8 @@ jobs:
     needs: [ci-mode, e2e-macos-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       target: aarch64-apple-darwin
       runs_on: macos-15
@@ -862,6 +884,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc
@@ -874,6 +898,8 @@ jobs:
     needs: [ci-mode, e2e-windows-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-2025
@@ -896,6 +922,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-gnu
@@ -908,6 +936,8 @@ jobs:
     needs: [ci-mode, e2e-windows-x64-gnu-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-2025
@@ -930,6 +960,8 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-pc-windows-msvc
@@ -942,6 +974,8 @@ jobs:
     needs: [ci-mode, e2e-windows-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-11-arm
