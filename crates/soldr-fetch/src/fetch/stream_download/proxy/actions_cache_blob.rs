@@ -319,7 +319,7 @@ async fn download(
     socket.shutdown().await
 }
 
-pub(super) fn parse_range(range: &str, size: u64) -> Option<(u64, u64)> {
+pub(in super::super) fn parse_range(range: &str, size: u64) -> Option<(u64, u64)> {
     let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
     let last = size.checked_sub(1)?;
     let start: u64 = start.parse().ok()?;

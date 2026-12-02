@@ -10,6 +10,7 @@ use crate::fetch::stream_download::post_request;
 
 #[path = "actions_cache_blob.rs"]
 mod blob;
+pub(super) use blob::parse_range;
 
 #[path = "actions_cache_origin.rs"]
 mod origin;
