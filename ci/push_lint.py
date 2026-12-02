@@ -36,17 +36,24 @@ def fetch_base(remote: str, branch: str) -> str:
 
 
 def run_lint(base: str, python_changed: bool) -> int:
+    # Run fast policy guards and Python linters in parallel first so a 6s
+    # static/policy failure exits immediately instead of burning 30+ minutes
+    # across the multi-target Rust clippy/dylint matrix (soldr#4531).
     with ThreadPoolExecutor(max_workers=2) as pool:
-        rust = pool.submit(run_rust_lint)
         policy = pool.submit(local_gate.main, ["--lane", "guards"], base_ref=base)
-        python_status = 0
-        if python_changed:
-            python_status = run_python_lint()
-        else:
+        python = pool.submit(run_python_lint) if python_changed else None
+        if not python_changed:
             print("Python lint skipped: no Python inputs changed", flush=True)
-        rust_status = rust.result()
         policy_status = policy.result()
-    return rust_status or python_status or policy_status
+        python_status = python.result() if python is not None else 0
+    fast_status = python_status or policy_status
+    if fast_status:
+        print(
+            "Skipping Rust lint: fast policy/Python checks failed",
+            flush=True,
+        )
+        return fast_status
+    return run_rust_lint()
 
 
 def main() -> int:
