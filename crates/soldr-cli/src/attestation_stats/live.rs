@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{unix_ms, Timing};
+use super::{unix_ms, OutcomeKind, Timing};
 
 pub(crate) const LIVE_SNAPSHOT_ENV: &str = "SOLDR_ATTESTATION_LIVE_SNAPSHOT";
 const MAX_OUTPUT_LINES: usize = 60;
@@ -88,6 +88,8 @@ pub(crate) struct RecentSession {
     pub crate_name: Option<String>,
     pub target: Option<String>,
     pub exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_kind: Option<OutcomeKind>,
     pub started_unix_ms: u64,
     pub finished_unix_ms: u64,
     pub timing: Timing,
@@ -299,7 +301,13 @@ impl LiveTracker {
         }
     }
 
-    pub(crate) fn finish_session(&self, session: &str, exit_code: i32, timing: &Timing) {
+    pub(crate) fn finish_session(
+        &self,
+        session: &str,
+        exit_code: i32,
+        outcome_kind: OutcomeKind,
+        timing: &Timing,
+    ) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -317,6 +325,7 @@ impl LiveTracker {
                 crate_name: active.crate_name,
                 target: active.target,
                 exit_code,
+                outcome_kind: Some(outcome_kind),
                 started_unix_ms: timing.started_unix_ms,
                 finished_unix_ms: now,
                 timing: timing.clone(),
@@ -368,6 +377,7 @@ impl LiveTracker {
                 crate_name: active.crate_name,
                 target: active.target,
                 exit_code: 1,
+                outcome_kind: Some(OutcomeKind::WorkerFault),
                 started_unix_ms: active.started_unix_ms,
                 finished_unix_ms: now,
                 timing: Timing {
@@ -441,10 +451,10 @@ pub(crate) struct ActiveSessionGuard {
 }
 
 impl ActiveSessionGuard {
-    pub(crate) fn finish(mut self, exit_code: i32, timing: &Timing) {
+    pub(crate) fn finish(mut self, exit_code: i32, outcome_kind: OutcomeKind, timing: &Timing) {
         self.completed = true;
         self.tracker
-            .finish_session(&self.session, exit_code, timing);
+            .finish_session(&self.session, exit_code, outcome_kind, timing);
     }
 
     pub(crate) fn fail(mut self, reason: &str) {
@@ -733,7 +743,7 @@ mod tests {
             worker_ms: 372,
             publication_ms: Some(8),
         };
-        guard.finish(0, &timing);
+        guard.finish(0, OutcomeKind::Ok, &timing);
 
         let done: LiveSnapshot =
             serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
@@ -741,6 +751,7 @@ mod tests {
         assert_eq!(done.recent.len(), 1);
         assert_eq!(done.recent[0].session, session);
         assert_eq!(done.recent[0].exit_code, 0);
+        assert_eq!(done.recent[0].outcome_kind, Some(OutcomeKind::Ok));
         assert_eq!(done.recent[0].output_tail.len(), MAX_OUTPUT_LINES);
     }
 
@@ -759,6 +770,7 @@ mod tests {
         assert!(done.active.is_empty());
         assert_eq!(done.recent.len(), 1);
         assert_eq!(done.recent[0].exit_code, 1);
+        assert_eq!(done.recent[0].outcome_kind, Some(OutcomeKind::WorkerFault));
         assert_eq!(
             done.recent[0].output_tail.last().unwrap().text,
             "build lease timed out"

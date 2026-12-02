@@ -299,6 +299,7 @@ async fn run_async_recording(
     // write that races the database initialization below is retained and
     // retried by the batcher.
     let event_batcher = EventBatcher::start(db_path.clone());
+    let target_touch_batcher = TargetTouchBatcher::start(db_path.clone());
     let (compile_readiness, compile_publisher) =
         crate::daemon::session_endpoint::CompileServiceReadiness::pending(event_batcher.clone());
     // soldr#3102: the handoff endpoint runs on its own control-plane
@@ -401,6 +402,7 @@ async fn run_async_recording(
         maintenance_activity: Default::default(),
         shutdown,
         event_batcher,
+        target_touch_batcher,
         compile_service,
     });
 
@@ -554,6 +556,7 @@ async fn run_async_recording(
     // succeeds; `shutdown()` awaits the drain task's ack.
     shutdown_phase("shutdown-phase-event-batcher");
     let _ = state.event_batcher.shutdown().await;
+    let _ = state.target_touch_batcher.shutdown().await;
 
     // Issue #977 / #980 L1: drain the embedded zccache service before
     // any other shutdown work so pending writes flush through.
