@@ -21,7 +21,6 @@ const TWIRP: &str = "/twirp/";
 const SERVICE: &str = "github.actions.results.api.v1.CacheService/";
 const ARTIFACT_LOOKUP: &str =
     "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL";
-const BOOTSTRAP_ARTIFACT: &str = "soldr-ci-bootstrap-linux-gnu";
 const BLOBS: &str = "/_soldr/actions/";
 const RESULTS: &str = "https://results-receiver.actions.githubusercontent.com";
 const DELEGATED_CONFIG: &str = "actions-delegated.json";
@@ -530,6 +529,20 @@ async fn send_json(socket: &mut (impl AsyncWriteExt + Unpin), response: Value) -
     socket.shutdown().await
 }
 
+fn artifact_lookup_name(target: &str, body: &[u8]) -> Option<String> {
+    if target != ARTIFACT_LOOKUP {
+        return None;
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|request| request["name"].as_str().map(str::to_owned))
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 256
+                && !name.bytes().any(|byte| byte.is_ascii_control())
+        })
+}
+
 async fn relay(
     inner: &Inner,
     socket: &mut TcpStream,
@@ -565,13 +578,10 @@ async fn relay(
     };
     let status = response.status();
     let mut bytes = Vec::new();
-    let bootstrap_artifact = head.target == ARTIFACT_LOOKUP
-        && serde_json::from_slice::<Value>(body)
-            .ok()
-            .is_some_and(|request| request["name"] == BOOTSTRAP_ARTIFACT);
+    let artifact_name = artifact_lookup_name(&head.target, body);
     if let Some(job) = job.filter(|_| {
         status == 200
-            && (bootstrap_artifact
+            && (artifact_name.is_some()
                 || head
                     .target
                     .strip_prefix(TWIRP)
@@ -605,7 +615,7 @@ async fn relay(
                 job,
                 &id,
                 &bytes,
-                bootstrap_artifact,
+                artifact_name.as_deref(),
                 request.as_ref(),
             )
             .await

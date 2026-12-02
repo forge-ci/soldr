@@ -6,7 +6,7 @@ use std::time::Duration;
 pub(super) const PATH: &str = "/_soldr/actions-peer/v1";
 const INDEX: &str = "actions-peer";
 const TTL: u64 = 24 * 60 * 60;
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_ARCHIVE: u64 = 4 << 30;
 
 #[derive(Deserialize)]

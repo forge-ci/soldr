@@ -66,11 +66,12 @@ pub(super) async fn replace_url(
     job: &Job,
     id: &str,
     body: &[u8],
-    bootstrap_artifact: bool,
+    artifact_name: Option<&str>,
     request: Option<&CacheRequest>,
 ) -> Option<Value> {
+    let is_artifact = artifact_name.is_some();
     let mut message: Value = serde_json::from_slice(body).ok()?;
-    let field = if bootstrap_artifact {
+    let field = if is_artifact {
         if message.get("signed_url").is_some() {
             "signed_url"
         } else {
@@ -88,7 +89,7 @@ pub(super) async fn replace_url(
     };
     let grant = message.get(field)?.as_str()?;
     let resource = archive_resource(grant)?;
-    if bootstrap_artifact && !resource.path().ends_with(".zip") {
+    if is_artifact && !resource.path().ends_with(".zip") {
         return None;
     }
     let fixture_url;
@@ -115,10 +116,9 @@ pub(super) async fn replace_url(
             Some(tenant) => hash_parts([tenant, &generation]),
             None => generation,
         };
-        let lookup = if bootstrap_artifact {
-            None
-        } else {
-            delegated_scope(job, request, &message, &key)
+        let lookup = match artifact_name {
+            Some(name) => peer::Lookup::delegated(job, "artifact-v2", name, &key),
+            None => delegated_scope(job, request, &message, &key),
         };
         if let Some(lookup) = &lookup {
             if let Some(url) = peer_url(inner, job, id, lookup.clone()).await {
@@ -157,7 +157,7 @@ pub(super) async fn replace_url(
     let local = tokio::time::timeout(std::time::Duration::from_secs(90), work)
         .await
         .ok()??;
-    if bootstrap_artifact {
+    if is_artifact {
         let local = blob::artifact_url(&inner.store, job, &local)?;
         message.as_object_mut()?.remove("signedUrl");
         message["signed_url"] = Value::String(local);
