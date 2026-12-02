@@ -18,6 +18,7 @@ use crate::fetch::manifest_lookup::{
 use crate::platform::wait::{block_on_handle_for, LONG_CHILD};
 
 use super::super::DIRECT_ONLY;
+use super::stats::StatsPersister;
 use super::{quota, store, ProxyStats};
 
 const QUEUE_DEPTH: usize = 64;
@@ -28,7 +29,11 @@ pub(super) struct TreeWorker {
 }
 
 impl TreeWorker {
-    pub(super) fn start(root: PathBuf, store: PathBuf, stats: Arc<ProxyStats>) -> io::Result<Self> {
+    pub(super) fn start(
+        root: PathBuf,
+        stats: Arc<ProxyStats>,
+        stats_persister: StatsPersister,
+    ) -> io::Result<Self> {
         let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
         let runtime = Handle::current();
         let counters = Arc::clone(&stats);
@@ -53,7 +58,14 @@ impl TreeWorker {
                             continue;
                         };
                         for entry in entries {
-                            populate(&root, &store, &cache, entry, &counters, &mut attempted);
+                            populate(
+                                &root,
+                                &cache,
+                                entry,
+                                &counters,
+                                &stats_persister,
+                                &mut attempted,
+                            );
                         }
                     }
                 }
@@ -105,10 +117,10 @@ fn index_archives(index: &ManifestIndex) -> ArchiveIndex {
 
 fn populate(
     root: &Path,
-    stats_dir: &Path,
     store_dir: &Path,
     entry: &ManifestEntry,
     stats: &ProxyStats,
+    stats_persister: &StatsPersister,
     attempted: &mut HashSet<String>,
 ) {
     let ready = match &entry.transport {
@@ -137,7 +149,7 @@ fn populate(
                 stats.tree_extract_failed.fetch_add(1, Ordering::Relaxed);
             }
         }
-        stats.persist(stats_dir);
+        stats_persister.schedule();
     }
 }
 
