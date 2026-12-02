@@ -159,26 +159,39 @@ pub(super) fn worktree_commit(root: &Path) -> io::Result<String> {
 pub(super) fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     let root = worktree_root(directory)?;
     let commit = worktree_commit(&root)?;
-    let listing = git(
-        &root,
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-    )?;
+    let staged = git(&root, &["ls-files", "-z", "--stage"])?;
+    let others = git(&root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
     let directory = fs::Dir::open_ambient_dir(&root, ambient_authority())?;
     let mut files = Vec::new();
     let mut blobs = BTreeMap::new();
     let mut remaining = 1024 * 1024 * 1024;
-    let paths: BTreeSet<_> = listing
+    let mut gitlinks = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for record in staged
         .split(|byte| *byte == 0)
-        .filter(|p| !p.is_empty())
-        .collect();
+        .filter(|entry| !entry.is_empty())
+    {
+        let (metadata, path) = utf8(record)?
+            .split_once('\t')
+            .ok_or_else(|| io::Error::other("invalid git index record"))?;
+        // soldr#4537: git submodule gitlinks (mode 160000) appear on disk as
+        // directories; skip them rather than aborting with unsupported file.
+        if metadata.split_whitespace().next() == Some("160000") {
+            gitlinks.insert(path);
+            continue;
+        }
+        paths.insert(path);
+    }
+    for entry in others
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let path = utf8(entry)?;
+        if !gitlinks.contains(path) {
+            paths.insert(path);
+        }
+    }
     for name in paths {
-        let name = utf8(name)?;
         let path = relative_path(name)?;
         let metadata = match directory.symlink_metadata(path) {
             Ok(metadata) => metadata,
@@ -254,7 +267,11 @@ fn read_tree(
         relative_path(path)?;
         let mut fields = metadata.split_whitespace();
         let mode = fields.next();
-        if !matches!(mode, Some("100644" | "100755" | "120000")) || fields.next() != Some("blob") {
+        let kind = fields.next();
+        if mode == Some("160000") && kind == Some("commit") {
+            continue;
+        }
+        if !matches!(mode, Some("100644" | "100755" | "120000")) || kind != Some("blob") {
             return Err(io::Error::other(format!(
                 "unsupported Git file mode for {path}"
             )));
@@ -386,5 +403,60 @@ mod tests {
         assert!(!sources.contains_key("ignored"));
         assert_eq!(git(root, &["ls-files", "--stage"]).unwrap(), index_before);
         assert!(capture(root).is_err());
+    }
+
+    #[test]
+    fn remote_snapshots_skip_git_submodule_gitlinks() {
+        let commit_args = [
+            "-c",
+            "user.name=Soldr Test",
+            "-c",
+            "user.email=soldr-test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "initial",
+        ];
+
+        let sub = tempfile::tempdir().unwrap();
+        git(sub.path(), &["init"]).unwrap();
+        std::fs::write(sub.path().join("fixture.txt"), "sub").unwrap();
+        git(sub.path(), &["add", "."]).unwrap();
+        git(sub.path(), &commit_args).unwrap();
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        git(root, &["init"]).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        let sub_url = sub.path().to_str().expect("utf8 submodule path");
+        git(
+            root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                sub_url,
+                "crates/reld/tests/bins",
+            ],
+        )
+        .unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(root, &commit_args).unwrap();
+
+        let stage = String::from_utf8(git(root, &["ls-files", "--stage"]).unwrap()).unwrap();
+        assert!(
+            stage.contains("160000 ") && stage.contains("crates/reld/tests/bins"),
+            "fixture must contain a mode 160000 gitlink: {stage}"
+        );
+
+        let worktree = capture_worktree(root).expect("worktree snapshot must skip gitlink");
+        let worktree_paths: Vec<_> = worktree.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(worktree_paths, [".gitmodules", "Cargo.toml"]);
+
+        let committed = capture(root).expect("committed snapshot must skip gitlink");
+        let committed_paths: Vec<_> = committed.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(committed_paths, [".gitmodules", "Cargo.toml"]);
     }
 }
