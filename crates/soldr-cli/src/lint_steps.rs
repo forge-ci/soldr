@@ -136,7 +136,9 @@ fn start_error(extra: &ExtraCommand, error: &std::io::Error) -> SoldrError {
 }
 
 /// Run a whole plan under porcelain: one log, one summary line. Stops at the
-/// first failing step, whose output is printed in full.
+/// first failing step, whose output is printed in full. Consecutive read-only
+/// compile lints (`clippy` / `dylint`) run concurrently with bounded
+/// parallelism and disjoint cross-target directories (soldr#4519).
 pub(crate) fn run_porcelain(
     steps: Vec<PlannedStep>,
     cache_enabled: bool,
@@ -150,7 +152,49 @@ pub(crate) fn run_porcelain(
     let mut outcomes = Vec::with_capacity(steps.len());
     let mut failure_output = None;
     let mut autofixed = Vec::new();
-    for step in &steps {
+    let mut index = 0;
+    while index < steps.len() {
+        if crate::lint_steps_parallel::is_parallelizable_step(&steps[index]) {
+            let mut end = index + 1;
+            while end < steps.len()
+                && crate::lint_steps_parallel::is_parallelizable_step(&steps[end])
+            {
+                end += 1;
+            }
+            let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
+            let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+            if wave.len() > 1 && concurrency > 1 {
+                let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
+                    &wave,
+                    &soldr,
+                    &cwd,
+                    cache_enabled,
+                    trust_inherited_soldr_env,
+                    concurrency,
+                    false,
+                )?;
+                let mut failed_mark = None;
+                for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
+                    let mark = log.append_completed_step(
+                        &result.label,
+                        &result.command_line,
+                        &result.output,
+                    )?;
+                    outcomes.push(result.outcome);
+                    if wave_outcome.failed_result_index == Some(result_pos) {
+                        failed_mark = Some(mark);
+                    }
+                }
+                if let Some(mark) = failed_mark {
+                    failure_output = Some(log.step_output(mark));
+                    break;
+                }
+                index = end;
+                continue;
+            }
+        }
+        let step = &steps[index];
+        index += 1;
         let mut command = match step {
             PlannedStep::Cargo { args, .. } => {
                 prepare_cargo_step(args)?;
@@ -158,7 +202,7 @@ pub(crate) fn run_porcelain(
             }
             PlannedStep::Extra(extra) => extra_command(extra),
         };
-        let sink = log.begin_step(step.label(), &describe(&command))?;
+        let sink = log.begin_step(step.label(), &describe_command(&command))?;
         let mark = sink.mark;
         command
             .stdin(Stdio::null())
@@ -218,7 +262,7 @@ pub(crate) fn cargo_step_command(
     command
 }
 
-fn describe(command: &Command) -> String {
+pub(crate) fn describe_command(command: &Command) -> String {
     std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|part| part.to_string_lossy().into_owned())
@@ -242,15 +286,68 @@ pub(crate) async fn run_compile_steps(
 }
 
 /// Run a rust-suite plan with the caller's stdio, stopping at the first
-/// failing step (soldr#3958).
+/// failing step (soldr#3958). Consecutive read-only compile lints (`clippy` /
+/// `dylint`) run concurrently with bounded parallelism and disjoint
+/// cross-target directories (soldr#4519).
 pub(crate) async fn run_planned_steps(
     steps: Vec<PlannedStep>,
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
     prepare_plan_targets(&steps)?;
-    for step in steps {
-        let code = match &step {
+    let soldr = current_soldr_binary()?;
+    let cwd = std::env::current_dir()
+        .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
+    let mut index = 0;
+    while index < steps.len() {
+        if crate::lint_steps_parallel::is_parallelizable_step(&steps[index]) {
+            let mut end = index + 1;
+            while end < steps.len()
+                && crate::lint_steps_parallel::is_parallelizable_step(&steps[end])
+            {
+                end += 1;
+            }
+            let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
+            let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+            if wave.len() > 1 && concurrency > 1 {
+                let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
+                    &wave,
+                    &soldr,
+                    &cwd,
+                    cache_enabled,
+                    trust_inherited_soldr_env,
+                    concurrency,
+                    true,
+                )?;
+                let mut stderr = std::io::stderr().lock();
+                for result in &wave_outcome.results {
+                    use std::io::Write as _;
+                    if !result.output.is_empty() {
+                        let _ = stderr.write_all(&result.output);
+                        if !result.output.ends_with(b"\n") {
+                            let _ = stderr.write_all(b"\n");
+                        }
+                    }
+                }
+                let _ = std::io::Write::flush(&mut stderr);
+                drop(stderr);
+                if let Some(failed_pos) = wave_outcome.failed_result_index {
+                    let failed = &wave_outcome.results[failed_pos];
+                    if let Some(target) = target_arg_value(&failed.args) {
+                        let dylint = cargo_front_door::first_cargo_subcommand(&failed.args)
+                            == Some("dylint");
+                        let command = if dylint { "dylint" } else { "clippy" };
+                        eprintln!("soldr lint: {command} failed for target {target}");
+                    }
+                    return Ok(failed.outcome.exit_code);
+                }
+                index = end;
+                continue;
+            }
+        }
+        let step = &steps[index];
+        index += 1;
+        let code = match step {
             PlannedStep::Cargo { args, .. } => {
                 run_cargo_step(args, cache_enabled, trust_inherited_soldr_env).await?
             }
@@ -353,7 +450,7 @@ async fn run_cargo_step(
 
 /// Extract the `--target <value>` (either spelling) argument from a cargo
 /// invocation's argv, if present.
-fn target_arg_value(args: &[String]) -> Option<String> {
+pub(crate) fn target_arg_value(args: &[String]) -> Option<String> {
     let mut index = 0;
     while index < args.len() {
         if let Some(value) = args[index].strip_prefix("--target=") {

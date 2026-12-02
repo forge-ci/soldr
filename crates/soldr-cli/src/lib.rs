@@ -361,6 +361,7 @@ pub mod lint_cmd;
 pub mod lint_gate;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
 pub(crate) mod lint_steps;
+pub(crate) mod lint_steps_parallel;
 pub(crate) mod llvm_fetch_wait;
 pub mod logs_cmd;
 /// soldr#3698 — `soldr logs view` / `soldr logs prune`.
