@@ -310,7 +310,10 @@ jobs:
 
       # The bootstrap release predates the cross-Clippy compiler fixes.
       # Use the checked-out Soldr for the hosted attestation, as Linux x64
-      # does for its ci-test driver.
+      # does for its ci-test driver. Hand off the bootstrap daemon/broker
+      # cleanly and keep setup-soldr's persistent SOLDR_CACHE_DIR so
+      # cross-target SDKs/syslibs are reused instead of re-downloaded on
+      # every hosted lint run.
       - name: Build Soldr for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
@@ -319,8 +322,12 @@ jobs:
         run: |
           soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
           install -D "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
+          soldr cache shutdown --shutdown-timeout-seconds 30 || soldr zccache stop
+          soldr broker remove
           printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"
-          printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
+          if [ -z "${SOLDR_CACHE_DIR:-}" ]; then
+            printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
+          fi
 
       - name: Local gate (lint lane)
         env:

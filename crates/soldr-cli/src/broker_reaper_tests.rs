@@ -645,3 +645,69 @@ fn the_sweep_probes_requester_liveness_with_the_table_lock_released() {
         ]
     );
 }
+
+#[test]
+fn wait_for_reaped_daemon_exit_does_not_escalate_when_graceful_drain_finishes() {
+    let mut waits = Vec::new();
+    let mut escalated = false;
+    let exited = wait_for_reaped_daemon_exit(
+        4242,
+        true,
+        Duration::from_secs(15),
+        Duration::from_secs(5),
+        |pid, timeout| {
+            waits.push((pid, timeout));
+            true
+        },
+        |_| escalated = true,
+    );
+    assert!(exited);
+    assert!(!escalated);
+    assert_eq!(waits, vec![(4242, Duration::from_secs(15))]);
+}
+
+#[test]
+fn wait_for_reaped_daemon_exit_escalates_when_graceful_drain_times_out() {
+    let mut waits = Vec::new();
+    let mut escalated = None;
+    let exited = wait_for_reaped_daemon_exit(
+        4242,
+        true,
+        Duration::from_secs(15),
+        Duration::from_secs(5),
+        |pid, timeout| {
+            waits.push((pid, timeout));
+            waits.len() == 2
+        },
+        |pid| escalated = Some(pid),
+    );
+    assert!(exited);
+    assert_eq!(escalated, Some(4242));
+    assert_eq!(
+        waits,
+        vec![
+            (4242, Duration::from_secs(15)),
+            (4242, Duration::from_secs(5))
+        ]
+    );
+}
+
+#[test]
+fn wait_for_reaped_daemon_exit_waits_after_fallback_terminate() {
+    let mut waits = Vec::new();
+    let mut escalated = false;
+    let exited = wait_for_reaped_daemon_exit(
+        4242,
+        false,
+        Duration::from_secs(15),
+        Duration::from_secs(5),
+        |pid, timeout| {
+            waits.push((pid, timeout));
+            true
+        },
+        |_| escalated = true,
+    );
+    assert!(exited);
+    assert!(!escalated);
+    assert_eq!(waits, vec![(4242, Duration::from_secs(5))]);
+}

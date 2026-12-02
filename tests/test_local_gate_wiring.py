@@ -89,6 +89,8 @@ def test_hosted_attestation_lints_with_source_built_soldr() -> None:
     build = steps["Build Soldr for hosted attestation"]
     assert build["if"] == steps["Set up Soldr bootstrap for hosted attestation"]["if"]
     assert "soldr cargo build --locked" in build["run"]
+    assert "soldr broker remove" in build["run"]
+    assert 'if [ -z "${SOLDR_CACHE_DIR:-}" ]' in build["run"]
     assert '>> "$GITHUB_PATH"' in build["run"]
     assert lint["steps"].index(build) < lint["steps"].index(
         steps["Local gate (lint lane)"]
