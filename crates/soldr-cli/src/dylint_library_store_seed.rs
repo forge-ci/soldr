@@ -144,10 +144,9 @@ fn copy_tree(
             }
             // Fresh timestamps would make byte-identical fingerprints dirty.
             let metadata = entry.metadata()?;
-            filetime::set_file_times(
+            zccache::core::mtime::stamp_mtime(
                 &destination,
-                filetime::FileTime::from_last_access_time(&metadata),
-                filetime::FileTime::from_last_modification_time(&metadata),
+                zccache::core::mtime::FileTime::from_system_time(metadata.modified()?),
             )?;
             std::fs::set_permissions(&destination, metadata.permissions())?;
         }
