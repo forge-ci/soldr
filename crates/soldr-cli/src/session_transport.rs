@@ -99,6 +99,7 @@ pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
     let mut env: Vec<SessionEnvVar> = std::env::vars()
         .map(|(key, value)| SessionEnvVar { key, value })
         .collect();
+    crate::dylint_library_cache::apply_compile_root(&mut env);
 
     env.retain(|v| v.key != soldr_daemon::admission_progress::CLIENT_TOKEN);
     env.push(SessionEnvVar {

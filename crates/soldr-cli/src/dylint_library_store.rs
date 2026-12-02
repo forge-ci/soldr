@@ -99,7 +99,20 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
     let mut variables: Vec<_> = std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
-            name.starts_with("CARGO_") || name.starts_with("RUSTUP_") || name == "RUSTFLAGS"
+            if name.starts_with("CARGO_TARGET_")
+                || matches!(
+                    name.as_ref(),
+                    "CARGO_ENCODED_RUSTFLAGS"
+                        | "CARGO_TARGET_DIR"
+                        | "CARGO_BUILD_TARGET"
+                        | "CARGO_BUILD_TARGET_DIR"
+                        | "CARGO_BUILD_JOBS"
+                        | "RUSTFLAGS"
+                )
+            {
+                return false;
+            }
+            name.starts_with("CARGO_") || name.starts_with("RUSTUP_")
         })
         .collect();
     variables.sort_by(|a, b| a.0.cmp(&b.0));
@@ -328,22 +341,40 @@ pub(crate) fn share_library_build(
         let Some(inputs) = StoreInputs::resolve_cached(workspace_root, target_dir) else {
             return Ok(());
         };
-        for requested in std::iter::once(None).chain(targets.into_iter().map(Some)) {
-            let host = requested.is_none();
-            let triple = requested
-                .as_deref()
-                .unwrap_or(crate::pyo3_detect::host_triple());
-            let target = if host {
-                target_dir.to_path_buf()
-            } else {
-                target_dir.join(triple)
-            };
-            let store = inputs.store_dir(&store_root, channel, triple);
-            // Per-key lock (soldr#4318): other keys proceed in parallel, and
-            // contention waits rather than falling back to a local rebuild.
-            let _key_lock = gc::lock_key(&store)?;
-            link_libraries_dir(&target, &store)?;
-            gc::register_link(&target, &store)?;
+        // Dylint lint libraries are always host-native rustc compiler plugins
+        // loaded by the host `dylint-driver`, never cross-compiled for the
+        // analyzed `--target` triple. Keying the shared library store by the
+        // host triple lets host and every cross-target lint pass reuse one
+        // compiled set of lint cdylibs instead of rebuilding them N times
+        // (soldr#4519 P0.0 S3).
+        let host_triple = crate::pyo3_detect::host_triple();
+        let store = inputs.store_dir(&store_root, channel, host_triple);
+        // Per-key lock (soldr#4318): other keys proceed in parallel, and
+        // contention waits rather than falling back to a local rebuild.
+        let _key_lock = gc::lock_key(&store)?;
+        let link_targets: Vec<PathBuf> = std::iter::once(target_dir.to_path_buf())
+            .chain(targets.into_iter().map(|triple| target_dir.join(triple)))
+            .collect();
+        let any_local_tree = link_targets.iter().any(|target| {
+            std::fs::symlink_metadata(target.join("dylint/libraries")).is_ok_and(|metadata| {
+                metadata.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&metadata)
+            })
+        });
+        if !any_local_tree {
+            if let Err(error) =
+                seed::seed_store(&store_root, &store, channel, host_triple, &inputs.libraries)
+            {
+                eprintln!(
+                    "soldr: could not seed Dylint library store ({error}); sharing without a seed"
+                );
+            }
+        }
+        for target in &link_targets {
+            link_libraries_dir(target, &store)?;
+            gc::register_link(target, &store)?;
+        }
+        if let Err(error) = seed::record_libraries(&store, &inputs.libraries) {
+            eprintln!("soldr: could not record Dylint library inventory ({error})");
         }
         // Opportunistic: skipped when another prune holds the store lock.
         gc::prune(&store_root, 4, false)?;
@@ -409,6 +440,8 @@ fn invocation_targets(
 mod gc;
 #[path = "dylint_library_store_metadata.rs"]
 mod metadata;
+#[path = "dylint_library_store_seed.rs"]
+mod seed;
 pub(crate) use gc::run;
 
 #[cfg(test)]
