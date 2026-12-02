@@ -171,12 +171,14 @@ pub(super) struct SharedState {
     /// Each entry carries the transitive response-file hashes required to
     /// validate freshness before reusing the cached expansion.
     pub(super) rsp_cache: DashMap<NormalizedPath, RspCacheEntry>,
-    /// Request-level fast path cache: hash(compiler, args, cwd) → pre-computed context.
+    /// Request-level fast path cache: `(repo_namespace, request_fp)` → pre-computed
+    /// context, with a lightweight shared cross-root fallback pointer for
+    /// `cross_root_shareable` entries (forge-ci/soldr#4536).
     /// When the same compile request is seen again and the fast-hit cache still
     /// holds a valid entry, this allows skipping ALL heavy work: system include
     /// discovery, watch_directories, response file expansion, arg parsing,
     /// context building, and dep_graph registration.
-    pub(super) request_cache: DashMap<ContentHash, RequestCacheEntry>,
+    pub(super) request_cache: RequestCache,
     /// Session-level worktree-root cache resolved once at SessionStart.
     pub(super) session_worktree_roots: DashMap<SessionId, SessionWorktreeRoot>,
     /// Session IDs that were explicitly ended in this daemon process, stamped
@@ -408,6 +410,13 @@ pub(super) struct SharedState {
     /// environment at start or its setting; always unset for a standalone
     /// daemon. A request's forwarded `ZCCACHE_MODE` overrides it.
     pub(super) materialization_mode_default: MaterializationModeDefault,
+    /// Maximum in-memory cache budget in bytes for periodic memory eviction.
+    ///
+    /// Defaults to [`crate::core::config::Config::max_memory_bytes`] (1 GiB);
+    /// embedded hosts may lower it via
+    /// [`crate::embedded::ZccacheService::set_max_memory_bytes`]
+    /// (forge-ci/soldr#4519).
+    pub(super) max_memory_bytes: AtomicU64,
 }
 
 impl SharedState {

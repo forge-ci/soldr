@@ -471,9 +471,9 @@ mod remote_build;
 /// CLI entry logic — formerly the `main.rs` crate root (#1490 Phase 1).
 mod soldr_main;
 
-/// The full soldr CLI entry point, called by the `src/main.rs` shim.
-pub use soldr_main::run;
 /// Historical `crate::<item>` paths (consts, dispatch helpers) resolve
 /// through this glob just as they did when `main.rs` was the crate
 /// root.
 pub(crate) use soldr_main::*;
+/// The full soldr CLI entry point, called by the `src/main.rs` shim.
+pub use soldr_main::{is_fast_wrapper_entry, run};

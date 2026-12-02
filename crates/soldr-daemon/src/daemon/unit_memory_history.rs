@@ -139,6 +139,26 @@ const CHANNEL_CAPACITY: usize = 1024;
 /// Most rows written in one SQLite transaction batch.
 const MAX_BATCH_ROWS: usize = 256;
 
+/// Upper bound on in-memory history entries kept resident in the daemon
+/// (soldr#4519 P1.1). Older entries are evicted by `updated_ms` so long-lived
+/// daemons cannot grow this map without limit.
+const MAX_IN_MEMORY_UNITS: usize = 8192;
+
+fn prune_excess_units(units: &mut HashMap<String, UnitMemory>) {
+    if units.len() <= MAX_IN_MEMORY_UNITS {
+        return;
+    }
+    let excess = units.len() - MAX_IN_MEMORY_UNITS;
+    let mut by_age: Vec<(i64, String)> = units
+        .iter()
+        .map(|(key, value)| (value.updated_ms, key.clone()))
+        .collect();
+    by_age.select_nth_unstable_by_key(excess - 1, |(updated_ms, _)| *updated_ms);
+    for (_, key) in by_age.into_iter().take(excess) {
+        units.remove(&key);
+    }
+}
+
 /// Smallest peak treated as a real measurement of a unit (soldr#3152).
 ///
 /// zccache's watchdog takes its first memory sample at spawn, before rustc has
@@ -204,6 +224,7 @@ pub(crate) fn merge_loaded(
             })
             .or_insert(unit);
     }
+    prune_excess_units(map);
 }
 
 impl UnitMemoryHistory {
@@ -269,6 +290,7 @@ impl UnitMemoryHistory {
                     samples,
                 },
             );
+            prune_excess_units(&mut units);
         }
         let sent = self.tx.try_send(Command::Record {
             unit_key: unit_key.to_string(),

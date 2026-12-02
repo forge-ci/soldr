@@ -302,6 +302,8 @@ impl SoldrZccacheService {
         )
         .await
         .map_err(|e| EmbeddedServiceError::Start(e.to_string()))?;
+        // soldr#4519 (P1.1): cap embedded zccache RAM budget to 384 MiB (down from 1 GiB).
+        svc.set_max_memory_bytes(384 * 1024 * 1024);
         let zccache_start_ms = zccache_started.elapsed().as_millis() as u64;
         Ok(Self {
             inner: Arc::new(svc),

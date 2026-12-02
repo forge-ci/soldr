@@ -96,19 +96,12 @@ pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
         Err(err) => return SessionHotPathOutcome::HardFail(err),
     };
     let cwd = cwd.display().to_string();
-    let mut env: Vec<SessionEnvVar> = std::env::vars()
-        .map(|(key, value)| SessionEnvVar { key, value })
-        .collect();
-    crate::dylint_library_cache::apply_compile_root(&mut env);
-
-    env.retain(|v| v.key != soldr_daemon::admission_progress::CLIENT_TOKEN);
-    env.push(SessionEnvVar {
-        key: soldr_daemon::admission_progress::CLIENT_TOKEN.into(),
-        value: std::process::id().to_string(),
-    });
+    let env = collect_session_compile_env();
     let started = std::time::Instant::now();
-    let mut attempt =
-        run_session_compile_for_service(&service_name, rustc_argv, cwd.clone(), env.clone());
+    // soldr#4519 (P1.3): move `cwd` and `env` directly into the hot path
+    // instead of cloning on every compile; only rebuild them on the rare
+    // mid-compile daemon-loss retry below.
+    let mut attempt = run_session_compile_for_service(&service_name, rustc_argv, cwd, env);
     if let Err(err) = &attempt {
         if relay_lost_before_output(err) {
             // soldr#3377: the daemon went away before any output reached us, so
@@ -121,7 +114,13 @@ pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
                 err.source
             );
             std::thread::sleep(Duration::from_millis(250));
-            attempt = run_session_compile_for_service(&service_name, rustc_argv, cwd, env);
+            let retry_cwd = match std::env::current_dir() {
+                Ok(cwd) => cwd.display().to_string(),
+                Err(err) => return SessionHotPathOutcome::HardFail(err),
+            };
+            let retry_env = collect_session_compile_env();
+            attempt =
+                run_session_compile_for_service(&service_name, rustc_argv, retry_cwd, retry_env);
         }
     }
     match attempt {
@@ -347,6 +346,26 @@ struct SessionCompileOutcome {
     pub exit_code: i32,
     /// The daemon's cache outcome discriminant, if reported.
     pub cache_outcome: Option<i32>,
+}
+
+/// Collect and pre-filter compile-relevant environment variables client-side
+/// (soldr#4519 P1.3) so unrelated shell/CI variables are not serialized over
+/// SESSION IPC on every compiler invocation.
+fn collect_session_compile_env() -> Vec<SessionEnvVar> {
+    let mut env: Vec<SessionEnvVar> = std::env::vars()
+        .map(|(key, value)| SessionEnvVar { key, value })
+        .collect();
+    crate::dylint_library_cache::apply_compile_root(&mut env);
+    env.retain(|v| {
+        v.key != soldr_daemon::admission_progress::CLIENT_TOKEN
+            && (soldr_daemon::daemon::compile_request::is_compile_env_var(&v.key)
+                || v.key.starts_with("SOLDR_TEST_SESSION_COMPILE_"))
+    });
+    env.push(SessionEnvVar {
+        key: soldr_daemon::admission_progress::CLIENT_TOKEN.into(),
+        value: std::process::id().to_string(),
+    });
+    env
 }
 
 fn run_session_compile_for_service(

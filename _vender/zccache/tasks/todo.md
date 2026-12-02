@@ -1981,3 +1981,15 @@ Review: private snapshots now retire through the existing staging sweeper on eve
 - [x] Reproduce reference scaling with a loaded synthetic graph.
 - [x] Index artifact references and bound writer-side eviction revalidation.
 - [ ] Validate lifecycle, publication races, and the attested push.
+
+## Cross-checkout Rust native search paths
+
+- [x] Reproduce the miss with a native build-script dependency in two roots.
+- [x] Normalize relocated search inputs while preserving archive content verification.
+- [ ] Run focused Rust tests and land the attested change.
+
+# gh-runner#403 Dell Dylint
+
+- [x] Reproduce the missing setup-soldr pin and attested checkout wiring.
+- [x] Validate the pin and workflow wiring locally.
+- [ ] Measure both Dylint lanes on a Dell before restoring routine Dell routing.
