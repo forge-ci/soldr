@@ -731,6 +731,15 @@ pub(crate) enum Commands {
         /// Destination archive path. Suggest the `.tar.zst` suffix.
         #[arg(long, value_name = "FILE")]
         output: Option<std::path::PathBuf>,
+        /// zstd compression level: 1..=22, a negative "fast" level, or `none`
+        /// (= 1). Defaults to 19 (release packaging default).
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = crate::cache_lib::zstd_level::parse_zstd_level,
+            allow_negative_numbers = true
+        )]
+        zstd_level: Option<i32>,
     },
 
     /// Prepare the cross-compile toolchain for a target triple

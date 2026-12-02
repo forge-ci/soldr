@@ -210,6 +210,16 @@ jobs:
           name: ${{ inputs.artifact_name }}
           path: artifact
 
+      - name: Extract packaged target tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive artifact/package.tar.zst \
+            --dest artifact/package \
+            --if-exists \
+            --remove-archive
+
       - name: List artifact contents
         shell: bash
         run: |

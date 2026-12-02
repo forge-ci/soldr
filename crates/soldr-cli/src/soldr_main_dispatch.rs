@@ -58,9 +58,11 @@ async fn dispatch_build_command(
         Commands::Proxy { command } => {
             exit_with(crate::proxy_cmd::run(command).await.map_err(Into::into))
         }
-        Commands::Attestation { command } => {
-            exit_with(crate::attestation_stats::run(command).await.map_err(Into::into))
-        }
+        Commands::Attestation { command } => exit_with(
+            crate::attestation_stats::run(command)
+                .await
+                .map_err(Into::into),
+        ),
         Commands::Build { args } => {
             run_blessed_build(args, cache_enabled, trust_inherited_soldr_env).await
         }
@@ -107,7 +109,8 @@ async fn dispatch_build_command(
             input,
             extract_dir,
             output,
-        } => archive_cmd::run(target, output, stage_dir, input, extract_dir),
+            zstd_level,
+        } => archive_cmd::run(target, output, stage_dir, input, extract_dir, zstd_level),
         Commands::Prepare {
             target,
             github_env,

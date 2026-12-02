@@ -658,7 +658,13 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
         'printf \'%s\\n\' "${{ needs.ci-mode.outputs.checkout_sha }}" > "$RUNNER_TEMP/soldr-bin/source-sha"'
         in verify
     )
-    assert "path: ${{ runner.temp }}/soldr-bin" in upload
+    package = _step_block(ci, "Package bootstrap soldr artifact (zstd -9)")
+    assert '--stage-dir "$RUNNER_TEMP/soldr-bin"' in package
+    assert "--zstd-level 9" in package
+    assert (
+        "path: ${{ runner.temp }}/soldr-bootstrap-artifact/"
+        "soldr-ci-bootstrap-linux-gnu.tar.zst" in upload
+    )
 
     # source-sha is adjacent artifact metadata, not an executable or directory
     # contract. Every pre-existing consumer addresses only the soldr file and
