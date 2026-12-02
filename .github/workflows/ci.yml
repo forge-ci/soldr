@@ -112,22 +112,18 @@ jobs:
   # on it.
   cancel-superseded:
     name: Cancel superseded queue runs
-    needs: fleet
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts/cancel_superseded.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
       - name: Cancel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,14 +161,16 @@ jobs:
           # "Update branch" merge head through its attested first parent.
           fetch-depth: 0
           # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read. The Dells' ~1 MB/s GitHub link made the
-          # full fetch take 1-3.5 min (tests/test_ci_checkout_depth.py).
+          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
           filter: blob:none
       # The selector executes base-repository code, never the PR helper.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-selector
+          filter: blob:none
+          sparse-checkout: .github/scripts/ci_mode.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -217,22 +215,23 @@ jobs:
           # `git diff --name-only base...head` needs commits and trees only.
           fetch-depth: 0
           # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read. The Dells' ~1 MB/s GitHub link made the
-          # full fetch take 1-3.5 min (tests/test_ci_checkout_depth.py).
+          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
           filter: blob:none
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-policy
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_path_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Select path-scoped CI jobs
         id: select
-        run: uv run --no-project --python 3.13 python .ci-policy/.github/scripts/ci_path_policy.py
+        run: python3 .ci-policy/.github/scripts/ci_path_policy.py
 
   # A Markdown-only PR must still report a lint verdict. Keep this no-op
   # separate from the real Lint job so docs do not allocate the toolchain and
@@ -288,6 +287,7 @@ jobs:
       # soldr#3024: check_nextest_bare_cargo.py (in the gate below) needs rg.
       - name: Install ripgrep
         run: |
+          if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
 
@@ -376,6 +376,7 @@ jobs:
       # The Nextest launch guard's tests call rg directly.
       - name: Install ripgrep
         run: |
+          if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
@@ -577,6 +578,8 @@ jobs:
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
@@ -1043,6 +1046,8 @@ jobs:
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
@@ -1469,6 +1474,11 @@ jobs:
         with:
           # Policy and contracts come from reviewed base code.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_full_coverage.py
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -1512,6 +1522,14 @@ jobs:
         with:
           # Policy and contracts come from reviewed base code.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_summary.py
+            .github/scripts/ci_full_coverage.py
+            .github/scripts/ci_mode.py
+            ci/summary-contract.json
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -1582,8 +1600,8 @@ jobs:
     name: End-of-queue cache janitor
     needs: [fleet, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -1591,11 +1609,13 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: ci.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f

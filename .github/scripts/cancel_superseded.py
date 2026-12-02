@@ -22,6 +22,13 @@ import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"cancel_superseded.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 QUEUE_RE = re.compile(r"(?:^|/)gh-readonly-queue/[^/]+/pr-(\d+)-[0-9a-f]+$")
 LIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 

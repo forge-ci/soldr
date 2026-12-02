@@ -32,6 +32,8 @@ def test_lint_job_runs_the_ripgrep_guard() -> None:
         encoding="utf-8"
     )
     assert "apt-get install --no-install-recommends -y ripgrep" in workflow
+    assert workflow.count("if command -v rg >/dev/null 2>&1; then exit 0; fi") == 2
+    assert workflow.count("- name: Install ripgrep") == 2
     assert workflow.index("Install ripgrep") < workflow.index(
         "ci/local_gate.py --lane lint"
     )

@@ -12,18 +12,25 @@ lazily only when a script reads one.
 
 from __future__ import annotations
 
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+from soldr._process import run_captured
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
 # (workflow, job id) -> the first actions/checkout step must be this.
 BLOBLESS_JOBS = [
     ("ci.yml", "ci-mode"),
     ("ci.yml", "path-selection"),
     ("ci.yml", "lint"),
+    ("ci.yml", "windows-e2e-policy"),
+    ("ci.yml", "wheel-cross-policy"),
 ]
 
 
@@ -50,9 +57,109 @@ def test_history_jobs_use_a_blobless_partial_clone(workflow: str, job_id: str) -
     [
         ("ci.yml", "ci-mode"),
         ("ci.yml", "path-selection"),
+        ("ci.yml", "windows-e2e-policy"),
+        ("ci.yml", "wheel-cross-policy"),
     ],
 )
 def test_history_jobs_keep_credentials_out_of_the_checkout(
     workflow: str, job_id: str
 ) -> None:
     assert _repo_checkout(_job(workflow, job_id))["persist-credentials"] is False
+
+
+def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
+    ci_mode_checkouts = [
+        s["with"]
+        for s in _job("ci.yml", "ci-mode")["steps"]
+        if "actions/checkout@" in s.get("uses", "")
+    ]
+    selector = next(c for c in ci_mode_checkouts if c.get("path") == ".ci-selector")
+    assert selector.get("filter") == "blob:none"
+    assert selector.get("sparse-checkout") == ".github/scripts/ci_mode.py"
+    assert selector.get("sparse-checkout-cone-mode") is False
+
+    path_job = _job("ci.yml", "path-selection")
+    path_checkouts = [
+        s["with"] for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
+    ]
+    policy = next(c for c in path_checkouts if c.get("path") == ".ci-policy")
+    assert policy.get("filter") == "blob:none"
+    assert policy.get("sparse-checkout-cone-mode") is False
+    sparse_entries = [
+        line.strip() for line in policy["sparse-checkout"].splitlines() if line.strip()
+    ]
+    assert sparse_entries == [
+        ".github/scripts/ci_path_policy.py",
+        "src/soldr/__init__.py",
+        "src/soldr/_process.py",
+    ]
+    # path-selection runs stdlib Python directly without setup-uv (soldr#4548).
+    steps_text = " ".join(
+        f"{s.get('uses', '')} {s.get('run', '')}" for s in path_job["steps"]
+    )
+    assert "setup-uv" not in steps_text
+    assert "uv run" not in steps_text
+
+
+def test_path_selection_script_runs_from_declared_sparse_checkout(
+    tmp_path: Path,
+) -> None:
+    path_job = _job("ci.yml", "path-selection")
+    policy = next(
+        s["with"]
+        for s in path_job["steps"]
+        if "actions/checkout@" in s.get("uses", "")
+        and s.get("with", {}).get("path") == ".ci-policy"
+    )
+    for entry in policy["sparse-checkout"].splitlines():
+        relative = Path(entry.strip())
+        source = REPO_ROOT / relative
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+    result = run_captured(
+        [
+            sys.executable,
+            "-I",
+            str(tmp_path / ".github/scripts/ci_path_policy.py"),
+            "--help",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--github-output" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("job_id", "expected_files"),
+    [
+        (
+            "full-coverage",
+            {".github/scripts/ci_full_coverage.py", "ci/canonical-targets.json"},
+        ),
+        (
+            "ci-summary",
+            {
+                ".github/scripts/ci_summary.py",
+                ".github/scripts/ci_full_coverage.py",
+                ".github/scripts/ci_mode.py",
+                "ci/summary-contract.json",
+                "ci/canonical-targets.json",
+            },
+        ),
+        ("queue-cache-janitor", {"ci.toml"}),
+    ],
+)
+def test_summary_and_janitor_checkouts_are_sparse(
+    job_id: str, expected_files: set[str]
+) -> None:
+    checkout = _repo_checkout(_job("ci.yml", job_id))
+    assert checkout.get("sparse-checkout-cone-mode") is False
+    declared = {
+        line.strip()
+        for line in checkout["sparse-checkout"].splitlines()
+        if line.strip()
+    }
+    assert declared == expected_files
