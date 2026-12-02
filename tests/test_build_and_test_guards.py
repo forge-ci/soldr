@@ -248,14 +248,10 @@ def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, CI_TEST_RUN)
     assert workflow.count(f"- name: {CI_TEST_RUN}") == 1
-    # soldr#2996 Phase 8: 2 after measurement (3 runs vs 6 baseline runs,
-    # 4.0 min median saving, zero TIMEOUT lines). Pinned exactly rather
-    # than as a range -- the resource contract is a deliberate number, so
-    # the next change to it should be visible in review.
-    assert (
-        "NEXTEST_TEST_THREADS: ${{ runner.environment == 'self-hosted' && '12' || '4' }}"
-        in workflow
-    )
+    # soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML so
+    # `soldr ci-test` auto-sizes concurrency from CPUs, cgroup/host memory,
+    # and runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells).
+    assert "NEXTEST_TEST_THREADS:" not in workflow
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
     assert "bootstrap_wrapper" not in body
     assert workflow.count("- name: Hand off bootstrap broker to source revision") == 1
