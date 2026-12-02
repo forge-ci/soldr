@@ -201,11 +201,7 @@ def run_rust_lint() -> int:
     if host_info.returncode:
         raise ValueError(host_info.output.strip())
     host = next(
-        (
-            line[6:]
-            for line in host_info.output.splitlines()
-            if line.startswith("host: ")
-        ),
+        (line[6:] for line in host_info.output.splitlines() if line.startswith("host: ")),
         "",
     )
     if not host:
