@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use soldr_fetch::fetch::RemoteBuildHttpClient;
 
 use super::live::{sanitize_origin, LiveTracker, LIVE_SNAPSHOT_ENV};
-use super::{unix_ms, Completion, Timing, ACK_HEADER};
+use super::{unix_ms, Completion, OutcomeKind, Timing, ACK_HEADER};
 
 const MAX_PENDING: usize = 4096;
 const DIRECTORY: &str = "attestation-stats-outbox";
@@ -111,6 +111,7 @@ pub(crate) struct CompletionRecord<'a> {
     pub action: &'a str,
     pub args: &'a [String],
     pub exit_code: i32,
+    pub outcome_kind: OutcomeKind,
     pub timing: Timing,
     pub repo: Option<String>,
     pub branch: Option<String>,
@@ -131,6 +132,7 @@ pub(crate) fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTrac
             .ok()
             .map(|target| target.triple()),
         exit_code: item.exit_code,
+        outcome_kind: Some(item.outcome_kind),
         timing: item.timing,
         repo: item.repo,
         branch: item.branch,

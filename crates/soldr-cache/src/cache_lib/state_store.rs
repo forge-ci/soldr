@@ -187,10 +187,17 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     // WAL is what buys reader/writer concurrency; NORMAL synchronous is
     // the documented safe pairing with WAL (fsync on checkpoint, not on
     // every commit) and everything in this store is reconstructible
-    // bookkeeping. `journal_mode` returns a row, so it must be queried.
-    let _mode: String = conn
-        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+    // bookkeeping. Check the active journal mode first (read-only) so
+    // callers opening an already-WAL store avoid taking a write lock just
+    // to re-assert `journal_mode=WAL` (soldr#4534).
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .map_err(sqlite_io)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        let _mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(sqlite_io)?;
+    }
     conn.execute_batch("PRAGMA synchronous=NORMAL;")
         .map_err(sqlite_io)?;
     ensure_schema(&conn).map_err(sqlite_io)?;
