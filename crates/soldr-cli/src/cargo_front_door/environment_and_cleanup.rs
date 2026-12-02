@@ -235,6 +235,21 @@ fn cleanup_after_aborted_cargo_run(
 }
 
 fn cleanup_target_incremental_dirs_after_aborted_build(target_dir: &std::path::Path) -> usize {
+    // soldr#4487: never remove incremental dirs while another live Cargo build
+    // holds a `.cargo-lock` anywhere under `target_dir`.
+    let _cargo_locks = match crate::cache_lib::cargo_lock::probe(target_dir) {
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(lock)) => {
+            eprintln!(
+                "soldr: skipping incremental dir cleanup under {}: active cargo lock at {} (soldr#4487)",
+                target_dir.display(),
+                lock.display()
+            );
+            return 0;
+        }
+        Err(_) => return 0,
+    };
+
     let mut candidates = Vec::new();
     collect_incremental_dir_candidates(target_dir, &mut candidates);
     candidates.sort();

@@ -14,11 +14,22 @@ fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Advisory lock guard that explicitly unlocks before closing so a concurrent
+/// `fork()`/`exec()` in another thread cannot momentarily keep the `flock` alive
+/// after this guard drops.
+pub(super) struct LockFile(std::fs::File);
+
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self.0);
+    }
+}
+
 /// Take `file`'s exclusive lock without waiting. `Ok(None)` means another
 /// process holds it.
-fn try_lock(file: std::fs::File) -> std::io::Result<Option<std::fs::File>> {
+fn try_lock(file: std::fs::File) -> std::io::Result<Option<LockFile>> {
     match kernal_api::fs_try_lock_exclusive(&file) {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(LockFile(file))),
         Err(error)
             if error.kind() == std::io::ErrorKind::WouldBlock
                 || kernal_api::platform::fs::is_lock_conflict(&error) =>
@@ -41,25 +52,42 @@ pub(super) fn key_lock_path(store: &Path) -> PathBuf {
     root.join(".locks").join(format!("{name}.lock"))
 }
 
-/// Serialize link + register for one store key only. Different keys never
-/// contend, and contention waits (announced) instead of failing over to a
-/// full local rebuild: waiting is always cheaper than rebuilding.
-pub(super) fn lock_key(store: &Path) -> std::io::Result<std::fs::File> {
+/// Serialize link + register + publication for one store key only. Different
+/// keys never contend, and contention waits (announced) instead of failing over
+/// to a full local rebuild: waiting is always cheaper than rebuilding.
+pub(super) fn lock_key(store: &Path) -> std::io::Result<LockFile> {
     let file = open_lock(&key_lock_path(store))?;
     crate::platform::wait::lock_exclusive_announced(
         &file,
         crate::platform::wait::LONG_LOCK,
         &format!("the shared Dylint library store entry {}", store.display()),
     )?;
-    Ok(file)
+    Ok(LockFile(file))
 }
 
-fn try_lock_key(store: &Path) -> std::io::Result<Option<std::fs::File>> {
+/// Shared per-key lock for load-only (`--no-build`) Dylint invocations
+/// (soldr#4488). Concurrent readers on the same key proceed together while
+/// excluding publishers and `gc::prune` on that key.
+pub(super) fn lock_key_shared(store: &Path) -> std::io::Result<LockFile> {
+    let file = open_lock(&key_lock_path(store))?;
+    if kernal_api::fs_try_lock_shared(&file).is_ok() {
+        return Ok(LockFile(file));
+    }
+    eprintln!(
+        "soldr: waiting up to {:?} for shared access to the Dylint library store entry {} -- another process holds it",
+        crate::platform::wait::LONG_LOCK,
+        store.display()
+    );
+    crate::platform::wait::lock_shared_for(&file, crate::platform::wait::LONG_LOCK)?;
+    Ok(LockFile(file))
+}
+
+fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
     try_lock(open_lock(&key_lock_path(store))?)
 }
 
 /// Store-wide lock, taken only by prune and never by linkers.
-fn try_lock_store(root: &Path) -> std::io::Result<Option<std::fs::File>> {
+fn try_lock_store(root: &Path) -> std::io::Result<Option<LockFile>> {
     std::fs::create_dir_all(root)?;
     try_lock(open_lock(&root.join(".lock"))?)
 }

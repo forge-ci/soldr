@@ -754,6 +754,7 @@ pub(crate) fn sweep_workspace_targets(
     let outcomes: Vec<_> = report
         .candidates
         .into_iter()
+        .take_while(|_| !crate::cache_lib::build_active::any_waiting(paths))
         .map(gc::delete_candidate_dir)
         .collect();
     // Phase 3 — bounded reopen: every directory is already gone, so this

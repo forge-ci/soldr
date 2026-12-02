@@ -13,6 +13,7 @@
 //! blocks the build. cargo's `.package-cache` mutex handles concurrent
 //! invocations of `cargo clean gc` cleanly for us.
 
+use crate::cache_lib::build_active::MaintenanceLease;
 use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
 use crate::core::SoldrPaths;
 use crate::GcCargoArgs;
@@ -173,8 +174,8 @@ fn defer_for_active_build(log_path: &std::path::Path, stage: &str) {
 fn try_target_maintenance(
     paths: &SoldrPaths,
     log_path: &std::path::Path,
-) -> Option<crate::cache_lib::build_active::MaintenanceLease> {
-    match crate::cache_lib::build_active::MaintenanceLease::try_acquire(paths) {
+) -> Option<MaintenanceLease> {
+    match MaintenanceLease::try_acquire_with_reason(paths, "auto-gc target reclaim") {
         Ok(Some(lease)) => Some(lease),
         Ok(None) => {
             defer_for_active_build(log_path, "target_reclaim");
@@ -227,17 +228,14 @@ fn sweep_stale_scratch(paths: &SoldrPaths, now_ms: i64) -> u64 {
 fn acquire_background_lease(
     paths: &SoldrPaths,
     log_path: &std::path::Path,
-) -> Option<crate::cache_lib::build_active::MaintenanceLease> {
+) -> Option<MaintenanceLease> {
     // Yield to builds while keeping the retry cooldown in effect.
     if build_activity_active(paths) {
         tracing::debug!("auto-GC background tick deferred: build active");
-        let _ = append_auto_gc_log_line(
-            log_path,
-            "auto-gc status=deferred reason=build_active stage=preamble",
-        );
+        defer_for_active_build(log_path, "preamble");
         return None;
     }
-    match crate::cache_lib::build_active::MaintenanceLease::try_acquire(paths) {
+    match MaintenanceLease::try_acquire_with_reason(paths, "auto-gc background") {
         Ok(Some(lease)) => Some(lease),
         Ok(None) => {
             defer_for_active_build(log_path, "root_lease");

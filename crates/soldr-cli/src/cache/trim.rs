@@ -219,11 +219,10 @@ pub(crate) fn run_cache_trim_target_command(
     // checkout that had ever been built. `cargo_lock::probe` acquires each
     // sentinel and reports Active only when another process holds it.
     //
-    // The guard is scoped to the steps that write before `prune_target` runs.
-    // `prune_target` re-probes and holds its own guard around its deletions, so
-    // holding ours across that call would make it see our own locks as a live
-    // build (the self-contention this scoping avoids).
-    let (incremental_removed, strip_report) = {
+    // The guard is scoped to `remove_incremental_dirs`; both `strip_target`
+    // (soldr#4487) and `prune_target` re-probe and hold their own guards around
+    // their deletions, so holding ours across them would cause self-contention.
+    let incremental_removed = {
         let _cargo_locks =
             match crate::cache_lib::cargo_lock::probe(&canonical).map_err(|error| {
                 SoldrError::Other(format!("cache trim-target: lock probe failed: {error}"))
@@ -237,25 +236,24 @@ pub(crate) fn run_cache_trim_target_command(
                 }
             };
 
-        let mut incremental_removed: Vec<TrimIncrementalEntry> = Vec::new();
         if matches!(profile, TrimProfile::Ci) {
-            incremental_removed = remove_incremental_dirs(&canonical, dry_run)?;
-        }
-
-        let strip_report = if matches!(profile, TrimProfile::Ci) {
-            let opts = crate::cache_lib::strip_target::StripTargetOptions {
-                dry_run,
-                ..crate::cache_lib::strip_target::StripTargetOptions::all(canonical.clone())
-            };
-            Some(
-                crate::cache_lib::strip_target::strip_target(&opts).map_err(|e| {
-                    SoldrError::Other(format!("cache trim-target: strip failed: {e}"))
-                })?,
-            )
+            remove_incremental_dirs(&canonical, dry_run)?
         } else {
-            None
+            Vec::new()
+        }
+    };
+
+    let strip_report = if matches!(profile, TrimProfile::Ci) {
+        let opts = crate::cache_lib::strip_target::StripTargetOptions {
+            dry_run,
+            ..crate::cache_lib::strip_target::StripTargetOptions::all(canonical.clone())
         };
-        (incremental_removed, strip_report)
+        Some(
+            crate::cache_lib::strip_target::strip_target(&opts)
+                .map_err(|e| SoldrError::Other(format!("cache trim-target: strip failed: {e}")))?,
+        )
+    } else {
+        None
     };
 
     let prune_opts = crate::cache_lib::prune_target::PruneTargetOptions {

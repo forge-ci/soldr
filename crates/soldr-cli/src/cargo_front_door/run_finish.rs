@@ -507,6 +507,19 @@ fn publish_cargo_outputs(
     trampoline_plan: Option<&FellThroughPlan>,
 ) -> Result<(), SoldrError> {
     if status.success() && strip_outcome.permits_artifact_publication() {
+        // soldr#4488: pre-place toolchain-suffixed lint cdylibs via same-dir
+        // temp+rename before returning to cargo-dylint so upstream's post-build
+        // `copy_library` sees identical bytes and never truncates the shared
+        // `.so` inode in place.
+        if env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES) {
+            crate::dylint_library_uplift::preplace_suffixed_libraries_for_library_build(
+                &prepared.args,
+                prepared
+                    .dylint_plan
+                    .as_ref()
+                    .map(|plan| plan.channel.as_str()),
+            );
+        }
         if let Some(paths) = cargo_artifact_paths {
             darwin_embed::embed_packed_dwarf_for_artifacts(
                 prepared

@@ -429,3 +429,141 @@ fn target_used_after_planning_is_not_evicted() {
         crate::core::SoldrError::Other("mock registry was unavailable".into())
     )));
 }
+
+fn make_old_pressure_target(
+    dev: &std::path::Path,
+    name: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ws = dev.join(name);
+    let target = ws.join("target");
+    std::fs::create_dir_all(target.join("debug/deps")).unwrap();
+    std::fs::create_dir_all(target.join("x86_64-unknown-linux-gnu/debug")).unwrap();
+    std::fs::write(ws.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
+    let rmeta = target.join("debug/deps/libzccache_core.rmeta");
+    let blob = std::fs::File::create(&rmeta).unwrap();
+    blob.set_len(300 * 1024 * 1024).unwrap();
+    (target, rmeta)
+}
+
+fn hold_test_cargo_lock(path: &std::path::Path) -> kernal_api::platform::fs::OwnedFileLock {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .unwrap();
+    kernal_api::platform::fs::try_lock_exclusive_owned(file).unwrap()
+}
+
+fn backdate_pressure_target(target: &std::path::Path, ft: filetime::FileTime) {
+    for rel in [
+        ".cargo-lock",
+        "debug/deps/libzccache_core.rmeta",
+        "debug/deps",
+        "debug",
+        "x86_64-unknown-linux-gnu/debug/.cargo-lock",
+        "x86_64-unknown-linux-gnu/debug",
+        "x86_64-unknown-linux-gnu",
+        "",
+    ] {
+        let p = if rel.is_empty() {
+            target.to_path_buf()
+        } else {
+            target.join(rel)
+        };
+        if p.exists() {
+            filetime::set_file_mtime(&p, ft).unwrap();
+        }
+    }
+}
+
+/// soldr#4487: auto-GC tier-2 target purge under simulated disk pressure must
+/// never delete or mutate files inside a target directory with a held
+/// `.cargo-lock` OS flock (whether top-level `target/.cargo-lock` or nested
+/// `target/<triple>/debug/.cargo-lock`), while still reclaiming an unlocked
+/// stale target directory (including one with a leftover unlocked `.cargo-lock`).
+#[test]
+fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_target() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let dev = home.path().join("dev");
+    let root = home.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        format!(
+            "[gc]\nallowlist_roots = [{:?}]\n",
+            dev.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let old_time = SystemTime::now() - Duration::from_secs(30 * 86_400);
+    let old_ft = filetime::FileTime::from_system_time(old_time);
+    let old_unix = old_time.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+
+    let (locked_top_target, locked_top_rmeta) = make_old_pressure_target(&dev, "locked-top");
+    let (locked_nested_target, locked_nested_rmeta) =
+        make_old_pressure_target(&dev, "locked-nested");
+    let (unlocked_stale_target, unlocked_stale_rmeta) =
+        make_old_pressure_target(&dev, "unlocked-stale");
+
+    let _top_guard = hold_test_cargo_lock(&locked_top_target.join(".cargo-lock"));
+    let _nested_guard = hold_test_cargo_lock(
+        &locked_nested_target.join("x86_64-unknown-linux-gnu/debug/.cargo-lock"),
+    );
+    std::fs::write(unlocked_stale_target.join(".cargo-lock"), b"").unwrap();
+
+    for target in [
+        &locked_top_target,
+        &locked_nested_target,
+        &unlocked_stale_target,
+    ] {
+        backdate_pressure_target(target, old_ft);
+    }
+
+    let paths = SoldrPaths::with_root(root.clone());
+    let log = root.join("logs/auto-gc.log");
+    let workspace_targets = vec![
+        locked_top_target.clone(),
+        locked_nested_target.clone(),
+        unlocked_stale_target.clone(),
+    ];
+    let discovered_rows: Vec<_> = workspace_targets
+        .iter()
+        .map(|path| crate::cache_lib::target_registry::TargetRow {
+            path: path.clone(),
+            last_used: old_unix,
+        })
+        .collect();
+
+    let outcome = run_soldr_target_purge_background(
+        &paths,
+        &workspace_targets,
+        discovered_rows,
+        3600,
+        Some(&log),
+    );
+
+    assert_eq!(
+        outcome.candidates, 1,
+        "only the unlocked stale target may qualify under disk pressure: {outcome:?}"
+    );
+    assert_eq!(outcome.skipped, 2, "both locked targets must be skipped");
+    assert!(
+        outcome.reclaimed >= 300 * 1024 * 1024,
+        "unlocked stale target bytes must be reclaimed: {outcome:?}"
+    );
+    assert!(
+        locked_top_rmeta.exists(),
+        "top-level locked target files must remain intact"
+    );
+    assert!(
+        locked_nested_rmeta.exists(),
+        "nested-locked target files must remain intact"
+    );
+    assert!(
+        !unlocked_stale_target.exists() && !unlocked_stale_rmeta.exists(),
+        "unlocked stale target must be removed even with leftover .cargo-lock"
+    );
+}

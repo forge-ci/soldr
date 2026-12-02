@@ -97,4 +97,27 @@ mod tests {
             CargoLockProbe::Active(_)
         ));
     }
+
+    #[test]
+    fn nested_triple_profile_held_lock_is_active_and_unlocked_is_idle() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp
+            .path()
+            .join("x86_64-unknown-linux-gnu")
+            .join("debug")
+            .join(".cargo-lock");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        let holder = fs::File::create(&nested).unwrap();
+        let guard = kernal_api::platform::fs::try_lock_exclusive(&holder).unwrap();
+        assert!(matches!(
+            probe(temp.path()).unwrap(),
+            CargoLockProbe::Active(path) if path == nested
+        ));
+        drop(guard);
+        drop(holder);
+        assert!(matches!(
+            probe(temp.path()).unwrap(),
+            CargoLockProbe::Idle(_)
+        ));
+    }
 }

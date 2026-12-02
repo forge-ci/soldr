@@ -178,6 +178,20 @@ fn sweep_root(
         ..Pep517GcReport::default()
     };
     for candidate in candidates {
+        // soldr#4487: enforce `.cargo-lock` OS flock liveness before deleting
+        // any Cargo target namespace so an active PEP 517 build is never wiped.
+        let _cargo_locks = match crate::cache_lib::cargo_lock::probe(&candidate.path) {
+            Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
+            Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(_)) => {
+                report.retained += 1;
+                continue;
+            }
+            Err(_) => {
+                report.retained += 1;
+                report.failed += 1;
+                continue;
+            }
+        };
         match std::fs::remove_dir_all(&candidate.path) {
             Ok(()) => {
                 report.removed += 1;
@@ -406,6 +420,78 @@ mod retention_cap_tests {
         assert_eq!(
             report.failed, 0,
             "a double-claim shows up as a failed delete"
+        );
+    }
+
+    /// soldr#4487: a held `.cargo-lock` (top-level or nested under
+    /// `<triple>/<profile>/`) protects a PEP 517 Cargo target namespace from
+    /// deletion even when past the age and retention caps, while an unlocked
+    /// stale `.cargo-lock` namespace is still reclaimed.
+    #[test]
+    fn held_cargo_lock_protects_pep517_target_while_unlocked_stale_is_reclaimed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = SoldrPaths::with_root(temp.path().to_path_buf());
+        let locked_top = ns(temp.path(), "locked-top", 40 * 24 * 3600);
+        let locked_nested = ns(temp.path(), "locked-nested", 40 * 24 * 3600);
+        let unlocked_stale = ns(temp.path(), "unlocked-stale", 40 * 24 * 3600);
+
+        let top_lock_path = locked_top.join(".cargo-lock");
+        let top_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&top_lock_path)
+            .unwrap();
+        let _top_guard = kernal_api::platform::fs::try_lock_exclusive_owned(top_file).unwrap();
+
+        let nested_lock_path = locked_nested.join("x86_64-unknown-linux-gnu/debug/.cargo-lock");
+        std::fs::create_dir_all(nested_lock_path.parent().unwrap()).unwrap();
+        let nested_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&nested_lock_path)
+            .unwrap();
+        let _nested_guard =
+            kernal_api::platform::fs::try_lock_exclusive_owned(nested_file).unwrap();
+
+        // Stale unlocked `.cargo-lock` left behind by a finished build.
+        std::fs::write(unlocked_stale.join(".cargo-lock"), b"").unwrap();
+        let old = filetime::FileTime::from_system_time(
+            SystemTime::now() - Duration::from_secs(40 * 24 * 3600),
+        );
+        for dir in [&locked_top, &locked_nested, &unlocked_stale] {
+            for p in [
+                dir.join(".cargo-lock"),
+                dir.join("x86_64-unknown-linux-gnu/debug/.cargo-lock"),
+                dir.join("x86_64-unknown-linux-gnu/debug"),
+                dir.join("x86_64-unknown-linux-gnu"),
+                dir.to_path_buf(),
+            ] {
+                if p.exists() {
+                    let _ = filetime::set_file_mtime(&p, old);
+                }
+            }
+        }
+
+        let report = sweep(&paths, SystemTime::now(), ABSOLUTE_MAX_AGE);
+        assert_eq!(
+            report.removed, 1,
+            "only unlocked stale target should go: {report:?}"
+        );
+        assert!(
+            locked_top.join("blob.bin").exists(),
+            "top-locked target must survive"
+        );
+        assert!(
+            locked_nested.join("blob.bin").exists(),
+            "nested-locked target must survive"
+        );
+        assert!(
+            !unlocked_stale.exists(),
+            "unlocked stale target must be reclaimed"
         );
     }
 }
