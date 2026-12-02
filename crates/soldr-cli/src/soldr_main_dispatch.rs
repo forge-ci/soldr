@@ -58,6 +58,9 @@ async fn dispatch_build_command(
         Commands::Proxy { command } => {
             exit_with(crate::proxy_cmd::run(command).await.map_err(Into::into))
         }
+        Commands::Tailnet { command } => {
+            exit_with(crate::tailnet_cmd::run(command).await.map(|()| 0))
+        }
         Commands::Attestation { command } => {
             exit_with(crate::attestation_stats::run(command).await.map_err(Into::into))
         }
@@ -214,6 +217,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         Commands::Build { .. }
         | Commands::Attestation { .. }
         | Commands::Proxy { .. }
+        | Commands::Tailnet { .. }
         | Commands::Remote(_)
         | Commands::Pair
         | Commands::Blaze { .. }

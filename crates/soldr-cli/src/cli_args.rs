@@ -335,6 +335,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: crate::proxy_cmd::ProxyCommand,
     },
+    /// Manage a private Tailscale daemon for archive peers.
+    Tailnet {
+        #[command(subcommand)]
+        command: crate::tailnet_cmd::TailnetCommand,
+    },
     /// Run whole-workspace builds on a remote runner.
     Remote(crate::remote_build::RemoteArgs),
     /// Pair Soldr with your Forge CI account.

@@ -22,6 +22,7 @@ pub use known_tools::{
     ToolSpec, CARGO_CHEF_PINNED_VERSION, CARGO_NEXTEST_PINNED_VERSION, KNOWN_TOOLS,
 };
 
+pub mod tailscale;
 pub mod trust;
 pub use trust::{
     sha256_of, verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome,
