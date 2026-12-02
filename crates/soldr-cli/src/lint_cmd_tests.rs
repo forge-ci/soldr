@@ -9,7 +9,7 @@ fn fmt_fix_formats_in_place_before_the_fmt_check() {
     let mut plan = LintPlan::parse(&[]).unwrap();
     assert!(!plan.check_only);
     plan.fmt_fix = true;
-    let steps = plan.rust_step_args(false, &[], None).unwrap();
+    let steps = plan.rust_step_args(false, &[], None, None).unwrap();
     assert_eq!(
         steps[0],
         (
@@ -458,5 +458,93 @@ fn lint_ci_deprecation_names_the_exact_replacement() {
     assert!(
         notice.contains("use `soldr lint --ci-format=human`"),
         "{notice}"
+    );
+}
+
+#[test]
+fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\ndylint_targets = [\"lib\", \"bins\"]\n",
+    )
+    .unwrap();
+    let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
+    assert_eq!(
+        steps,
+        vec![
+            PlannedStep::Cargo {
+                label: "fmt".into(),
+                args: strings(&["fmt", "--all", "--", "--check"]),
+            },
+            PlannedStep::Cargo {
+                label: "clippy".into(),
+                args: strings(&[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]),
+            },
+            PlannedStep::Cargo {
+                label: "dylint".into(),
+                args: strings(&["dylint", "--all", "--", "--workspace", "--lib", "--bins"]),
+            },
+        ]
+    );
+
+    // Explicit CLI target selectors win over declarative dylint_targets.
+    let cli_scoped = LintPlan::parse(&strings(&["rust", "--check", "--tests"])).unwrap();
+    let steps = cli_scoped.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let PlannedStep::Cargo { args, .. } = &steps[2] else {
+        panic!("expected dylint step");
+    };
+    assert_eq!(
+        args,
+        &strings(&["dylint", "--all", "--", "--workspace", "--tests"])
+    );
+}
+
+#[test]
+fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_only() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n\
+         [workspace.metadata.soldr.cargo]\n\
+         features = 'all'\n\
+         packages = 'workspace'\n\n\
+         [workspace.metadata.soldr.lint]\n\
+         dylint_targets = ['lib', 'bins']\n",
+    )
+    .unwrap();
+    let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let PlannedStep::Cargo {
+        args: clippy_args, ..
+    } = &steps[1]
+    else {
+        panic!("expected clippy step");
+    };
+    let PlannedStep::Cargo {
+        args: dylint_args, ..
+    } = &steps[2]
+    else {
+        panic!("expected dylint step");
+    };
+    assert!(
+        clippy_args.contains(&"--all-targets".to_string()),
+        "clippy must keep --all-targets: {clippy_args:?}"
+    );
+    assert!(
+        !dylint_args.contains(&"--all-targets".to_string()),
+        "dylint must drop --all-targets when dylint_targets is set: {dylint_args:?}"
+    );
+    assert!(
+        dylint_args.contains(&"--lib".to_string()) && dylint_args.contains(&"--bins".to_string()),
+        "dylint must receive declarative --lib --bins: {dylint_args:?}"
     );
 }

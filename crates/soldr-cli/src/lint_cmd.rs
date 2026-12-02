@@ -6,7 +6,7 @@
 //! resolution without compiler-cache startup for deny, audit, or machete.
 
 use crate::cargo_front_door;
-use crate::cargo_metadata_soldr::LintStep;
+use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
 use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
@@ -220,6 +220,7 @@ impl LintPlan {
         all_features: bool,
         cross_targets: &[String],
         profile: Option<&crate::cargo_metadata_canonical::CanonicalProfile>,
+        dylint_targets: Option<&[DylintTarget]>,
     ) -> Result<Vec<(LintStep, String, Vec<String>)>, SoldrError> {
         let mut compiler_scope = self.scope.clone();
         if all_features && profile.is_none() {
@@ -256,25 +257,36 @@ impl LintPlan {
             ));
         }
 
-        // soldr#3930: a workspace whose Dylint is pre-expansion (it forbids
-        // `#[cfg]` outside the platform boundary) cannot be linted with
-        // `--all-targets`, because test and bench targets are full of it.
-        // When the caller named a target scope, pass exactly that scope; only
-        // an unscoped call keeps today's `--all-targets`.
+        // soldr#3930 / soldr#4537: a workspace whose Dylint is pre-expansion
+        // (it forbids `#[cfg]` outside the platform boundary) cannot be linted
+        // with `--all-targets`, because test and bench targets are full of it.
+        // Precedence: explicit CLI target selectors > declarative
+        // `[workspace.metadata.soldr.lint].dylint_targets` > `--all-targets`.
         let mut dylint = vec!["dylint".into(), "--all".into(), "--".into()];
         dylint.push("--workspace".into());
         if !has_target_selector(&compiler_scope) {
-            dylint.push("--all-targets".into());
+            if let Some(targets) = dylint_targets {
+                dylint.extend(targets.iter().map(|target| target.cargo_flag().to_string()));
+            } else {
+                dylint.push("--all-targets".into());
+            }
         }
         dylint.extend(compiler_scope);
         if let Some(profile) = profile {
+            let mut dylint_scope = self.scope.clone();
+            if !has_target_selector(&dylint_scope) {
+                if let Some(targets) = dylint_targets {
+                    dylint_scope
+                        .extend(targets.iter().map(|target| target.cargo_flag().to_string()));
+                }
+            }
             dylint = vec!["dylint".into(), "--all".into(), "--".into()];
             dylint.extend(
                 cargo_front_door::canonical::scoped_args(
                     profile,
                     cargo_front_door::canonical::CompilingVerb::Check,
                     &crate::core::TargetTriple::host()?.triple(),
-                    &self.scope,
+                    &dylint_scope,
                 )
                 .into_iter()
                 .skip(1),
@@ -310,7 +322,7 @@ impl LintPlan {
         cross_targets: &[String],
     ) -> Result<Vec<Vec<String>>, SoldrError> {
         Ok(self
-            .rust_step_args(all_features, cross_targets, None)?
+            .rust_step_args(all_features, cross_targets, None, None)?
             .into_iter()
             .map(|(_, _, args)| args)
             .collect())
@@ -340,6 +352,7 @@ impl LintPlan {
             all_features,
             cross_targets,
             profile.as_ref().map(|(profile, _)| profile),
+            config.dylint_targets.as_deref(),
         )?;
         let mut plan = Vec::new();
         for kind in &config.steps {
