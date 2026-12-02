@@ -98,12 +98,33 @@ pub(super) async fn catalogue(
     dest: &Path,
     extract: impl FnOnce(&Path, &Path) -> Result<(), SoldrError>,
 ) -> Result<(), SoldrError> {
+    let cache_root = root(paths.unscoped_root().join("proxy/trees"));
+    catalogue_at(
+        cache_root.as_deref(),
+        paths,
+        entry,
+        extractor,
+        options,
+        dest,
+        extract,
+    )
+    .await
+}
+
+pub(super) async fn catalogue_at(
+    cache_root: Option<&Path>,
+    paths: &SoldrPaths,
+    entry: &ManifestEntry,
+    extractor: &str,
+    options: &str,
+    dest: &Path,
+    extract: impl FnOnce(&Path, &Path) -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
     let profile = Profile::new(&entry.sha256, extractor, options);
     if !is_digest(&profile.archive_sha256) {
         return Err(invalid("catalogue archive SHA-256 is malformed").into());
     }
-    let root = root(paths.unscoped_root().join("proxy/trees"));
-    let read_only_hit = materialize(root.as_deref(), profile, dest, async |tree| {
+    let read_only_hit = materialize(cache_root, profile, dest, async |tree| {
         let asset = materialize_catalogue_entry(paths, entry).await?;
         let result = extract(asset.path(), tree);
         if result.is_ok() && !crate::core::quiet::diagnostics_suppressed() {
@@ -268,14 +289,22 @@ fn open_lock(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn acquire(path: &Path) -> io::Result<File> {
+struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self.0);
+    }
+}
+
+fn acquire(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;
     crate::platform::wait::lock_exclusive_announced(
         &file,
         crate::platform::wait::LONG_LOCK,
         &format!("the extracted-tree cache lock {}", path.display()),
     )?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 async fn publish(

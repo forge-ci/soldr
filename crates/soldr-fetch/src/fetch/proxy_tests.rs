@@ -339,11 +339,11 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
         Some(64),
         "published tree must carry its canonical digest"
     );
-    let _root = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", &root);
     let _mirror = MirrorEnv::set(mirror, true);
     let index = super::get_or_fetch().await;
     let dest = tempfile::tempdir().unwrap();
-    crate::fetch::extract_cache::catalogue(
+    crate::fetch::extract_cache::catalogue_at(
+        Some(&root),
         &crate::core::SoldrPaths::new().unwrap(),
         &index.entries[0],
         "syslib-tar-zst/1",
@@ -373,18 +373,32 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     .expect("tree_hits persisted to stats.json");
 }
 
+/// Serializes tests that temporarily override process-global
+/// `SOLDR_TOOLCHAIN_CATALOGUE_URL` under plain multi-threaded `cargo test`
+/// (soldr#4550).
+static TREE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn background_tree_from_one_verified_fetch() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(tree_archive(), 1, true));
 }
 
 #[test]
 fn background_tree_coalesces_concurrent_fetches() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(tree_archive(), 8, true));
 }
 
 #[test]
 fn background_tree_failure_preserves_blob() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(BODY, 1, false));
 }
 

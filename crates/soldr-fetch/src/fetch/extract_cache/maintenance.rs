@@ -23,6 +23,12 @@ impl TreeLease {
     }
 }
 
+impl Drop for TreeLease {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self._lock);
+    }
+}
+
 /// Pin a published tree by key, including when the cache is mounted read-only.
 /// A caller using this as a mount lower must keep the lease until unmount.
 pub fn lease_tree(root: &Path, key: &str) -> Result<TreeLease, SoldrError> {
