@@ -32,6 +32,10 @@ from pathlib import Path
 from typing import Any
 
 CHUNK_SIZE = 64 * 1024
+VALID_PRIORITIES = ("high", "normal", "low")
+DEFAULT_PRIORITY = "normal"
+LOCAL_LAN_PROBE_TIMEOUT_SECS = 2.0
+LOCAL_LAN_STREAM_TIMEOUT_SECS = 120.0
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,12 @@ class DownloadResult:
     size_bytes: int
     sha256: str
     mode: str
+
+
+@dataclass(frozen=True)
+class LocalLanFetchResult:
+    size_bytes: int
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -278,7 +288,34 @@ def _normalize_native_path(base_dir: Path, raw_path: str) -> str:
     return raw_path
 
 
-def _build_native_handoff_cmd(native: str, args: argparse.Namespace) -> list[str]:
+def _native_subcommand_supports_flag(native: str, subcmd: str, flag: str) -> bool:
+    """Return True if ``<native> <subcmd> --help`` advertises ``flag``.
+
+    Uses a temporary file rather than a subprocess pipe (PY-003) and fails
+    closed (False) when the binary is absent or older (v0.3.0 vs v0.4.0+).
+    """
+    try:
+        with tempfile.TemporaryFile(mode="w+b") as out_file:
+            proc = subprocess.run(
+                [native, subcmd, "--help"],
+                stdout=out_file,
+                stderr=subprocess.STDOUT,
+                check=False,
+                timeout=5.0,
+            )
+            out_file.seek(0)
+            help_text = out_file.read().decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and flag in help_text
+
+
+def _build_native_handoff_cmd(
+    native: str,
+    args: argparse.Namespace,
+    *,
+    supports_priority: bool | None = None,
+) -> list[str]:
     cmd = [native, "handoff", "--key", args.key, "--cache-url", args.cache_url]
     base_dir = Path(args.base_dir) if args.base_dir else None
     if base_dir is not None:
@@ -295,6 +332,14 @@ def _build_native_handoff_cmd(native: str, args: argparse.Namespace) -> list[str
         cmd += ["--token", args.token, "--fallback-direct"]
     if args.ttl_secs is not None:
         cmd += ["--ttl-secs", str(args.ttl_secs)]
+    priority = _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
+    can_forward_priority = (
+        supports_priority
+        if supports_priority is not None
+        else _native_subcommand_supports_flag(native, "handoff", "--priority")
+    )
+    if can_forward_priority:
+        cmd += ["--priority", priority]
     return cmd
 
 
@@ -358,6 +403,8 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
             mode = "redirect-r2"
         elif raw_mode in ("stream_lease", "stream_spool", "stream-spool"):
             mode = "stream-spool"
+        elif raw_mode in ("local_lan", "local-lan"):
+            mode = "local-lan"
         else:
             mode = raw_mode or "redirect-r2"
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
@@ -385,12 +432,14 @@ def _try_daemon_handoff(
     tmp_tar: Path,
     ttl_secs: int | None,
     digest: FileDigest,
+    priority: str = DEFAULT_PRIORITY,
 ) -> DaemonHandoffResult | None:
     handoff_url = f"{daemon_url.rstrip('/')}/v1/handoff/{key.lstrip('/')}"
     headers = {
         "Content-Type": "application/x-tar",
         "Content-Length": str(digest.size_bytes),
         "X-Artifact-Sha256": digest.sha256,
+        "X-Artifact-Priority": priority,
     }
     if ttl_secs is not None:
         headers["X-Artifact-Ttl-Secs"] = str(ttl_secs)
@@ -451,12 +500,16 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         )
         digest = sha256_file(tmp_tar)
         if args.daemon_url:
+            priority = (
+                _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
+            )
             daemon_res = _try_daemon_handoff(
                 args.daemon_url,
                 args.key,
                 tmp_tar,
                 args.ttl_secs,
                 digest,
+                priority=priority,
             )
             if daemon_res is not None:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
@@ -574,7 +627,66 @@ def _download_plain(url: str, dest_file: Path) -> DownloadResult:
     )
 
 
-def _run_native_fetch(native: str, args: argparse.Namespace) -> int:
+def _try_local_lan_fetch(
+    daemon_url: str,
+    key: str,
+    dest_file: Path,
+    *,
+    probe_timeout: float = LOCAL_LAN_PROBE_TIMEOUT_SECS,
+    stream_timeout: float = LOCAL_LAN_STREAM_TIMEOUT_SECS,
+) -> LocalLanFetchResult | None:
+    """Probe the local host daemon's LAN cache (`GET /v1/local/{key}`).
+
+    Uses a tight 2s probe timeout so unreachable or cold daemons fall through
+    immediately to `artifacts.forge-ci.com`, then raises the socket timeout
+    once `200 OK` headers arrive so large tar streams complete cleanly.
+    """
+    local_url = f"{daemon_url.rstrip('/')}/v1/local/{key.lstrip('/')}"
+    parsed = urllib.parse.urlparse(local_url)
+    path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    conn = _open_http_conn(parsed, timeout=probe_timeout)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            resp.read(4096)
+            return None
+        if conn.sock is not None:
+            conn.sock.settimeout(stream_timeout)
+        expected_sha = _optional_str(resp.getheader("X-Artifact-Sha256"))
+        hasher = hashlib.sha256()
+        total = 0
+        with dest_file.open("wb") as f:
+            while True:
+                chunk = resp.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                f.write(chunk)
+                hasher.update(chunk)
+                total += len(chunk)
+        actual_sha = hasher.hexdigest()
+        if expected_sha and expected_sha.lower() != actual_sha.lower():
+            raise RuntimeError(
+                f"local-lan SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+            )
+        return LocalLanFetchResult(size_bytes=total, sha256=actual_sha)
+    except Exception as exc:
+        print(
+            f"forge-artifact: local-lan fetch failed ({exc}); "
+            "falling back to artifact cache",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        conn.close()
+
+
+def _build_native_fetch_cmd(
+    native: str,
+    args: argparse.Namespace,
+    *,
+    supports_daemon_url: bool | None = None,
+) -> list[str]:
     cmd = [
         native,
         "fetch",
@@ -591,6 +703,25 @@ def _run_native_fetch(native: str, args: argparse.Namespace) -> int:
         cmd.append("--extract")
     if args.token:
         cmd += ["--token", args.token]
+    daemon_url = _optional_str(getattr(args, "daemon_url", None))
+    if daemon_url:
+        can_forward = (
+            supports_daemon_url
+            if supports_daemon_url is not None
+            else _native_subcommand_supports_flag(native, "fetch", "--daemon-url")
+        )
+        if can_forward:
+            cmd += ["--daemon-url", daemon_url]
+    return cmd
+
+
+def _run_native_fetch(
+    native: str,
+    args: argparse.Namespace,
+    *,
+    supports_daemon_url: bool | None = None,
+) -> int:
+    cmd = _build_native_fetch_cmd(native, args, supports_daemon_url=supports_daemon_url)
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
@@ -600,6 +731,14 @@ def _run_native_fetch(native: str, args: argparse.Namespace) -> int:
             f"bytes={telem.size_bytes} sha256_ok=true"
         )
     return res.returncode
+
+
+def _finalize_fetched_tar(tmp_tar: Path, out_path: Path, extract: bool) -> None:
+    if extract:
+        safe_extract_tar(tmp_tar, out_path)
+    else:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp_tar), str(out_path))
 
 
 def _acquire_lease(
@@ -646,12 +785,92 @@ def _head_sha256(base: str, key: str, token: str | None) -> str | None:
         return None
 
 
+def _resolve_fetch_daemon_url(args: argparse.Namespace) -> str | None:
+    if hasattr(args, "daemon_url"):
+        return _optional_str(args.daemon_url)
+    return _default_daemon_url()
+
+
+def _try_local_lan_fetch_and_extract(
+    daemon_url: str,
+    args: argparse.Namespace,
+    start: float,
+) -> bool:
+    out_path = Path(args.out)
+    with tempfile.NamedTemporaryFile(
+        prefix="forge-artifact-lan-", suffix=".tar", delete=False
+    ) as tf:
+        tmp_tar = Path(tf.name)
+    try:
+        lan_res = _try_local_lan_fetch(daemon_url, args.key, tmp_tar)
+        if lan_res is None:
+            return False
+        _finalize_fetched_tar(tmp_tar, out_path, args.extract)
+        elapsed_ms = int((time.monotonic() - start) * 1000)
+        print(
+            f"[forge-artifact] action=fetch mode=local-lan "
+            f"key={args.key} fetch_ms={elapsed_ms} "
+            f"bytes={lan_res.size_bytes} sha256_ok=true"
+        )
+        return True
+    finally:
+        tmp_tar.unlink(missing_ok=True)
+
+
+def _download_from_lease(
+    base: str,
+    lease: LeaseResponse,
+    args: argparse.Namespace,
+    tmp_tar: Path,
+) -> DownloadResult:
+    expected_sha = lease.sha256
+    if lease.mode == "redirect_r2":
+        if lease.url is None:
+            raise RuntimeError("redirect_r2 lease missing url")
+        dl = _download_plain(lease.url, tmp_tar)
+    elif lease.mode == "stream_lease":
+        if lease.stream_url is None:
+            raise RuntimeError("stream_lease lease missing stream_url")
+        surl = lease.stream_url
+        if not surl.startswith(("http://", "https://")):
+            surl = f"{base}{surl}"
+        dl = _stream_download(surl, tmp_tar, token=args.token)
+        if not expected_sha:
+            expected_sha = _head_sha256(base, args.key, args.token)
+    else:
+        raise RuntimeError(f"unknown lease mode: {lease.mode}")
+
+    if expected_sha and expected_sha.lower() != dl.sha256.lower():
+        raise RuntimeError(
+            f"SHA-256 mismatch: expected {expected_sha}, got {dl.sha256}"
+        )
+    return dl
+
+
+def _dispatch_native_fetch(
+    native: str,
+    daemon_url: str | None,
+    args: argparse.Namespace,
+    start: float,
+) -> int:
+    if daemon_url:
+        if _native_subcommand_supports_flag(native, "fetch", "--daemon-url"):
+            return _run_native_fetch(native, args, supports_daemon_url=True)
+        if _try_local_lan_fetch_and_extract(daemon_url, args, start):
+            return 0
+    return _run_native_fetch(native, args, supports_daemon_url=False)
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
+    start = time.monotonic()
+    daemon_url = _resolve_fetch_daemon_url(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
-        return _run_native_fetch(native, args)
+        return _dispatch_native_fetch(native, daemon_url, args, start)
 
-    start = time.monotonic()
+    if daemon_url and _try_local_lan_fetch_and_extract(daemon_url, args, start):
+        return 0
+
     base = args.cache_url.rstrip("/")
     lease = _acquire_lease(base, args.key, args.token, args.wait_secs)
     out_path = Path(args.out)
@@ -661,34 +880,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     ) as tf:
         tmp_tar = Path(tf.name)
     try:
-        expected_sha = lease.sha256
-        if lease.mode == "redirect_r2":
-            if lease.url is None:
-                raise RuntimeError("redirect_r2 lease missing url")
-            dl = _download_plain(lease.url, tmp_tar)
-        elif lease.mode == "stream_lease":
-            if lease.stream_url is None:
-                raise RuntimeError("stream_lease lease missing stream_url")
-            surl = lease.stream_url
-            if not surl.startswith(("http://", "https://")):
-                surl = f"{base}{surl}"
-            dl = _stream_download(surl, tmp_tar, token=args.token)
-            if not expected_sha:
-                expected_sha = _head_sha256(base, args.key, args.token)
-        else:
-            raise RuntimeError(f"unknown lease mode: {lease.mode}")
-
-        if expected_sha and expected_sha.lower() != dl.sha256.lower():
-            raise RuntimeError(
-                f"SHA-256 mismatch: expected {expected_sha}, got {dl.sha256}"
-            )
-
-        if args.extract:
-            safe_extract_tar(tmp_tar, out_path)
-        else:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(tmp_tar), str(out_path))
-
+        dl = _download_from_lease(base, lease, args, tmp_tar)
+        _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
             f"[forge-artifact] action=fetch mode={dl.mode} "
@@ -719,12 +912,18 @@ def main() -> int:
     )
     p_ho.add_argument("--token", default=os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN"))
     p_ho.add_argument("--ttl-secs", type=int, default=86400)
+    p_ho.add_argument(
+        "--priority",
+        choices=VALID_PRIORITIES,
+        default=DEFAULT_PRIORITY,
+    )
     p_ho.add_argument("--force-python", action="store_true")
 
     p_fe = sub.add_parser("fetch")
     p_fe.add_argument("--key", required=True)
     p_fe.add_argument("--out", required=True)
     p_fe.add_argument("--extract", action="store_true")
+    p_fe.add_argument("--daemon-url", default=_default_daemon_url())
     p_fe.add_argument(
         "--cache-url",
         default=os.environ.get(

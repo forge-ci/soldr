@@ -198,6 +198,12 @@ def test_ci_workflows_compress_all_level0_binary_artifacts_at_zstd9() -> None:
     )
     assert parsed.command == "pack"
     assert parsed.zstd_level == 9
+    parsed_recomp = parser.parse_args(
+        ["recompress", "--archive", "dist/foo-tests.tar.zst"]
+    )
+    assert parsed_recomp.command == "recompress"
+    assert parsed_recomp.zstd_level == 9
+    assert parsed_recomp.long_window_log == 27
     assert isinstance(
         subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "ci_artifact_archive.py"), "--help"],

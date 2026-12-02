@@ -28,6 +28,11 @@ import time
 from pathlib import Path
 
 DEFAULT_ZSTD_LEVEL = 9
+# 2^27 = 128 MiB: libzstd's default ZSTD_WINDOWLOG_LIMIT_DEFAULT, so every
+# standard decoder (cargo-nextest, zstd -d, Windows bsdtar, tar --zstd) reads
+# it with no extra flags while deduplicating statically-linked Rust test
+# binaries across nextest archives (soldr#4544).
+DEFAULT_LONG_WINDOW_LOG = 27
 WINDOWS_SYSTEM_TAR = Path(r"C:\Windows\System32\tar.exe")
 
 
@@ -263,8 +268,15 @@ def recompress(
     *,
     archive: Path,
     zstd_level: int = DEFAULT_ZSTD_LEVEL,
+    long_window_log: int = DEFAULT_LONG_WINDOW_LOG,
 ) -> Path:
-    """Recompress an existing `.tar.zst` in place using multi-threaded zstd."""
+    """Recompress an existing `.tar.zst` in place using multi-threaded zstd.
+
+    When ``long_window_log > 0`` (default 27 = 128 MiB, libzstd's default
+    decoder window limit), enables long-distance matching (``--long=<N>``) so
+    consecutive statically-linked Rust test binaries in a nextest archive
+    deduplicate across each other (soldr#4544).
+    """
     if not archive.is_file():
         raise CiArtifactArchiveError(f"archive not found: {archive}")
     if shutil.which("zstd") is None:
@@ -277,6 +289,15 @@ def recompress(
     before_bytes = archive.stat().st_size
     started = time.monotonic()
     recompressed = archive.with_name(archive.name + ".recompress.tmp")
+    enc_cmd = ["zstd", f"-{zstd_level}"]
+    if long_window_log > 0:
+        enc_cmd.append(f"--long={long_window_log}")
+    enc_cmd.extend(["-T0", "-f", "-q", "-o", str(recompressed)])
+    mode_label = (
+        f"zstd -{zstd_level} --long={long_window_log} -T0"
+        if long_window_log > 0
+        else f"zstd -{zstd_level} -T0"
+    )
     try:
         dec_proc = subprocess.Popen(
             ["zstd", "-d", "-c", str(archive)],
@@ -285,7 +306,7 @@ def recompress(
         )
         assert dec_proc.stdout is not None
         enc_proc = subprocess.Popen(
-            ["zstd", f"-{zstd_level}", "-T0", "-f", "-q", "-o", str(recompressed)],
+            enc_cmd,
             stdin=dec_proc.stdout,
             stderr=subprocess.PIPE,
         )
@@ -308,7 +329,7 @@ def recompress(
             recompressed.replace(archive)
             saved_mib = (before_bytes - after_bytes) / (1024 * 1024)
             print(
-                f"recompressed {archive} (zstd -{zstd_level} -T0): "
+                f"recompressed {archive} ({mode_label}): "
                 f"{before_bytes / (1024 * 1024):.1f} MiB -> "
                 f"{after_bytes / (1024 * 1024):.1f} MiB "
                 f"(saved {saved_mib:.1f} MiB) in {elapsed:.1f}s"
@@ -348,6 +369,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     recomp_parser.add_argument("--archive", type=Path, required=True)
     recomp_parser.add_argument("--zstd-level", type=int, default=DEFAULT_ZSTD_LEVEL)
+    recomp_parser.add_argument(
+        "--long-window-log",
+        type=int,
+        default=DEFAULT_LONG_WINDOW_LOG,
+        help=(
+            "zstd --long=N window log for cross-binary dedup "
+            "(0 disables; default 27 = 128 MiB)"
+        ),
+    )
 
     return parser
 
@@ -370,7 +400,11 @@ def main(argv: list[str] | None = None) -> int:
                 remove_archive=args.remove_archive,
             )
         elif args.command == "recompress":
-            recompress(archive=args.archive, zstd_level=args.zstd_level)
+            recompress(
+                archive=args.archive,
+                zstd_level=args.zstd_level,
+                long_window_log=args.long_window_log,
+            )
     except (CiArtifactArchiveError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

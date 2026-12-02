@@ -730,6 +730,7 @@ jobs:
       # No paired target-run consumer (see comment above); don't upload an
       # unread ~500 MiB artifact over the shared WAN uplink (gh-runner#558).
       upload_test_archive: false
+      artifact_priority: low
 
   # ---------- Linux ARM64 (gnu) ----------
   e2e-linux-arm64-build:
@@ -851,6 +852,7 @@ jobs:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
       upload_test_archive: true
+      artifact_priority: high
 
   e2e-macos-x64:
     name: run x86_64-apple-darwin archive (macOS Intel)
@@ -883,6 +885,7 @@ jobs:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
       upload_test_archive: true
+      artifact_priority: high
 
   e2e-macos-arm64:
     name: run aarch64-apple-darwin archive (macOS ARM)
@@ -912,6 +915,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-x64:
     name: target-run x86_64-pc-windows-msvc
@@ -950,6 +954,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-x64-gnu:
     name: target-run x86_64-pc-windows-gnu
@@ -988,6 +993,7 @@ jobs:
       artifact_name: soldr-ci-e2e-windows-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-arm64:
     name: target-run aarch64-pc-windows-msvc
