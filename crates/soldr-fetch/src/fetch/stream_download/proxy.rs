@@ -105,6 +105,7 @@ struct Inner {
     actions_client: Option<Client>,
     inflight: Mutex<HashMap<(String, String), Fetch>>,
     stats: Arc<ProxyStats>,
+    stats_persister: stats::StatsPersister,
     go_sums: go_sum::GoSums,
     tree_root: Option<PathBuf>,
     trees: Option<tree_worker::TreeWorker>,
@@ -196,9 +197,14 @@ impl Proxy {
         let upstream = upstream.map(|base| base.trim_end_matches('/').to_owned());
         let listener = TcpListener::bind(listen).await?;
         let stats = Arc::new(ProxyStats::default());
+        let stats_persister = stats::StatsPersister::start(store.clone(), Arc::clone(&stats));
         let tree_root = crate::fetch::extract_cache::root(store.join("trees"));
         let trees = tree_root.as_ref().and_then(|root| {
-            match tree_worker::TreeWorker::start(root.clone(), store.clone(), Arc::clone(&stats)) {
+            match tree_worker::TreeWorker::start(
+                root.clone(),
+                Arc::clone(&stats),
+                stats_persister.clone(),
+            ) {
                 Ok(worker) => Some(worker),
                 Err(error) => {
                     eprintln!("soldr proxy: could not start background extraction: {error}");
@@ -227,6 +233,7 @@ impl Proxy {
                 download_client,
                 inflight: Mutex::new(HashMap::new()),
                 stats,
+                stats_persister,
                 tree_root,
                 trees,
             }),
@@ -279,7 +286,7 @@ impl Proxy {
                     None => handle(&inner, socket, &private).await,
                 };
                 if !private.into_inner() {
-                    inner.stats.persist(&inner.store);
+                    inner.stats_persister.schedule();
                 }
             });
         }

@@ -119,7 +119,7 @@ pub(super) async fn handle(
         return respond_status(socket, 404).await;
     };
     let Some(job) = Job::load(store, id) else {
-        origin::revoke_pending(store, id);
+        origin::revoke_pending(store, id).await;
         return respond_status(socket, 404).await;
     };
     if job.blob_secret != *secret || !is_sha256_hex(value) {

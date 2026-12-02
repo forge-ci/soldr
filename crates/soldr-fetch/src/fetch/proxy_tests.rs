@@ -359,9 +359,18 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     assert_eq!(tree_hit_status(mirror, "bogus", 0).await, 400);
     assert_eq!(tree_hit_status(mirror, key, 1024 * 1024).await, 400);
     assert_eq!(stats.tree_hits.load(Ordering::Relaxed), 1);
-    let counters = std::fs::read(store.join("stats.json")).unwrap();
-    let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap();
-    assert_eq!(counters["tree_hits"], 1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let counters = std::fs::read(store.join("stats.json")).unwrap_or_default();
+            let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap_or_default();
+            if counters["tree_hits"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("tree_hits persisted to stats.json");
 }
 
 #[test]

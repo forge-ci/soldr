@@ -210,7 +210,9 @@ async fn issue_pending(
     let generation = hash_parts([&store.to_string_lossy(), key]);
     let expires = std::time::Instant::now()
         + std::time::Duration::from_secs(job.expires_at.saturating_sub(seconds()).min(600));
-    PENDING
+    let expired = PENDING.lock().drain_expired(std::time::Instant::now());
+    drop_grants_blocking(expired).await;
+    let replaced = PENDING
         .lock()
         .register(
             &owner,
@@ -221,13 +223,23 @@ async fn issue_pending(
             lookup,
         )
         .ok()?;
+    if let Some(replaced) = replaced {
+        drop_grants_blocking(vec![replaced]).await;
+    }
     inner.stats.request(ROUTE, false, "upstream");
     Some(job.blob_url(id, "origin", key))
 }
 
-pub(super) fn revoke_pending(store_dir: &Path, id: &str) {
+async fn drop_grants_blocking(grants: Vec<grants::Grant>) {
+    if !grants.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || drop(grants)).await;
+    }
+}
+
+pub(super) async fn revoke_pending(store_dir: &Path, id: &str) {
     let owner = hash_parts([&store_dir.to_string_lossy(), id]);
-    PENDING.lock().revoke(&owner);
+    let evicted = PENDING.lock().revoke(&owner);
+    drop_grants_blocking(evicted).await;
 }
 
 pub(super) async fn serve_pending(
