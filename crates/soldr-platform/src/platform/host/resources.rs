@@ -123,19 +123,20 @@ impl HostResourceSnapshot {
     }
 
     /// Available memory constrained by both the host and the cgroup.
-    /// An unbounded or unavailable cgroup boundary falls back to the host.
+    /// Reclaimable inactive page cache (`memory.stat` `inactive_file`,
+    /// soldr#4012) is excluded from cgroup usage so build I/O does not starve
+    /// admission. An unbounded or unavailable cgroup boundary falls back to
+    /// the host.
     pub fn effective_available_memory_bytes(&self) -> Option<u64> {
-        match (
-            self.system_available_bytes,
-            self.cgroup_memory_remaining_bytes(),
-        ) {
+        match (self.system_available_bytes, self.cgroup_headroom()) {
             (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
             (host, cgroup) => host.or(cgroup),
         }
     }
 
     /// Sample only the memory fields used by adaptive admission. A parent
-    /// cgroup may run out of memory even when the leaf has no limit of its own.
+    /// cgroup may run out of memory even when the leaf has no limit of its own,
+    /// and a finite `memory.high` throttles before `memory.max` OOM-kills.
     pub(crate) fn read_admission_memory_at(
         cgroup_dir: Option<&Path>,
         cgroup_root: &Path,
@@ -150,14 +151,17 @@ impl HostResourceSnapshot {
                 .ancestors()
                 .take_while(|path| path.starts_with(cgroup_root))
             {
-                let memory = CgroupMemory::read_at(ancestor);
+                let memory = CgroupMemory::read_admission_at(ancestor);
                 if let Some((limit, current)) = memory.limit.zip(memory.current) {
+                    let used = current.saturating_sub(memory.inactive_file.unwrap_or(0));
+                    let headroom = limit.saturating_sub(used);
                     if snapshot
-                        .cgroup_memory_remaining_bytes()
-                        .is_none_or(|remaining| limit.saturating_sub(current) < remaining)
+                        .cgroup_headroom()
+                        .is_none_or(|existing| headroom < existing)
                     {
                         snapshot.cgroup_limit_bytes = Some(limit);
                         snapshot.cgroup_current_bytes = Some(current);
+                        snapshot.cgroup_inactive_file_bytes = memory.inactive_file;
                     }
                 }
             }
@@ -183,6 +187,7 @@ impl HostResourceSnapshot {
 
 struct CgroupMemory {
     current: Option<u64>,
+    inactive_file: Option<u64>,
     limit: Option<u64>,
     unbounded: bool,
 }
@@ -192,6 +197,24 @@ impl CgroupMemory {
         let (limit, unbounded) = read_limit(dir.join("memory.max"));
         Self {
             current: read_u64(dir.join("memory.current")),
+            inactive_file: None,
+            limit,
+            unbounded,
+        }
+    }
+
+    fn read_admission_at(dir: &Path) -> Self {
+        let (max_limit, unbounded) = read_limit(dir.join("memory.max"));
+        let (high_limit, _) = read_limit(dir.join("memory.high"));
+        let limit = match (max_limit, high_limit) {
+            (Some(max), Some(high)) => Some(max.min(high)),
+            (max, high) => max.or(high),
+        };
+        Self {
+            current: read_u64(dir.join("memory.current")),
+            inactive_file: read_text(dir.join("memory.stat"))
+                .as_deref()
+                .and_then(inactive_file),
             limit,
             unbounded,
         }

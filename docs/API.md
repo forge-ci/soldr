@@ -889,23 +889,30 @@ the output of steps that passed is folded into the log. The `deps`, `ci` and
 
 ### Compile admission
 
-With no explicit cap, a Linux Soldr daemon starts at the existing
+With no explicit cap, the Soldr daemon starts from the existing
 topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
-on SMT hosts. It can grow the budget when compiles are waiting and CPU,
-memory, and I/O telemetry show headroom. For each pressure stall average
-(`avg10`), it prefers the daemon's cgroup v2 PSI and falls back to host
-PSI for any unavailable metric. Available memory is the smaller of host `MemAvailable`
-and the remaining bytes under the tightest finite cgroup memory limit.
-Other operating systems use the floor as a fixed budget.
+on SMT hosts, clamped immediately at startup by available memory headroom.
+It adjusts the budget across Linux, macOS, and Windows using CPU
+utilization and effective memory headroom (plus Linux PSI). On Linux, each
+pressure stall average (`avg10`) takes the worst reading across the
+daemon's cgroup v2 hierarchy and host `/proc/pressure/*`, and available
+memory is the smaller of host `MemAvailable` and the tightest ancestor
+cgroup headroom (`min(memory.max, memory.high) - (memory.current - inactive_file)`).
+On macOS, CPU utilization and memory headroom come from Mach
+`host_statistics`/`host_statistics64` and `hw.memsize`. On Windows, they
+come from `GetSystemTimes` and `GlobalMemoryStatusEx` (the tighter of
+available physical memory and remaining commit charge).
 
-Growth requires at least 2 GiB available and at least 15% of the effective
-memory limit, the smaller of host `MemTotal` and the governing cgroup cap.
-Every extra slot requires available
-memory beyond the reserve. Ordinary PSI-driven changes wait at least five
-seconds. Headroom caps take effect immediately, and a drop below 1 GiB
-or 5% of the effective memory limit returns the budget to the floor.
-Shrinking lets current compiles finish and delays new grants until the
-budget has room.
+Total adaptive slots are bounded by
+`max(1, (min(available, effective_limit) - reserve) / per_slot)`, so tight
+containers and memory-constrained hosts throttle below the CPU topology
+floor down to 1 slot instead of OOM-killing. Growth requires at least
+2 GiB available and at least 15% of the effective memory limit. Ordinary
+PSI-driven and CPU-driven changes wait at least five seconds. Memory
+headroom caps take effect immediately, and a drop below 1 GiB or 5% of the
+effective memory limit throttles immediately to 1 slot (preserving one
+compiler slot beside any active resident lease). Shrinking lets current
+compiles finish and delays new grants until the budget has room.
 
 ```toml
 [jobs]
@@ -925,10 +932,10 @@ The daemon reads these settings at startup.
 
 Metadata-only Rust requests such as check, Clippy, and Dylint start at
 half a slot. Codegen starts at one slot, plus half a slot per group of
-eight additional LLVM workers. The configured codegen units and CPU
-count bound the estimated worker count. The existing memory weight can
-increase either cost. The ceiling also bounds concurrent compiler
-processes.
+eight additional LLVM workers and an LTO surcharge (`+0.5` slots for thin
+LTO, `+1` slot for fat LTO). The configured codegen units and CPU count
+bound the estimated worker count. The existing memory weight can increase
+either cost. The ceiling also bounds concurrent compiler processes.
 
 `soldr status` shows the live adaptive budget and its decision reason,
 including cgroup memory headroom or pressure when it constrains admission.

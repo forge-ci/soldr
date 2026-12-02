@@ -56,17 +56,46 @@ pub fn available_physical_memory_bytes() -> Option<u64> {
     probe_available_memory().ok()
 }
 
-/// [`available_physical_memory_bytes`] with the reason for a `None`.
-pub fn probe_available_memory() -> Result<u64, String> {
-    // `mach_host_self` hands out a fresh send right on every call, so take it
-    // once instead of leaking one per probe.
+/// Shared Mach host port for `host_statistics` / `host_statistics64`.
+///
+/// `mach_host_self` hands out a fresh send right on every call, so take it
+/// once instead of leaking one per probe.
+pub(crate) fn mach_host_port() -> libc::mach_port_t {
     static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
     // SAFETY: `mach_host_self` takes no arguments and only returns a port name.
     // `libc` marks the Mach bindings deprecated in favor of the `mach2` crate;
     // a new third-party dependency for one call is not worth it, and the
     // symbol is stable system API.
     #[allow(deprecated)]
-    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+    *HOST.get_or_init(|| unsafe { libc::mach_host_self() })
+}
+
+/// Total physical RAM installed on this macOS host (`hw.memsize`), in bytes.
+/// Memoized: physical memory size does not change during daemon lifetime.
+pub(crate) fn total_physical_memory_bytes() -> Option<u64> {
+    static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
+    *TOTAL.get_or_init(|| {
+        let mut memsize: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: `hw.memsize` is a NUL-terminated static C string, `memsize`
+        // points to `len` writable bytes of aligned storage, and `sysctlbyname`
+        // writes at most `len` bytes when `oldp` is non-null and `newp` is null.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut memsize).cast::<libc::c_void>(),
+                &raw mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (rc == 0 && len == std::mem::size_of::<u64>() && memsize > 0).then_some(memsize)
+    })
+}
+
+/// [`available_physical_memory_bytes`] with the reason for a `None`.
+pub fn probe_available_memory() -> Result<u64, String> {
+    let host = mach_host_port();
     let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = libc::HOST_VM_INFO64_COUNT;
     // SAFETY: `stats` provides `count` 32-bit words of storage for the
