@@ -201,7 +201,11 @@ def run_rust_lint() -> int:
     if host_info.returncode:
         raise ValueError(host_info.output.strip())
     host = next(
-        (line[6:] for line in host_info.output.splitlines() if line.startswith("host: ")),
+        (
+            line[6:]
+            for line in host_info.output.splitlines()
+            if line.startswith("host: ")
+        ),
         "",
     )
     if not host:
@@ -229,7 +233,9 @@ def run_rust_lint() -> int:
         return 0
 
     base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
-    base_target_dir = Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
+    base_target_dir = (
+        Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
+    )
     base_env = dict(os.environ)
     cancel = threading.Event()
     print_lock = threading.Lock()

@@ -34,10 +34,14 @@ def test_push_runs_no_tests_and_no_bypass() -> None:
 
 def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() -> None:
     policy = yaml.safe_load((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
-    assert policy["lanes"] == {"rust": {"stage": "lint", "run": ["python3", "ci/push_lint.py"]}}
+    assert policy["lanes"] == {
+        "rust": {"stage": "lint", "run": ["python3", "ci/push_lint.py"]}
+    }
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
-    assert {gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"} == {
+    assert {
+        gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"
+    } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
     } | {"general/all/lint-policy"}
     assert "rust/all/lint" not in policy["gates"]
@@ -82,7 +86,9 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
     mac = "aarch64-apple-darwin"
     plan = list(runner.rust_lint_commands([windows, host, mac], host))
     assert [(check.tool, check.target) for check in plan] == [
-        (tool, target) for tool in ("clippy", "dylint") for target in (host, windows, mac)
+        (tool, target)
+        for tool in ("clippy", "dylint")
+        for target in (host, windows, mac)
     ]
     for check in plan:
         args = check.command
@@ -146,6 +152,8 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     host_env = runner.check_env_overrides(host_clippy, host, base, 4, False)
     cross_env = runner.check_env_overrides(cross_clippy, host, base, 4, False)
     assert host_env.cargo_target_dir is None
-    assert cross_env.cargo_target_dir == str(base / "lint-targets" / f"clippy-{windows}")
+    assert cross_env.cargo_target_dir == str(
+        base / "lint-targets" / f"clippy-{windows}"
+    )
     assert cross_env.cargo_build_jobs is not None
     assert int(cross_env.cargo_build_jobs) >= 2
