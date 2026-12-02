@@ -274,6 +274,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
             key=key,
             out=str(out1),
             extract=True,
+            daemon_url=None,
             cache_url=base_url,
             token="dl-tok",
             wait_secs=5,
@@ -295,6 +296,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
             key=key,
             out=str(out2),
             extract=True,
+            daemon_url=None,
             cache_url=base_url,
             token="dl-tok",
             wait_secs=5,
@@ -323,6 +325,10 @@ def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
     (dist / "package" / "soldr").write_bytes(b"bin")
     (dist / "foo-tests.tar.zst").write_bytes(b"zst")
     monkeypatch.chdir(tmp_path)
+    # Deterministic regardless of whether the host has forge-artifact v0.3/v0.4.
+    monkeypatch.setattr(
+        MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
+    )
 
     args = argparse.Namespace(
         key="soldr/1/1/foo.tar",
