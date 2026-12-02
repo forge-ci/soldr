@@ -112,16 +112,23 @@ impl Capacity {
         let per_slot = self.units_per_slot();
         let total = state.limit * per_slot;
         // Evaluate after taking our turn: a resident lease or shrink may have
-        // changed what fits since this request was classified.
+        // changed what fits since this request was classified. When memory
+        // throttling drops the budget below the nominal floor (even to 1 slot),
+        // clamp the first resident lease so resident callers such as rustfmt
+        // or nextest never deadlock while still leaving room for one compiler.
+        let resident_cap = (self.target.floor.min(state.limit) * per_slot)
+            .saturating_sub(per_slot)
+            .max(1);
         let units = if resident {
-            if requested
-                >= (self.target.floor.min(state.limit) * per_slot).saturating_sub(state.resident)
-            {
+            if state.resident == 0 {
+                requested.min(resident_cap)
+            } else if requested > resident_cap.saturating_sub(state.resident) {
                 return None;
+            } else {
+                requested
             }
-            requested
         } else {
-            requested.min(total.saturating_sub(state.resident).max(per_slot))
+            requested.min(total.saturating_sub(state.resident).max(1))
         };
         if units > total.saturating_sub(state.held)
             || (!resident && state.running == self.target.ceiling)
@@ -137,7 +144,9 @@ impl Capacity {
         Some(Permit {
             capacity: self.clone(),
             units,
-            full_width: !resident && units > per_slot && units == total - state.resident,
+            full_width: !resident
+                && units > per_slot
+                && units == total.saturating_sub(state.resident),
             resident,
             request: None,
         })
@@ -319,5 +328,50 @@ mod tests {
         }
         capacity.update(Some(roomy));
         assert_eq!(capacity.status().unwrap().limit, 4);
+    }
+
+    #[tokio::test]
+    async fn resident_lease_and_compiler_make_progress_when_memory_throttled_to_one_slot() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 2,
+            ceiling: 12,
+            memory: Default::default(),
+            logical_cpus: 3,
+        }));
+        capacity.apply_initial_memory_cap(MemoryHeadroom {
+            available_bytes: Some(2 * 1024 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(7 * 1024 * 1024 * 1024),
+            available_is_cgroup: false,
+        });
+        assert_eq!(capacity.status().unwrap().limit, 1);
+
+        // First resident lease (e.g., rustfmt or nextest requesting 1 slot = 2 units)
+        // clamps to 1 unit rather than deadlocking, leaving 1 unit for a compiler.
+        let resident = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, true))
+            .await
+            .expect("resident lease must not deadlock at 1-slot memory throttle");
+        assert_eq!(resident.units, 1);
+
+        // A second resident lease waits while the first holds the 1-slot budget.
+        let mut second_resident = std::pin::pin!(capacity.acquire(2, true));
+        assert!(
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                std::task::Poll::Ready(second_resident.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+
+        // A compiler spawned alongside the resident lease still makes progress.
+        let compiler = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, false))
+            .await
+            .expect("compiler must still fit beside the resident lease at 1-slot throttle");
+        assert_eq!(compiler.units, 1);
+
+        drop((compiler, resident));
+        let second = tokio::time::timeout(Duration::from_secs(2), second_resident)
+            .await
+            .expect("queued resident lease proceeds after the first drops");
+        assert_eq!(second.units, 1);
     }
 }
