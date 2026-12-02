@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
+import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+from crate_graph import changed_paths
+from cross_dylint import skip_reason
 from local_gate import run_captured
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @dataclass(frozen=True)
@@ -17,6 +26,27 @@ class RustLintCheck:
     tool: str
     target: str
     command: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SelectedChecks:
+    checks: tuple[RustLintCheck, ...]
+    skip_reason: str | None
+    skipped_count: int
+
+
+@dataclass(frozen=True)
+class CheckEnvOverrides:
+    cargo_target_dir: str | None
+    cargo_build_jobs: str | None
+
+
+@dataclass(frozen=True)
+class RustLintResult:
+    check: RustLintCheck
+    returncode: int
+    elapsed_secs: float
+    output: str
 
 
 def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]:
@@ -32,6 +62,136 @@ def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]
                 else ["dylint", "--all", "--", *scope]
             )
             yield RustLintCheck(tool, target, ("soldr", "cargo", *args))
+
+
+def select_checks(
+    targets: list[str],
+    host: str,
+    root: Path,
+    changed: list[str] | None,
+) -> SelectedChecks:
+    """Filter redundant cross-target Dylint passes on proof (soldr#3787, #4519).
+
+    Host Clippy, all cross-target Clippy passes, and host Dylint always run.
+    """
+    checks = tuple(rust_lint_commands(targets, host))
+    if os.environ.get("SOLDR_PUSH_RUST_LINT_NO_SKIP", "").strip() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
+    reason = skip_reason(root, changed)
+    if reason is None:
+        return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
+    selected: list[RustLintCheck] = []
+    skipped = 0
+    for check in checks:
+        if check.tool == "dylint" and check.target != host:
+            skipped += 1
+            continue
+        selected.append(check)
+    return SelectedChecks(
+        checks=tuple(selected),
+        skip_reason=reason,
+        skipped_count=skipped,
+    )
+
+
+def resolve_parallelism(check_count: int) -> int:
+    if check_count <= 1:
+        return max(check_count, 1)
+    raw = os.environ.get("SOLDR_LINT_PARALLELISM", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return min(int(raw), check_count)
+    cpus = os.cpu_count() or 4
+    if cpus < 4:
+        return 1
+    return min(check_count, max(2, min(6, (cpus + 1) // 3)))
+
+
+def check_env_overrides(
+    check: RustLintCheck,
+    host: str,
+    base_target_dir: Path,
+    workers: int,
+    has_explicit_build_jobs: bool,
+) -> CheckEnvOverrides:
+    """Compute disjoint CARGO_TARGET_DIR and per-step CARGO_BUILD_JOBS."""
+    target_dir = (
+        str(base_target_dir / "lint-targets" / f"{check.tool}-{check.target}")
+        if check.target != host
+        else None
+    )
+    build_jobs: str | None = None
+    if workers > 1 and not has_explicit_build_jobs:
+        cpus = os.cpu_count() or 4
+        per_step_jobs = max(2, min(cpus, (cpus * 3 // 2) // workers))
+        build_jobs = str(per_step_jobs)
+    return CheckEnvOverrides(
+        cargo_target_dir=target_dir,
+        cargo_build_jobs=build_jobs,
+    )
+
+
+def _run_one(
+    check: RustLintCheck,
+    host: str,
+    base_target_dir: Path,
+    workers: int,
+    base_env: dict[str, str],
+    cancel: threading.Event,
+    print_lock: threading.Lock,
+) -> RustLintResult:
+    if cancel.is_set():
+        return RustLintResult(check, 0, 0.0, "")
+    with print_lock:
+        print(f"{check.tool} {check.target}: starting", flush=True)
+    start = time.monotonic()
+    overrides = check_env_overrides(
+        check,
+        host,
+        base_target_dir,
+        workers,
+        bool(base_env.get("CARGO_BUILD_JOBS")),
+    )
+    env = dict(base_env)
+    if overrides.cargo_target_dir is not None:
+        env["CARGO_TARGET_DIR"] = overrides.cargo_target_dir
+    if overrides.cargo_build_jobs is not None:
+        env["CARGO_BUILD_JOBS"] = overrides.cargo_build_jobs
+    # File-backed capture avoids pipe deadlocks (zackees/ci.yml PY-003).
+    with tempfile.TemporaryFile() as out:
+        status = subprocess.run(
+            check.command,
+            env=env,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            check=False,
+        ).returncode
+        out.seek(0)
+        text = out.read().decode("utf-8", errors="replace")
+    elapsed = time.monotonic() - start
+    if status:
+        cancel.set()
+    with print_lock:
+        if status and text:
+            sys.stdout.write(text)
+            if not text.endswith("\n"):
+                sys.stdout.write("\n")
+        print(
+            f"{check.tool} {check.target}: exit {status} in {elapsed:.2f}s",
+            flush=True,
+        )
+    return RustLintResult(check, status, elapsed, text)
+
+
+def _batch_ensure_cross_targets(targets: list[str], host: str) -> None:
+    cross = [target for target in targets if target != host]
+    if not cross:
+        return
+    # Batch-ensure target stdlibs once before parallel workers start (soldr#4519).
+    subprocess.run(["soldr", "rustup", "target", "add", *cross], check=False)
 
 
 def run_rust_lint() -> int:
@@ -50,17 +210,57 @@ def run_rust_lint() -> int:
     )
     if not host:
         raise ValueError("Soldr rustc did not report a host target")
-    for check in rust_lint_commands(targets, host):
-        print(f"{check.tool} {check.target}: starting", flush=True)
-        start = time.monotonic()
-        status = subprocess.run(check.command, check=False).returncode
+    plan = select_checks(targets, host, ROOT, changed_paths(ROOT))
+    if plan.skip_reason is not None and plan.skipped_count:
         print(
-            f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
+            f"{plan.skip_reason} [skipped {plan.skipped_count} cross-target dylint check(s)]",
             flush=True,
         )
-        if status:
-            return status
-    return 0
+    _batch_ensure_cross_targets(targets, host)
+    checks = plan.checks
+    workers = resolve_parallelism(len(checks))
+    if workers <= 1:
+        for check in checks:
+            print(f"{check.tool} {check.target}: starting", flush=True)
+            start = time.monotonic()
+            status = subprocess.run(check.command, check=False).returncode
+            print(
+                f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
+                flush=True,
+            )
+            if status:
+                return status
+        return 0
+
+    base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    base_target_dir = Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
+    base_env = dict(os.environ)
+    cancel = threading.Event()
+    print_lock = threading.Lock()
+    print(
+        f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}",
+        flush=True,
+    )
+    first_failure = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(
+                _run_one,
+                check,
+                host,
+                base_target_dir,
+                workers,
+                base_env,
+                cancel,
+                print_lock,
+            )
+            for check in checks
+        ]
+        for future in as_completed(futures):
+            result = future.result()
+            if result.returncode and first_failure == 0:
+                first_failure = result.returncode
+    return first_failure
 
 
 if __name__ == "__main__":

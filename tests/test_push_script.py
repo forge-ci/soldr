@@ -98,3 +98,62 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
         else:
             index = args.index("--target")
             assert args[index + 1] == check.target
+
+
+def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
+    monkeypatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    windows = "aarch64-pc-windows-msvc"
+    mac = "aarch64-apple-darwin"
+
+    plan = runner.select_checks(
+        [windows, host, mac],
+        host,
+        ROOT,
+        ["crates/soldr-cli/src/lint_steps.rs"],
+    )
+    assert plan.skip_reason is not None
+    assert plan.skipped_count == 2
+    assert [(c.tool, c.target) for c in plan.checks] == [
+        ("clippy", host),
+        ("clippy", windows),
+        ("clippy", mac),
+        ("dylint", host),
+    ]
+
+    full = runner.select_checks(
+        [windows, host, mac],
+        host,
+        ROOT,
+        ["crates/soldr-platform/src/lib.rs"],
+    )
+    assert full.skip_reason is None
+    assert full.skipped_count == 0
+    assert len(full.checks) == 6
+
+
+def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
+    monkeypatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    windows = "x86_64-pc-windows-msvc"
+    base = ROOT / "target"
+
+    host_clippy = runner.RustLintCheck("clippy", host, ("soldr", "cargo", "clippy"))
+    cross_clippy = runner.RustLintCheck(
+        "clippy", windows, ("soldr", "cargo", "clippy", "--target", windows)
+    )
+    host_env = runner.check_env_overrides(host_clippy, host, base, 4, False)
+    cross_env = runner.check_env_overrides(cross_clippy, host, base, 4, False)
+    assert host_env.cargo_target_dir is None
+    assert cross_env.cargo_target_dir == str(
+        base / "lint-targets" / f"clippy-{windows}"
+    )
+    assert cross_env.cargo_build_jobs is not None
+    assert int(cross_env.cargo_build_jobs) >= 2
