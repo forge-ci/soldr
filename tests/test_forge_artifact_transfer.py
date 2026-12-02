@@ -307,3 +307,164 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
         ), f"unexpected redirect-r2 fetch telemetry: {out_r2!r}"
     finally:
         srv.shutdown()
+
+
+def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    dist = tmp_path / "dist"
+    (dist / "package").mkdir(parents=True)
+    (dist / "package" / "soldr").write_bytes(b"bin")
+    (dist / "foo-tests.tar.zst").write_bytes(b"zst")
+    monkeypatch.chdir(tmp_path)
+
+    args = argparse.Namespace(
+        key="soldr/1/1/foo.tar",
+        base_dir="dist",
+        paths=[
+            "dist/package",
+            "dist/foo-tests.tar.zst",
+            str(dist / "package"),
+            "already-relative.bin",
+        ],
+        daemon_url="http://172.17.0.1:7891",
+        cache_url="https://artifacts.forge-ci.com",
+        token="up-tok",
+        ttl_secs=86400,
+        force_python=False,
+    )
+    cmd = MOD._build_native_handoff_cmd("/usr/local/bin/forge-artifact", args)
+    assert cmd == [
+        "/usr/local/bin/forge-artifact",
+        "handoff",
+        "--key",
+        "soldr/1/1/foo.tar",
+        "--cache-url",
+        "https://artifacts.forge-ci.com",
+        "--base-dir",
+        "dist",
+        "--path",
+        "package",
+        "--path",
+        "foo-tests.tar.zst",
+        "--path",
+        "package",
+        "--path",
+        "already-relative.bin",
+        "--daemon-url",
+        "http://172.17.0.1:7891",
+        "--token",
+        "up-tok",
+        "--fallback-direct",
+        "--ttl-secs",
+        "86400",
+    ]
+
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run_daemon(run_cmd: list[str]) -> object:
+        recorded_cmds.append(run_cmd)
+        payload = json.dumps(
+            {
+                "via": "daemon",
+                "job_id": "j1",
+                "key": "soldr/1/1/foo.tar",
+                "size_bytes": 12345,
+                "sha256": "abc",
+                "registered": True,
+                "status": "queued",
+            }
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=42)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_daemon)
+    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    assert len(recorded_cmds) == 1
+    out = capsys.readouterr().out
+    assert (
+        "[forge-artifact] action=handoff mode=daemon "
+        "key=soldr/1/1/foo.tar handoff_ms=42 bytes=12345 sha256_ok=true"
+    ) in out
+
+    def fake_run_direct(run_cmd: list[str]) -> object:
+        recorded_cmds.append(run_cmd)
+        payload = json.dumps(
+            {
+                "via": "direct_upload",
+                "key": "soldr/1/1/foo.tar",
+                "size_bytes": 6789,
+                "sha256": "def",
+            }
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=99)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_direct)
+    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    out_direct = capsys.readouterr().out
+    assert (
+        "[forge-artifact] action=handoff mode=direct "
+        "key=soldr/1/1/foo.tar handoff_ms=99 bytes=6789 sha256_ok=true"
+    ) in out_direct
+
+
+def test_native_fetch_emits_structured_telemetry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = argparse.Namespace(
+        key="soldr/1/1/foo.tar",
+        out=str(tmp_path / "artifact"),
+        extract=True,
+        cache_url="https://artifacts.forge-ci.com",
+        token="dl-tok",
+        wait_secs=90,
+        force_python=False,
+    )
+
+    def fake_stream(run_cmd: list[str]) -> object:
+        assert run_cmd[:3] == ["/usr/local/bin/forge-artifact", "fetch", "--key"]
+        payload = json.dumps(
+            {
+                "key": "soldr/1/1/foo.tar",
+                "mode": "stream_lease",
+                "size_bytes": 54321,
+                "sha256": "abc",
+                "output_path": str(tmp_path / "artifact"),
+            }
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=150)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_stream)
+    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    out_stream = capsys.readouterr().out
+    assert (
+        "[forge-artifact] action=fetch mode=stream-spool "
+        "key=soldr/1/1/foo.tar fetch_ms=150 bytes=54321 sha256_ok=true"
+    ) in out_stream
+
+    def fake_r2(run_cmd: list[str]) -> object:
+        payload = json.dumps(
+            {
+                "key": "soldr/1/1/foo.tar",
+                "mode": "r2_direct",
+                "size_bytes": 98765,
+                "sha256": "def",
+                "output_path": str(tmp_path / "artifact"),
+            }
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=210)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_r2)
+    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    out_r2 = capsys.readouterr().out
+    assert (
+        "[forge-artifact] action=fetch mode=redirect-r2 "
+        "key=soldr/1/1/foo.tar fetch_ms=210 bytes=98765 sha256_ok=true"
+    ) in out_r2

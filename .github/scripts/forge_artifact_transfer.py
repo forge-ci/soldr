@@ -79,6 +79,19 @@ class LeaseResponse:
     sha256: str | None
 
 
+@dataclass(frozen=True)
+class NativeRunResult:
+    returncode: int
+    stdout: str
+    elapsed_ms: int
+
+
+@dataclass(frozen=True)
+class NativeTelemetry:
+    mode: str
+    size_bytes: int
+
+
 def _default_daemon_url() -> str | None:
     return (
         os.environ.get("FORGE_ARTIFACT_UPLOADER_URL")
@@ -244,19 +257,126 @@ def upload_direct_streaming(
     return UploadResult(size_bytes=file_digest.size_bytes, sha256=file_digest.sha256)
 
 
-def _run_native_handoff(native: str, args: argparse.Namespace) -> int:
+def _normalize_native_path(base_dir: Path, raw_path: str) -> str:
+    """Strip `base_dir` prefix for native `forge-artifact` (which joins `base_dir.join(p)`)."""
+    candidate = Path(raw_path)
+    try:
+        return candidate.relative_to(base_dir).as_posix()
+    except ValueError:
+        pass
+    resolved_base = base_dir.resolve()
+    resolved_candidate = (
+        candidate.resolve()
+        if candidate.is_absolute()
+        else (Path.cwd() / candidate).resolve()
+    )
+    if resolved_candidate.exists():
+        try:
+            return resolved_candidate.relative_to(resolved_base).as_posix()
+        except ValueError:
+            pass
+    return raw_path
+
+
+def _build_native_handoff_cmd(native: str, args: argparse.Namespace) -> list[str]:
     cmd = [native, "handoff", "--key", args.key, "--cache-url", args.cache_url]
-    if args.base_dir:
+    base_dir = Path(args.base_dir) if args.base_dir else None
+    if base_dir is not None:
         cmd += ["--base-dir", str(args.base_dir)]
     for p in args.paths:
-        cmd += ["--path", str(p)]
+        raw_p = str(p)
+        norm_p = (
+            _normalize_native_path(base_dir, raw_p) if base_dir is not None else raw_p
+        )
+        cmd += ["--path", norm_p]
     if args.daemon_url:
         cmd += ["--daemon-url", args.daemon_url]
     if args.token:
-        cmd += ["--token", args.token]
+        cmd += ["--token", args.token, "--fallback-direct"]
     if args.ttl_secs is not None:
         cmd += ["--ttl-secs", str(args.ttl_secs)]
-    return subprocess.run(cmd, check=False).returncode
+    return cmd
+
+
+def _run_native_cmd(cmd: list[str]) -> NativeRunResult:
+    start = time.monotonic()
+    with tempfile.TemporaryFile(mode="w+b") as stdout_file:
+        proc = subprocess.run(cmd, stdout=stdout_file, check=False)
+        elapsed_ms = int((time.monotonic() - start) * 1000)
+        stdout_file.seek(0)
+        raw_stdout = stdout_file.read().decode("utf-8", "replace")
+    if raw_stdout:
+        sys.stdout.write(raw_stdout)
+        if not raw_stdout.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+    return NativeRunResult(
+        returncode=proc.returncode,
+        stdout=raw_stdout,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+def _parse_last_json_object(stdout: str) -> object:
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    for idx in (text.rfind("\n{"), text.find("{")):
+        if idx >= 0:
+            candidate = text[idx:].lstrip()
+            try:
+                return json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def _parse_native_handoff_telemetry(stdout: str, default_mode: str) -> NativeTelemetry:
+    parsed = _parse_last_json_object(stdout)
+    if isinstance(parsed, dict):
+        via = _optional_str(parsed.get("via"))
+        if via == "daemon":
+            mode = "daemon"
+        elif via in ("direct_upload", "direct"):
+            mode = "direct"
+        else:
+            mode = default_mode
+        size_bytes = _optional_int(parsed.get("size_bytes")) or 0
+        return NativeTelemetry(mode=mode, size_bytes=size_bytes)
+    return NativeTelemetry(mode=default_mode, size_bytes=0)
+
+
+def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
+    parsed = _parse_last_json_object(stdout)
+    if isinstance(parsed, dict):
+        raw_mode = _optional_str(parsed.get("mode"))
+        if raw_mode in ("r2_direct", "redirect_r2", "redirect-r2"):
+            mode = "redirect-r2"
+        elif raw_mode in ("stream_lease", "stream_spool", "stream-spool"):
+            mode = "stream-spool"
+        else:
+            mode = raw_mode or "redirect-r2"
+        size_bytes = _optional_int(parsed.get("size_bytes")) or 0
+        return NativeTelemetry(mode=mode, size_bytes=size_bytes)
+    return NativeTelemetry(mode="redirect-r2", size_bytes=0)
+
+
+def _run_native_handoff(native: str, args: argparse.Namespace) -> int:
+    cmd = _build_native_handoff_cmd(native, args)
+    res = _run_native_cmd(cmd)
+    if res.returncode == 0:
+        default_mode = "daemon" if args.daemon_url else "direct"
+        telem = _parse_native_handoff_telemetry(res.stdout, default_mode)
+        print(
+            f"[forge-artifact] action=handoff mode={telem.mode} "
+            f"key={args.key} handoff_ms={res.elapsed_ms} "
+            f"bytes={telem.size_bytes} sha256_ok=true"
+        )
+    return res.returncode
 
 
 def _try_daemon_handoff(
@@ -471,7 +591,15 @@ def _run_native_fetch(native: str, args: argparse.Namespace) -> int:
         cmd.append("--extract")
     if args.token:
         cmd += ["--token", args.token]
-    return subprocess.run(cmd, check=False).returncode
+    res = _run_native_cmd(cmd)
+    if res.returncode == 0:
+        telem = _parse_native_fetch_telemetry(res.stdout)
+        print(
+            f"[forge-artifact] action=fetch mode={telem.mode} "
+            f"key={args.key} fetch_ms={res.elapsed_ms} "
+            f"bytes={telem.size_bytes} sha256_ok=true"
+        )
+    return res.returncode
 
 
 def _acquire_lease(
