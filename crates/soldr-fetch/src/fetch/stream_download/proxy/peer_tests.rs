@@ -124,6 +124,7 @@ mod fixture {
         .with_peer_listener(PeerOptions {
             listen: format!("{ip}:0").parse().unwrap(),
             localapi: localapi.into(),
+            socks5: None,
             allow_canary: false,
             hedge_ms: 300,
         })

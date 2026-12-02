@@ -53,11 +53,19 @@ struct Session {
     pid: u32,
     start_token: u64,
     socks5: Option<SocketAddrV4>,
+    joined: bool,
 }
 
 impl Session {
     fn is_live(&self) -> bool {
         inspect::process_start_token(self.pid) == Some(self.start_token)
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        let mut state = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut state, self)?;
+        state.persist(dir.join(SESSION))?;
+        Ok(())
     }
 }
 
@@ -165,6 +173,13 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
             "tailnet daemon is already active; run soldr tailnet down first".into(),
         ));
     }
+    let socket = dir.join(LOCALAPI);
+    if connect_unix(&socket, wait::PROBE, wait::PROBE).is_ok() {
+        return Err(SoldrError::Other(format!(
+            "tailnet socket {} is already in use",
+            socket.display()
+        )));
+    }
     let keyring = args
         .authkey_keyring
         .as_deref()
@@ -194,8 +209,19 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
         .stdout(Stdio::null())
         .stderr(log);
     let mut child = spawn::spawn_detached(&mut daemon)?;
-    let socket = dir.join(LOCALAPI);
     let joined = async {
+        let pid = child.id();
+        let start_token = inspect::process_start_token(pid)
+            .ok_or_else(|| io::Error::other("tailscaled exited during startup"))?;
+        let mut session = Session {
+            pid,
+            start_token,
+            socks5,
+            joined: false,
+        };
+        // Record ownership before login so an interrupted invocation can
+        // still stop its daemon without assuming the PID points to our child.
+        session.write(dir)?;
         wait_ready(&mut child, &socket).await?;
         let output = wait::output_for(
             Command::new(&bins.client).args(login_args(dir, &args, &key_file)),
@@ -206,26 +232,12 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
                 "tailscale login failed; verify the login server and auth key",
             ));
         }
-        let pid = child.id();
-        let start_token = inspect::process_start_token(pid).ok_or_else(|| {
-            io::Error::other("tailscaled exited before publishing its LocalAPI endpoint")
-        })?;
-        let mut state = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(
-            &mut state,
-            &Session {
-                pid,
-                start_token,
-                socks5,
-            },
-        )?;
-        state.persist(dir.join(SESSION))?;
-        Ok::<(), io::Error>(())
+        session.joined = true;
+        session.write(dir)
     }
     .await;
     if let Err(error) = joined {
         let _ = child.kill();
-        let _ = child.wait();
         return Err(SoldrError::Other(format!(
             "{error}; daemon log: {}",
             dir.join("tailscaled.log").display()
@@ -242,6 +254,24 @@ fn print_endpoint(socket: &Path, socks5: Option<SocketAddrV4>) {
     }
 }
 
+pub(crate) fn proxy_endpoint() -> io::Result<Option<(PathBuf, Option<SocketAddrV4>)>> {
+    if facts::os() != facts::HostOs::Linux {
+        return Ok(None);
+    }
+    let paths = SoldrPaths::new().map_err(io::Error::other)?;
+    let dir = paths.root.join("tailnet");
+    match running_process::broker::secure_dir::private_dir_permissions_are_private(&dir) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    active(&dir)?
+        .filter(|session| session.joined)
+        .map(|session| Ok((dir.canonicalize()?.join(LOCALAPI), session.socks5)))
+        .transpose()
+}
+
 pub(crate) async fn run(command: TailnetCommand) -> Result<(), SoldrError> {
     if facts::os() != facts::HostOs::Linux {
         return Err(SoldrError::Other("tailnet bootstrap requires Linux".into()));
@@ -249,6 +279,7 @@ pub(crate) async fn run(command: TailnetCommand) -> Result<(), SoldrError> {
     let paths = SoldrPaths::new()?;
     let dir = paths.root.join("tailnet");
     running_process::broker::secure_dir::ensure_private_dir(&dir)?;
+    let dir = dir.canonicalize()?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -265,6 +296,14 @@ pub(crate) async fn run(command: TailnetCommand) -> Result<(), SoldrError> {
         println!("tailnet daemon is inactive");
         return Ok(());
     };
+    if !session.joined {
+        if matches!(command, TailnetCommand::Down) && session.is_live() {
+            terminate::signal_pid(session.pid, false)?;
+        } else {
+            println!("tailnet daemon has not joined; run soldr tailnet down before retrying");
+        }
+        return Ok(());
+    }
     let bins = tailscale::ensure(&paths).await?;
     let socket = dir.join(LOCALAPI);
     let mut client = Command::new(&bins.client);
@@ -291,6 +330,35 @@ pub(crate) async fn run(command: TailnetCommand) -> Result<(), SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailnet_up_is_a_builtin_and_requires_a_key_source() {
+        use clap::Parser;
+
+        let args = [
+            "soldr",
+            "tailnet",
+            "up",
+            "--login-server",
+            "https://hs.forge-ci.com",
+        ];
+        assert!(crate::cli_args::Cli::try_parse_from(args).is_err());
+        let cli = crate::cli_args::Cli::try_parse_from(args.into_iter().chain([
+            "--authkey-file",
+            "/private/key",
+            "--ephemeral-canary",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::cli_args::Commands::Tailnet {
+                command: TailnetCommand::Up(UpArgs {
+                    ephemeral_canary: true,
+                    ..
+                })
+            }
+        ));
+    }
 
     #[test]
     fn non_root_configures_userspace_socks5() {

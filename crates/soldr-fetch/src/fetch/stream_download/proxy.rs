@@ -75,7 +75,7 @@ mod oci;
 pub use oci::hosts::containerd_hosts_toml;
 #[path = "proxy/peer.rs"]
 mod peer;
-pub use peer::PeerOptions;
+pub use peer::{peer_listen_addr, peer_probe, PeerOptions};
 #[path = "proxy/policy.rs"]
 pub mod policy;
 #[path = "proxy/quota.rs"]

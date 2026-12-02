@@ -1,7 +1,7 @@
 //! Tailnet archive transport. Only the public, verified blob namespace is shared.
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -25,10 +25,12 @@ const PROBE: Duration = Duration::from_millis(150);
 const DERP_MAX: u64 = 1 << 20;
 const QUARANTINE: Duration = Duration::from_secs(600);
 const PREFIX: &str = "/peer/v1/blob/sha256/";
+const EXPLICIT_PROBE_DEADLINE: Duration = Duration::from_secs(10);
 
 pub struct PeerOptions {
     pub listen: SocketAddr,
     pub localapi: PathBuf,
+    pub socks5: Option<SocketAddrV4>,
     pub allow_canary: bool,
     pub hedge_ms: u64,
 }
@@ -95,11 +97,22 @@ impl Peer {
         let fixture = ip.is_loopback();
         #[cfg(not(test))]
         let fixture = false;
-        if !fixture && !is_tailnet_ip(ip) {
+        let userspace = options.socks5.is_some();
+        if userspace && ip != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+            return Err(io::Error::other(
+                "userspace peer listener requires 127.0.0.1",
+            ));
+        }
+        if !userspace && !fixture && !is_tailnet_ip(ip) {
             return Err(io::Error::other("peer listener requires a Tailscale IP"));
         }
         let status: Status = localapi(&options.localapi, "status").await?;
-        if !status.tailscale_ips.contains(&ip) {
+        let assigned = if userspace {
+            status.tailscale_ips.iter().copied().any(is_tailnet_ip)
+        } else {
+            status.tailscale_ips.contains(&ip)
+        };
+        if !assigned {
             return Err(io::Error::other(
                 "peer listener IP is not assigned by tailscaled",
             ));
@@ -115,6 +128,29 @@ impl Peer {
             },
         ))
     }
+}
+
+/// Resolve the listener address for a running Tailscale daemon.
+pub async fn peer_listen_addr(
+    localapi_path: &Path,
+    port: u16,
+    userspace: bool,
+) -> io::Result<SocketAddr> {
+    let status: Status = localapi(localapi_path, "status").await?;
+    let ip = status
+        .tailscale_ips
+        .into_iter()
+        .filter(|ip| is_tailnet_ip(*ip))
+        .min_by_key(IpAddr::is_ipv6)
+        .ok_or_else(|| io::Error::other("tailscaled has no assigned tailnet IP"))?;
+    Ok(SocketAddr::new(
+        if userspace {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            ip
+        },
+        port,
+    ))
 }
 
 async fn localapi<T: serde::de::DeserializeOwned>(path: &Path, endpoint: &str) -> io::Result<T> {
@@ -151,10 +187,17 @@ impl Peer {
         caller: SocketAddr,
     ) -> io::Result<()> {
         let options = &self.options;
-        if !is_tailnet_ip(caller.ip()) && !(cfg!(test) && caller.ip().is_loopback()) {
+        // Userspace tailscaled associates its forwarded loopback connection's
+        // source address and port with the remote peer in LocalAPI WhoIs.
+        let forwarded = (options.socks5.is_some() || cfg!(test)) && caller.ip().is_loopback();
+        if !is_tailnet_ip(caller.ip()) && !forwarded {
             return respond_status(&mut socket, 403).await;
         }
-        let whois = localapi::<WhoIs>(&options.localapi, &format!("whois?addr={caller}")).await;
+        // Read the request before WhoIs. The netstack publishes its mapping
+        // before the remote client can send data, after connecting locally.
+        let request = timeout(CONTROL_DEADLINE, read_head(&mut socket)).await??;
+        let whois =
+            localapi::<WhoIs>(&options.localapi, &format!("whois?addr={caller}&proto=tcp")).await;
         if !whois.is_ok_and(|who| {
             allowed(
                 who.node.tags.as_deref().unwrap_or_default(),
@@ -164,7 +207,6 @@ impl Peer {
             return respond_status(&mut socket, 403).await;
         }
 
-        let request = timeout(CONTROL_DEADLINE, read_head(&mut socket)).await??;
         if !matches!(request.method.as_str(), "GET" | "HEAD") {
             return respond_status(&mut socket, 405).await;
         }
@@ -342,10 +384,13 @@ impl Peer {
         #[cfg(test)]
         let port = self.fixture_dial_port.unwrap_or(port);
         for (derp, ip) in candidates.into_iter().take(3) {
-            let addr = SocketAddr::new(ip, port);
+            let endpoint = PeerEndpoint {
+                addr: SocketAddr::new(ip, port),
+                socks5: self.options.socks5,
+            };
             let target = format!("{PREFIX}{digest}");
             probes.spawn(async move {
-                let (_, head) = timeout(PROBE, request(addr, "HEAD", &target))
+                let (_, head) = timeout(PROBE, request(endpoint, "HEAD", &target))
                     .await
                     .ok()?
                     .ok()?;
@@ -355,7 +400,7 @@ impl Peer {
                 } else {
                     max_bytes
                 };
-                (length <= limit).then_some((addr, target, length, limit))
+                (length <= limit).then_some((endpoint, target, length, limit))
             });
         }
         let mut available = Vec::new();
@@ -366,13 +411,13 @@ impl Peer {
         }
         // Prefer direct paths, then try probes in completion order within each path class.
         available.sort_by_key(|candidate| candidate.3 != max_bytes);
-        for (addr, target, length, limit) in available {
-            match download(addr, &target, digest, dir, length, limit, first_byte).await {
+        for (endpoint, target, length, limit) in available {
+            match download(endpoint, &target, digest, dir, length, limit, first_byte).await {
                 Ok(Some(blob)) => return Some(blob),
                 Ok(None) => {
                     self.quarantined
                         .lock()
-                        .insert(addr.ip(), Instant::now() + QUARANTINE);
+                        .insert(endpoint.addr.ip(), Instant::now() + QUARANTINE);
                     inner.stats.peer_mismatches.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(_) => {}
@@ -382,12 +427,101 @@ impl Peer {
     }
 }
 
-async fn request(
+#[derive(Clone, Copy)]
+struct PeerEndpoint {
     addr: SocketAddr,
+    socks5: Option<SocketAddrV4>,
+}
+
+async fn connect(endpoint: PeerEndpoint) -> io::Result<TcpStream> {
+    let Some(socks5) = endpoint.socks5 else {
+        return TcpStream::connect(endpoint.addr).await;
+    };
+    if !socks5.ip().is_loopback() {
+        return Err(io::Error::other(
+            "tailnet SOCKS5 listener must be on loopback",
+        ));
+    }
+    let mut stream = TcpStream::connect(socks5).await?;
+    stream.write_all(&[5, 1, 0]).await?;
+    let mut greeting = [0; 2];
+    stream.read_exact(&mut greeting).await?;
+    if greeting != [5, 0] {
+        return Err(io::Error::other(
+            "tailnet SOCKS5 refused no-auth negotiation",
+        ));
+    }
+    let mut packet = vec![5, 1, 0];
+    match endpoint.addr.ip() {
+        IpAddr::V4(ip) => {
+            packet.push(1);
+            packet.extend(ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            packet.push(4);
+            packet.extend(ip.octets());
+        }
+    }
+    packet.extend(endpoint.addr.port().to_be_bytes());
+    stream.write_all(&packet).await?;
+    let mut reply = [0; 4];
+    stream.read_exact(&mut reply).await?;
+    if reply[..3] != [5, 0, 0] {
+        return Err(io::Error::other("tailnet SOCKS5 connection failed"));
+    }
+    let size = match reply[3] {
+        1 => 4,
+        3 => usize::from(stream.read_u8().await?),
+        4 => 16,
+        _ => return Err(io::Error::other("invalid tailnet SOCKS5 address type")),
+    };
+    let mut address = [0; 257];
+    stream.read_exact(&mut address[..size + 2]).await?;
+    Ok(stream)
+}
+
+/// Probe a peer's version endpoint and report the path in the LocalAPI netmap.
+pub async fn peer_probe(
+    localapi_path: &Path,
+    socks5: Option<SocketAddrV4>,
+    addr: SocketAddr,
+) -> io::Result<&'static str> {
+    if !is_tailnet_ip(addr.ip()) {
+        return Err(io::Error::other("peer probe requires a tailnet IP"));
+    }
+    let (_, head) = timeout(
+        EXPLICIT_PROBE_DEADLINE,
+        request(PeerEndpoint { addr, socks5 }, "HEAD", "/peer/version"),
+    )
+    .await??;
+    if head.target != "200" {
+        return Err(io::Error::other(format!(
+            "peer probe returned HTTP {}",
+            head.target
+        )));
+    }
+    let status: Status = localapi(localapi_path, "status").await?;
+    Ok(status
+        .peer
+        .unwrap_or_default()
+        .into_values()
+        .find(|peer| peer.tailscale_ips.contains(&addr.ip()))
+        .map_or("unknown", |peer| {
+            if peer.cur_addr.is_empty() {
+                "DERP"
+            } else {
+                "direct"
+            }
+        }))
+}
+
+async fn request(
+    endpoint: PeerEndpoint,
     method: &str,
     target: &str,
 ) -> io::Result<(TcpStream, super::Head)> {
-    let mut socket = TcpStream::connect(addr).await?;
+    let mut socket = connect(endpoint).await?;
+    let addr = endpoint.addr;
     socket
         .write_all(
             format!("{method} {target} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
@@ -408,7 +542,7 @@ fn response_length(head: &super::Head) -> Option<u64> {
 // None reports a digest mismatch. Transport and local spool errors do not
 // quarantine an otherwise healthy peer.
 async fn download(
-    addr: SocketAddr,
+    endpoint: PeerEndpoint,
     target: &str,
     digest: &str,
     dir: &Path,
@@ -416,7 +550,7 @@ async fn download(
     limit: u64,
     first_byte: &tokio::sync::Notify,
 ) -> io::Result<Option<(tempfile::NamedTempFile, u64, bool)>> {
-    let (mut socket, head) = timeout(STALL, request(addr, "GET", target)).await??;
+    let (mut socket, head) = timeout(STALL, request(endpoint, "GET", target)).await??;
     if response_length(&head) != Some(expected_length)
         || expected_length > limit
         || head.body.len() as u64 > expected_length
@@ -452,4 +586,44 @@ async fn download(
         return Ok(None);
     }
     Ok(Some((temp, expected_length, publish)))
+}
+
+#[cfg(test)]
+mod socks5_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn userspace_peer_connects_through_socks5() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let socks5 = match listener.local_addr().unwrap() {
+            SocketAddr::V4(addr) => addr,
+            SocketAddr::V6(_) => panic!("expected IPv4 loopback"),
+        };
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            stream.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            stream.write_all(&[5, 0]).await.unwrap();
+            let mut request = [0; 10];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [5, 1, 0, 1, 100, 101, 102, 103, 0x1e, 0xc6]);
+            stream
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0, 42])
+                .await
+                .unwrap();
+        };
+        let client = async {
+            let mut stream = connect(PeerEndpoint {
+                addr: "100.101.102.103:7878".parse().unwrap(),
+                socks5: Some(socks5),
+            })
+            .await
+            .unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 42);
+        };
+        timeout(CONTROL_DEADLINE, async { tokio::join!(server, client) })
+            .await
+            .unwrap();
+    }
 }

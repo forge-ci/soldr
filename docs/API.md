@@ -3073,6 +3073,10 @@ setting remains the Docker Hub configuration.
 ### Tailnet archive peers
 
 Enable the peer tier with `soldr proxy serve --store <path> --peer-listen <tailscale-ip>:7878`.
+On a Linux host without a managed Tailscale daemon, use `soldr tailnet up`
+and bind with `--peer-listen tailnet:7878`. The proxy discovers the private
+daemon's LocalAPI and uses its loopback SOCKS5 listener in userspace mode.
+See the [archive peer canary runbook](TAILNET_CANARY.md) for setup and probing.
 Run peers on the same port. Each listener checks its address against the local
 Tailscale daemon and authorizes callers with LocalAPI WhoIs. It accepts
 `tag:soldr-cache` by default. Pass `--peer-allow-canary` to also accept
