@@ -35,6 +35,22 @@ class ChooseTests(unittest.TestCase):
         )
         self.assertEqual(chosen.identity, "D:")
 
+    def test_equal_free_space_prefers_shortest_root_path(self) -> None:
+        long_ws = select_extract_volume.Volume(
+            root=Path("/actions-runner/_work/soldr/soldr"),
+            identity="/",
+            free=50 * GIB,
+            total=100 * GIB,
+        )
+        short_tmp = select_extract_volume.Volume(
+            root=Path("/actions-runner/_work/_temp"),
+            identity="/",
+            free=50 * GIB,
+            total=100 * GIB,
+        )
+        chosen = select_extract_volume.choose([long_ws, short_tmp])
+        self.assertEqual(chosen.root, short_tmp.root)
+
     def test_no_candidates_yields_none(self) -> None:
         self.assertIsNone(select_extract_volume.choose([]))
 

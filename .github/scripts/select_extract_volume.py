@@ -178,11 +178,24 @@ def candidate_roots(
 
 
 def choose(volumes: list[Volume]) -> Volume | None:
-    """The roomiest volume, ties broken by identity so runs are reproducible."""
+    """The roomiest volume, ties broken by shortest path then identity.
+
+    soldr#4519: when multiple POSIX candidates live on the same filesystem
+    (equal free space, e.g. ``_work/_temp`` vs ``_work/soldr/soldr`` vs
+    ``/tmp``), prefer the shortest root path so redirected ``TMPDIR`` Unix
+    socket paths stay well under Linux's 107-byte ``sun_path`` ceiling.
+    """
 
     if not volumes:
         return None
-    return sorted(volumes, key=lambda volume: (-volume.free, volume.identity))[0]
+    return sorted(
+        volumes,
+        key=lambda volume: (
+            -volume.free,
+            len(volume.root.as_posix()),
+            volume.identity,
+        ),
+    )[0]
 
 
 def is_writable(root: Path, probe_name: str) -> bool:

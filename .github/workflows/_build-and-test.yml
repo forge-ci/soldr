@@ -94,9 +94,17 @@ jobs:
       # Median nextest stage: 1,441,985 ms at 1 thread (6 samples) ->
       # 1,200,200 ms at 2 (3 samples), a 4.0 min saving, with every
       # threads=2 sample faster than every baseline sample and zero TIMEOUT
-      # lines. soldr#3024 now measures 4 threads after compiler-admission and
-      # Cargo-orchestration OOM fixes; an OOM is a Soldr scheduling defect.
-      NEXTEST_TEST_THREADS: "4"
+      # lines. soldr#3024 measured 4 threads on 4-vCPU hosted runners after
+      # compiler-admission and Cargo-orchestration OOM fixes.
+      #
+      # soldr#4519: leave NEXTEST_TEST_THREADS unset so `soldr ci-test`'s own
+      # memory-and-CPU-aware admission (`test_admission.rs`) sizes concurrency
+      # automatically: 4 on 4-vCPU GitHub-hosted runners (throttling down if
+      # memory is tight to prevent OOM), 4 on hard-quota `--cpus=4` containers,
+      # and up to 12 on 64-CPU soft-quota Dell runners (honoring host hints via
+      # `SOLDR_NEXTEST_MAX_THREADS`, `SOLDR_RUNNER_CPUS`, or
+      # `SETUP_SOLDR_PERSISTENT_DESCRIPTOR`). Nested compilers remain bounded
+      # by Soldr's canonical admission gate.
       # soldr#3138 -- paired with `[test-groups.soldr-cold-start-linux]
       # max-threads = 2` in `.config/nextest.toml`. The two must move together.
       #
@@ -219,7 +227,7 @@ jobs:
       # bootstrap-embeds-zccache: 1.15.0
       # bootstrap-zccache-pending: 1.15.26
       - name: Setup pinned soldr toolchain
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -634,9 +642,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Clear setup-soldr's bootstrap-only legacy caps at the source-owned
-          # boundary. Explicit overrides remain untouched outside this lane.
-          unset CARGO_BUILD_JOBS SOLDR_JOBS
+          # Clear setup-soldr's bootstrap-only legacy caps (including its
+          # NEXTEST_TEST_THREADS=1 default) so source Soldr's own memory-and-CPU
+          # admission owns both compiler and Nextest concurrency.
+          unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           real_cargo=$("$source_soldr" rustup which cargo)
           cargo_guard="${RUNNER_TEMP}/soldr-ci-cargo-guard"

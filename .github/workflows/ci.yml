@@ -298,7 +298,7 @@ jobs:
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
       - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           cache: false
           build-cache: false
@@ -456,7 +456,7 @@ jobs:
 
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -635,7 +635,7 @@ jobs:
       # uses a published soldr solely to build the source driver (soldr#3934).
       - name: Set up soldr for bootstrap build
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           toolchain: 1.98.1
           cook-delta: false
@@ -1232,7 +1232,7 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           toolchain: 1.98.1
           cook-delta: false

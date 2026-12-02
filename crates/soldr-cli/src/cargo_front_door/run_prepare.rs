@@ -434,6 +434,11 @@ fn build_child_cargo_command(
         .build_like_cargo
         .then(|| job_budget::apply(args, &mut command));
 
+    // Automatically bound `soldr cargo nextest run` when neither the caller's
+    // environment nor argv pins test concurrency, preventing OOM on hosted
+    // runners and runaway fan-out on high-CPU soft-quota hosts.
+    let _ = nextest_admission::apply(args, &mut command);
+
     // soldr#4014: codegen units are selected per build intent rather than
     // pinned in the manifest. Shipping builds get one unit; everything else
     // keeps Cargo's default unless `SOLDR_CODEGEN_UNITS` opts in.

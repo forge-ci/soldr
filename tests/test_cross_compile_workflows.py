@@ -396,10 +396,11 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     # the validation DAG or leak an old daemon route into nested tests.
     flattened = " ".join(build_and_test.split())
     assert build_and_test.count("name: Run prescribed host validation") == 1
-    # soldr#3024: four Linux test processes can overlap while every nested
-    # compiler remains governed by Soldr's shared/exclusive admission. The
-    # Windows-target cold-build override still reserves the complete pool.
-    assert 'NEXTEST_TEST_THREADS: "4"' in build_and_test
+    # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
+    # so `soldr ci-test` auto-sizes from CPUs, cgroup/host memory, and host
+    # runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells) while
+    # nested compilers stay under Soldr admission.
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     # The driver is built into its own target dir under the runner temp:
     # `soldr cook`'s cargo-chef skeleton build overwrites every bin in the
     # workspace target dir with a `fn main() {}` stub.
@@ -925,7 +926,7 @@ def test_external_zccache_bootstraps_get_exclusive_service_access() -> None:
     # execution uses four processes; nested compilers still enter the same
     # exclusive-aware service admission path.
     assert "exclusive compiler admission" in build_and_test
-    assert 'NEXTEST_TEST_THREADS: "4"' in build_and_test
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     assert "Enlarge swap (OOM headroom)" in build_and_test
 
 
@@ -997,7 +998,7 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # assertion follows the logic rather than being dropped.
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48" in release
+        "uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
@@ -1075,7 +1076,7 @@ def test_release_wheels_use_soldr_with_legacy_hooks_for_other_platforms() -> Non
 
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48" in release
+        "uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
