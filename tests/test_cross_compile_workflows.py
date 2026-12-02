@@ -396,12 +396,11 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     # the validation DAG or leak an old daemon route into nested tests.
     flattened = " ".join(build_and_test.split())
     assert build_and_test.count("name: Run prescribed host validation") == 1
-    # soldr#3024 / soldr#4519: 4 threads on hosted runners, 12 on 64-CPU
-    # self-hosted Dell runners while nested compilers stay under Soldr admission.
-    assert (
-        "NEXTEST_TEST_THREADS: ${{ runner.environment == 'self-hosted' && '12' || '4' }}"
-        in build_and_test
-    )
+    # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
+    # so `soldr ci-test` auto-sizes from CPUs, cgroup/host memory, and host
+    # runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells) while
+    # nested compilers stay under Soldr admission.
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     # The driver is built into its own target dir under the runner temp:
     # `soldr cook`'s cargo-chef skeleton build overwrites every bin in the
     # workspace target dir with a `fn main() {}` stub.
@@ -927,10 +926,7 @@ def test_external_zccache_bootstraps_get_exclusive_service_access() -> None:
     # execution uses four processes; nested compilers still enter the same
     # exclusive-aware service admission path.
     assert "exclusive compiler admission" in build_and_test
-    assert (
-        "NEXTEST_TEST_THREADS: ${{ runner.environment == 'self-hosted' && '12' || '4' }}"
-        in build_and_test
-    )
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     assert "Enlarge swap (OOM headroom)" in build_and_test
 
 

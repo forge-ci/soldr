@@ -11,7 +11,7 @@ mod nextest_resident_lease;
 mod parse;
 pub(crate) mod plan;
 mod policy_prefetch;
-mod test_admission;
+pub(crate) mod test_admission;
 mod test_pressure;
 mod test_targets;
 

@@ -66,6 +66,9 @@ fn explain_plan_with_limits(
 
 const ADMISSION_KNOBS: &[&str] = &[
     "SOLDR_CI_TEST_LOGICAL_CPUS",
+    "SOLDR_RUNNER_CPUS",
+    "SOLDR_NEXTEST_MAX_THREADS",
+    "SETUP_SOLDR_PERSISTENT_DESCRIPTOR",
     "SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB",
     "SOLDR_CI_TEST_PER_TEST_MEMORY_MIB",
     "SOLDR_CI_TEST_MEMORY_RESERVE_MIB",
@@ -927,4 +930,33 @@ fn runtime_pressure_marks_and_the_per_test_ceiling_are_frozen_into_the_plan() {
     assert_eq!(admission["per_test_budget_bytes"], 512 * MIB);
     assert_eq!(admission["pause_below_available_bytes"], 512 * MIB);
     assert_eq!(admission["resume_at_available_bytes"], 1024 * MIB);
+}
+
+#[test]
+fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
+    // 64-CPU / 90 GiB Dell soft-mode container is automatically capped at 12.
+    let (plan, _) = admission_plan("64", "92160", None, &[]);
+    assert_eq!(nextest_test_threads_argument(&plan), "12");
+    assert_eq!(object(&plan, "test_admission")["source"], "measured");
+
+    // Host/runner env can raise the automatic cap (still bounded by memory).
+    let (plan, _) = admission_plan("64", "92160", None, &[("SOLDR_NEXTEST_MAX_THREADS", "16")]);
+    assert_eq!(nextest_test_threads_argument(&plan), "16");
+
+    // SOLDR_RUNNER_CPUS caps logical_cpus when SOLDR_CI_TEST_LOGICAL_CPUS is unset.
+    let mut command = isolated_soldr_command();
+    command
+        .current_dir(workspace_root())
+        .args(["ci-test", "--explain-plan", "--format", "json"])
+        .env_remove("CARGO_BUILD_JOBS")
+        .env_remove("SOLDR_JOBS")
+        .env_remove("NEXTEST_TEST_THREADS");
+    pin_admission_envelope(&mut command, None, Some("92160"));
+    command.env("SOLDR_RUNNER_CPUS", "4");
+    configure_dylint_identity(&mut command);
+    let output = command.output().expect("run soldr ci-test --explain-plan");
+    assert!(output.status.success());
+    let plan: Value = serde_json::from_slice(&output.stdout).expect("JSON plan");
+    assert_eq!(nextest_test_threads_argument(&plan), "4");
+    assert_eq!(object(&plan, "test_admission")["logical_cpus"], 4);
 }

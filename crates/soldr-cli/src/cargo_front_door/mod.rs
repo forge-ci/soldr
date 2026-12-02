@@ -64,6 +64,7 @@ mod log_summary;
 mod nested_cargo;
 /// soldr#2924 — direct nested-Cargo self-lock guard.
 mod nested_cargo_guard;
+mod nextest_admission;
 pub(crate) mod no_cache_detach;
 mod orphan_rmeta;
 /// `--porcelain` / `SOLDR_PORCELAIN` machine-readable front-door mode.

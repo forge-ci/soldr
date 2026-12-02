@@ -94,13 +94,17 @@ jobs:
       # Median nextest stage: 1,441,985 ms at 1 thread (6 samples) ->
       # 1,200,200 ms at 2 (3 samples), a 4.0 min saving, with every
       # threads=2 sample faster than every baseline sample and zero TIMEOUT
-      # lines. soldr#3024 now measures 4 threads after compiler-admission and
-      # Cargo-orchestration OOM fixes; an OOM is a Soldr scheduling defect.
-      # soldr#4519: 64-CPU Dell self-hosted runners have ~81+ GiB MemAvailable
-      # during nextest and ran at 4 threads (422s). Use 12 threads on
-      # self-hosted runners while keeping 4 on 4-vCPU hosted runners; nested
-      # compilers remain bounded by Soldr's canonical admission gate.
-      NEXTEST_TEST_THREADS: ${{ runner.environment == 'self-hosted' && '12' || '4' }}
+      # lines. soldr#3024 measured 4 threads on 4-vCPU hosted runners after
+      # compiler-admission and Cargo-orchestration OOM fixes.
+      #
+      # soldr#4519: leave NEXTEST_TEST_THREADS unset so `soldr ci-test`'s own
+      # memory-and-CPU-aware admission (`test_admission.rs`) sizes concurrency
+      # automatically: 4 on 4-vCPU GitHub-hosted runners (throttling down if
+      # memory is tight to prevent OOM), 4 on hard-quota `--cpus=4` containers,
+      # and up to 12 on 64-CPU soft-quota Dell runners (honoring host hints via
+      # `SOLDR_NEXTEST_MAX_THREADS`, `SOLDR_RUNNER_CPUS`, or
+      # `SETUP_SOLDR_PERSISTENT_DESCRIPTOR`). Nested compilers remain bounded
+      # by Soldr's canonical admission gate.
       # soldr#3138 -- paired with `[test-groups.soldr-cold-start-linux]
       # max-threads = 2` in `.config/nextest.toml`. The two must move together.
       #
