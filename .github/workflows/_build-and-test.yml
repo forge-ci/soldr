@@ -521,6 +521,11 @@ jobs:
         run: |
           set -euo pipefail
           artifact_dir="${RUNNER_TEMP}/host-source-driver"
+          python3 .github/scripts/ci_artifact_archive.py unpack \
+            --archive "$artifact_dir/${{ inputs.source_driver_artifact_name }}.tar.zst" \
+            --dest "$artifact_dir" \
+            --if-exists \
+            --remove-archive
           artifact_soldr="$artifact_dir/soldr"
           expected_sha="${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}"
           test -f "$artifact_dir/source-sha"

@@ -348,6 +348,17 @@ jobs:
           name: ${{ inputs.bootstrap_artifact_name }}
           path: ${{ runner.temp }}/soldr-bin
 
+      - name: Unpack shared bootstrap soldr artifact
+        if: inputs.bootstrap_artifact_name != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_artifact_archive.py unpack \
+            --archive "$RUNNER_TEMP/soldr-bin/${{ inputs.bootstrap_artifact_name }}.tar.zst" \
+            --dest "$RUNNER_TEMP/soldr-bin" \
+            --if-exists \
+            --remove-archive
+
       - name: Restore cached bootstrap soldr binaries
         id: bootstrap_cache
         if: (contains(inputs.target, 'apple-darwin') || contains(inputs.target, 'pc-windows-msvc')) && inputs.bootstrap_artifact_name == ''
@@ -954,6 +965,31 @@ jobs:
           fi
           ls -la dist/
 
+      # forge-ci/gh-runner#558: pre-compress dist/package/ (80-235 MiB raw
+      # binary + tools + fixtures) and recompress the nextest archive from
+      # nextest's single-threaded default level 3 to multi-threaded zstd -9
+      # before handoff or wrapping in a compression-level: 0 zip. Keeps
+      # Node.js zlib off the hot path while slashing ~3x wire bytes over the
+      # ~30-35 Mbps Dell WAN uplink.
+      - name: Compress artifact bundle (zstd -9)
+        if: inputs.upload_test_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          soldr_args=()
+          if [ -n "${SOLDR_BINARY:-}" ] && [ -x "${SOLDR_BINARY}" ]; then
+            soldr_args=(--soldr-bin "$SOLDR_BINARY")
+          fi
+          python3 .github/scripts/ci_artifact_archive.py pack \
+            --stage-dir dist/package \
+            --output dist/package.tar.zst \
+            --zstd-level 9 \
+            "${soldr_args[@]}"
+          python3 .github/scripts/ci_artifact_archive.py recompress \
+            --archive "dist/${{ inputs.artifact_name }}-tests.tar.zst" \
+            --zstd-level 9
+          ls -la dist/
+
       # gh-runner#568: opt-in fast-path handoff to per-runner async uploader /
       # artifacts.forge-ci.com (Render.com + R2). Exits in <2s on self-hosted
       # runners with `forge-artifact daemon` running; falls back transparently
@@ -971,7 +1007,7 @@ jobs:
           if python3 .github/scripts/forge_artifact_transfer.py handoff \
             --key "$key" \
             --base-dir dist \
-            --path dist/package \
+            --path dist/package.tar.zst \
             --path "dist/${{ inputs.artifact_name }}-tests.tar.zst"; then
             echo "uploaded=true" >> "$GITHUB_OUTPUT"
           else
@@ -985,14 +1021,11 @@ jobs:
         with:
           name: ${{ inputs.artifact_name }}
           path: |
-            dist/package/
+            dist/package.tar.zst
             dist/${{ inputs.artifact_name }}-tests.tar.zst
           if-no-files-found: error
           retention-days: 7
-          # soldr#4519: fast level-1 compression shrinks the raw ~176 MiB
-          # `dist/package/soldr` binary ~3x while adding negligible CPU overhead
-          # over the already-zstd nextest archive.
-          compression-level: 1
+          compression-level: 0 # already zstd -9 compressed above
 
       # soldr#1799 — surface build XML logs + JSONL compile journals so
       # toolchain-home leakage and warm-run recompile storms are

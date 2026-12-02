@@ -117,6 +117,7 @@ pub fn run(
     stage_dir: Option<PathBuf>,
     input: Option<PathBuf>,
     extract_dir: Option<PathBuf>,
+    zstd_level: Option<i32>,
 ) -> Result<(), SoldrError> {
     match (input, extract_dir) {
         (Some(input), Some(extract_dir)) => {
@@ -140,15 +141,17 @@ pub fn run(
     let output = output.ok_or_else(|| {
         SoldrError::Other("`soldr archive` requires `--output` when not extracting".into())
     })?;
+    let level = zstd_level.unwrap_or(ARCHIVE_ZSTD_LEVEL);
 
     if let Some(stage_dir) = stage_dir {
-        let report = build_stage_dir_archive(&stage_dir, &output)?;
+        let report = build_stage_dir_archive_with_level(&stage_dir, &output, level)?;
         println!(
-            "soldr archive: wrote {} from {} ({} bytes, {} entries)",
+            "soldr archive: wrote {} from {} ({} bytes, {} entries, zstd level {})",
             report.output.display(),
             stage_dir.display(),
             report.bytes,
             report.entries.len(),
+            level,
         );
         return Ok(());
     }
@@ -159,12 +162,13 @@ pub fn run(
         None => TargetTriple::detect()?,
     };
     let sources = resolve_sources(&paths, &target)?;
-    let report = build_archive(&sources, &output)?;
+    let report = build_archive_with_level(&sources, &output, level)?;
     println!(
-        "soldr archive: wrote {} ({} bytes, {} entries)",
+        "soldr archive: wrote {} ({} bytes, {} entries, zstd level {})",
         report.output.display(),
         report.bytes,
         report.entries.len(),
+        level,
     );
     Ok(())
 }
@@ -259,6 +263,15 @@ fn find_latest_cached_tool(bin_root: &Path, stem: &str, binary_name: &str) -> Op
 /// stripping. Compression: `ARCHIVE_ZSTD_LEVEL` with built-in
 /// multithreading.
 pub fn build_archive(sources: &ArchiveSources, output: &Path) -> Result<ArchiveReport, SoldrError> {
+    build_archive_with_level(sources, output, ARCHIVE_ZSTD_LEVEL)
+}
+
+/// Same as [`build_archive`] with an explicit zstd compression level.
+pub fn build_archive_with_level(
+    sources: &ArchiveSources,
+    output: &Path,
+    zstd_level: i32,
+) -> Result<ArchiveReport, SoldrError> {
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(SoldrError::Io)?;
@@ -294,7 +307,7 @@ pub fn build_archive(sources: &ArchiveSources, output: &Path) -> Result<ArchiveR
     let out_file = File::create(output)
         .map_err(|e| SoldrError::Other(format!("create {}: {e}", output.display())))?;
     let out_buf = BufWriter::with_capacity(4 * 1024 * 1024, out_file);
-    let mut encoder = streaming::ZstdEncoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
+    let mut encoder = streaming::ZstdEncoder::new(out_buf, zstd_level)
         .map_err(|e| SoldrError::Other(format!("zstd init: {e}")))?;
     // Use all cores; this is a release-packaging command, not a
     // wrapper-fast-path operation.
@@ -351,6 +364,15 @@ pub fn build_stage_dir_archive(
     stage_dir: &Path,
     output: &Path,
 ) -> Result<ArchiveReport, SoldrError> {
+    build_stage_dir_archive_with_level(stage_dir, output, ARCHIVE_ZSTD_LEVEL)
+}
+
+/// Same as [`build_stage_dir_archive`] with an explicit zstd compression level.
+pub fn build_stage_dir_archive_with_level(
+    stage_dir: &Path,
+    output: &Path,
+    zstd_level: i32,
+) -> Result<ArchiveReport, SoldrError> {
     if !stage_dir.is_dir() {
         return Err(SoldrError::Other(format!(
             "stage directory not found: {}",
@@ -374,7 +396,7 @@ pub fn build_stage_dir_archive(
     let out_file = File::create(output)
         .map_err(|e| SoldrError::Other(format!("create {}: {e}", output.display())))?;
     let out_buf = BufWriter::with_capacity(4 * 1024 * 1024, out_file);
-    let mut encoder = streaming::ZstdEncoder::new(out_buf, ARCHIVE_ZSTD_LEVEL)
+    let mut encoder = streaming::ZstdEncoder::new(out_buf, zstd_level)
         .map_err(|e| SoldrError::Other(format!("zstd init: {e}")))?;
     let workers = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -852,6 +874,35 @@ mod tests {
         assert_eq!(
             std::fs::read(extract.join("manifest.json")).expect("manifest"),
             br#"{"schema_version":3}"#,
+        );
+    }
+
+    #[test]
+    fn stage_dir_archive_with_level_9_round_trips() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stage = tmp.path().join("stage");
+        let nested = stage.join("tools");
+        std::fs::create_dir_all(&nested).unwrap();
+        let payload = vec![0x42u8; 64 * 1024];
+        write_fake(&stage, "soldr", &payload);
+        write_fake(&nested, "cargo-nextest", b"fake-nextest");
+        let out = tmp.path().join("package.tar.zst");
+
+        let report =
+            build_stage_dir_archive_with_level(&stage, &out, 9).expect("stage archive level 9");
+        assert_eq!(report.entries.len(), 2);
+        assert!(report.bytes < payload.len() as u64);
+
+        let extract = tmp.path().join("extract");
+        let count = extract_archive(&out, &extract).expect("extract level 9");
+        assert_eq!(count, 2);
+        assert_eq!(
+            std::fs::read(extract.join("soldr")).expect("soldr"),
+            payload
+        );
+        assert_eq!(
+            std::fs::read(extract.join("tools").join("cargo-nextest")).expect("nextest"),
+            b"fake-nextest",
         );
     }
 }

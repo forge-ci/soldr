@@ -667,14 +667,31 @@ jobs:
           "$RUNNER_TEMP/soldr-bin/soldr" --version
           printf '%s\n' "${{ needs.ci-mode.outputs.checkout_sha }}" > "$RUNNER_TEMP/soldr-bin/source-sha"
 
+      # forge-ci/gh-runner#558: pre-compress the ~225 MiB dev ELF at zstd -9
+      # using soldr's built-in multi-threaded archive encoder before wrapping
+      # in a compression-level: 0 zip so self-hosted Dell runners behind the
+      # ~30-35 Mbps WAN uplink don't push raw bytes while still skipping
+      # single-threaded Node.js zlib in upload-artifact.
+      - name: Package bootstrap soldr artifact (zstd -9)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soldr-bootstrap-artifact"
+          "$RUNNER_TEMP/soldr-bin/soldr" archive \
+            --stage-dir "$RUNNER_TEMP/soldr-bin" \
+            --output "$RUNNER_TEMP/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst" \
+            --zstd-level 9
+          ls -lh "$RUNNER_TEMP/soldr-bin/soldr" \
+            "$RUNNER_TEMP/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst"
+
       - name: Upload bootstrap soldr artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: soldr-ci-bootstrap-linux-gnu
-          path: ${{ runner.temp }}/soldr-bin
+          path: ${{ runner.temp }}/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+          compression-level: 0 # already zstd -9 compressed above
 
   # soldr#1051 / #1038: all cross-builds go through the consolidated
   # _ci-cross-build-linux.yml workflow on ubuntu-24.04. Each pair
@@ -710,6 +727,9 @@ jobs:
       artifact_name: soldr-ci-e2e-linux-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      # No paired target-run consumer (see comment above); don't upload an
+      # unread ~500 MiB artifact over the shared WAN uplink (gh-runner#558).
+      upload_test_archive: false
 
   # ---------- Linux ARM64 (gnu) ----------
   e2e-linux-arm64-build:
@@ -1071,6 +1091,16 @@ jobs:
           name: soldr-ci-bootstrap-linux-gnu
           path: ${{ runner.temp }}/soldr-bin
 
+      - name: Unpack shared bootstrap soldr artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive "$RUNNER_TEMP/soldr-bin/soldr-ci-bootstrap-linux-gnu.tar.zst" \
+            --dest "$RUNNER_TEMP/soldr-bin" \
+            --if-exists \
+            --remove-archive
+
       - name: Prepare Rust toolchain and target through Soldr
         shell: bash
         run: |
@@ -1290,6 +1320,12 @@ jobs:
       - name: Live SOLDR_LINKER=reld fetch + link probe
         shell: bash
         run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive dist/package.tar.zst \
+            --dest dist/package \
+            --if-exists \
+            --remove-archive
           # soldr#3539: the artifact ships soldr once; derive soldr-daemon.
           cp dist/package/soldr.exe dist/package/soldr-daemon.exe
           uv run --no-project --python 3.13 python \
@@ -1318,6 +1354,12 @@ jobs:
           path: dist
       - name: Live SOLDR_LINKER=reld fetch + link probe
         run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive dist/package.tar.zst \
+            --dest dist/package \
+            --if-exists \
+            --remove-archive
           # soldr's own daemon spawn needs the sidecar binary executable too
           # (soldr#3276 §6 CI iteration: a daemon spawn "Permission denied"
           # on macOS traced back to only `soldr` itself being chmod +x'd).
