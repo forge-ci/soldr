@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from crate_graph import changed_paths
-from cross_dylint import skip_reason
+from cross_dylint import reaches_rust_compile, skip_reason
 from local_gate import run_captured
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,6 +81,15 @@ def select_checks(
         "yes",
     }:
         return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
+    if not reaches_rust_compile(changed):
+        return SelectedChecks(
+            checks=(),
+            skip_reason=(
+                "rust lint: SKIPPED (soldr#4570) -- no change reaches a Rust compile "
+                "(workflows, docs, Python tests or the ci-lint pin only)"
+            ),
+            skipped_count=len(checks),
+        )
     reason = skip_reason(root, changed)
     if reason is None:
         return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
@@ -213,9 +222,11 @@ def run_rust_lint() -> int:
     plan = select_checks(targets, host, ROOT, changed_paths(ROOT))
     if plan.skip_reason is not None and plan.skipped_count:
         print(
-            f"{plan.skip_reason} [skipped {plan.skipped_count} cross-target dylint check(s)]",
+            f"{plan.skip_reason} [skipped {plan.skipped_count} check(s)]",
             flush=True,
         )
+    if not plan.checks:
+        return 0
     _batch_ensure_cross_targets(targets, host)
     checks = plan.checks
     workers = resolve_parallelism(len(checks))
