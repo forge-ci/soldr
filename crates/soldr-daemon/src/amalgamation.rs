@@ -18,10 +18,126 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
 use zccache::compiler::CompilerFamily;
 #[cfg(test)]
 use zccache::embedded::{HostAdmissionClassifier, HostAdmissionError, HostCompilerRequest};
+
+/// Default effective available memory floor (16 GiB) below which C/C++
+/// amalgamations request exclusive admission (soldr#4452).
+pub(crate) const DEFAULT_EXCLUSIVE_BELOW_AVAILABLE_GIB: u64 = 16;
+
+/// Emergency switch to disable the exclusive resource gate entirely (`off`,
+/// `0`, `false`, `no`). Enabled by default (soldr#4452).
+pub const EXCLUSIVE_GATE_ENV_VAR: &str = "SOLDR_EXCLUSIVE_GATE";
+
+/// Override `[jobs].exclusive_below_available_gib` from the environment
+/// (soldr#4452).
+pub const EXCLUSIVE_BELOW_AVAILABLE_GIB_ENV_VAR: &str = "SOLDR_EXCLUSIVE_BELOW_AVAILABLE_GIB";
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Whether the exclusive resource gate is enabled (`SOLDR_EXCLUSIVE_GATE` is
+/// not an explicit off value). Pure for unit testing.
+pub(crate) fn exclusive_gate_enabled(env: Option<&str>) -> bool {
+    !env.is_some_and(crate::core::is_off_value)
+}
+
+/// Resolve the exclusive memory threshold in bytes (env overrides config,
+/// defaulting to 16 GiB; `0` disables memory-triggered exclusivity).
+pub(crate) fn exclusive_threshold_bytes(env: Option<&str>, config_gib: Option<u64>) -> u64 {
+    let gib = env
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .or(config_gib)
+        .unwrap_or(DEFAULT_EXCLUSIVE_BELOW_AVAILABLE_GIB);
+    gib.saturating_mul(GIB)
+}
+
+/// Whether a compiler invocation is a real C/C++ amalgamation (soldr#4452).
+///
+/// Rust units are **never** exclusive: they are governed by adaptive weighted
+/// capacity instead of the all-or-nothing exclusive gate.
+pub(crate) fn is_c_amalgamation_request(
+    family: CompilerFamily,
+    args: &[String],
+    source: Option<&Path>,
+) -> bool {
+    if !matches!(
+        family,
+        CompilerFamily::Gcc | CompilerFamily::Clang | CompilerFamily::Msvc
+    ) {
+        return false;
+    }
+    if let Some(path) = source {
+        if is_c_amalgamation_path(path) {
+            return true;
+        }
+    }
+    args.iter()
+        .filter(|arg| {
+            !(arg.starts_with('-') || (family == CompilerFamily::Msvc && arg.starts_with('/')))
+        })
+        .filter(|arg| has_source_extension(arg))
+        .any(|arg| is_c_amalgamation_path(Path::new(arg)))
+}
+
+fn is_c_amalgamation_path(path: &Path) -> bool {
+    let known = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| KNOWN_AMALGAMATIONS.contains(&name));
+    known || file_len(path).is_some_and(|bytes| bytes >= AMALGAMATION_BYTES)
+}
+
+/// Pure exclusive-gate decision core (soldr#4452):
+/// - Emergency switch `gate_enabled == false` -> never exclusive.
+/// - Non-C/C++ amalgamation (including every Rust crate) -> never exclusive.
+/// - C/C++ amalgamation -> exclusive only when effective available memory is
+///   below `threshold_bytes` (or unreadable when `threshold_bytes > 0`).
+pub(crate) fn needs_exclusive(
+    is_c_amalgamation: bool,
+    available_bytes: Option<u64>,
+    threshold_bytes: u64,
+    gate_enabled: bool,
+) -> bool {
+    if !gate_enabled || !is_c_amalgamation || threshold_bytes == 0 {
+        return false;
+    }
+    available_bytes.is_none_or(|available| available < threshold_bytes)
+}
+
+/// Resolved exclusive-gate configuration owned by `ResidentCompileAdmission`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExclusivePolicy {
+    pub enabled: bool,
+    pub below_available_bytes: u64,
+}
+
+impl Default for ExclusivePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            below_available_bytes: DEFAULT_EXCLUSIVE_BELOW_AVAILABLE_GIB * GIB,
+        }
+    }
+}
+
+impl ExclusivePolicy {
+    pub(crate) fn from_env_and_config(paths: &crate::core::SoldrPaths) -> Self {
+        let config_gib = paths
+            .load_config()
+            .ok()
+            .and_then(|cfg| cfg.jobs.exclusive_below_available_gib);
+        Self {
+            enabled: exclusive_gate_enabled(std::env::var(EXCLUSIVE_GATE_ENV_VAR).ok().as_deref()),
+            below_available_bytes: exclusive_threshold_bytes(
+                std::env::var(EXCLUSIVE_BELOW_AVAILABLE_GIB_ENV_VAR)
+                    .ok()
+                    .as_deref(),
+                config_gib,
+            ),
+        }
+    }
+}
 
 /// Sources at least this large are treated as amalgamations.
 ///

@@ -3,6 +3,7 @@ use crate::adaptive_admission::{
     capacity::{Capacity, Permit},
     codegen_cost, compile_cost, metadata_only, Target,
 };
+use crate::amalgamation::ExclusivePolicy;
 use crate::host_slot_pool::{AdmissionPriority, HostSlotPermit, HostSlotPool};
 use std::future::Future;
 use std::pin::Pin;
@@ -19,6 +20,9 @@ pub(crate) struct ResidentCompileAdmission {
     /// soldr#4332: optional host-wide compile slot pool shared across all
     /// daemons for the same user/host so isolated roots cannot oversubscribe.
     host_pool: Option<Arc<HostSlotPool>>,
+    /// soldr#4452: exclusive resource gate restricted to real C/C++
+    /// amalgamations under memory pressure, with emergency off switch.
+    exclusive_policy: ExclusivePolicy,
     /// soldr#3152 shadow mode: where each admitted Rust compile's estimated
     /// peak memory is logged. `None` disables the log.
     estimate_log: Option<std::path::PathBuf>,
@@ -57,9 +61,32 @@ impl ResidentCompileAdmission {
         Self {
             capacity,
             host_pool: None,
+            exclusive_policy: ExclusivePolicy::default(),
             estimate_log: None,
             unit_history: None,
         }
+    }
+
+    /// Construct the daemon's live compile admission policy with host-wide
+    /// slot pooling (soldr#4332), memory-gated exclusive policy (soldr#4452),
+    /// shadow memory logging, and unit history wired from `paths`.
+    pub(crate) fn for_daemon(
+        target: Target,
+        paths: &crate::core::SoldrPaths,
+        unit_history: crate::daemon::unit_memory_history::UnitMemoryHistory,
+    ) -> Self {
+        Self::with_target(target)
+            .with_host_pool_from_env()
+            .with_exclusive_policy(ExclusivePolicy::from_env_and_config(paths))
+            .with_estimate_log(crate::memory_estimate::estimate_log_path(paths))
+            .with_unit_history(unit_history)
+    }
+
+    /// Override the exclusive-gate policy (soldr#4452).
+    #[must_use]
+    pub(crate) fn with_exclusive_policy(mut self, policy: ExclusivePolicy) -> Self {
+        self.exclusive_policy = policy;
+        self
     }
 
     /// Attach the default host-wide slot pool (soldr#4332), unless disabled via
@@ -202,17 +229,27 @@ impl ResidentCompileAdmission {
     fn available_permits(&self) -> usize {
         self.capacity.available_permits()
     }
-}
 
-impl HostAdmissionClassifier for ResidentCompileAdmission {
-    fn requires_exclusive(
+    fn evaluate_exclusive(
         &self,
         request: &HostCompilerRequest<'_>,
-    ) -> Result<bool, HostAdmissionError> {
-        // soldr#4331: Soldr's own heavy units are weighted in `acquire`, not
-        // sent to zccache's all-or-nothing resource lock, which held a compile
-        // slot while it drained every other compile.
-        let exclusive = false;
+        available_bytes: Option<u64>,
+    ) -> bool {
+        let gate_enabled = self.exclusive_policy.enabled
+            && crate::amalgamation::exclusive_gate_enabled(
+                request.env_value(crate::amalgamation::EXCLUSIVE_GATE_ENV_VAR),
+            );
+        let is_c_amalgamation = crate::amalgamation::is_c_amalgamation_request(
+            request.family(),
+            request.args(),
+            request.source(),
+        );
+        let exclusive = crate::amalgamation::needs_exclusive(
+            is_c_amalgamation,
+            available_bytes,
+            self.exclusive_policy.below_available_bytes,
+            gate_enabled,
+        );
         if let Some(log) = &self.estimate_log {
             crate::memory_estimate::shadow_with_history(
                 log,
@@ -222,7 +259,35 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
                 self.unit_history.as_ref(),
             );
         }
-        Ok(exclusive)
+        exclusive
+    }
+}
+
+impl HostAdmissionClassifier for ResidentCompileAdmission {
+    fn requires_exclusive(
+        &self,
+        request: &HostCompilerRequest<'_>,
+    ) -> Result<bool, HostAdmissionError> {
+        Ok(self.evaluate_exclusive(
+            request,
+            soldr_platform::host::resources::effective_available_memory_bytes(),
+        ))
+    }
+
+    fn decide_exclusive(
+        &self,
+        request: &HostCompilerRequest<'_>,
+        _built_in: bool,
+    ) -> Result<Option<bool>, HostAdmissionError> {
+        // soldr#4452: override zccache's unconditional built-in predicate so
+        // Rust crates (including zccache/zccache_cli_core/zccache_daemon_core)
+        // are NEVER exclusive, and real C/C++ amalgamations take the exclusive
+        // gate only when effective available memory is below the configured
+        // floor and SOLDR_EXCLUSIVE_GATE is not off.
+        Ok(Some(self.evaluate_exclusive(
+            request,
+            soldr_platform::host::resources::effective_available_memory_bytes(),
+        )))
     }
 
     fn acquire<'a>(

@@ -921,6 +921,9 @@ adaptive = true
 adaptive_ceiling = 64
 adaptive_memory_reserve_bytes = 2147483648  # 2 GiB
 adaptive_memory_per_slot_bytes = 1073741824 # 1 GiB
+# C/C++ amalgamations request exclusive admission only below this available
+# memory floor (GiB). Defaults to 16 GiB; Rust units are never exclusive.
+exclusive_below_available_gib = 16
 ```
 
 `SOLDR_JOBS` (including `soldr --jobs`), `[jobs].max_parallel_compiles`,
@@ -928,6 +931,8 @@ and `ZCCACHE_MAX_PARALLEL_COMPILES` each select a fixed budget, in that
 order of precedence. Set `SOLDR_ADAPTIVE_ADMISSION=0` or `[jobs].adaptive = false`
 to use the fixed topology default. `SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES` and
 `SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES` override the matching config values.
+`SOLDR_EXCLUSIVE_BELOW_AVAILABLE_GIB` overrides `[jobs].exclusive_below_available_gib`,
+and `SOLDR_EXCLUSIVE_GATE=off` disables the exclusive resource gate entirely.
 The daemon reads these settings at startup.
 
 Metadata-only Rust requests such as check, Clippy, and Dylint start at
