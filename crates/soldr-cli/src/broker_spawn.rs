@@ -703,7 +703,10 @@ fn broker_instance_at(runtime: &tokio::runtime::Runtime, endpoint: &str) -> Opti
     broker_snapshot_at(runtime, endpoint).map(|(instance, _pid)| instance)
 }
 
-fn broker_snapshot_at(runtime: &tokio::runtime::Runtime, endpoint: &str) -> Option<(String, u32)> {
+pub(crate) fn broker_snapshot_at(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+) -> Option<(String, u32)> {
     crate::platform::wait::block_on_for(
         runtime,
         async {

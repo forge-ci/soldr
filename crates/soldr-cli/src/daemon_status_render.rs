@@ -26,6 +26,7 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             .and_then(|c| c.jobs.max_parallel_compiles),
     );
     let jobs_match = info.compile_jobs as usize == local.jobs;
+    let broker_skew = crate::broker_skew::probe_broker_skew();
 
     if json {
         let payload = serde_json::json!({
@@ -34,6 +35,7 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             "pkg_version": claimed_pkg,
             "pkg_version_matches_cli": true,
             "cli_pkg_version": env!("CARGO_PKG_VERSION"),
+            "broker_skew": broker_skew,
             "pid": info.pid,
             "generation": info.generation,
             "uptime_secs": info.uptime_secs,
@@ -61,6 +63,14 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
         "soldr-daemon: pid={} generation={} uptime={}s requests={} protocol={}",
         info.pid, info.generation, info.uptime_secs, info.request_count, info.version
     );
+    if let Some(skew) = &broker_skew {
+        println!(
+            "  broker: MISMATCH — running {} (this cli: {}); retire with `{}`",
+            crate::broker_skew::short_broker_identity(&skew.running_broker),
+            crate::broker_skew::short_broker_identity(&skew.this_soldr),
+            skew.remedy,
+        );
+    }
     match info.in_flight_compiles {
         Some(count) => println!("  in-flight compiles: {count}"),
         None => println!("  in-flight compiles: unknown (daemon does not report it)"),
