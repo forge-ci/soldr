@@ -185,10 +185,61 @@ including executable files. Unix runners also support relative symlinks
 whose targets contain no parent traversal.
 
 `run` writes `target/attestation.json` by default. Pass `--attestation`
-to choose a different client path. The JSON records the requested commit, source digests, runner,
-command, and exit code. It is an unsigned record from the trusted runner.
-The CI commit-trailer verification under `ci-attestations.yml` uses a
-different format.
+to choose a different client path. The v1 JSON records the requested commit, source digests, runner,
+command, and exit code.
+
+### Signed Remote Worker Attestation v2 (soldr#4490)
+
+Every remote session also publishes a signed v2 proof at `attestation-v2.json` alongside the
+legacy `attestation.json`.
+
+- **Worker-derived tree identity:** The worker computes the exact Git SHA-1 tree ID (`HEAD^{tree}`)
+  directly from the verified blobs it materialized and executed. Any caller-supplied `base_commit`
+  is recorded as informational metadata only and is never trusted for tree identity.
+- **Per-step outcomes:** For lint runs, `soldr` records every planned step's `gate`, `label`,
+  `tool`, `target`, exact `args`, `status` (`passed`, `failed`, `skipped`, `missing`), `exit_code`,
+  and `duration_ms`.
+- **Signing key isolation:** Configure the worker's Ed25519 signing key with
+  `soldr remote serve --attestation-key-file /path/to/attestation-v2.key` (or
+  `SOLDR_REMOTE_ATTESTATION_KEY_FILE`, defaulting to `<root>/credentials/attestation-v2.key` with
+  mode `0600`). The key stays outside session/slot directories, and `SOLDR_REMOTE_ATTESTATION_KEY_FILE`
+  is stripped from every workload child process before compilation starts. Inspect the worker's
+  public key hex with `soldr remote attestation-key-id --key-file /path/to/attestation-v2.key`.
+- **Verifier contract (`prooft`):** Verifiers pin the trusted worker Ed25519 public key in base
+  policy (never trusting an unpinned key embedded in the envelope) and verify:
+  1. `schema_version == 2` and `domain == "soldr-remote-attestation-v2"`,
+  2. strict Ed25519 signature over `"{domain}\0{payload_canonical_json}"` using the pinned public key,
+  3. `payload_sha256` and exact equality between the signed JSON payload and `statement`,
+  4. `statement.tree_id == HEAD^{tree}` (and `statement.repository` when pinned), and
+  5. per-step gate parity (all declared targets × `clippy` and `dylint` are `passed` with exact
+     `--workspace --all-targets` scope; any `failed`, `skipped`, `missing`, or scope-mismatched
+     step fails verification).
+
+Verify a downloaded v2 proof from the CLI with:
+
+```sh
+soldr remote verify-attestation \
+  --file target/attestation-v2.json \
+  --public-key "$PINNED_WORKER_PUBKEY_HEX" \
+  --tree "$(git rev-parse HEAD^{tree})" \
+  --repo forge-ci/soldr \
+  --require-targets x86_64-pc-windows-msvc,x86_64-pc-windows-gnu,aarch64-pc-windows-msvc,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+```
+
+### Opt-in and Fail-Closed Remote-Only Lint Mode
+
+Ordinary remote delegation is opt-in via `SOLDR_REMOTE_BUILD=1` and falls back to local builds
+if no worker responds. For remote gate execution where local Rust compilation must never start,
+pass `--remote-only` (or set `SOLDR_REMOTE_ONLY=1`):
+
+```sh
+soldr lint --check --cross-dylint --remote-only
+```
+
+In remote-only mode, `soldr` refuses to fall back locally: a missing worker, failed session,
+missing `attestation-v2.json`, or incomplete nine-target Clippy/Dylint matrix fails the command
+immediately without invoking local `rustc`/`clippy`/`dylint`. Repository guards, Python lint, and
+Python tests remain local.
 
 ### Session manifests and warm slots
 

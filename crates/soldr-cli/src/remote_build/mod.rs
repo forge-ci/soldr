@@ -2,6 +2,7 @@
 
 mod access;
 mod artifacts;
+pub(crate) mod attestation_v2;
 mod auth;
 pub(crate) mod auto;
 mod control;
@@ -67,6 +68,9 @@ enum RemoteCommand {
         /// File containing the separate Forge CI worker grant signing key.
         #[arg(long)]
         forge_key_file: Option<PathBuf>,
+        /// File containing the Ed25519 signing key for v2 remote attestations (stored outside build workloads).
+        #[arg(long)]
+        attestation_key_file: Option<PathBuf>,
         #[arg(long, default_value = "127.0.0.1:7744")]
         listen: SocketAddr,
         #[arg(long)]
@@ -80,6 +84,26 @@ enum RemoteCommand {
         /// Maximum parallel artifact transfers advertised to each client.
         #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=8))]
         artifact_streams: u8,
+    },
+    /// Create or read a worker Ed25519 attestation signing key and print its public key hex.
+    AttestationKeyId {
+        #[arg(long)]
+        key_file: PathBuf,
+    },
+    /// Verify a signed remote worker attestation v2 JSON file against a pinned worker key and HEAD^{tree}.
+    VerifyAttestation {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        public_key: String,
+        #[arg(long)]
+        tree: String,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        require_targets: Vec<String>,
+        #[arg(long)]
+        host: Option<String>,
     },
     /// Run a command against a Git checkout on the runner.
     Run(RunArgs),
@@ -223,6 +247,7 @@ pub(crate) async fn run(args: RemoteArgs) -> io::Result<i32> {
         } => peer::connect(&key, runner, listen, relay_only).await,
         RemoteCommand::Serve {
             forge_key_file,
+            attestation_key_file,
             listen,
             root,
             slots,
@@ -230,8 +255,37 @@ pub(crate) async fn run(args: RemoteArgs) -> io::Result<i32> {
             peer_key,
         } => {
             let auth = server_auth(forge_key_file.as_deref(), token_file.as_deref())?;
-            serve(listen, root, auth, slots, artifact_streams, peer_key).await
+            serve(
+                listen,
+                root,
+                auth,
+                slots,
+                artifact_streams,
+                peer_key,
+                attestation_key_file,
+            )
+            .await
         }
+        RemoteCommand::AttestationKeyId { key_file } => {
+            let signer = attestation_v2::AttestationSigner::load_or_create(&key_file, None)?;
+            println!("{}", signer.public_key_hex());
+            Ok(0)
+        }
+        RemoteCommand::VerifyAttestation {
+            file,
+            public_key,
+            tree,
+            repo,
+            require_targets,
+            host,
+        } => attestation_v2::verify_attestation_cli(
+            &file,
+            &public_key,
+            &tree,
+            repo.as_deref(),
+            &require_targets,
+            host.as_deref(),
+        ),
         RemoteCommand::Run(args) => submit_run(token_file.as_deref(), args).await,
         RemoteCommand::Fetch {
             endpoint,
@@ -289,10 +343,18 @@ async fn serve(
     slots: Option<u32>,
     artifact_streams: u8,
     peer_key: Option<PathBuf>,
+    attestation_key_file: Option<PathBuf>,
 ) -> io::Result<i32> {
     let listener = peer::loopback_listener(listen).await?;
     let address = listener.local_addr()?;
-    let serve = server::serve(listener, root, auth, slots, artifact_streams);
+    let serve = server::serve_with_attestation_key(
+        listener,
+        root,
+        auth,
+        slots,
+        artifact_streams,
+        attestation_key_file,
+    );
     if let Some(key) = peer_key {
         let (code, ()) = tokio::try_join!(serve, peer::serve(&key, address))?;
         Ok(code)

@@ -45,6 +45,9 @@ struct LintPlan {
     fmt_fix: bool,
     /// `--check`: verify formatting only, never rewrite.
     check_only: bool,
+    /// `--remote-only`: require remote worker execution and signed v2
+    /// attestation, failing closed without local Rust compilation (soldr#4490).
+    remote_only: bool,
 }
 
 impl LintPlan {
@@ -88,13 +91,15 @@ impl LintPlan {
         scope.retain(|arg| arg != "--cross-dylint");
         let check_only = scope.iter().any(|arg| arg == "--check");
         scope.retain(|arg| arg != "--check");
+        let remote_only_flag = scope.iter().any(|arg| arg == "--remote-only");
+        scope.retain(|arg| arg != "--remote-only");
         let ci_format = extract_ci_format(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Rust | LintMode::All)
-            && (host_only || cross_dylint || !explicit_targets.is_empty())
+            && (host_only || cross_dylint || remote_only_flag || !explicit_targets.is_empty())
         {
             return Err(SoldrError::Other(
-                "lint: --target, --host-only, and --cross-dylint are only valid for the rust or all suites".into(),
+                "lint: --target, --host-only, --cross-dylint, and --remote-only are only valid for the rust or all suites".into(),
             ));
         }
         if host_only && cross_dylint {
@@ -112,6 +117,7 @@ impl LintPlan {
             cross_dylint,
             fmt_fix: false,
             check_only,
+            remote_only: remote_only_flag,
         })
     }
 
@@ -167,6 +173,7 @@ impl LintPlan {
             cross_dylint: false,
             fmt_fix: false,
             check_only: false,
+            remote_only: false,
         })
     }
 
@@ -656,6 +663,18 @@ pub(crate) async fn run_lint(
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
+            if crate::remote_build::auto::remote_only::remote_only_requested(plan.remote_only) {
+                let host = crate::pyo3_detect::host_triple().to_owned();
+                let mut all_targets = vec![host];
+                all_targets.extend(cross_targets.iter().cloned());
+                return crate::remote_build::auto::remote_only::run_remote_only_lint(
+                    args,
+                    cache_enabled,
+                    &all_targets,
+                    plan.cross_dylint,
+                )
+                .await;
+            }
             let mut steps = plan.rust_plan(false, &cross_targets)?;
             if cargo_front_door::porcelain_lint::requested() {
                 // soldr#3958: one folded summary for the whole plan.

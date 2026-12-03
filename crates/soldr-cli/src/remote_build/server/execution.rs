@@ -102,6 +102,7 @@ pub(super) fn execute_action(
     request: &Start,
     transcript: &Transcript,
     runtime_requests: &Path,
+    step_report_path: &Path,
 ) -> io::Result<(std::process::Output, &'static str, bool)> {
     let action = Action::try_from(request.action).map_err(io::Error::other)?;
     let mut arguments = compile_args(action, &request.args, build_output)?;
@@ -113,7 +114,10 @@ pub(super) fn execute_action(
         }
         runtime::configure_runner(&mut arguments, soldr, source, runtime_requests)?;
     }
-    let full_lint = action == Action::Lint && arguments == ["rust", "--check"];
+    let full_lint = action == Action::Lint
+        && arguments.first().map(String::as_str) == Some("rust")
+        && arguments.iter().any(|arg| arg == "--check");
+    let action_kind = action;
     let action = action.worker_command(&mut arguments);
     let directory = match &request.work_dir {
         Some(directory) => {
@@ -132,6 +136,12 @@ pub(super) fn execute_action(
             .current_dir(&directory)
             .env("CARGO_TARGET_DIR", &target)
             .arg(action);
+        if action_kind == Action::Lint {
+            command.env(
+                super::super::attestation_v2::STEP_REPORT_ENV,
+                step_report_path,
+            );
+        }
         command
     };
     let result = transcript.run(command().args(&arguments))?;
