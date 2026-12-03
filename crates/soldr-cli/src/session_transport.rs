@@ -629,9 +629,15 @@ where
                             negotiated.connection_id,
                             route,
                         ));
+                        // soldr#4217: the broker's own handoff ack budget is
+                        // `DEFAULT_HANDOFF_ACK_DEADLINE` (5 s) before it falls
+                        // back to same-connection proxying. Give the client the
+                        // env-overridable `progress_silence` margin (5 s default)
+                        // rather than 100 ms so a loaded broker's fallback frame
+                        // is not cut short.
                         response_deadline = tokio::time::Instant::now()
                             + running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE
-                            + std::time::Duration::from_millis(100);
+                            + deadlines.progress_silence;
                         continue;
                     }
                     return Ok(route);
