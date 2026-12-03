@@ -265,6 +265,7 @@ env_keys! {
     SoldrToolchainOrigin = "SOLDR_TOOLCHAIN_ORIGIN": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_ORIGIN`.";
     SoldrToolchainRedirect = "SOLDR_TOOLCHAIN_REDIRECT": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_REDIRECT`.";
     SoldrToolchainRedirectUrl = "SOLDR_TOOLCHAIN_REDIRECT_URL": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_REDIRECT_URL`.";
+    SoldrToolchainStore = "SOLDR_TOOLCHAIN_STORE": Path, owned, public, "Host-shared content-addressed toolchain store directory.";
     SoldrTrampolineLog = "SOLDR_TRAMPOLINE_LOG": String, owned, internal, "Soldr configuration variable `SOLDR_TRAMPOLINE_LOG`.";
     SoldrTrampolining = "SOLDR_TRAMPOLINING": String, owned, internal, "Soldr configuration variable `SOLDR_TRAMPOLINING`.";
     SoldrTrustInheritedEnv = "SOLDR_TRUST_INHERITED_ENV": Bool = "0", owned, public, "Trust inherited soldr/zccache workspace environment variables.";
