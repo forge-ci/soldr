@@ -313,6 +313,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
         ), f"unexpected redirect-r2 fetch telemetry: {out_r2!r}"
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
@@ -523,15 +524,22 @@ def test_native_priority_and_daemon_url_forwarding_probes_help(
     )
     # v0.3.0 binary: --priority absent -> omitted cleanly
     cmd_v03 = MOD._build_native_handoff_cmd(
-        "/usr/local/bin/forge-artifact", ho_args, supports_priority=False
+        "/usr/local/bin/forge-artifact",
+        ho_args,
+        supports_priority=False,
+        supports_compress=False,
     )
     assert "--priority" not in cmd_v03
 
-    # v0.4.0+ binary: --priority supported -> forwarded
+    # v0.4.0 binary: --priority supported, --compress absent -> only --priority forwarded
     cmd_v04 = MOD._build_native_handoff_cmd(
-        "/usr/local/bin/forge-artifact", ho_args, supports_priority=True
+        "/usr/local/bin/forge-artifact",
+        ho_args,
+        supports_priority=True,
+        supports_compress=False,
     )
     assert cmd_v04[-2:] == ["--priority", "high"]
+    assert "--compress" not in cmd_v04
 
     # Fetch --daemon-url forwarding follows the same v0.3 vs v0.4 probe
     fe_args = argparse.Namespace(
@@ -716,6 +724,7 @@ def test_local_lan_fetch_fast_path_hit_and_fallbacks(
         assert "mode=redirect-r2" in captured.out
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_ci_workflows_wire_artifact_priority_and_windows_gnu_strip() -> None:
@@ -744,3 +753,492 @@ def test_ci_workflows_wire_artifact_priority_and_windows_gnu_strip() -> None:
     gnu_start = ci.index("  e2e-linux-x64-gnu-build:\n")
     gnu_end = ci.index("  e2e-linux-arm64-build:\n", gnu_start)
     assert "artifact_priority: low" in ci[gnu_start:gnu_end]
+
+
+def test_native_compress_forwarding_and_v04_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "package.tar").write_bytes(b"pkg")
+    monkeypatch.chdir(tmp_path)
+
+    parsed_default = MOD._build_parser().parse_args(
+        ["handoff", "--key", "soldr/1/1/a.tar", "--path", "dist/package.tar"]
+    )
+    assert parsed_default.compress == "auto"
+
+    parsed_zstd = MOD._build_parser().parse_args(
+        [
+            "handoff",
+            "--key",
+            "soldr/1/1/a.tar",
+            "--path",
+            "dist/package.tar",
+            "--compress",
+            "zstd",
+        ]
+    )
+    assert parsed_zstd.compress == "zstd"
+
+    ho_args = argparse.Namespace(
+        key="soldr/1/1/foo.tar",
+        base_dir="dist",
+        paths=["dist/package.tar"],
+        daemon_url="http://172.17.0.1:7891",
+        cache_url="https://artifacts.forge-ci.com",
+        token="up-tok",
+        ttl_secs=86400,
+        priority="normal",
+        compress="auto",
+        force_python=False,
+    )
+    # v0.4.0 binary: --compress absent -> omitted cleanly
+    cmd_v04 = MOD._build_native_handoff_cmd(
+        "/usr/local/bin/forge-artifact",
+        ho_args,
+        supports_priority=True,
+        supports_compress=False,
+    )
+    assert "--compress" not in cmd_v04
+
+    # v0.5.0+ binary: --compress supported -> forwarded with value
+    cmd_v05 = MOD._build_native_handoff_cmd(
+        "/usr/local/bin/forge-artifact",
+        ho_args,
+        supports_priority=True,
+        supports_compress=True,
+    )
+    assert cmd_v05[-2:] == ["--compress", "auto"]
+
+    ho_none = argparse.Namespace(**{**vars(ho_args), "compress": "none"})
+    cmd_none = MOD._build_native_handoff_cmd(
+        "/usr/local/bin/forge-artifact",
+        ho_none,
+        supports_priority=True,
+        supports_compress=True,
+    )
+    assert cmd_none[-2:] == ["--compress", "none"]
+
+    # Exercise real subprocess --help probe for v0.4 vs v0.5 stubs
+    stub_v04 = tmp_path / "forge-artifact-v04"
+    stub_v04.write_text("#!/bin/sh\necho '  --priority <PRIORITY>'\n", encoding="utf-8")
+    stub_v04.chmod(0o755)
+    assert not MOD._native_subcommand_supports_flag(
+        str(stub_v04), "handoff", "--compress"
+    )
+
+    stub_v05 = tmp_path / "forge-artifact-v05"
+    stub_v05.write_text(
+        "#!/bin/sh\necho '  --priority <PRIORITY>'\necho '  --compress <MODE>'\n",
+        encoding="utf-8",
+    )
+    stub_v05.chmod(0o755)
+    assert MOD._native_subcommand_supports_flag(str(stub_v05), "handoff", "--compress")
+
+
+def test_direct_r2_handoff_telemetry_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cases = [
+        {"via": "direct_r2", "size_bytes": 1111},
+        {"via": "direct-r2", "size_bytes": 2222},
+        {"mode": "direct_r2", "size_bytes": 3333},
+        {"mode": "direct-r2", "size_bytes": 4444},
+        {"via": "direct_upload", "mode": "direct_r2", "size_bytes": 5555},
+    ]
+    for payload in cases:
+        telem = MOD._parse_native_handoff_telemetry(json.dumps(payload), "direct")
+        assert telem.mode == "direct-r2", payload
+        assert telem.size_bytes == payload["size_bytes"]
+
+    monkeypatch.setattr(
+        MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
+    )
+    args = argparse.Namespace(
+        key="soldr/80/1/r2.tar",
+        base_dir=None,
+        paths=["a.bin"],
+        daemon_url=None,
+        cache_url="https://artifacts.forge-ci.com",
+        token="up-tok",
+        ttl_secs=86400,
+        force_python=False,
+    )
+
+    def fake_run_r2(_cmd: list[str]) -> object:
+        payload = json.dumps(
+            {"via": "direct_r2", "key": "soldr/80/1/r2.tar", "size_bytes": 424242}
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=77)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_r2)
+    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    out = capsys.readouterr().out
+    assert (
+        "[forge-artifact] action=handoff mode=direct-r2 "
+        "key=soldr/80/1/r2.tar handoff_ms=77 bytes=424242 sha256_ok=true"
+    ) in out
+
+
+@dataclass
+class _OidcMockState:
+    oidc_requests: list[tuple[str, str | None]]
+    exchange_jwts: list[str]
+    auth_headers: list[str | None]
+    expected_req_token: str = "gh-oidc-req-secret"
+    issued_jwt: str = "eyJhbGciOiJSUzI1NiJ9.mock-jwt.sig"
+    exchanged_token: str = "fo1.run-scoped-ephemeral-secret"
+    fail_oidc: bool = False
+    fail_exchange: bool = False
+    purge_status: int = 200
+    purge_paths: list[str] | None = None
+
+
+class _OidcMockServer(http.server.ThreadingHTTPServer):
+    state: _OidcMockState
+
+
+class _OidcMockHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def _state(self) -> _OidcMockState:
+        assert isinstance(self.server, _OidcMockServer)
+        return self.server.state
+
+    def _send_json(self, status: int, body: dict[str, object]) -> None:
+        raw = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        st = self._state()
+        if not self.path.startswith("/gh-oidc"):
+            self._send_json(404, {"error": "not found"})
+            return
+        st.oidc_requests.append((self.path, self.headers.get("Authorization")))
+        if st.fail_oidc:
+            self._send_json(500, {"error": "oidc unavailable"})
+            return
+        if self.headers.get("Authorization") != f"Bearer {st.expected_req_token}":
+            self._send_json(401, {"error": "unauthorized"})
+            return
+        self._send_json(200, {"value": st.issued_jwt})
+
+    def do_POST(self) -> None:
+        st = self._state()
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        if self.path != "/v1/auth/oidc":
+            self._send_json(404, {"error": "not found"})
+            return
+        if st.fail_exchange:
+            self._send_json(403, {"error": "invalid oidc jwt"})
+            return
+        payload = json.loads(raw.decode("utf-8"))
+        st.exchange_jwts.append(payload["token"])
+        self._send_json(200, {"token": st.exchanged_token})
+
+    def do_PUT(self) -> None:
+        st = self._state()
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        st.auth_headers.append(self.headers.get("Authorization"))
+        sha = hashlib.sha256(body).hexdigest()
+        self._send_json(200, {"size_bytes": len(body), "sha256": sha})
+
+    def do_DELETE(self) -> None:
+        st = self._state()
+        st.auth_headers.append(self.headers.get("Authorization"))
+        if st.purge_paths is not None:
+            st.purge_paths.append(self.path)
+        if st.purge_status != 200:
+            self._send_json(st.purge_status, {"error": "purge boom"})
+            return
+        self._send_json(200, {"deleted": 7, "bytes_reclaimed": 1048576})
+
+
+def _start_oidc_and_cache_server(
+    state: _OidcMockState,
+) -> tuple[_OidcMockServer, str]:
+    srv = _OidcMockServer(("127.0.0.1", 0), _OidcMockHandler)
+    srv.state = state
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv, f"http://127.0.0.1:{port}"
+
+
+def test_exchange_github_oidc_token_and_resolution_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    req_secret = "gh-oidc-req-secret"
+    jwt_secret = "eyJhbGciOiJSUzI1NiJ9.mock-jwt.sig"
+    fo1_secret = "fo1.run-scoped-ephemeral-secret"
+    static_secret = "static-fallback-secret"
+
+    state = _OidcMockState(
+        oidc_requests=[],
+        exchange_jwts=[],
+        auth_headers=[],
+        expected_req_token=req_secret,
+        issued_jwt=jwt_secret,
+        exchanged_token=fo1_secret,
+    )
+    srv, base_url = _start_oidc_and_cache_server(state)
+    try:
+        monkeypatch.setenv(
+            "ACTIONS_ID_TOKEN_REQUEST_URL", f"{base_url}/gh-oidc?api-version=2.0"
+        )
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", req_secret)
+        monkeypatch.delenv("FORGE_ARTIFACT_USE_OIDC", raising=False)
+
+        # Direct exchange helper appends &audience=<url_encoded cache_url>
+        tok = MOD.exchange_github_oidc_token(f"{base_url}/")
+        assert tok == fo1_secret
+        assert state.exchange_jwts == [jwt_secret]
+        req_path, req_auth = state.oidc_requests[-1]
+        assert req_auth == f"Bearer {req_secret}"
+        assert "api-version=2.0&audience=" in req_path
+        assert "http%3A%2F%2F127.0.0.1%3A" in req_path
+
+        # URL without query string uses ?audience=...
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"{base_url}/gh-oidc")
+        assert (
+            MOD.exchange_github_oidc_token(base_url, audience="custom-aud")
+            == fo1_secret
+        )
+        assert state.oidc_requests[-1][0] == "/gh-oidc?audience=custom-aud"
+
+        # Auto-OIDC when --token is omitted and OIDC env vars are present
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        (dist / "a.bin").write_bytes(b"payload")
+        ho_auto = argparse.Namespace(
+            key="soldr/1/1/auto.tar",
+            paths=[str(dist / "a.bin")],
+            base_dir=str(dist),
+            daemon_url=None,
+            cache_url=base_url,
+            token=None,
+            oidc=False,
+            ttl_secs=60,
+            force_python=True,
+        )
+        assert MOD.cmd_handoff(ho_auto) == 0
+        assert state.auth_headers[-1] == f"Bearer {fo1_secret}"
+
+        # FORGE_ARTIFACT_USE_OIDC=1 prefers OIDC over static token
+        monkeypatch.setenv("FORGE_ARTIFACT_USE_OIDC", "1")
+        ho_env = argparse.Namespace(**{**vars(ho_auto), "token": static_secret})
+        assert MOD.cmd_handoff(ho_env) == 0
+        assert state.auth_headers[-1] == f"Bearer {fo1_secret}"
+
+        # When OIDC fails and static token is set, gracefully fall back and never leak tokens
+        state.fail_exchange = True
+        ho_fallback = argparse.Namespace(
+            **{**vars(ho_auto), "token": static_secret, "oidc": True}
+        )
+        assert MOD.cmd_handoff(ho_fallback) == 0
+        assert state.auth_headers[-1] == f"Bearer {static_secret}"
+        captured = capsys.readouterr()
+        assert "falling back to static token" in captured.err
+        combined = captured.out + captured.err
+        for secret in (req_secret, jwt_secret, fo1_secret, static_secret):
+            assert secret not in combined
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_purge_prefix_success_oidc_and_best_effort(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    req_secret = "gh-oidc-req-secret"
+    fo1_secret = "fo1.purge-scoped-secret"
+    state = _OidcMockState(
+        oidc_requests=[],
+        exchange_jwts=[],
+        auth_headers=[],
+        expected_req_token=req_secret,
+        exchanged_token=fo1_secret,
+        purge_paths=[],
+    )
+    srv, base_url = _start_oidc_and_cache_server(state)
+    try:
+        monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL", raising=False)
+        monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", raising=False)
+        monkeypatch.delenv("FORGE_ARTIFACT_USE_OIDC", raising=False)
+
+        # Static token purge-prefix via CLI main()
+        rc = MOD.main(
+            [
+                "purge-prefix",
+                "--cache-url",
+                base_url,
+                "--prefix",
+                "soldr/12345/",
+                "--token",
+                "purge-tok",
+            ]
+        )
+        assert rc == 0
+        assert state.purge_paths == ["/v1/artifacts/prefix/soldr/12345/"]
+        assert state.auth_headers[-1] == "Bearer purge-tok"
+        out = capsys.readouterr().out.strip()
+        assert out == (
+            "[forge-artifact] action=purge-prefix mode=r2 "
+            "prefix=soldr/12345/ deleted=7 bytes_reclaimed=1048576"
+        )
+
+        # OIDC purge-prefix via CLI main()
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"{base_url}/gh-oidc")
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", req_secret)
+        rc_oidc = MOD.main(
+            [
+                "purge-prefix",
+                "--cache-url",
+                base_url,
+                "--prefix",
+                "soldr/99999/",
+                "--oidc",
+            ]
+        )
+        assert rc_oidc == 0
+        assert state.auth_headers[-1] == f"Bearer {fo1_secret}"
+        assert "prefix=soldr/99999/ deleted=7 bytes_reclaimed=1048576" in (
+            capsys.readouterr().out
+        )
+
+        # HTTP 500 without --best-effort raises
+        state.purge_status = 500
+        with pytest.raises(RuntimeError, match="purge-prefix HTTP 500"):
+            MOD.main(
+                [
+                    "purge-prefix",
+                    "--cache-url",
+                    base_url,
+                    "--prefix",
+                    "soldr/12345/",
+                    "--token",
+                    "purge-tok",
+                ]
+            )
+
+        # HTTP 500 with --best-effort logs warning and exits 0
+        rc_be = MOD.main(
+            [
+                "purge-prefix",
+                "--cache-url",
+                base_url,
+                "--prefix",
+                "soldr/12345/",
+                "--token",
+                "purge-tok",
+                "--best-effort",
+            ]
+        )
+        assert rc_be == 0
+        captured = capsys.readouterr()
+        assert "--best-effort" in captured.err
+        assert "purge-tok" not in captured.err
+
+        # OIDC failure with --best-effort also exits 0 without leaking secrets
+        state.fail_oidc = True
+        rc_oidc_be = MOD.main(
+            [
+                "purge-prefix",
+                "--cache-url",
+                base_url,
+                "--prefix",
+                "soldr/12345/",
+                "--oidc",
+                "--best-effort",
+            ]
+        )
+        assert rc_oidc_be == 0
+        captured_oidc = capsys.readouterr()
+        assert "--best-effort" in captured_oidc.err
+        assert req_secret not in captured_oidc.err
+        assert fo1_secret not in captured_oidc.err
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # After server shutdown, network connection error with --best-effort also exits 0
+    rc_net_be = MOD.main(
+        [
+            "purge-prefix",
+            "--cache-url",
+            base_url,
+            "--prefix",
+            "soldr/12345/",
+            "--token",
+            "purge-tok",
+            "--best-effort",
+        ]
+    )
+    assert rc_net_be == 0
+    net_err = capsys.readouterr().err
+    assert "--best-effort" in net_err
+    assert "purge-tok" not in net_err
+
+
+def test_native_fetch_receives_oidc_resolved_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fo1_secret = "fo1.native-fetch-oidc-token"
+    state = _OidcMockState(
+        oidc_requests=[],
+        exchange_jwts=[],
+        auth_headers=[],
+        exchanged_token=fo1_secret,
+    )
+    srv, base_url = _start_oidc_and_cache_server(state)
+    try:
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"{base_url}/gh-oidc")
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", state.expected_req_token)
+        monkeypatch.delenv("FORGE_ARTIFACT_USE_OIDC", raising=False)
+        monkeypatch.setattr(
+            MOD.shutil, "which", lambda _name: "/usr/local/bin/forge-artifact"
+        )
+        monkeypatch.setattr(
+            MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
+        )
+        captured_cmds: list[list[str]] = []
+
+        def fake_native_fetch(cmd: list[str]) -> object:
+            captured_cmds.append(cmd)
+            payload = json.dumps({"mode": "r2_direct", "size_bytes": 123})
+            return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=10)
+
+        monkeypatch.setattr(MOD, "_run_native_cmd", fake_native_fetch)
+        fe_args = argparse.Namespace(
+            key="soldr/1/1/x.tar",
+            out=str(tmp_path / "out"),
+            extract=True,
+            daemon_url=None,
+            cache_url=base_url,
+            token=None,
+            oidc=True,
+            wait_secs=30,
+            force_python=False,
+        )
+        assert MOD.cmd_fetch(fe_args) == 0
+        assert len(captured_cmds) == 1
+        tok_idx = captured_cmds[0].index("--token")
+        assert captured_cmds[0][tok_idx + 1] == fo1_secret
+    finally:
+        srv.shutdown()
+        srv.server_close()

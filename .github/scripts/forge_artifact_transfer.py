@@ -34,8 +34,11 @@ from typing import Any
 CHUNK_SIZE = 64 * 1024
 VALID_PRIORITIES = ("high", "normal", "low")
 DEFAULT_PRIORITY = "normal"
+VALID_COMPRESS_MODES = ("auto", "zstd", "none")
+DEFAULT_COMPRESS = "auto"
 LOCAL_LAN_PROBE_TIMEOUT_SECS = 2.0
 LOCAL_LAN_STREAM_TIMEOUT_SECS = 120.0
+OIDC_TIMEOUT_SECS = 10.0
 
 
 @dataclass(frozen=True)
@@ -102,11 +105,29 @@ class NativeTelemetry:
     size_bytes: int
 
 
+@dataclass(frozen=True)
+class PurgePrefixResult:
+    deleted: int
+    bytes_reclaimed: int
+
+
 def _default_daemon_url() -> str | None:
     return (
         os.environ.get("FORGE_ARTIFACT_UPLOADER_URL")
         or os.environ.get("FORGE_ARTIFACT_DAEMON_URL")
         or None
+    )
+
+
+def _default_use_oidc() -> bool:
+    raw = os.environ.get("FORGE_ARTIFACT_USE_OIDC", "").strip().lower()
+    return raw in ("1", "true", "yes")
+
+
+def _oidc_env_available() -> bool:
+    return bool(
+        _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+        and _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
     )
 
 
@@ -198,6 +219,101 @@ def _optional_str(value: object) -> str | None:
 
 def _optional_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _first_int(mapping: dict[object, object], *keys: str) -> int:
+    for key in keys:
+        val = _optional_int(mapping.get(key))
+        if val is not None:
+            return val
+    return 0
+
+
+def _extract_json_str_field(body_text: str, field: str, context: str) -> str:
+    try:
+        parsed: object = json.loads(body_text) if body_text.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{context} returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"{context} returned non-object JSON")
+    value = _optional_str(parsed.get(field))
+    if value is None:
+        raise RuntimeError(f"{context} missing '{field}'")
+    return value
+
+
+def _build_oidc_request_url(base_req_url: str, audience: str) -> str:
+    if base_req_url.endswith(("?", "&")):
+        sep = ""
+    elif "?" in base_req_url:
+        sep = "&"
+    else:
+        sep = "?"
+    query = urllib.parse.urlencode({"audience": audience})
+    return f"{base_req_url}{sep}{query}"
+
+
+def exchange_github_oidc_token(
+    cache_url: str,
+    audience: str | None = None,
+    timeout_s: float = OIDC_TIMEOUT_SECS,
+) -> str:
+    """Exchange a GitHub Actions OIDC JWT for a run-scoped `fo1.*` bearer token."""
+    req_url = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+    req_token = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+    if not req_url or not req_token:
+        raise RuntimeError(
+            "GitHub Actions OIDC environment variables "
+            "ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN "
+            "are required"
+        )
+    base = cache_url.rstrip("/")
+    resolved_audience = audience if audience else base
+    oidc_url = _build_oidc_request_url(req_url, resolved_audience)
+    try:
+        oidc_resp = _http_json_request(
+            "GET", oidc_url, token=req_token, timeout=timeout_s
+        )
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GitHub OIDC token request failed: {exc.reason}") from exc
+    if not (200 <= oidc_resp.status < 300):
+        raise RuntimeError(f"GitHub OIDC token request failed: HTTP {oidc_resp.status}")
+    jwt = _extract_json_str_field(oidc_resp.body_text, "value", "GitHub OIDC response")
+
+    exchange_url = f"{base}/v1/auth/oidc"
+    try:
+        exchange_resp = _http_json_request(
+            "POST",
+            exchange_url,
+            payload_json=json.dumps({"token": jwt}),
+            timeout=timeout_s,
+        )
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"OIDC token exchange failed: {exc.reason}") from exc
+    if not (200 <= exchange_resp.status < 300):
+        raise RuntimeError(f"OIDC token exchange failed: HTTP {exchange_resp.status}")
+    return _extract_json_str_field(
+        exchange_resp.body_text, "token", "OIDC exchange response"
+    )
+
+
+def _resolve_auth_token(args: argparse.Namespace) -> str | None:
+    static_token = _optional_str(getattr(args, "token", None))
+    use_oidc = bool(getattr(args, "oidc", False)) or _default_use_oidc()
+    should_try_oidc = _oidc_env_available() and (use_oidc or not static_token)
+    if not should_try_oidc:
+        return static_token
+    try:
+        return exchange_github_oidc_token(args.cache_url)
+    except Exception as exc:
+        if static_token:
+            print(
+                f"forge-artifact: OIDC token exchange failed ({exc}); "
+                "falling back to static token",
+                file=sys.stderr,
+            )
+            return static_token
+        raise
 
 
 def _stream_put_file(
@@ -310,11 +426,30 @@ def _native_subcommand_supports_flag(native: str, subcmd: str, flag: str) -> boo
     return proc.returncode == 0 and flag in help_text
 
 
+def _maybe_append_native_flag(
+    cmd: list[str],
+    native: str,
+    subcmd: str,
+    flag: str,
+    value: str,
+    supported: bool | None = None,
+) -> None:
+    can_forward = (
+        supported
+        if supported is not None
+        else _native_subcommand_supports_flag(native, subcmd, flag)
+    )
+    if can_forward:
+        cmd += [flag, value]
+
+
 def _build_native_handoff_cmd(
     native: str,
     args: argparse.Namespace,
     *,
     supports_priority: bool | None = None,
+    supports_compress: bool | None = None,
+    token: str | None = None,
 ) -> list[str]:
     cmd = [native, "handoff", "--key", args.key, "--cache-url", args.cache_url]
     base_dir = Path(args.base_dir) if args.base_dir else None
@@ -328,18 +463,21 @@ def _build_native_handoff_cmd(
         cmd += ["--path", norm_p]
     if args.daemon_url:
         cmd += ["--daemon-url", args.daemon_url]
-    if args.token:
-        cmd += ["--token", args.token, "--fallback-direct"]
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
+    if resolved_token:
+        cmd += ["--token", resolved_token, "--fallback-direct"]
     if args.ttl_secs is not None:
         cmd += ["--ttl-secs", str(args.ttl_secs)]
     priority = _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
-    can_forward_priority = (
-        supports_priority
-        if supports_priority is not None
-        else _native_subcommand_supports_flag(native, "handoff", "--priority")
+    _maybe_append_native_flag(
+        cmd, native, "handoff", "--priority", priority, supported=supports_priority
     )
-    if can_forward_priority:
-        cmd += ["--priority", priority]
+    compress = _optional_str(getattr(args, "compress", None)) or DEFAULT_COMPRESS
+    _maybe_append_native_flag(
+        cmd, native, "handoff", "--compress", compress, supported=supports_compress
+    )
     return cmd
 
 
@@ -380,16 +518,24 @@ def _parse_last_json_object(stdout: str) -> object:
     return None
 
 
+def _normalize_handoff_mode(
+    via: str | None, raw_mode: str | None, default_mode: str
+) -> str:
+    if via in ("direct_r2", "direct-r2") or raw_mode in ("direct_r2", "direct-r2"):
+        return "direct-r2"
+    if via == "daemon":
+        return "daemon"
+    if via in ("direct_upload", "direct"):
+        return "direct"
+    return default_mode
+
+
 def _parse_native_handoff_telemetry(stdout: str, default_mode: str) -> NativeTelemetry:
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
         via = _optional_str(parsed.get("via"))
-        if via == "daemon":
-            mode = "daemon"
-        elif via in ("direct_upload", "direct"):
-            mode = "direct"
-        else:
-            mode = default_mode
+        raw_mode = _optional_str(parsed.get("mode"))
+        mode = _normalize_handoff_mode(via, raw_mode, default_mode)
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
         return NativeTelemetry(mode=mode, size_bytes=size_bytes)
     return NativeTelemetry(mode=default_mode, size_bytes=0)
@@ -412,8 +558,10 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
     return NativeTelemetry(mode="redirect-r2", size_bytes=0)
 
 
-def _run_native_handoff(native: str, args: argparse.Namespace) -> int:
-    cmd = _build_native_handoff_cmd(native, args)
+def _run_native_handoff(
+    native: str, args: argparse.Namespace, *, token: str | None = None
+) -> int:
+    cmd = _build_native_handoff_cmd(native, args, token=token)
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         default_mode = "daemon" if args.daemon_url else "direct"
@@ -483,9 +631,10 @@ def _try_daemon_handoff(
 
 
 def cmd_handoff(args: argparse.Namespace) -> int:
+    token = _resolve_auth_token(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
-        return _run_native_handoff(native, args)
+        return _run_native_handoff(native, args, token=token)
 
     start = time.monotonic()
     with tempfile.NamedTemporaryFile(
@@ -521,7 +670,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
                 return 0
         upload_res = upload_direct_streaming(
             args.cache_url,
-            args.token,
+            token,
             args.key,
             tmp_tar,
             args.ttl_secs,
@@ -686,6 +835,7 @@ def _build_native_fetch_cmd(
     args: argparse.Namespace,
     *,
     supports_daemon_url: bool | None = None,
+    token: str | None = None,
 ) -> list[str]:
     cmd = [
         native,
@@ -701,17 +851,21 @@ def _build_native_fetch_cmd(
     ]
     if args.extract:
         cmd.append("--extract")
-    if args.token:
-        cmd += ["--token", args.token]
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
+    if resolved_token:
+        cmd += ["--token", resolved_token]
     daemon_url = _optional_str(getattr(args, "daemon_url", None))
     if daemon_url:
-        can_forward = (
-            supports_daemon_url
-            if supports_daemon_url is not None
-            else _native_subcommand_supports_flag(native, "fetch", "--daemon-url")
+        _maybe_append_native_flag(
+            cmd,
+            native,
+            "fetch",
+            "--daemon-url",
+            daemon_url,
+            supported=supports_daemon_url,
         )
-        if can_forward:
-            cmd += ["--daemon-url", daemon_url]
     return cmd
 
 
@@ -720,8 +874,11 @@ def _run_native_fetch(
     args: argparse.Namespace,
     *,
     supports_daemon_url: bool | None = None,
+    token: str | None = None,
 ) -> int:
-    cmd = _build_native_fetch_cmd(native, args, supports_daemon_url=supports_daemon_url)
+    cmd = _build_native_fetch_cmd(
+        native, args, supports_daemon_url=supports_daemon_url, token=token
+    )
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
@@ -822,7 +979,12 @@ def _download_from_lease(
     lease: LeaseResponse,
     args: argparse.Namespace,
     tmp_tar: Path,
+    *,
+    token: str | None = None,
 ) -> DownloadResult:
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
     expected_sha = lease.sha256
     if lease.mode == "redirect_r2":
         if lease.url is None:
@@ -834,9 +996,9 @@ def _download_from_lease(
         surl = lease.stream_url
         if not surl.startswith(("http://", "https://")):
             surl = f"{base}{surl}"
-        dl = _stream_download(surl, tmp_tar, token=args.token)
+        dl = _stream_download(surl, tmp_tar, token=resolved_token)
         if not expected_sha:
-            expected_sha = _head_sha256(base, args.key, args.token)
+            expected_sha = _head_sha256(base, args.key, resolved_token)
     else:
         raise RuntimeError(f"unknown lease mode: {lease.mode}")
 
@@ -852,13 +1014,17 @@ def _dispatch_native_fetch(
     daemon_url: str | None,
     args: argparse.Namespace,
     start: float,
+    *,
+    token: str | None = None,
 ) -> int:
     if daemon_url:
         if _native_subcommand_supports_flag(native, "fetch", "--daemon-url"):
-            return _run_native_fetch(native, args, supports_daemon_url=True)
+            return _run_native_fetch(
+                native, args, supports_daemon_url=True, token=token
+            )
         if _try_local_lan_fetch_and_extract(daemon_url, args, start):
             return 0
-    return _run_native_fetch(native, args, supports_daemon_url=False)
+    return _run_native_fetch(native, args, supports_daemon_url=False, token=token)
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -866,13 +1032,15 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     daemon_url = _resolve_fetch_daemon_url(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
-        return _dispatch_native_fetch(native, daemon_url, args, start)
+        token = _resolve_auth_token(args)
+        return _dispatch_native_fetch(native, daemon_url, args, start, token=token)
 
     if daemon_url and _try_local_lan_fetch_and_extract(daemon_url, args, start):
         return 0
 
+    token = _resolve_auth_token(args)
     base = args.cache_url.rstrip("/")
-    lease = _acquire_lease(base, args.key, args.token, args.wait_secs)
+    lease = _acquire_lease(base, args.key, token, args.wait_secs)
     out_path = Path(args.out)
 
     with tempfile.NamedTemporaryFile(
@@ -880,7 +1048,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     ) as tf:
         tmp_tar = Path(tf.name)
     try:
-        dl = _download_from_lease(base, lease, args, tmp_tar)
+        dl = _download_from_lease(base, lease, args, tmp_tar, token=token)
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
@@ -893,29 +1061,81 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         tmp_tar.unlink(missing_ok=True)
 
 
-def main() -> int:
+def purge_prefix(
+    cache_url: str,
+    prefix: str,
+    token: str | None,
+    timeout_s: float = 30.0,
+) -> PurgePrefixResult:
+    base = cache_url.rstrip("/")
+    purge_url = f"{base}/v1/artifacts/prefix/{prefix.lstrip('/')}"
+    resp = _http_json_request("DELETE", purge_url, token=token, timeout=timeout_s)
+    if not (200 <= resp.status < 300):
+        raise RuntimeError(f"purge-prefix HTTP {resp.status}: {resp.body_text}")
+    deleted = 0
+    bytes_reclaimed = 0
+    if resp.body_text.strip():
+        try:
+            parsed: object = json.loads(resp.body_text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            deleted = _first_int(parsed, "deleted", "deleted_count")
+            bytes_reclaimed = _first_int(
+                parsed, "bytes_reclaimed", "reclaimed_bytes", "freed_bytes"
+            )
+    return PurgePrefixResult(deleted=deleted, bytes_reclaimed=bytes_reclaimed)
+
+
+def cmd_purge_prefix(args: argparse.Namespace) -> int:
+    best_effort = bool(getattr(args, "best_effort", False))
+    try:
+        token = _resolve_auth_token(args)
+        res = purge_prefix(args.cache_url, args.prefix, token)
+    except Exception as exc:
+        if best_effort:
+            print(
+                f"forge-artifact: purge-prefix failed for {args.prefix} "
+                f"({exc}); ignoring (--best-effort)",
+                file=sys.stderr,
+            )
+            return 0
+        raise
+    print(
+        f"[forge-artifact] action=purge-prefix mode=r2 "
+        f"prefix={args.prefix} deleted={res.deleted} "
+        f"bytes_reclaimed={res.bytes_reclaimed}"
+    )
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Forge CI streaming artifact cache client"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+    default_cache_url = os.environ.get(
+        "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
+    )
 
     p_ho = sub.add_parser("handoff")
     p_ho.add_argument("--key", required=True)
     p_ho.add_argument("--path", dest="paths", action="append", required=True)
     p_ho.add_argument("--base-dir")
     p_ho.add_argument("--daemon-url", default=_default_daemon_url())
-    p_ho.add_argument(
-        "--cache-url",
-        default=os.environ.get(
-            "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
-        ),
-    )
+    p_ho.add_argument("--cache-url", default=default_cache_url)
     p_ho.add_argument("--token", default=os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN"))
+    p_ho.add_argument("--oidc", action="store_true")
     p_ho.add_argument("--ttl-secs", type=int, default=86400)
     p_ho.add_argument(
         "--priority",
         choices=VALID_PRIORITIES,
         default=DEFAULT_PRIORITY,
+    )
+    p_ho.add_argument(
+        "--compress",
+        choices=VALID_COMPRESS_MODES,
+        default=DEFAULT_COMPRESS,
     )
     p_ho.add_argument("--force-python", action="store_true")
 
@@ -924,23 +1144,37 @@ def main() -> int:
     p_fe.add_argument("--out", required=True)
     p_fe.add_argument("--extract", action="store_true")
     p_fe.add_argument("--daemon-url", default=_default_daemon_url())
-    p_fe.add_argument(
-        "--cache-url",
-        default=os.environ.get(
-            "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
-        ),
-    )
+    p_fe.add_argument("--cache-url", default=default_cache_url)
     p_fe.add_argument(
         "--token", default=os.environ.get("FORGE_ARTIFACT_DOWNLOAD_TOKEN")
     )
+    p_fe.add_argument("--oidc", action="store_true")
     p_fe.add_argument("--wait-secs", type=int, default=90)
     p_fe.add_argument("--force-python", action="store_true")
 
-    args = parser.parse_args()
+    p_purge = sub.add_parser("purge-prefix")
+    p_purge.add_argument("--cache-url", default=default_cache_url)
+    p_purge.add_argument("--prefix", required=True)
+    p_purge.add_argument(
+        "--token",
+        default=(
+            os.environ.get("FORGE_ARTIFACT_PURGE_TOKEN")
+            or os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN")
+        ),
+    )
+    p_purge.add_argument("--oidc", action="store_true")
+    p_purge.add_argument("--best-effort", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     if args.cmd == "handoff":
         return cmd_handoff(args)
     if args.cmd == "fetch":
         return cmd_fetch(args)
+    if args.cmd == "purge-prefix":
+        return cmd_purge_prefix(args)
     return 2
 
 
