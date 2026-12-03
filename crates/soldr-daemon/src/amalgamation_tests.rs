@@ -671,3 +671,64 @@ async fn pinned_embedded_hook_marks_real_soldr_daemon_test_rustc_exclusive() {
         .await
         .expect("shutdown");
 }
+
+#[test]
+fn exclusive_gate_covers_only_c_amalgamations_below_memory_floor() {
+    let gib = 1024 * 1024 * 1024_u64;
+    let floor = 16 * gib;
+
+    // sqlite3.c with 94 GiB available is shared; with 8 GiB (e.g. cgroup limit) is exclusive.
+    assert!(is_c_amalgamation_request(
+        CompilerFamily::Gcc,
+        &["-O3".into(), "-c".into(), "vendor/sqlite3.c".into()],
+        Some(Path::new("vendor/sqlite3.c")),
+    ));
+    assert!(
+        !needs_exclusive(true, Some(94 * gib), floor, true),
+        "sqlite3.c with 94 GiB available must run shared (soldr#4452)"
+    );
+    assert!(
+        needs_exclusive(true, Some(8 * gib), floor, true),
+        "sqlite3.c with 8 GiB available must take exclusive gate (soldr#4452)"
+    );
+    assert!(
+        !needs_exclusive(true, Some(16 * gib), floor, true),
+        "at or above threshold is shared"
+    );
+    assert!(
+        needs_exclusive(true, None, floor, true),
+        "unreadable available memory defaults conservatively for C amalgamations"
+    );
+
+    // SOLDR_EXCLUSIVE_GATE=off disables the gate entirely even under low memory.
+    assert!(!exclusive_gate_enabled(Some("off")));
+    assert!(!exclusive_gate_enabled(Some("0")));
+    assert!(!exclusive_gate_enabled(Some("false")));
+    assert!(exclusive_gate_enabled(None));
+    assert!(exclusive_gate_enabled(Some("1")));
+    assert!(
+        !needs_exclusive(true, Some(2 * gib), floor, false),
+        "SOLDR_EXCLUSIVE_GATE=off must disable exclusivity"
+    );
+
+    // Rust crates — kernal_api, soldr_cli, zccache, and heavy --test links — are NEVER exclusive.
+    for rust_args in [
+        vec!["--crate-name", "kernal_api", "--crate-type=lib"],
+        vec!["--crate-name", "soldr_cli", "--crate-type=lib"],
+        vec!["--crate-name", "zccache", "--crate-type=lib"],
+        vec!["--crate-name", "soldr_daemon", "--test"],
+    ] {
+        let args: Vec<String> = rust_args.into_iter().map(String::from).collect();
+        assert!(
+            !is_c_amalgamation_request(CompilerFamily::Rustc, &args, Some(Path::new("src/lib.rs"))),
+            "Rust unit must never classify as a C/C++ amalgamation: {args:?}"
+        );
+    }
+    assert!(!needs_exclusive(false, Some(1 * gib), floor, true));
+
+    // Threshold precedence: env > config > 16 GiB default.
+    assert_eq!(exclusive_threshold_bytes(None, None), 16 * gib);
+    assert_eq!(exclusive_threshold_bytes(None, Some(8)), 8 * gib);
+    assert_eq!(exclusive_threshold_bytes(Some("4"), Some(8)), 4 * gib);
+    assert!(!needs_exclusive(true, Some(1 * gib), 0, true));
+}

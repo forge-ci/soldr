@@ -58,6 +58,10 @@ pub struct JobsConfig {
     pub adaptive_memory_reserve_bytes: Option<u64>,
     /// Available bytes required per adaptive slot.
     pub adaptive_memory_per_slot_bytes: Option<u64>,
+    /// Effective available memory threshold (GiB) below which C/C++
+    /// amalgamations take the exclusive resource gate. Defaults to 16 GiB (soldr#4452).
+    #[serde(default)]
+    pub exclusive_below_available_gib: Option<u64>,
 }
 
 /// Where a resolved limit came from. Surfaced so diagnostics can say
