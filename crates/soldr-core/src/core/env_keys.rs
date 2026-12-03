@@ -279,7 +279,6 @@ env_keys! {
     SoldrWindowsLinuxCrossGuard = "SOLDR_WINDOWS_LINUX_CROSS_GUARD": String, owned, internal, "Soldr configuration variable `SOLDR_WINDOWS_LINUX_CROSS_GUARD`.";
     SoldrWindowsPipeListenerPool = "SOLDR_WINDOWS_PIPE_LISTENER_POOL": Int, owned, public, "Soldr configuration variable `SOLDR_WINDOWS_PIPE_LISTENER_POOL`.";
     SoldrWindowsSdkRoot = "SOLDR_WINDOWS_SDK_ROOT": Path, owned, internal, "Soldr configuration variable `SOLDR_WINDOWS_SDK_ROOT`.";
-    SoldrZccacheBin = "SOLDR_ZCCACHE_BIN": Path, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_BIN`.";
     SoldrZccacheMode = "SOLDR_ZCCACHE_MODE": Enum, owned, public, "Cache hit materialization mode (auto, link, copy, reflink).";
     SoldrZccachePrivate = "SOLDR_ZCCACHE_PRIVATE": Bool, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_PRIVATE`.";
     SoldrZccacheSessionDir = "SOLDR_ZCCACHE_SESSION_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_SESSION_DIR`.";
