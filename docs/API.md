@@ -944,6 +944,22 @@ name when available, admission phase, phase age, and held capacity units.
 Phase 2 means the host permit is held. Phase 3 means that permit has been
 released while the request may still be publishing its outputs.
 
+**Host-wide compile slot pool (`soldr#4332`):** all `soldr-daemon` instances
+for the same user coordinate through a shared OS file-lock slot pool so
+isolated roots (such as local-gate homes) keep separate caches without
+multiplying CPU concurrency across daemons:
+
+- `SOLDR_HOST_SLOT_POOL` — set to `0` / `false` / `no` / `off` to disable
+  cross-daemon slot pooling (enabled by default).
+- `SOLDR_HOST_SLOT_POOL_DIR` — override the shared slot-lock directory
+  (defaults to `$XDG_RUNTIME_DIR/soldr-host-slots`, else
+  `<temp_dir>/soldr-host-slots-<user>`).
+- `SOLDR_HOST_MAX_PARALLEL_COMPILES` — optional explicit ceiling on concurrent
+  compilers across all daemons on this host.
+- `SOLDR_ADMISSION_PRIORITY` — scheduling class on the shared pool
+  (`high`/`interactive`/`gate`, `normal`, or `background`/`low`; background
+  builds reserve the top quarter of slots for interactive/gate builds).
+
 ### `soldr ci-test`
 
 Run Soldr's prescribed validation DAG with maximum artifact sharing inside
