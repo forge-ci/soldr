@@ -29,15 +29,15 @@ POOL = (
 EXPECTED = {
     "ci.yml": {
         "cancel-superseded": QUICK,
-        "ci-mode": POOL,
-        "path-selection": POOL,
+        "ci-mode": QUICK,
+        "path-selection": QUICK,
         "lint-docs": QUICK,
         "lint": POOL,
         "signed-lint": POOL,
         "python-tests": POOL,
-        "windows-e2e-policy": POOL,
+        "windows-e2e-policy": QUICK,
         "e2e-cross-bootstrap-soldr": POOL,
-        "wheel-cross-policy": POOL,
+        "wheel-cross-policy": QUICK,
         "reld-dogfood-proof-linux": POOL,
         "full-coverage": POOL,
         "ci-summary": POOL,
@@ -48,27 +48,44 @@ EXPECTED = {
     "auto-release.yml": {
         "prepare": POOL,
         "full_ci_gate": POOL,
-        "release_execution_contract": POOL,
+        "release_execution_contract": QUICK,
         "publish": POOL,
         "verify_github_release": POOL,
         "publish-pypi": POOL,
         "publish-npm": POOL,
         "release-completeness": POOL,
-        "dev_gate": POOL,
+        "dev_gate": QUICK,
         "dev_publish": POOL,
     },
     "benchmark-stats.yml": {
-        "gate": POOL,
+        "gate": QUICK,
         "benchmark": POOL,
         "deploy-pages": POOL,
+    },
+    "cache-budget.yml": {
+        "queue-cache-sweep": QUICK,
+        "closed-pr-cleanup": QUICK,
+    },
+    "cross-compile-stress.yml": {
+        "resolve-matrix": QUICK,
     },
     "macos-universal2-probe.yml": {
         "run-on-macos-x64": POOL,
     },
+    "perf-cold-warm.yml": {
+        "purge-demo-caches": QUICK,
+    },
+    "perf-matrix.yml": {
+        "gate": QUICK,
+        "setup": QUICK,
+    },
+    "settings-audit.yml": {
+        "audit": QUICK,
+    },
     "windows-guest-probe.yml": {
         "guest": POOL,
         "restore": POOL,
-        "delete-disk": POOL,
+        "delete-disk": QUICK,
     },
     "ci-pre.yml": {
         "cache-janitor": QUICK,

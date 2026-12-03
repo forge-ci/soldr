@@ -982,7 +982,7 @@ jobs:
   # execution route. Hosted Apple Silicon is available in opt-in full/release.
   release_execution_contract:
     name: Require execution for release-blocking targets
-    needs: [fleet, prepare]
+    needs: prepare
     if: >-
       always() && (
         needs.prepare.outputs.dry_run == 'true' ||
@@ -990,14 +990,14 @@ jobs:
         needs.prepare.outputs.should_publish_pypi == 'true' ||
         needs.prepare.outputs.should_publish_npm == 'true'
       )
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
           enable-cache: false
       - name: Verify canonical release execution contract
@@ -1407,21 +1407,20 @@ jobs:
   # Logic lives in .github/scripts/dev_build_gate.py (tests/test_dev_build_gate.py).
   dev_gate:
     name: Dev build gate and runner fleet
-    needs: fleet
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       actions: read
       contents: read
     outputs:
       runs-on: ${{ steps.route.outputs.runs-on }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           persist-credentials: false
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
           enable-cache: false
       - name: Require a merged main commit with green main-push CI
