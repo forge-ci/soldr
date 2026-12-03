@@ -24,9 +24,7 @@ use super::purge::resolve_gc_dev_roots;
 
 #[path = "auto_schedule.rs"]
 mod schedule;
-use schedule::{
-    auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker,
-};
+use schedule::{auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker};
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const AUTO_GC_DISABLE_ENV_VAR: &str = "SOLDR_AUTO_GC_DISABLED";
 /// Retain daemon event rows for 30 days when no daemon owns this root.
@@ -510,103 +508,103 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
             && crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
         {
             if let Some(_target_pass_lock) = try_target_pass_lock(&paths, &log_path) {
-            let mut workspace_targets: Vec<_> = plan
-                .paths
-                .iter()
-                .filter(|p| {
-                    matches!(
-                        p.kind,
-                        crate::cache_lib::auto_gc::AutoGcPathKind::WorkspaceTarget
-                    )
-                })
-                .map(|p| p.path.clone())
-                .collect();
-            let registry_rows_on_volume = workspace_targets.len();
+                let mut workspace_targets: Vec<_> = plan
+                    .paths
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p.kind,
+                            crate::cache_lib::auto_gc::AutoGcPathKind::WorkspaceTarget
+                        )
+                    })
+                    .map(|p| p.path.clone())
+                    .collect();
+                let registry_rows_on_volume = workspace_targets.len();
 
-            // soldr#2700: the registry alone is not a complete picture of
-            // what is on disk. It is written only when a build goes
-            // through soldr's cargo front door or the wrapper's
-            // fire-and-forget daemon touch, so plain-`cargo` builds —
-            // dylint drivers, vendored `.extern-repos/` checkouts, agent
-            // worktrees — never appear, and tier 2 kept no-opping while
-            // 106.4 GB of them filled the volume. Walk the allowlisted
-            // dev roots for the rest.
-            //
-            // Only here, never in `enumerate_auto_gc_paths`: this is a
-            // sized walk of the whole tree, and running it on every
-            // sweeper firing would put that I/O in front of builds that
-            // are not under pressure at all. Reaching tier 2 already
-            // means tier 1 ran and the volume is still short.
-            let discovery_roots = resolve_gc_dev_roots(&paths).unwrap_or_default();
-            let known: Vec<_> = workspace_targets
-                .iter()
-                .map(|path| crate::cache_lib::target_registry::TargetRow {
-                    path: path.clone(),
-                    last_used: 0,
-                })
+                // soldr#2700: the registry alone is not a complete picture of
+                // what is on disk. It is written only when a build goes
+                // through soldr's cargo front door or the wrapper's
+                // fire-and-forget daemon touch, so plain-`cargo` builds —
+                // dylint drivers, vendored `.extern-repos/` checkouts, agent
+                // worktrees — never appear, and tier 2 kept no-opping while
+                // 106.4 GB of them filled the volume. Walk the allowlisted
+                // dev roots for the rest.
+                //
+                // Only here, never in `enumerate_auto_gc_paths`: this is a
+                // sized walk of the whole tree, and running it on every
+                // sweeper firing would put that I/O in front of builds that
+                // are not under pressure at all. Reaching tier 2 already
+                // means tier 1 ran and the volume is still short.
+                let discovery_roots = resolve_gc_dev_roots(&paths).unwrap_or_default();
+                let known: Vec<_> = workspace_targets
+                    .iter()
+                    .map(|path| crate::cache_lib::target_registry::TargetRow {
+                        path: path.clone(),
+                        last_used: 0,
+                    })
+                    .collect();
+                let discovered_rows: Vec<_> = super::discovery::discovered_target_rows(
+                    &discovery_roots,
+                    super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH,
+                    &known,
+                )
+                .into_iter()
+                .filter(|row| probe.volume_key(&row.path).as_deref() == Some(&plan.volume_key))
                 .collect();
-            let discovered_rows: Vec<_> = super::discovery::discovered_target_rows(
-                &discovery_roots,
-                super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH,
-                &known,
-            )
-            .into_iter()
-            .filter(|row| probe.volume_key(&row.path).as_deref() == Some(&plan.volume_key))
-            .collect();
-            let discovered_on_volume = discovered_rows.len();
-            workspace_targets.extend(discovered_rows.iter().map(|row| row.path.clone()));
+                let discovered_on_volume = discovered_rows.len();
+                workspace_targets.extend(discovered_rows.iter().map(|row| row.path.clone()));
 
-            if workspace_targets.is_empty() {
-                // soldr#2700: previously this branch wrote nothing at
-                // all, so "tier 2 had no candidates" and "tier 2 never
-                // ran" were the same empty log — the exact ambiguity
-                // #1286 removed one level up. Always say it.
-                let _ = append_auto_gc_log_line(
-                    &log_path,
-                    &format!(
-                        "tier=2 volume={} skipped=true reason=no_workspace_targets \
+                if workspace_targets.is_empty() {
+                    // soldr#2700: previously this branch wrote nothing at
+                    // all, so "tier 2 had no candidates" and "tier 2 never
+                    // ran" were the same empty log — the exact ambiguity
+                    // #1286 removed one level up. Always say it.
+                    let _ = append_auto_gc_log_line(
+                        &log_path,
+                        &format!(
+                            "tier=2 volume={} skipped=true reason=no_workspace_targets \
                          registry_rows_on_volume=0 discovered_on_volume=0 roots={}",
-                        plan.volume_key,
-                        discovery_roots.len(),
-                    ),
-                );
-            } else {
-                let tier2 = run_soldr_target_purge_background(
-                    &paths,
-                    &workspace_targets,
-                    discovered_rows,
-                    validated.min_age_secs,
-                    Some(&log_path),
-                );
-                last_tier = 2;
-                free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(free_bytes);
-                // Per-stage counts (#705) — distinguishes
-                // "no candidates" vs "candidates filtered out
-                // pre-delete" so the next time someone hits 0-byte
-                // tier-2 reclaim, they can immediately see WHERE
-                // candidates went. registry_rows_on_volume is the
-                // pre-scan view; discovered_on_volume is what the
-                // #2700 walk added on top of it; candidates is the
-                // post-threshold + post-guard view; on_volume_matched
-                // is the after-intersect-with-affected-volumes view.
-                let _ = append_auto_gc_log_line(
-                    &log_path,
-                    &format!(
-                        "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} \
+                            plan.volume_key,
+                            discovery_roots.len(),
+                        ),
+                    );
+                } else {
+                    let tier2 = run_soldr_target_purge_background(
+                        &paths,
+                        &workspace_targets,
+                        discovered_rows,
+                        validated.min_age_secs,
+                        Some(&log_path),
+                    );
+                    last_tier = 2;
+                    free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(free_bytes);
+                    // Per-stage counts (#705) — distinguishes
+                    // "no candidates" vs "candidates filtered out
+                    // pre-delete" so the next time someone hits 0-byte
+                    // tier-2 reclaim, they can immediately see WHERE
+                    // candidates went. registry_rows_on_volume is the
+                    // pre-scan view; discovered_on_volume is what the
+                    // #2700 walk added on top of it; candidates is the
+                    // post-threshold + post-guard view; on_volume_matched
+                    // is the after-intersect-with-affected-volumes view.
+                    let _ = append_auto_gc_log_line(
+                        &log_path,
+                        &format!(
+                            "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} \
                          registry_rows_on_volume={registry_rows_on_volume} \
                          discovered_on_volume={discovered_on_volume} \
                          candidates={} skipped={} \
                          dropped_missing={} on_volume_matched={}",
-                        plan.volume_key,
-                        tier2.reclaimed,
-                        (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
-                        tier2.candidates,
-                        tier2.skipped,
-                        tier2.dropped_missing,
-                        tier2.on_volume_matched,
-                    ),
-                );
-            }
+                            plan.volume_key,
+                            tier2.reclaimed,
+                            (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
+                            tier2.candidates,
+                            tier2.skipped,
+                            tier2.dropped_missing,
+                            tier2.on_volume_matched,
+                        ),
+                    );
+                }
             }
         }
 

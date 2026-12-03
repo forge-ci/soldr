@@ -160,10 +160,12 @@ mod tests {
         assert!(pid_is_draining_in_journal(draining, 100));
         assert!(!pid_is_draining_in_journal(draining, 200));
 
-        let completed = format!("{draining}\n{{\"ts_ms\":4,\"pid\":100,\"event\":\"died-shutdown\"}}");
+        let completed =
+            format!("{draining}\n{{\"ts_ms\":4,\"pid\":100,\"event\":\"died-shutdown\"}}");
         assert!(!pid_is_draining_in_journal(&completed, 100));
 
-        let in_phase = r#"{"ts_ms":1,"pid":100,"target_pid":100,"event":"shutdown-phase-event-batcher"}"#;
+        let in_phase =
+            r#"{"ts_ms":1,"pid":100,"target_pid":100,"event":"shutdown-phase-event-batcher"}"#;
         assert!(pid_is_draining_in_journal(in_phase, 100));
     }
 

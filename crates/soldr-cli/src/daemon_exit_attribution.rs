@@ -150,11 +150,17 @@ mod tests {
     #[test]
     fn wait_code_decodes_negative_and_shell_style_signals() {
         let (code, sig, name, summary) = describe_wait_code(-6);
-        assert_eq!((code, sig, name.as_deref()), (None, Some(6), Some("SIGABRT")));
+        assert_eq!(
+            (code, sig, name.as_deref()),
+            (None, Some(6), Some("SIGABRT"))
+        );
         assert_eq!(summary, "signal SIGABRT (6)");
 
         let (code, sig, name, summary) = describe_wait_code(134);
-        assert_eq!((code, sig, name.as_deref()), (None, Some(6), Some("SIGABRT")));
+        assert_eq!(
+            (code, sig, name.as_deref()),
+            (None, Some(6), Some("SIGABRT"))
+        );
         assert_eq!(summary, "signal SIGABRT (6)");
 
         let (code, sig, name, summary) = describe_wait_code(1);

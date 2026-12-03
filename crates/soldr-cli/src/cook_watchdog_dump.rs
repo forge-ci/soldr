@@ -219,9 +219,9 @@ fn soldr_service_processes_for_root<'a>(
     current_pid: u32,
     root_filter: Option<&std::path::Path>,
 ) -> Vec<&'a ProcessSnapshot> {
-    let home_filter = root_filter.and_then(|root| root.parent()).map(|p| {
-        p.to_string_lossy().into_owned()
-    });
+    let home_filter = root_filter
+        .and_then(|root| root.parent())
+        .map(|p| p.to_string_lossy().into_owned());
     let root_str = root_filter.map(|root| root.to_string_lossy().into_owned());
     table
         .iter()

@@ -121,10 +121,7 @@ pub(super) fn probe_cargo_home_admission(
         .write(true)
         .open(&single_flight_path)
         .ok()
-        .and_then(|file| {
-            kernal_api::platform::fs::try_lock_exclusive_owned(file)
-                .ok()
-        })
+        .and_then(|file| kernal_api::platform::fs::try_lock_exclusive_owned(file).ok())
         .ok_or(CargoGcSkipReason::InFlight)?;
 
     for lock_name in [".package-cache-mutate", ".package-cache"] {
