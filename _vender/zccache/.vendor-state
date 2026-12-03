@@ -5,4 +5,7 @@ upstream_tag_at_sync = "1.15.26"
 synced_at = "2026-12-05T02:11:11Z"
 deadline = "2026-12-16T22:10:00Z"
 driving_issue = "https://github.com/forge-ci/soldr/issues/4519"
-deltas = [{soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"}]
+deltas = [
+    {soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"},
+    {soldr_commit = "pending", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
+]

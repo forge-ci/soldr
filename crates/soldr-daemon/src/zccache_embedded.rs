@@ -288,10 +288,11 @@ impl SoldrZccacheService {
             crate::cache_lib::state_db_path(paths),
         );
         let compile_admission = Arc::new(
-            crate::resident_compile_admission::ResidentCompileAdmission::with_target(target)
-                .with_host_pool_from_env()
-                .with_estimate_log(crate::memory_estimate::estimate_log_path(paths))
-                .with_unit_history(unit_history.clone()),
+            crate::resident_compile_admission::ResidentCompileAdmission::for_daemon(
+                target,
+                paths,
+                unit_history.clone(),
+            ),
         );
         let host_admission: Arc<dyn zccache::embedded::HostAdmissionClassifier> =
             compile_admission.clone();
