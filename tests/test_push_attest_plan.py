@@ -85,6 +85,7 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
+    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
     code = push_lint.run_lint("abc1234", python_changed, root=ROOT)
     assert code == 0
@@ -111,6 +112,7 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
+    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
     monkeypatch.setattr(push_lint.subprocess, "run", fake_missing)
     assert push_lint.run_lint("abc1234", False, root=ROOT) == 1
 
@@ -121,6 +123,33 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
 
     monkeypatch.setattr(push_lint.subprocess, "run", fake_py_test_fail)
     assert push_lint.run_lint("abc1234", True, root=ROOT, with_python_tests=True) == 1
+
+
+def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_LEGACY_FANOUT", raising=False)
+    monkeypatch.delenv("SOLDR_PUSH_REQUIRE_ATTEST_PLAN", raising=False)
+    monkeypatch.delenv("SOLDR_REMOTE_ONLY", raising=False)
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_fallback_test")
+
+    events: list[str] = []
+    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: False)
+    monkeypatch.setattr(
+        push_lint.local_gate,
+        "main",
+        lambda argv, *, base_ref=None: (events.append(f"guards:{base_ref}"), 0)[1],
+    )
+    monkeypatch.setattr(
+        push_lint, "run_python_lint", lambda: (events.append("py"), 0)[1]
+    )
+    monkeypatch.setattr(
+        push_lint, "run_rust_lint", lambda: (events.append("rust"), 0)[1]
+    )
+
+    assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
+    assert events == ["guards:abc1234", "py", "rust"]
 
 
 def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_gates(

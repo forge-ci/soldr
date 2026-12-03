@@ -128,6 +128,31 @@ def build_soldr_plan_command(
     return cmd
 
 
+def soldr_supports_attest_plan(_root: Path) -> bool:
+    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`."""
+    probe = local_gate.run_captured(
+        ["soldr", "lint", "attest-plan", "--explain-plan", "--format", "json"]
+    )
+    return probe.returncode == 0
+
+
+def _run_legacy_fanout(
+    base: str,
+    python_changed: bool,
+    run_py_tests: bool,
+) -> int:
+    policy_status = local_gate.main(["--lane", "guards"], base_ref=base)
+    if policy_status:
+        return policy_status
+    py_status = run_python_lint() if python_changed else 0
+    if py_status:
+        return py_status
+    rust_status = run_rust_lint()
+    if rust_status:
+        return rust_status
+    return run_python_tests() if run_py_tests else 0
+
+
 def run_lint(
     base: str,
     python_changed: bool,
@@ -149,11 +174,18 @@ def run_lint(
         else os.environ.get("SOLDR_REMOTE_ONLY", "").strip() in {"1", "true", "yes"}
     )
     if os.environ.get("SOLDR_PUSH_LEGACY_FANOUT", "").strip() in {"1", "true", "yes"}:
-        rust_status = run_rust_lint()
-        policy_status = local_gate.main(["--lane", "guards"], base_ref=base)
-        py_status = run_python_lint() if python_changed else 0
-        py_test_status = run_python_tests() if run_py_tests else 0
-        return rust_status or py_status or policy_status or py_test_status
+        return _run_legacy_fanout(base, python_changed, run_py_tests)
+
+    require_plan = use_remote_only or os.environ.get(
+        "SOLDR_PUSH_REQUIRE_ATTEST_PLAN", ""
+    ).strip() in {"1", "true", "yes"}
+    if not require_plan and not soldr_supports_attest_plan(repo_root):
+        print(
+            "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
+            "falling back to legacy fan-out",
+            flush=True,
+        )
+        return _run_legacy_fanout(base, python_changed, run_py_tests)
 
     targets = declared_targets(repo_root)
     required = required_rust_gates(targets) | {"general/all/lint-policy"}
