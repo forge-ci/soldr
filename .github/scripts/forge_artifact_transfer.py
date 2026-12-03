@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +91,36 @@ class DirectR2Session:
 class DirectR2CompletedPart:
     part_number: int
     etag: str
+
+
+@dataclass(frozen=True)
+class DirectR2InitPayload:
+    size_bytes: int
+    sha256: str
+    content_type: str
+    ttl_secs: int | None = None
+
+
+@dataclass(frozen=True)
+class DirectR2CompletePayload:
+    upload_id: str
+    r2_upload_id: str
+    parts: tuple[DirectR2CompletedPart, ...]
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class DirectR2PartPutResponse:
+    status: int
+    etag: str | None
+    body: str
+
+
+@dataclass(frozen=True)
+class DirectR2PartAttempt:
+    completed: DirectR2CompletedPart | None
+    error: str | None
 
 
 @dataclass(frozen=True)
@@ -249,7 +279,9 @@ def _optional_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _first_int(mapping: dict[object, object], *keys: str) -> int:
+def _first_int(mapping: object, *keys: str) -> int:
+    if not isinstance(mapping, dict):
+        return 0
     for key in keys:
         val = _optional_int(mapping.get(key))
         if val is not None:
@@ -399,18 +431,18 @@ def _init_direct_r2_session(
     file_digest: FileDigest,
     ttl_secs: int | None,
 ) -> DirectR2Session | None:
-    payload: dict[str, object] = {
-        "size_bytes": file_digest.size_bytes,
-        "sha256": file_digest.sha256,
-        "content_type": "application/octet-stream",
-    }
-    if ttl_secs is not None:
-        payload["ttl_secs"] = ttl_secs
+    init_req = DirectR2InitPayload(
+        size_bytes=file_digest.size_bytes,
+        sha256=file_digest.sha256,
+        content_type="application/octet-stream",
+        ttl_secs=ttl_secs,
+    )
+    init_body = {k: v for k, v in asdict(init_req).items() if v is not None}
     resp = _http_json_request(
         "POST",
         f"{base}/v1/direct-r2/init/{key.lstrip('/')}",
         token=token,
-        payload_json=json.dumps(payload),
+        payload_json=json.dumps(init_body),
         timeout=30.0,
     )
     if resp.status in (404, 405, 501):
@@ -445,7 +477,7 @@ def _init_direct_r2_session(
 
 def _put_direct_r2_part_once(
     tar_path: Path, part: DirectR2Part
-) -> tuple[int, str | None, str]:
+) -> DirectR2PartPutResponse:
     parsed = urllib.parse.urlparse(part.url)
     conn = _open_http_conn(parsed, timeout=300.0)
     path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
@@ -471,25 +503,34 @@ def _put_direct_r2_part_once(
         etag = (
             raw_etag.strip() if isinstance(raw_etag, str) and raw_etag.strip() else None
         )
-        return resp.status, etag, body
+        return DirectR2PartPutResponse(status=resp.status, etag=etag, body=body)
     finally:
         conn.close()
 
 
 def _attempt_direct_r2_part_put(
     tar_path: Path, part: DirectR2Part
-) -> tuple[DirectR2CompletedPart | None, str | None]:
+) -> DirectR2PartAttempt:
     try:
-        status, etag, body = _put_direct_r2_part_once(tar_path, part)
+        put_resp = _put_direct_r2_part_once(tar_path, part)
     except (OSError, http.client.HTTPException) as exc:
-        return None, f"network error: {exc}"
-    if 200 <= status < 300:
-        if etag:
-            return DirectR2CompletedPart(part_number=part.part_number, etag=etag), None
-        return None, "missing ETag header"
-    if status in (400, 403, 404, 413):
-        raise RuntimeError(f"direct-r2 part {part.part_number} HTTP {status}: {body}")
-    return None, f"HTTP {status}: {body}"
+        return DirectR2PartAttempt(completed=None, error=f"network error: {exc}")
+    if 200 <= put_resp.status < 300:
+        if put_resp.etag:
+            return DirectR2PartAttempt(
+                completed=DirectR2CompletedPart(
+                    part_number=part.part_number, etag=put_resp.etag
+                ),
+                error=None,
+            )
+        return DirectR2PartAttempt(completed=None, error="missing ETag header")
+    if put_resp.status in (400, 403, 404, 413):
+        raise RuntimeError(
+            f"direct-r2 part {part.part_number} HTTP {put_resp.status}: {put_resp.body}"
+        )
+    return DirectR2PartAttempt(
+        completed=None, error=f"HTTP {put_resp.status}: {put_resp.body}"
+    )
 
 
 def _upload_direct_r2_part(
@@ -505,10 +546,10 @@ def _upload_direct_r2_part(
     )
     last_err = "unknown error"
     for attempt in range(retries + 1):
-        done, err = _attempt_direct_r2_part_put(tar_path, part)
-        if done is not None:
-            return done
-        last_err = err or last_err
+        res = _attempt_direct_r2_part_put(tar_path, part)
+        if res.completed is not None:
+            return res.completed
+        last_err = res.error or last_err
         if attempt < retries:
             time.sleep(backoff)
             backoff = min(backoff * 2.0, DIRECT_R2_MAX_BACKOFF_SECS)
@@ -549,20 +590,18 @@ def _complete_direct_r2_upload(
     completed_parts: list[DirectR2CompletedPart],
     file_digest: FileDigest,
 ) -> UploadResult:
-    payload: dict[str, object] = {
-        "upload_id": session.upload_id,
-        "r2_upload_id": session.r2_upload_id,
-        "parts": [
-            {"part_number": p.part_number, "etag": p.etag} for p in completed_parts
-        ],
-        "sha256": file_digest.sha256,
-        "size_bytes": file_digest.size_bytes,
-    }
+    complete_req = DirectR2CompletePayload(
+        upload_id=session.upload_id,
+        r2_upload_id=session.r2_upload_id,
+        parts=tuple(completed_parts),
+        sha256=file_digest.sha256,
+        size_bytes=file_digest.size_bytes,
+    )
     resp = _http_json_request(
         "POST",
         f"{base}/v1/direct-r2/complete/{key.lstrip('/')}",
         token=token,
-        payload_json=json.dumps(payload),
+        payload_json=json.dumps(asdict(complete_req)),
         timeout=300.0,
     )
     if not (200 <= resp.status < 300):
