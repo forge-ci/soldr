@@ -19,6 +19,51 @@ fn stale_target_marker_path(paths: &SoldrPaths) -> std::path::PathBuf {
     paths.root.join(".auto_gc_stale_targets_marker")
 }
 
+/// Single-flight lock for cross-root target discovery/purge/dedupe passes
+/// (soldr#4209). Deliberately lives directly under `paths.root` rather than
+/// `build-leases/` because `build_active::any_active` treats any locked file
+/// under `build-leases/` as an active build.
+fn target_pass_lock_path(paths: &SoldrPaths) -> std::path::PathBuf {
+    paths.root.join("gc-target-pass.lock")
+}
+
+fn try_target_pass_lock(
+    paths: &SoldrPaths,
+    log_path: &std::path::Path,
+) -> Option<kernal_api::platform::fs::OwnedFileLock> {
+    let path = target_pass_lock_path(paths);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = match std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "auto-GC target pass lock open failed");
+            return None;
+        }
+    };
+    match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+        Ok(lock) => Some(lock),
+        Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => {
+            let _ = append_auto_gc_log_line(
+                log_path,
+                "auto-gc status=deferred reason=target_pass_in_flight",
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "auto-GC target pass lock failed");
+            None
+        }
+    }
+}
+
 /// Eviction age in seconds for `stale_target_days`, or `None` when the
 /// pass is disabled. Never below the configured `min_age_secs` floor.
 fn stale_target_age_secs(config: &crate::core::AutoGcConfig) -> Option<u64> {
@@ -48,6 +93,9 @@ fn run_stale_target_pass(
     if !auto_gc_throttle_expired(&marker, STALE_TARGET_THROTTLE_SECONDS) {
         return;
     }
+    let Some(_target_pass_lock) = try_target_pass_lock(paths, log_path) else {
+        return;
+    };
     let _ = touch_auto_gc_marker(&marker);
 
     let (targets, discovered) = collect_workspace_targets(paths);
