@@ -1,20 +1,22 @@
-//! Read claims from other generations for maintenance and diagnostics.
+//! Read claims from other generations for root-ownership conflicts,
+//! maintenance, and diagnostics (soldr#3374/#3456/#4339).
 //!
-//! Each generation owns its own `root-owner.lock` under
-//! `generations/<service>/` (soldr#3566). A sibling route can coexist with
-//! this one and cannot hold this route's lock.
+//! `root-owner.lock` is exclusive per `SOLDR_CACHE_DIR` across all
+//! generations, while each generation keeps its own route claim under
+//! `generations/<service>/`. When a second generation cannot acquire the
+//! root lock, this module names the live holder and recovery steps.
 
 use crate::core::SoldrPaths;
 use std::path::PathBuf;
 
 /// One daemon recorded under another generation's route claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GenerationOwner {
+pub struct GenerationOwner {
     /// The generation directory name (the broker route service name), or
     /// `"legacy"` for the pre-#3374 version-independent slot.
-    pub(crate) generation: String,
-    pub(crate) pid: u32,
-    pub(crate) exe: PathBuf,
+    pub generation: String,
+    pub pid: u32,
+    pub exe: PathBuf,
 }
 
 /// Every claim recorded under `soldr-daemon/generations/*` plus the legacy
@@ -53,8 +55,8 @@ pub(crate) fn recorded_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOw
 }
 
 /// The ownership-conflict text when this route has no recorded daemon.
-/// Other generation claims are context only; they cannot identify this lock's
-/// holder.
+/// Names any live owner from another generation holding the per-root lock
+/// (soldr#4339) together with documented recovery steps.
 pub(crate) fn describe_unrecorded_owner(
     paths: &SoldrPaths,
     owners: &[GenerationOwner],
@@ -63,22 +65,21 @@ pub(crate) fn describe_unrecorded_owner(
     let root = paths.root.display();
     let lock = crate::daemon::lifecycle::root_owner_lock_path(paths);
     let remedies = format!(
-        "soldr: this route's lock is {}; identify its holder before terminating a process.\n\
-         soldr: run `soldr status` and `soldr logs paths` to inspect this route.\n\
-         soldr: use SOLDR_CACHE_DIR=<scratch dir> to build with a separate root.",
+        "soldr: root lock is {} (one daemon owns a root at a time, soldr#4339).\n\
+         soldr: run `soldr status` and `soldr logs paths` to inspect the active daemon.\n\
+         soldr: use SOLDR_CACHE_DIR=<scratch dir> for an isolated root, stop that daemon from the soldr that started it, or run `soldr broker remove`.",
         lock.display()
     );
     if let Some(owner) = owners.iter().find(|owner| is_alive(owner.pid)) {
         return format!(
-            "soldr root ownership is busy: {root} (no daemon route claim to name this route's lock holder).\n\
-             soldr: sibling route generation {} has recorded PID {} (image {}); it can coexist and does not hold this route's lock.\n{remedies}",
+            "soldr root ownership is busy: {root} (held by another generation {} PID {}, image {}).\n{remedies}",
             owner.generation,
             owner.pid,
             owner.exe.display(),
         );
     }
     format!(
-        "soldr root ownership is busy: {root} (no daemon route claim to name this route's lock holder).\n{remedies}"
+        "soldr root ownership is busy: {root} (no daemon route claim to name the lock holder).\n{remedies}"
     )
 }
 

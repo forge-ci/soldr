@@ -3,6 +3,7 @@ use crate::adaptive_admission::{
     capacity::{Capacity, Permit},
     codegen_cost, compile_cost, metadata_only, Target,
 };
+use crate::host_slot_pool::{AdmissionPriority, HostSlotPermit, HostSlotPool};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,11 +16,28 @@ use zccache::embedded::{
 #[derive(Debug)]
 pub(crate) struct ResidentCompileAdmission {
     capacity: Arc<Capacity>,
+    /// soldr#4332: optional host-wide compile slot pool shared across all
+    /// daemons for the same user/host so isolated roots cannot oversubscribe.
+    host_pool: Option<Arc<HostSlotPool>>,
     /// soldr#3152 shadow mode: where each admitted Rust compile's estimated
     /// peak memory is logged. `None` disables the log.
     estimate_log: Option<std::path::PathBuf>,
     /// soldr#3152 step 4: each unit's remembered peak, logged in shadow mode.
     unit_history: Option<crate::daemon::unit_memory_history::UnitMemoryHistory>,
+}
+
+/// Combined daemon-local + host-wide compiler permit; both release on drop.
+#[derive(Debug)]
+pub(crate) struct CompileAdmissionGuard {
+    permit: Permit,
+    _host_slot: Option<HostSlotPermit>,
+}
+
+impl CompileAdmissionGuard {
+    #[cfg(test)]
+    pub(crate) fn units(&self) -> usize {
+        self.permit.units
+    }
 }
 
 impl ResidentCompileAdmission {
@@ -38,9 +56,26 @@ impl ResidentCompileAdmission {
         Capacity::start_sampling(&capacity);
         Self {
             capacity,
+            host_pool: None,
             estimate_log: None,
             unit_history: None,
         }
+    }
+
+    /// Attach the default host-wide slot pool (soldr#4332), unless disabled via
+    /// `SOLDR_HOST_SLOT_POOL=off`.
+    #[must_use]
+    pub(crate) fn with_host_pool_from_env(mut self) -> Self {
+        self.host_pool = HostSlotPool::from_env().map(Arc::new);
+        self
+    }
+
+    /// Attach an explicit host-wide slot pool (used by tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_host_pool(mut self, pool: Arc<HostSlotPool>) -> Self {
+        self.host_pool = Some(pool);
+        self
     }
 
     pub(crate) fn adaptive_status(
@@ -68,8 +103,11 @@ impl ResidentCompileAdmission {
     }
 
     #[cfg(test)]
-    pub(crate) async fn acquire_compiler(&self) -> Result<Permit, HostAdmissionError> {
-        self.acquire_weighted(1, false, 2).await
+    pub(crate) async fn acquire_compiler(
+        &self,
+    ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
+        self.acquire_weighted(1, false, 2, AdmissionPriority::Normal)
+            .await
     }
 
     /// Reserve whole slots while leaving at least one floor slot for compilers.
@@ -137,16 +175,27 @@ impl ResidentCompileAdmission {
         weight: u32,
         metadata: bool,
         codegen: usize,
-    ) -> Result<Permit, HostAdmissionError> {
+        priority: AdmissionPriority,
+    ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
         let units = compile_cost(weight, metadata, self.capacity.target.adaptive(), codegen);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
         let mut permit = self.capacity.acquire(units, false).await;
+        let host_slot = match &self.host_pool {
+            Some(pool) => Some(
+                pool.acquire(|| self.capacity.current_limit(), priority)
+                    .await,
+            ),
+            None => None,
+        };
         permit.request = crate::admission_progress::acquired(
             permit.units,
             self.capacity.units_per_slot(),
             permit.full_width,
         );
-        Ok(permit)
+        Ok(CompileAdmissionGuard {
+            permit,
+            _host_slot: host_slot,
+        })
     }
 
     #[cfg(test)]
@@ -192,8 +241,11 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
         } else {
             2
         };
+        let priority = AdmissionPriority::resolve(
+            request.env_value(crate::host_slot_pool::ADMISSION_PRIORITY_ENV_VAR),
+        );
         Box::pin(async move {
-            self.acquire_weighted(weight, metadata, codegen)
+            self.acquire_weighted(weight, metadata, codegen, priority)
                 .await
                 .map(HostAdmissionPermit::new)
         })
@@ -275,7 +327,7 @@ mod tests {
         // soldr#4331: a heavy unit takes 3 of 10 slots, not the whole daemon.
         let admission = ResidentCompileAdmission::new(10);
         let heavy = admission
-            .acquire_weighted(3, false, 2)
+            .acquire_weighted(3, false, 2, AdmissionPriority::Normal)
             .await
             .expect("weighted permit");
         assert_eq!(admission.available_permits(), 7);
@@ -312,10 +364,10 @@ mod tests {
         let _lease = admission.acquire_resident(8).await.expect("lease");
         assert!(
             admission
-                .acquire_weighted(weight, false, 2)
+                .acquire_weighted(weight, false, 2, AdmissionPriority::Normal)
                 .await
                 .unwrap()
-                .units
+                .units()
                 <= 2
         );
         assert_eq!(admission.weight_for_args(false, &args), 1);
@@ -324,5 +376,36 @@ mod tests {
             .map(|s| (*s).to_string())
             .collect();
         assert_eq!(admission.weight_for_args(true, &light), 1);
+    }
+
+    #[tokio::test]
+    async fn two_daemons_sharing_host_pool_never_exceed_host_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool_a = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(2)));
+        let pool_b = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(2)));
+        let daemon_a = Arc::new(ResidentCompileAdmission::new(4).with_host_pool(pool_a));
+        let daemon_b = Arc::new(ResidentCompileAdmission::new(4).with_host_pool(pool_b));
+
+        let p1 = daemon_a.acquire_compiler().await.expect("a1");
+        let p2 = daemon_b.acquire_compiler().await.expect("b1");
+
+        // Each daemon still has 3 local slots free, yet a 3rd compile across the
+        // host must wait on the shared host slot pool (soldr#4332).
+        let waiter = {
+            let daemon_b = Arc::clone(&daemon_b);
+            tokio::spawn(async move { daemon_b.acquire_compiler().await.expect("b2") })
+        };
+        tokio::task::yield_now().await;
+        assert!(
+            !waiter.is_finished(),
+            "third cross-daemon compile must wait while host cap=2 is full"
+        );
+
+        drop(p1);
+        let p3 = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter unblocks after daemon A releases host slot")
+            .expect("task ok");
+        drop((p2, p3));
     }
 }

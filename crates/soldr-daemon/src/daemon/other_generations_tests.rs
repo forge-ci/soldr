@@ -39,10 +39,8 @@ fn another_generations_claim_is_found_and_named() {
     assert!(text.contains(&format!("PID {}", daemon.pid)), "{text}");
     assert!(text.contains("soldr-daemon-0.9.25-abc"), "{text}");
     assert!(text.contains("SOLDR_CACHE_DIR"), "{text}");
-    assert!(
-        text.contains("can coexist and does not hold this route's lock"),
-        "{text}"
-    );
+    assert!(text.contains("soldr broker remove"), "{text}");
+    assert!(text.contains("one daemon owns a root at a time"), "{text}");
     assert!(text.contains("root-owner.lock"), "{text}");
 }
 
