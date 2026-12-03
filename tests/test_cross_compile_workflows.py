@@ -1,7 +1,9 @@
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
 from conftest import COOK_CACHE_ALLOWLIST_INPUT, WORKSPACE_CRATES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1361,4 +1363,149 @@ def test_cross_build_sdk_caches_use_soldr_cache_dir_and_skip_node_cache() -> Non
     assert (
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7"
         in logs_upload
+    )
+
+
+_PERM_RANK = {"none": 0, "read": 1, "write": 2}
+
+
+@dataclass(frozen=True)
+class _WorkflowPerm:
+    scope: str
+    level: str
+
+
+@dataclass(frozen=True)
+class _WorkflowJobInfo:
+    name: str
+    uses_workflow: str | None
+    has_explicit_perms: bool
+    has_string_perms: bool
+    perms: tuple[_WorkflowPerm, ...]
+
+
+@dataclass(frozen=True)
+class _WorkflowInfo:
+    name: str
+    has_string_perms: bool
+    top_perms: tuple[_WorkflowPerm, ...]
+    jobs: tuple[_WorkflowJobInfo, ...]
+
+
+def _parse_perms(raw: object) -> tuple[_WorkflowPerm, ...]:
+    if not isinstance(raw, dict):
+        return ()
+    return tuple(
+        _WorkflowPerm(scope=scope, level=level)
+        for scope, level in raw.items()
+        if isinstance(scope, str) and isinstance(level, str)
+    )
+
+
+def _load_workflow_info(path: Path) -> _WorkflowInfo | None:
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        return None
+    raw_jobs = loaded.get("jobs")
+    parsed_jobs: list[_WorkflowJobInfo] = []
+    if isinstance(raw_jobs, dict):
+        for job_name, job in raw_jobs.items():
+            if not isinstance(job_name, str) or not isinstance(job, dict):
+                continue
+            uses = job.get("uses")
+            callee = (
+                uses.rsplit("/", 1)[-1]
+                if isinstance(uses, str) and uses.startswith("./.github/workflows/")
+                else None
+            )
+            raw_job_perms = job.get("permissions")
+            parsed_jobs.append(
+                _WorkflowJobInfo(
+                    name=job_name,
+                    uses_workflow=callee,
+                    has_explicit_perms="permissions" in job,
+                    has_string_perms=isinstance(raw_job_perms, str),
+                    perms=_parse_perms(raw_job_perms),
+                )
+            )
+    raw_top_perms = loaded.get("permissions")
+    return _WorkflowInfo(
+        name=path.name,
+        has_string_perms=isinstance(raw_top_perms, str),
+        top_perms=_parse_perms(raw_top_perms),
+        jobs=tuple(parsed_jobs),
+    )
+
+
+def _combine_perms(
+    items: list[_WorkflowPerm],
+) -> tuple[_WorkflowPerm, ...]:
+    best = {}
+    for item in items:
+        if _PERM_RANK.get(item.level, 0) > _PERM_RANK.get(
+            best.get(item.scope, "none"), 0
+        ):
+            best[item.scope] = item.level
+    return tuple(_WorkflowPerm(scope=k, level=v) for k, v in best.items())
+
+
+def _required_workflow_perms(
+    infos: tuple[_WorkflowInfo, ...],
+    wf_name: str,
+    seen: frozenset[str] = frozenset(),
+) -> tuple[_WorkflowPerm, ...]:
+    if wf_name in seen:
+        return ()
+    wf = next((info for info in infos if info.name == wf_name), None)
+    if wf is None:
+        return ()
+    collected: list[_WorkflowPerm] = list(wf.top_perms)
+    next_seen = seen | {wf_name}
+    for job in wf.jobs:
+        collected.extend(job.perms)
+        if job.uses_workflow is not None:
+            collected.extend(
+                _required_workflow_perms(infos, job.uses_workflow, next_seen)
+            )
+    return _combine_perms(collected)
+
+
+def _caller_permission_violations(
+    infos: tuple[_WorkflowInfo, ...], wf: _WorkflowInfo
+) -> list[str]:
+    violations: list[str] = []
+    for job in wf.jobs:
+        if job.uses_workflow is None:
+            continue
+        if job.has_string_perms or (not job.has_explicit_perms and wf.has_string_perms):
+            continue
+        eff_perms = job.perms if job.has_explicit_perms else wf.top_perms
+        granted_by_scope = {item.scope: item.level for item in eff_perms}
+        for needed in _required_workflow_perms(infos, job.uses_workflow):
+            granted = granted_by_scope.get(needed.scope, "none")
+            if _PERM_RANK.get(granted, 0) < _PERM_RANK.get(needed.level, 0):
+                violations.append(
+                    f"{wf.name} job {job.name} -> {job.uses_workflow}: "
+                    f"needs {needed.scope}: {needed.level}, grants {granted}"
+                )
+    return violations
+
+
+def test_reusable_workflow_callers_grant_transitive_permissions() -> None:
+    """Every caller job must grant all permissions transitively needed by callees.
+
+    GitHub Actions rejects the whole workflow with `startup_failure` when a
+    caller job omits a permission (such as `id-token: write`) requested by a
+    directly or transitively called reusable workflow.
+    """
+    infos = tuple(
+        info
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        if (info := _load_workflow_info(path)) is not None
+    )
+    violations = [
+        v for info in infos for v in _caller_permission_violations(infos, info)
+    ]
+    assert not violations, (
+        "Transitive reusable-workflow permission violations:\n" + "\n".join(violations)
     )

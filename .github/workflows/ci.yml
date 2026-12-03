@@ -1452,6 +1452,9 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/setup-soldr-action.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
@@ -1460,6 +1463,9 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/cook-size-gate.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
@@ -1468,6 +1474,9 @@ jobs:
     needs: ci-mode
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'macos-replay' }}
     uses: ./.github/workflows/macos-recovery-replay.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets: inherit
 
   # ---------- Cancel-on-first-failure sentinels (soldr#3037 follow-up) ----------
