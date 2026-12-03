@@ -266,6 +266,7 @@ pub mod cli_args;
 pub mod cli_dispatch;
 /// The canonical stderr/stdout color rule (soldr#3437): one predicate and one
 /// `paint`/ANSI helper for every surface that colorizes output.
+pub(crate) mod cache_bypass;
 pub(crate) mod color_choice;
 pub mod compile_diagnostics;
 pub mod compile_dispatch;

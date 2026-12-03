@@ -112,6 +112,8 @@ pub(crate) struct StatusOutput {
     /// uncached via direct rustc (soldr#1838 Phase 4). Empty means the
     /// cache was never bypassed. Mirrors the `soldr doctor` field.
     fallbacks: crate::compile_fallback_rollup::FallbackRollup,
+    /// Rollup of explicit `ZCCACHE_DISABLE=1` cache-bypass sessions (soldr#4203).
+    cache_bypasses: crate::cache_bypass::BypassRollup,
 }
 
 #[derive(Serialize)]
@@ -181,6 +183,10 @@ pub(crate) fn collect_status_output(cache_enabled: bool) -> Result<StatusOutput,
             &paths,
             crate::compile_fallback_rollup::DOCTOR_RECENT_LIMIT,
         ),
+        cache_bypasses: crate::cache_bypass::collect(
+            &paths,
+            crate::cache_bypass::STATUS_RECENT_LIMIT,
+        ),
     })
 }
 
@@ -248,6 +254,7 @@ pub(crate) fn print_status_output(output: &StatusOutput) {
     }
     print_maintenance_status(output.maintenance.as_ref());
     crate::compile_fallback_rollup::print_section(&output.fallbacks);
+    crate::cache_bypass::print_section(&output.cache_bypasses);
 }
 
 pub(crate) fn print_cache_output(output: &CacheOutput) {
