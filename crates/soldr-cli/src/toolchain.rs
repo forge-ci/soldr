@@ -5,6 +5,7 @@
 use crate::core::{
     suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
+use crate::toolchain_prepare::should_link_toolchain;
 use crate::{
     apply_implicit_toolchain_homes, resolve_toolchain_binary, resolve_toolchain_binary_for_channel,
     rustup_binary,
@@ -862,6 +863,7 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
         let toolchain_dirs = discover_toolchain_dirs(&key, None);
         if toolchain_dirs.len() == 1 {
             // soldr#3376: rustup's component list is a claim; check the files.
+            let mut repaired = false;
             crate::toolchain_std_libs::repair_missing_std_libs(
                 channel,
                 &toolchain_dirs[0],
@@ -869,10 +871,13 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
                 &key.targets,
                 std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
                     .is_some_and(|home| !home.is_empty()),
-                &mut |triple| crate::toolchain_std_libs::reinstall_rust_std(channel, triple),
+                &mut |triple| {
+                    repaired = true;
+                    crate::toolchain_std_libs::reinstall_rust_std(channel, triple)
+                },
             )?;
-            let fresh = installed_name.is_none();
-            crate::toolchain_store::link_fresh(&store, fresh, &toolchain_dirs[0]);
+            let link = should_link_toolchain(installed_name.is_none(), &manifest, repaired);
+            crate::toolchain_store::link_fresh(&store, link, &toolchain_dirs[0]);
             write_cargo_prepare_memo(&paths, key, &toolchain_dirs[0]);
         }
     }
