@@ -33,12 +33,18 @@ jobs:
   fleet:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
   cross-build:
     needs: fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc

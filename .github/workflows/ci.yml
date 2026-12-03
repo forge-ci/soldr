@@ -99,9 +99,16 @@ jobs:
       actions: write
 
   # Query Signal once for the x64 Linux jobs in this workflow.
+  # `id-token: write` is required statically by GitHub Actions because
+  # `_ci-cross-build-linux.yml`'s `cross-build` job requests OIDC; `fleet`
+  # itself runs `route_only: true` and never touches OIDC.
   fleet:
     name: Select runner fleet
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
@@ -729,6 +736,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -748,6 +758,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -762,6 +775,9 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -785,6 +801,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -799,6 +818,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -822,6 +844,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -836,6 +861,9 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -853,6 +881,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -869,6 +900,9 @@ jobs:
     needs: [ci-mode, e2e-macos-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-x64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -886,6 +920,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -902,6 +939,9 @@ jobs:
     needs: [ci-mode, e2e-macos-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -917,6 +957,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -932,6 +975,9 @@ jobs:
     needs: [ci-mode, e2e-windows-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -956,6 +1002,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -971,6 +1020,9 @@ jobs:
     needs: [ci-mode, e2e-windows-x64-gnu-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -995,6 +1047,9 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
@@ -1010,6 +1065,9 @@ jobs:
     needs: [ci-mode, e2e-windows-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
@@ -1512,6 +1570,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      id-token: write
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
@@ -1556,6 +1615,17 @@ jobs:
           path: ${{ runner.temp }}/ci-summary.json
           retention-days: 7
           if-no-files-found: warn
+      - name: Purge ephemeral run artifacts from Forge artifact cache
+        if: ${{ always() && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+        run: |
+          if python3 .github/scripts/forge_artifact_transfer.py purge-prefix --help >/dev/null 2>&1; then # stdio-ok: feature-probe purge-prefix subcommand on base.sha checkout
+            python3 .github/scripts/forge_artifact_transfer.py purge-prefix \
+              --oidc \
+              --prefix "soldr/${GITHUB_RUN_ID}/" \
+              --best-effort
+          fi
 
   cancel-on-bootstrap-failure:
     name: Cancel run (bootstrap soldr failed)

@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 @dataclass(frozen=True)
@@ -1731,3 +1732,91 @@ def test_download_plain_retries_transient_500_and_fails_fast_on_403(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _effective_id_token_permission(workflow_data: object, job_data: object) -> object:
+    if isinstance(job_data, dict):
+        job_perms = job_data.get("permissions")
+        if isinstance(job_perms, dict):
+            return job_perms.get("id-token")
+    if isinstance(workflow_data, dict):
+        top_perms = workflow_data.get("permissions")
+        if isinstance(top_perms, dict):
+            return top_perms.get("id-token")
+    return None
+
+
+def test_ci_workflows_wire_oidc_zstd_ttl_and_purge_prefix() -> None:
+    workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    cross_text = (workflows_dir / "_ci-cross-build-linux.yml").read_text(
+        encoding="utf-8"
+    )
+    target_text = (workflows_dir / "_ci-target-run.yml").read_text(encoding="utf-8")
+    ci_text = (workflows_dir / "ci.yml").read_text(encoding="utf-8")
+
+    cross = yaml.safe_load(cross_text)
+    target = yaml.safe_load(target_text)
+    ci = yaml.safe_load(ci_text)
+
+    # 1. _ci-cross-build-linux.yml: job permissions + --oidc --compress auto --ttl-secs 21600
+    cross_job = cross["jobs"]["cross-build"]
+    assert cross_job["permissions"]["contents"] == "read"
+    assert cross_job["permissions"]["id-token"] == "write"
+    handoff_step = next(
+        s for s in cross_job["steps"] if s.get("id") == "forge_artifact_handoff"
+    )
+    assert "--oidc" in handoff_step["run"]
+    assert "--compress auto" in handoff_step["run"]
+    assert "--ttl-secs 21600" in handoff_step["run"]
+    assert "FORGE_ARTIFACT_UPLOAD_TOKEN" in handoff_step["env"]
+
+    # 2. _ci-target-run.yml: job permissions + --oidc
+    target_job = target["jobs"]["target-run"]
+    assert target_job["permissions"]["contents"] == "read"
+    assert target_job["permissions"]["id-token"] == "write"
+    fetch_step = next(
+        s for s in target_job["steps"] if s.get("id") == "forge_artifact_fetch"
+    )
+    assert "--oidc" in fetch_step["run"]
+    assert "FORGE_ARTIFACT_DOWNLOAD_TOKEN" in fetch_step["env"]
+
+    # 3. ci.yml: ci-summary permissions + guarded best-effort purge-prefix step
+    summary = ci["jobs"]["ci-summary"]
+    assert summary["permissions"]["contents"] == "read"
+    assert summary["permissions"]["actions"] == "write"
+    assert summary["permissions"]["id-token"] == "write"
+    purge_step = next(
+        s
+        for s in summary["steps"]
+        if s.get("name") == "Purge ephemeral run artifacts from Forge artifact cache"
+    )
+    assert "always()" in purge_step["if"]
+    assert "vars.FORGE_ARTIFACT_CACHE_URL != ''" in purge_step["if"]
+    assert "purge-prefix --help" in purge_step["run"]
+    assert "--oidc" in purge_step["run"]
+    assert '--prefix "soldr/${GITHUB_RUN_ID}/"' in purge_step["run"]
+    assert "--best-effort" in purge_step["run"]
+
+
+def test_all_reusable_artifact_workflow_callers_grant_id_token_write() -> None:
+    workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    reusable_targets = (
+        "./.github/workflows/_ci-cross-build-linux.yml",
+        "./.github/workflows/_ci-target-run.yml",
+    )
+    checked_callers = 0
+    for wf_path in sorted(workflows_dir.glob("*.yml")):
+        data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            continue
+        jobs = data.get("jobs")
+        if not isinstance(jobs, dict):
+            continue
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict) or job.get("uses") not in reusable_targets:
+                continue
+            checked_callers += 1
+            assert _effective_id_token_permission(data, job) == "write", (
+                f"{wf_path.name}:{job_name} calls {job.get('uses')} without id-token: write"
+            )
+    assert checked_callers >= 18

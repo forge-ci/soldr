@@ -110,6 +110,9 @@ jobs:
   target-run:
     name: target-run ${{ inputs.target }} (${{ matrix.replay.label }})
     runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runs_on }}
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -196,7 +199,8 @@ jobs:
           if python .github/scripts/forge_artifact_transfer.py fetch \
             --key "$key" \
             --out artifact \
-            --extract; then
+            --extract \
+            --oidc; then
             echo "fetched=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
