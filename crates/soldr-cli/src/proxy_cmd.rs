@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use crate::fetch::extract_cache;
-use crate::fetch::proxy::{quota, routes::Routes, store, HostOptions, Proxy};
+use crate::fetch::proxy::{quota, routes::Routes, store, HostOptions, PeerOptions, Proxy};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ProxyCommand {
@@ -41,6 +41,8 @@ pub(crate) enum ProxyCommand {
         /// DNS server IP and port for origin lookups (defaults to the host resolver).
         #[arg(long, requires = "host_mode")]
         upstream_resolver: Option<SocketAddr>,
+        #[command(flatten)]
+        peer: Box<PeerArgs>,
     },
     /// Print a containerd hosts.toml for a supported non-Hub OCI registry.
     ContainerdHosts {
@@ -83,6 +85,42 @@ pub(crate) enum ProxyCommand {
     },
 }
 
+#[derive(clap::Args)]
+pub(crate) struct PeerArgs {
+    /// Bind the peer archive listener to this node's Tailscale IP.
+    #[arg(long)]
+    peer_listen: Option<SocketAddr>,
+    /// Tailscale LocalAPI Unix socket.
+    #[arg(long, requires = "peer_listen")]
+    peer_localapi: Option<PathBuf>,
+    /// Permit callers tagged tag:soldr-canary.
+    #[arg(long, requires = "peer_listen")]
+    peer_allow_canary: bool,
+    /// Start the upstream request after this many milliseconds without peer bytes.
+    #[arg(long, requires = "peer_listen")]
+    peer_hedge_ms: Option<u64>,
+}
+
+impl PeerArgs {
+    async fn configure(self, proxy: Proxy) -> std::io::Result<Proxy> {
+        let Some(listen) = self.peer_listen else {
+            return Ok(proxy);
+        };
+        let localapi = self
+            .peer_localapi
+            .or_else(|| std::env::var_os("SOLDR_TAILNET_LOCALAPI").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/var/run/tailscale/tailscaled.sock"));
+        proxy
+            .with_peer_listener(PeerOptions {
+                listen,
+                localapi,
+                allow_canary: self.peer_allow_canary,
+                hedge_ms: self.peer_hedge_ms.unwrap_or(300),
+            })
+            .await
+    }
+}
+
 fn parse_size(raw: &str) -> Result<u64, String> {
     let raw = raw.trim();
     let (digits, shift) = match raw.char_indices().last() {
@@ -119,6 +157,7 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             job_map,
             apt_listen,
             upstream_resolver,
+            peer,
         } => {
             let routes = Routes::load(routes.as_deref(), &store).map_err(std::io::Error::other)?;
             let proxy = if host_mode {
@@ -151,6 +190,7 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                 )
                 .await?
             };
+            let proxy = peer.configure(proxy).await?;
             let scheme = if host_mode { "https" } else { "http" };
             eprintln!(
                 "soldr proxy listening at {scheme}://{}",

@@ -3077,6 +3077,28 @@ from Docker's registry directory (`/etc/docker/certs.d` for rootful Linux).
 Set `hosts_dir` to that path for `docker pull`. Docker's `registry-mirrors`
 setting remains the Docker Hub configuration.
 
+### Tailnet archive peers
+
+Enable the peer tier with `soldr proxy serve --store <path> --peer-listen <tailscale-ip>:7878`.
+Run peers on the same port. Each listener checks its address against the local
+Tailscale daemon and authorizes callers with LocalAPI WhoIs. It accepts
+`tag:soldr-cache` by default. Pass `--peer-allow-canary` to also accept
+`tag:soldr-canary`. Set `--peer-localapi` or `SOLDR_TAILNET_LOCALAPI` to
+override the default `/var/run/tailscale/tailscaled.sock`.
+
+The peer listener exposes `/peer/version`, `/peer/v1/summary`,
+`/peer/v1/hot`, and `GET` or `HEAD /peer/v1/blob/sha256/<digest>`.
+The blob endpoint supports byte ranges and reads the public blob namespace.
+The summary is a JSON byte array of Bloom filter bits with an ETag.
+
+For trusted SHA-256 expectations from an ecosystem index or origin checksum
+sidecar, the proxy probes up to three tagged peers on a local miss. It only
+downloads archives over 1 MiB when LocalAPI reports a direct path. It starts an
+upstream request after 300 ms without peer body bytes, configurable with
+`--peer-hedge-ms`. The proxy verifies the SHA-256 before publishing a peer
+download and quarantines a peer for ten minutes on mismatch. Check peer hits,
+bytes, digest mismatches and hedge wins in `soldr proxy stats --json`.
+
 ### GitHub Actions cache v2
 
 The node operator enables the Twirp listener by placing the rendered gh-runner

@@ -60,6 +60,10 @@ pub struct ProxyStats {
     /// Requests served from the blob store.
     pub hits: AtomicU64,
     /// Upstream GETs issued by the proxy.
+    pub peer_hits: AtomicU64,
+    pub peer_bytes: AtomicU64,
+    pub peer_mismatches: AtomicU64,
+    pub peer_hedge_wins: AtomicU64,
     pub upstream_fetches: AtomicU64,
     /// Attempts to download an Actions cache archive from its origin.
     pub actions_archive_upstream_gets: AtomicU64,
@@ -243,6 +247,10 @@ impl ProxyStats {
             "routes": routes_snapshot,
             "jobs": jobs,
             "hits": load(&self.hits),
+            "peer_hits": load(&self.peer_hits),
+            "peer_bytes": load(&self.peer_bytes),
+            "peer_mismatches": load(&self.peer_mismatches),
+            "peer_hedge_wins": load(&self.peer_hedge_wins),
             "upstream_fetches": load(&self.upstream_fetches),
             "actions_archive_upstream_gets": load(&self.actions_archive_upstream_gets),
             "verify_failed": load(&self.verify_failed),
