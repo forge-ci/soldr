@@ -27,6 +27,7 @@ pub(crate) use root_ownership::root_owner_lock_path;
 pub use root_ownership::{RootAcquireOutcome, RootOwnershipGuard};
 #[cfg(test)]
 pub(crate) use shutdown_wait::latest_shutdown_phase;
+pub(crate) use shutdown_wait::wait_for_pid_exit;
 pub use shutdown_wait::{wait_for_shutdown_responder, GRACEFUL_SHUTDOWN_WAIT_TIMEOUT};
 pub(crate) use spawn_env::*;
 
@@ -576,8 +577,13 @@ pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>
         return false;
     }
 
-    // Reached only after the shutdown request produced no acknowledgement,
-    // which is the protocol-mismatch case the block above describes.
+    // soldr#4204: if this daemon is already draining a graceful shutdown or
+    // claims our exact current build, wait for drain instead of force-killing
+    // it as `protocol-mismatch`.
+    let draining = shutdown_wait::pid_is_draining_shutdown(paths, pid);
+    if !shutdown_wait::should_force_kill_unacknowledged(current_version_claim_matches(paths), draining) {
+        return draining && wait_for_pid_exit(pid, displacement_drain_timeout());
+    }
     terminate_pid(pid, None);
     let exited = wait_for_pid_exit(pid, Duration::from_secs(5));
     append_lifecycle_event_with(
@@ -692,21 +698,6 @@ fn preflight_should_displace(
         return false;
     }
     stale_daemon_occupies || (recorded_process_is_alive && endpoint_artifact_exists)
-}
-
-fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if !pid_is_alive(pid) {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50).min(remaining));
-    }
-    !pid_is_alive(pid)
 }
 
 /// Wait until a daemon PID is no longer alive. A zero timeout is an

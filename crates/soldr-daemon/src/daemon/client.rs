@@ -70,10 +70,11 @@ fn connect_through_override(
 /// never blocks the hot path on a hung daemon.
 const HOT_PATH_TIMEOUT: Duration = Duration::from_millis(50);
 
-/// Slightly more generous timeout for request/response calls that need
-/// to read a body back (status, shutdown). Still small enough that the
-/// CLI returns quickly even if the daemon is unresponsive.
-const REPLY_TIMEOUT: Duration = Duration::from_millis(2_000);
+/// Timeout for control request/response calls (status, shutdown).
+/// Raised from 2 s to 10 s (soldr#4204) so a heavily loaded shared daemon
+/// actively serving compiles does not fail `soldr daemon status` with EAGAIN
+/// while a genuinely dead daemon still fails immediately via ConnectionRefused.
+const REPLY_TIMEOUT: Duration = Duration::from_millis(10_000);
 /// The embedded flush has seven individually bounded phases (pending writes,
 /// index writer, and up to five persistence saves), so its IPC budget must be
 /// longer than the generic status/shutdown request timeout.
