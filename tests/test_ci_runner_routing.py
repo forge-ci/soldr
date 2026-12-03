@@ -46,6 +46,7 @@ EXPECTED = {
     "auto-release.yml": {
         "prepare": ROUTED,
         "full_ci_gate": ROUTED,
+        "build_sdist": ROUTED,
         "release_execution_contract": ROUTED,
         "publish": ROUTED,
         "verify_github_release": ROUTED,

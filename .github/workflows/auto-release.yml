@@ -795,6 +795,62 @@ jobs:
           name: pypi-soldr-${{ matrix.target }}
           path: dist/*.whl
 
+  # soldr#4202: build one self-contained source distribution per release,
+  # enforce the 20 MiB size budget, and prove `uv pip install --no-binary soldr`
+  # installs and runs `soldr --version` in a clean venv before PyPI publish.
+  build_sdist:
+    name: Build and smoke PyPI sdist
+    needs:
+      - route
+      - prepare
+      - full_ci_gate
+    if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && inputs.promote_run_id == ''
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      - name: Setup uv for sdist build and smoke
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: false
+
+      - name: Install pinned Soldr and Rust toolchain
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        with:
+          cook-delta: false
+          enable: true
+          toolchain: 1.98.1
+          linker: platform-default
+          cache: false
+          build-cache: false
+          target-cache: false
+          cargo-registry-cache: false
+          soldr-mini-cache: false
+          solo-toolchain-cache: false
+          prebuild-deps: none
+          zccache-seed-strict: false
+
+      - name: Build and inspect sdist (<= 20 MiB budget)
+        shell: bash
+        run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py build --out dist --version "${{ needs.prepare.outputs.version }}"
+
+      - name: Smoke source install from sdist in a clean venv
+        shell: bash
+        run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py smoke --sdist "dist/soldr-${{ needs.prepare.outputs.version }}.tar.gz" --version "${{ needs.prepare.outputs.version }}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: pypi-sdist-soldr
+          path: dist/soldr-*.tar.gz
+
   # Release smoke downloads the exact shipped archive and wheel artifacts on
   # fresh hosted macOS runners, then executes both on matching architectures.
   smoke_macos_x64:
@@ -1172,11 +1228,12 @@ jobs:
         run: uv run --no-project --python 3.13 .github/scripts/verify_github_release_assets.py --version "${{ needs.prepare.outputs.version }}"
 
   publish-pypi:
-    name: Publish hardened PyPI wheels
+    name: Publish hardened PyPI wheels and sdist
     needs:
       - route
       - prepare
       - build
+      - build_sdist
       - verify_github_release
       - smoke_macos_arm64
       - release_execution_contract
@@ -1188,7 +1245,7 @@ jobs:
       id-token: write
     # Explicit recovery can add missing PyPI files when an earlier partial
     # publish made the corresponding GitHub Release immutable.
-    if: always() && needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_pypi == 'true' && (needs.verify_github_release.result == 'success' || (needs.prepare.outputs.github_release_immutable == 'true' && github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish))
+    if: always() && (needs.build_sdist.result == 'success' || (needs.build_sdist.result == 'skipped' && inputs.promote_run_id != '')) && needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_pypi == 'true' && (needs.verify_github_release.result == 'success' || (needs.prepare.outputs.github_release_immutable == 'true' && github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish))
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
@@ -1210,6 +1267,13 @@ jobs:
           path: dist
           pattern: pypi-soldr-*
           merge-multiple: true
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          run-id: ${{ inputs.promote_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          name: pypi-sdist-soldr
+          path: dist
 
       # soldr#2763: pin the interpreter this job's scripts run under. The
       # runner image's `python3` drifts per platform -- v0.9.3 died on macOS

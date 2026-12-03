@@ -83,7 +83,8 @@ def test_the_workflow_wires_promotion_end_to_end() -> None:
     )
     assert "promote_run_id:" in workflow
     assert "&& inputs.promote_run_id == ''" in workflow  # build skipped
-    assert workflow.count("run-id: ${{ inputs.promote_run_id || github.run_id }}") == 9
+    # 9 wheel/archive downloads + 1 PyPI sdist download in publish-pypi (soldr#4202).
+    assert workflow.count("run-id: ${{ inputs.promote_run_id || github.run_id }}") == 10
     assert "release_promotion_gate.py" in workflow
 
 
