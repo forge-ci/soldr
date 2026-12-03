@@ -389,8 +389,8 @@ mod tests {
                 "core::jobs::tests::default_compile_jobs_follows_linux_affinity_mask",
             ])
             .env(CHILD_ENV, "1");
-        let output =
-            match crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE) {
+        let output = match crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
+        {
             Ok(output) => output,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => panic!("taskset invocation failed: {err}"),

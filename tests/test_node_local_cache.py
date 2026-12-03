@@ -570,9 +570,11 @@ def test_dell_main_freshness_probe_reports_missing_exact_entries(
         }
     )
     captured = capsys.readouterr().out
-    assert records[0]["layer"] == "dylint-trees"
-    assert records[0]["actions_cache_present"] is False
-    assert records[1]["layer"] == "dylint-driver"
-    assert records[1]["actions_cache_present"] is True
-    assert "::warning::actions cache fallback missing on main for dylint-trees" in captured
+    assert records[0].layer == "dylint-trees"
+    assert records[0].actions_cache_present is False
+    assert records[1].layer == "dylint-driver"
+    assert records[1].actions_cache_present is True
+    assert (
+        "::warning::actions cache fallback missing on main for dylint-trees" in captured
+    )
     assert "missing on main for dylint-driver" not in captured

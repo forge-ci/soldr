@@ -171,12 +171,10 @@ async fn prepare_child_cargo(
         profile,
     )?;
 
-    // Capture build diagnostics and non-TTY #422/`-Zthreads` output.
-    use std::io::IsTerminal;
-    // `-Zthreads` also requires a diagnostic capture under a TTY.
+    // Capture build diagnostics and non-TTY #422/`-Zthreads` output (also TTY under `-Zthreads`).
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
-        std::io::stderr().is_terminal(),
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
         zthreads_fallback::environment_mentions_zthreads(),
     );
     Ok(PreparedCargo {

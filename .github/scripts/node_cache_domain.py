@@ -39,6 +39,7 @@ import stat
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,13 +54,19 @@ DYLINT_TREES = ("libraries", "target")
 # soldr#4442: workspace-relative staging root so @actions/cache hashes one
 # identical path string on both Dell and GitHub-hosted runners.
 ACTIONS_CACHE_STAGE_ROOT = ".soldr-actions-cache"
-ACTIONS_CACHE_LAYERS: dict[str, tuple[tuple[str, str], ...]] = {
-    "tier-2": (
-        ("zccache-daemon-state", "cache/zccache/daemon-state"),
-    ),
+
+
+@dataclass(frozen=True)
+class StageMapping:
+    stage_rel: str
+    cache_rel: str
+
+
+ACTIONS_CACHE_LAYERS: dict[str, tuple[StageMapping, ...]] = {
+    "tier-2": (StageMapping("zccache-daemon-state", "cache/zccache/daemon-state"),),
     "dylint-driver": (
-        ("dylint/drivers", "dylint/drivers"),
-        ("dylint/prepared", "dylint/prepared"),
+        StageMapping("dylint/drivers", "dylint/drivers"),
+        StageMapping("dylint/prepared", "dylint/prepared"),
     ),
 }
 RUNNER_CACHE_DIRS = (
@@ -400,9 +407,7 @@ def _adopt_directory(source: Path, dest: Path) -> None:
             _discard_dylint_tree(previous)
 
 
-def attach_restored(
-    workspace: Path, soldr_cache_dir: Path, layer: str
-) -> bool:
+def attach_restored(workspace: Path, soldr_cache_dir: Path, layer: str) -> bool:
     """Adopt workspace-relative Actions cache payload into ``SOLDR_CACHE_DIR``.
 
     soldr#4442: ``@actions/cache`` hashes the literal ``path`` into the entry
@@ -415,9 +420,9 @@ def attach_restored(
         raise ValueError(f"host CI cache root is a symlink: {soldr_cache_dir}")
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
     moved = False
-    for stage_rel, cache_rel in ACTIONS_CACHE_LAYERS[layer]:
-        src = stage_root / stage_rel
-        dst = soldr_cache_dir / cache_rel
+    for mapping in ACTIONS_CACHE_LAYERS[layer]:
+        src = stage_root / mapping.stage_rel
+        dst = soldr_cache_dir / mapping.cache_rel
         if src.is_dir() and not src.is_symlink():
             _adopt_directory(src, dst)
             moved = True
@@ -425,15 +430,13 @@ def attach_restored(
     return moved
 
 
-def stage_save(
-    workspace: Path, soldr_cache_dir: Path, layer: str
-) -> bool:
+def stage_save(workspace: Path, soldr_cache_dir: Path, layer: str) -> bool:
     """Stage a ``SOLDR_CACHE_DIR`` subtree at its workspace-relative path for save."""
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
     staged = False
-    for stage_rel, cache_rel in ACTIONS_CACHE_LAYERS[layer]:
-        src = soldr_cache_dir / cache_rel
-        dst = stage_root / stage_rel
+    for mapping in ACTIONS_CACHE_LAYERS[layer]:
+        src = soldr_cache_dir / mapping.cache_rel
+        dst = stage_root / mapping.stage_rel
         if not src.is_dir():
             continue
         _discard_dylint_tree(dst)

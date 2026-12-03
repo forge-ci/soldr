@@ -689,22 +689,7 @@ fn shim_dispatch_failure_is_not_annotated_as_silent() {
     );
 }
 
-/// soldr#4447: `soldr --no-cache cargo dylint ...` sets `SOLDR_CACHE_ENABLED=0`
-/// on `cargo-dylint`. When `cargo-dylint` invokes nested `cargo` through the
-/// Dylint child shim dir (without `--no-cache` on argv and without
-/// `ZCCACHE_DISABLE`), the nested Cargo front door must preserve
-/// `SOLDR_CACHE_ENABLED=0` and must NOT re-enable the cache or inject
-/// `soldr-dylint` as `RUSTC_WRAPPER`.
-#[test]
-fn nested_dylint_cargo_preserves_explicit_no_cache() {
-    if matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    ) {
-        return;
-    }
-    let root = unique_temp_dir("dylint-nested-no-cache");
-    let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
+fn install_nested_no_cache_tools(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let tools = root.join("tools");
     fs::create_dir_all(&tools).expect("create fake tool dir");
     let log = root.join("tool.log");
@@ -740,7 +725,6 @@ case "${{1:-}}" in
   --version) printf 'cargo-dylint 6.2.0\n'; exit 0 ;;
   --help) exit 0 ;;
 esac
-# Simulate cargo-dylint invoking nested `cargo check` via PATH (the soldr shim).
 cargo check --workspace
 "#,
             log = log.display(),
@@ -758,6 +742,26 @@ exit 0
 "#
         .to_string(),
     );
+    (tools, cargo, rustc, log)
+}
+
+/// soldr#4447: `soldr --no-cache cargo dylint ...` sets `SOLDR_CACHE_ENABLED=0`
+/// on `cargo-dylint`. When `cargo-dylint` invokes nested `cargo` through the
+/// Dylint child shim dir (without `--no-cache` on argv and without
+/// `ZCCACHE_DISABLE`), the nested Cargo front door must preserve
+/// `SOLDR_CACHE_ENABLED=0` and must NOT re-enable the cache or inject
+/// `soldr-dylint` as `RUSTC_WRAPPER`.
+#[test]
+fn nested_dylint_cargo_preserves_explicit_no_cache() {
+    if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        return;
+    }
+    let root = unique_temp_dir("dylint-nested-no-cache");
+    let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
+    let (tools, cargo, rustc, log) = install_nested_no_cache_tools(&root);
 
     let project = root.join("project");
     fs::create_dir_all(&project).expect("create project dir");

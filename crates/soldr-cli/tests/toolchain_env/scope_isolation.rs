@@ -411,6 +411,55 @@ fn lower_hit_makes_zero_network_attempts() {
     );
 }
 
+fn seed_lower_build_tools(fixture: &Fixture) {
+    // Seed stamped managed LLVM in the read-only lower (both exec + host-libs markers).
+    let dummy_paths = soldr_cli::core::SoldrPaths::with_root(fixture.base.clone());
+    let llvm_leaf = soldr_cli::fetch::managed_llvm_install_dir(&dummy_paths)
+        .file_name()
+        .expect("llvm leaf")
+        .to_os_string();
+    let lower_llvm = fixture.lower.join(&llvm_leaf);
+    let lower_llvm_bin = lower_llvm.join("hardlinked").join("bin");
+    fs::create_dir_all(&lower_llvm_bin).expect("create lower llvm bin");
+    let fake_clang = lower_llvm_bin.join("clang");
+    fs::write(&fake_clang, "#!/bin/sh\nexit 0\n").expect("seed lower clang");
+    soldr_platform::fs::permissions::make_executable(&fake_clang).expect("chmod lower clang");
+    fs::write(lower_llvm.join(".complete"), "exec-bits-v1\nhost-libs-v1\n")
+        .expect("seed lower llvm stamp");
+
+    // Seed stamped cmake and ninja bundles in the read-only lower.
+    let host = soldr_cli::fetch::cmake_tools::current_host_triple();
+    if let Some(slug) = soldr_cli::fetch::cmake_tools::host_slug_for(host) {
+        for (tool, version) in [
+            (
+                "cmake",
+                soldr_cli::fetch::cmake_tools::MANAGED_CMAKE_VERSION,
+            ),
+            (
+                "ninja",
+                soldr_cli::fetch::cmake_tools::MANAGED_NINJA_VERSION,
+            ),
+        ] {
+            let install = fixture
+                .lower
+                .join("syslib")
+                .join(tool)
+                .join(version)
+                .join(slug);
+            let pkg = install.join("package");
+            let exe = if tool == "cmake" {
+                soldr_cli::fetch::cmake_tools::cmake_exe(&pkg)
+            } else {
+                soldr_cli::fetch::cmake_tools::ninja_exe(&pkg)
+            };
+            fs::create_dir_all(exe.parent().expect("tool bin parent")).expect("create tool bin");
+            fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("seed tool exe");
+            soldr_platform::fs::permissions::make_executable(&exe).expect("chmod tool exe");
+            fs::write(install.join(".complete"), "ok\n").expect("seed tool stamp");
+        }
+    }
+}
+
 /// soldr#4319: when `SOLDR_TOOLCHAIN_LOWER` provides the stamped toolchain and
 /// every build tool the build needs (managed LLVM, cmake, ninja), both
 /// `soldr toolchain prepare` and `soldr cargo build` make zero network
@@ -452,8 +501,6 @@ fn build_and_prepare_with_complete_lower_make_zero_network_attempts() {
     };
 
     let fixture = Fixture::new();
-    // Make the workspace look like a cmake-using project so `host_tooling::inject`
-    // and `provision_build_tools` both require cmake/ninja in addition to LLVM.
     fs::write(
         fixture.workspace.join("Cargo.toml"),
         "[package]\nname = \"offline-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -464,49 +511,17 @@ fn build_and_prepare_with_complete_lower_make_zero_network_attempts() {
         "version = 4\n\n[[package]]\nname = \"cmake\"\nversion = \"0.1.54\"\n",
     )
     .expect("write Cargo.lock");
-
-    // Seed stamped managed LLVM in the read-only lower (both exec + host-libs markers).
-    let dummy_paths = soldr_cli::core::SoldrPaths::with_root(fixture.base.clone());
-    let llvm_leaf = soldr_cli::fetch::managed_llvm_install_dir(&dummy_paths)
-        .file_name()
-        .expect("llvm leaf")
-        .to_os_string();
-    let lower_llvm = fixture.lower.join(&llvm_leaf);
-    let lower_llvm_bin = lower_llvm.join("hardlinked").join("bin");
-    fs::create_dir_all(&lower_llvm_bin).expect("create lower llvm bin");
-    let fake_clang = lower_llvm_bin.join("clang");
-    fs::write(&fake_clang, "#!/bin/sh\nexit 0\n").expect("seed lower clang");
-    soldr_platform::fs::permissions::make_executable(&fake_clang).expect("chmod lower clang");
-    fs::write(
-        lower_llvm.join(".complete"),
-        "exec-bits-v1\nhost-libs-v1\n",
-    )
-    .expect("seed lower llvm stamp");
-
-    // Seed stamped cmake and ninja bundles in the read-only lower.
-    let host = soldr_cli::fetch::cmake_tools::current_host_triple();
-    if let Some(slug) = soldr_cli::fetch::cmake_tools::host_slug_for(host) {
-        for (tool, version) in [
-            ("cmake", soldr_cli::fetch::cmake_tools::MANAGED_CMAKE_VERSION),
-            ("ninja", soldr_cli::fetch::cmake_tools::MANAGED_NINJA_VERSION),
-        ] {
-            let install = fixture.lower.join("syslib").join(tool).join(version).join(slug);
-            let pkg = install.join("package");
-            let exe = if tool == "cmake" {
-                soldr_cli::fetch::cmake_tools::cmake_exe(&pkg)
-            } else {
-                soldr_cli::fetch::cmake_tools::ninja_exe(&pkg)
-            };
-            fs::create_dir_all(exe.parent().expect("tool bin parent")).expect("create tool bin");
-            fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("seed tool exe");
-            soldr_platform::fs::permissions::make_executable(&exe).expect("chmod tool exe");
-            fs::write(install.join(".complete"), "ok\n").expect("seed tool stamp");
-        }
-    }
+    seed_lower_build_tools(&fixture);
 
     let target_dir = fixture.workspace.join("target");
     let target_dir_arg = target_dir.to_string_lossy().into_owned();
-    let build_args = ["--no-cache", "cargo", "build", "--target-dir", &target_dir_arg];
+    let build_args = [
+        "--no-cache",
+        "cargo",
+        "build",
+        "--target-dir",
+        &target_dir_arg,
+    ];
     set_tree_read_only(&fixture.lower, true);
     let mut outputs = Vec::new();
     for args in [&["toolchain", "prepare"][..], &build_args[..]] {

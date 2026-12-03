@@ -657,7 +657,9 @@ def test_no_lazy_build_flag_refuses_without_compiling_inside_test_budget(
     )
     assert run.returncode == 98
     assert "soldr#4211" in run.stderr
-    assert not fake.log.exists(), "must not invoke $CARGO inside the test timeout budget"
+    assert not fake.log.exists(), (
+        "must not invoke $CARGO inside the test timeout budget"
+    )
 
 
 def _workspace_test():  # type: ignore[no-untyped-def]
@@ -760,9 +762,7 @@ def test_host_run_preserves_jobs_env_and_carries_config_bound(tmp_path: Path) ->
         "[jobs]\nmax_parallel_compiles = 5\n", encoding="utf-8"
     )
     env = {}
-    ws.host_environment(
-        layout, {"SOLDR_CACHE_DIR": str(custom_root)}, real_home, env
-    )
+    ws.host_environment(layout, {"SOLDR_CACHE_DIR": str(custom_root)}, real_home, env)
     assert env["SOLDR_JOBS"] == "5"
 
     # No step in the validation plan unsets CARGO_BUILD_JOBS or SOLDR_JOBS.

@@ -355,8 +355,13 @@ mod tests {
             vec!["cache bypasses: none recorded".to_string()]
         );
 
-        record_bypass(&bypass_log_path(&paths), "ZCCACHE_DISABLE=1", Some("build"), Some(6))
-            .unwrap();
+        record_bypass(
+            &bypass_log_path(&paths),
+            "ZCCACHE_DISABLE=1",
+            Some("build"),
+            Some(6),
+        )
+        .unwrap();
         let rollup = collect(&paths, STATUS_RECENT_LIMIT);
         assert_eq!(rollup.total, 1);
         assert_eq!(rollup.recent[0].reason, "ZCCACHE_DISABLE=1");
@@ -364,7 +369,13 @@ mod tests {
         assert_eq!(rollup.recent[0].jobs_cap, Some(6));
 
         let rendered = render_section(&rollup).join("\n");
-        assert!(rendered.contains("1 session(s) bypassed the compile cache"), "{rendered}");
-        assert!(rendered.contains("ZCCACHE_DISABLE=1 (build, capped to -j6)"), "{rendered}");
+        assert!(
+            rendered.contains("1 session(s) bypassed the compile cache"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("ZCCACHE_DISABLE=1 (build, capped to -j6)"),
+            "{rendered}"
+        );
     }
 }
