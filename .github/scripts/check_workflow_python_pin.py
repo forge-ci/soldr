@@ -88,7 +88,9 @@ RELEASE_WORKFLOW = "auto-release.yml"
 # known python3 (ubuntu-24.04: 3.12), never on a floating `-latest` label.
 STDLIB_SCRIPTS: frozenset[str] = frozenset(
     {
+        ".github/scripts/cancel_superseded.py",
         ".github/scripts/check_cache_budget.py",
+        ".github/scripts/dev_build_gate.py",
         ".github/scripts/fleet_route.py",
         ".github/scripts/verify_owner_attestation.py",
     }
@@ -263,6 +265,23 @@ def stdlib_only_job(job: dict) -> bool:
     return bool(scripts) and scripts <= STDLIB_SCRIPTS
 
 
+def forge_quick_stdlib_job(job: dict) -> bool:
+    """A forge-quick job running only `STDLIB_SCRIPTS` under image `python3`.
+
+    `soldrix-quick` sets `UV_PYTHON_DOWNLOADS=never` and ships its own pinned
+    system `python3` (falling back to versioned `ubuntu-24.04`), so stdlib-only
+    quick jobs in `auto-release.yml` (such as `dev_gate`) must run under
+    `python3` rather than `uv run --python 3.13`.
+    """
+    runs_on = job.get("runs-on")
+    if not isinstance(runs_on, str):
+        return False
+    quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
+    return bool(
+        quick and quick.group(1) == "FORGE_QUICK_LABELS" and stdlib_only_job(job)
+    )
+
+
 def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
     """Does `job` fix which Python runs its repo scripts?
 
@@ -284,6 +303,8 @@ def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
     if job.get("container") and not release_job:
         return True
     if not release_job and stdlib_only_job(job):
+        return True
+    if release_job and forge_quick_stdlib_job(job):
         return True
     uses = job_uses_text(job)
     if SETUP_PYTHON_PATTERN.search(uses) and not release_job:
