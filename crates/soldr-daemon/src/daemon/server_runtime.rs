@@ -904,7 +904,13 @@ const DRAIN_READ_TIMEOUT: Duration = Duration::from_millis(250);
 /// acknowledged `daemon stop` but its process (and thus the lock handle) has
 /// not finished exiting. Well under the broker's 60s daemon-readiness budget
 /// so a genuine conflict still surfaces inside one spawn attempt.
-const ROOT_OWNERSHIP_ACQUIRE_BUDGET: Duration = Duration::from_secs(10);
+/// How long a newly launched daemon waits for `root-owner.lock` when no
+/// daemon is serving (e.g. a previous generation is finishing graceful
+/// shutdown drain). Raised from 10 s to 35 s (soldr#4204) so a single
+/// replacement waits out the drain instead of dying with `AddrInUse` every
+/// 10 s and triggering a broker respawn storm, while staying inside the
+/// broker launcher's 45 s readiness budget.
+const ROOT_OWNERSHIP_ACQUIRE_BUDGET: Duration = Duration::from_secs(35);
 const ROOT_OWNERSHIP_ACQUIRE_POLL: Duration = Duration::from_millis(200);
 
 /// Tell a peer whose protocol we cannot speak *why* we are hanging up, then

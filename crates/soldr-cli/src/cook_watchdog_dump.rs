@@ -67,7 +67,8 @@ pub(crate) fn write_stall_dump(paths: &SoldrPaths, phase: &str) -> std::io::Resu
         .filter(|entry| entry.name.starts_with("soldr"))
         .map(|entry| process_snapshot(entry, now))
         .collect();
-    let daemon_and_broker = soldr_service_processes(&services, this_pid);
+    let daemon_and_broker =
+        soldr_service_processes_for_root(&services, this_pid, Some(&paths.root));
 
     // Identify only this selected root's daemon; unrelated roots and transient
     // CLI commands cannot reset the dump budget. Failed status is conservatively
@@ -101,7 +102,11 @@ pub(crate) fn write_stall_dump(paths: &SoldrPaths, phase: &str) -> std::io::Resu
 
     let backtrace_tool = detect_backtrace_tool();
     let mut backtrace_summary = String::new();
-    for process in descendants.iter().chain(daemon_and_broker.iter().copied()) {
+    // soldr#4204: never attach a stopping ptrace debugger (`gdb`/`eu-stack`) to
+    // shared soldr-daemon or soldr-broker processes. Only capture native
+    // backtraces for this cook command's own descendant processes; daemon and
+    // broker metadata is still recorded non-destructively in `daemon-broker.txt`.
+    for process in descendants.iter() {
         if let Some(tool) = backtrace_tool {
             match capture_native_backtrace(tool, process.pid) {
                 Some(text) => {
@@ -202,14 +207,43 @@ fn descendants_of(table: &[ProcessEntry], root_pid: u32) -> Vec<&ProcessEntry> {
 
 /// Discover Soldr services for the forensic dump. Always exclude the
 /// watchdog process because attaching would suspend its own timeout.
+#[cfg(test)]
 fn soldr_service_processes(table: &[ProcessSnapshot], current_pid: u32) -> Vec<&ProcessSnapshot> {
+    soldr_service_processes_for_root(table, current_pid, None)
+}
+
+/// Scope discovered Soldr services to the current home/root when known so
+/// unrelated homes' daemons/brokers are never scraped (soldr#4204).
+fn soldr_service_processes_for_root<'a>(
+    table: &'a [ProcessSnapshot],
+    current_pid: u32,
+    root_filter: Option<&std::path::Path>,
+) -> Vec<&'a ProcessSnapshot> {
+    let home_filter = root_filter.and_then(|root| root.parent()).map(|p| {
+        p.to_string_lossy().into_owned()
+    });
+    let root_str = root_filter.map(|root| root.to_string_lossy().into_owned());
     table
         .iter()
         .filter(|process| {
-            process.pid != current_pid
-                && process.exe.as_deref().is_some_and(|exe| {
-                    crate::broker_inventory::Role::of_process(exe, &process.cmd).is_some()
-                })
+            if process.pid == current_pid {
+                return false;
+            }
+            let Some(exe) = process.exe.as_deref() else {
+                return false;
+            };
+            if crate::broker_inventory::Role::of_process(exe, &process.cmd).is_none() {
+                return false;
+            }
+            let Some(root_str) = root_str.as_deref() else {
+                return true;
+            };
+            let exe_str = exe.to_string_lossy();
+            exe_str.contains(root_str)
+                || home_filter
+                    .as_deref()
+                    .is_some_and(|home| !home.is_empty() && exe_str.contains(home))
+                || process.cmd.iter().any(|arg| arg.contains(root_str))
         })
         .collect()
 }
@@ -344,6 +378,30 @@ mod tests {
         let services = soldr_service_processes(&table, 10);
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].pid, 11);
+    }
+
+    #[test]
+    fn service_discovery_scopes_to_current_home_and_excludes_foreign_homes() {
+        let snapshot = |pid, exe: &str| ProcessSnapshot {
+            pid,
+            parent_pid: None,
+            name: "soldr-daemon".into(),
+            exe: Some(PathBuf::from(exe)),
+            cmd: vec![exe.into()],
+            status: "running".into(),
+            run_time_secs: 0,
+        };
+        let table = [
+            snapshot(21, "/home/alice/.soldr/routes/r1/soldr-daemon"),
+            snapshot(22, "/home/bob/.soldr/routes/r2/soldr-daemon"),
+        ];
+        let services = soldr_service_processes_for_root(
+            &table,
+            1,
+            Some(std::path::Path::new("/home/alice/.soldr")),
+        );
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].pid, 21);
     }
 }
 

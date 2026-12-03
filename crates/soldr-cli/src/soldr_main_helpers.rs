@@ -338,6 +338,23 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
                     }
                     Ok(())
                 }
+                Err(client::ClientError::Io(ref io_err))
+                    if matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if let Some(pid) =
+                        crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths)
+                    {
+                        Err(SoldrError::Other(format!(
+                            "soldr-daemon (pid {pid}) is alive but busy (control RPC timed out: {io_err}); \
+                             compiles may still be progressing — inspect `soldr logs paths` before stopping a shared daemon"
+                        )))
+                    } else {
+                        Err(SoldrError::Other(format!("daemon status failed: {io_err}")))
+                    }
+                }
                 Err(e) => Err(SoldrError::Other(format!("daemon status failed: {e:?}"))),
             }
         }
