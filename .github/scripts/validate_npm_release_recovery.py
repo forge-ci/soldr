@@ -210,7 +210,7 @@ def validate_recovery(  # noqa: C901
         if isinstance(item, dict) and item.get("packagetype") == "bdist_wheel"
     }
     missing_pypi = sorted(
-        set(_completeness.expected_pypi_files(release_ref, triples)) - pypi_wheels
+        set(_completeness.expected_pypi_wheels(release_ref, triples)) - pypi_wheels
     )
     if missing_pypi:
         raise ValidationError(

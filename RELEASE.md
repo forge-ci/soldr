@@ -17,7 +17,8 @@ The release model satisfies these properties:
 - a successful **full** CI run on that exact SHA (`full_ci_run_id`) is required
   before any release artifact is built
 - the matching `vX.Y.Z` tag and GitHub Release are minted by the workflow itself
-- wheels are published to PyPI through OIDC Trusted Publishing
+- wheels and a self-contained source distribution (`soldr-X.Y.Z.tar.gz`) are
+  published to PyPI through OIDC Trusted Publishing (soldr#4202)
 - no environment approval and no GitHub App credentials are required at release time
 - published release assets are immutable, attestable, and verifiable
 
@@ -140,16 +141,25 @@ itself: `auto-release.yml` has only a `workflow_dispatch` trigger.
    Nothing is built otherwise.
 6. The `build` matrix (generated from `ci/canonical-targets.json` by
    `release_completeness.py --build-matrix`) produces the platform archives
-   and the hardened wheel set. The macOS Intel/ARM64 and Windows smokes, the
-   darwin replay, and `release_execution_contract` exercise those exact
-   artifacts before anything is published.
+   and the hardened wheel set, while `build_sdist` builds one self-contained
+   source distribution (`soldr-X.Y.Z.tar.gz`, enforced at `<= 20 MiB` with all
+   workspace crates and `_vender/` `[patch]` directories included) and proves
+   `uv pip install --no-binary soldr` + `soldr --version` in a clean Linux venv
+   (`soldr#4202`). Shipping an sdist alongside every release keeps old versions
+   installable from source once cold-tier platform wheels are pruned for PyPI's
+   10 GiB storage quota and gives unsupported platforms (FreeBSD, riscv64,
+   older glibc) a working source fallback. The macOS Intel/ARM64 and Windows
+   smokes, the darwin replay, and `release_execution_contract` exercise those
+   exact artifacts before anything is published.
 7. `publish` uses the built-in `GITHUB_TOKEN` to create the `vX.Y.Z` tag and
    GitHub Release with `SHA256SUMS.txt` and a build provenance attestation.
 8. `verify_github_release` checks the published asset set against the target
    contract before any other registry is touched.
-9. `publish-pypi` uploads the wheel set through OIDC Trusted Publishing;
-   `smoke-published-dylint` installs the published wheel on Windows x64;
-   `publish-npm` publishes `@zackees/soldr`.
+9. `publish-pypi` uploads the wheel set and `soldr-X.Y.Z.tar.gz` sdist through
+   OIDC Trusted Publishing (after `pypi_preflight.py` checks per-file limits,
+   the 20 MiB sdist budget, and project quota); `smoke-published-dylint`
+   installs the published wheel on Windows x64; `publish-npm` publishes
+   `@zackees/soldr`.
 10. `release-completeness` fails the run if any public surface ended up
     incomplete, so a partial release cannot report green (soldr#2469 step 1.1).
 
