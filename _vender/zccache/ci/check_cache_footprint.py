@@ -79,8 +79,9 @@ JUSTIFIED_SUFFIXES: dict[str, str] = {
 # with `auto` (the default) skipping durable saves on pull_request
 # (zackees/setup-soldr#527).  Add the new ref on each pin bump.
 SAVE_CACHE_REFS: dict[str, str] = {
+    "08401a52243ea9d3735722754811db367264a115": "setup-soldr with default soldr v0.9.64 (#746)",
     "86a9353d52cc7b052cc9cbdd1ff76cbb8c29c424": "setup-soldr with public node toolchain cache (#735)",
-    "804cb8af4e397c755b22c38292a341428fcbca68": "setup-soldr with verified PUBLIC Rust toolchain fallback (#737)",
+    "621fa61ba7333f90f059d9a45342a2e60cc3fabb": "setup-soldr with shared Forge node cache mounts (#744)",
     "4e3a44497eb88880af87296957204db23452c2fe": "setup-soldr with node-local cache (#729)",
     "v0": "setup-soldr v0 (floating major, v0.9.82 or later)",
     "a07bab94f16124b5c6857b137a237a53a61e06d1": "setup-soldr v0.9.82",
@@ -92,8 +93,9 @@ SAVE_CACHE_REFS: dict[str, str] = {
 # setup-soldr refs whose main action honors `cook-delta: true|false`
 # (zackees/setup-soldr#528).  Add the new ref on each pin bump.
 COOK_DELTA_REFS: dict[str, str] = {
+    "08401a52243ea9d3735722754811db367264a115": "setup-soldr with default soldr v0.9.64 (#746)",
     "86a9353d52cc7b052cc9cbdd1ff76cbb8c29c424": "setup-soldr with public node toolchain cache (#735)",
-    "804cb8af4e397c755b22c38292a341428fcbca68": "setup-soldr with verified PUBLIC Rust toolchain fallback (#737)",
+    "621fa61ba7333f90f059d9a45342a2e60cc3fabb": "setup-soldr with shared Forge node cache mounts (#744)",
     "4e3a44497eb88880af87296957204db23452c2fe": "setup-soldr with node-local cache (#729)",
     "v0": "setup-soldr v0 (floating major, v0.9.82 or later)",
     "a07bab94f16124b5c6857b137a237a53a61e06d1": "setup-soldr v0.9.82",
@@ -124,8 +126,9 @@ SAVE_CACHE_POLICY = "auto"
 REMOTE_SAVE_CACHE_POLICY = MAIN_PUSH_ONLY_SAVE
 COMPOSITE_SAVE_CACHE_POLICY = "${{ inputs.save_cache }}"
 REMOTE_SAVE_CACHE_REFS: dict[str, str] = {
+    "08401a52243ea9d3735722754811db367264a115": "setup-soldr with default soldr v0.9.64 (#746)",
     "86a9353d52cc7b052cc9cbdd1ff76cbb8c29c424": "setup-soldr with public node toolchain cache (#735)",
-    "804cb8af4e397c755b22c38292a341428fcbca68": "setup-soldr with verified PUBLIC Rust toolchain fallback (#737)",
+    "621fa61ba7333f90f059d9a45342a2e60cc3fabb": "setup-soldr with shared Forge node cache mounts (#744)",
     "4e3a44497eb88880af87296957204db23452c2fe": "setup-soldr with node-local cache (#729)",
     "v0": "gated setup-soldr v0 promotion with #565 remote permission",
     "d17a58eb2cea17a89af0824fb7c6b24ee68f5083": "published setup-soldr #565",
@@ -371,6 +374,9 @@ def _oses(job: dict) -> frozenset[str]:
             if match.group(1) in i
         ]
         return frozenset(str(v) for v in values) or frozenset({ANY_OS})
+    # FORGE_POOL_LABELS is the repository's Linux x64 Dell pool.
+    if runs_on.endswith("fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}"):
+        return frozenset({"ubuntu-latest"})
     if "${{" in runs_on:
         return frozenset({ANY_OS})
     return frozenset({runs_on})
@@ -700,7 +706,7 @@ def _dylint_output_errors(root: Path) -> list[str]:
                         "with no budget; measure it and add it to DYLINT_OUTPUT_BUDGETS "
                         "(#1858)"
                     )
-                if not str(job.get("runs-on", "")).startswith("ubuntu"):
+                if not all(os.startswith("ubuntu") for os in _oses(job)):
                     errors.append(
                         f"{where}#{index} must run on Linux: the dylint-output family is "
                         "budgeted for linux-x64 only (#1858)"

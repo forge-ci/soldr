@@ -290,7 +290,7 @@ pub(super) fn new_shared_state(
         watcher_active: AtomicBool::new(false),
         watcher_degradations: AtomicU64::new(0),
         rsp_cache: DashMap::new(),
-        request_cache: DashMap::new(),
+        request_cache: RequestCache::new(),
         session_worktree_roots: DashMap::new(),
         ended_sessions: DashMap::new(),
         request_validation_cache: DashMap::new(),
@@ -342,6 +342,7 @@ pub(super) fn new_shared_state(
         // forwards its own ZCCACHE_MODE per request (#1683). Embedded hosts
         // seed it from their own environment at start.
         materialization_mode_default: MaterializationModeDefault::new(None),
+        max_memory_bytes: AtomicU64::new(crate::core::config::Config::default().max_memory_bytes),
     });
     shared_tier::install(&state, crate::artifact::SharedTier::from_env());
     Ok((state, index_writer_rx))

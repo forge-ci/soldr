@@ -123,10 +123,20 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     let available = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    let workers = available.max(2);
-    tracing::info!("soldr-daemon Tokio runtime: {workers} workers (host parallelism: {available})");
+    // soldr#4519 (P1.1): cap worker and blocking pools so permanent
+    // keep-alive threads (soldr#3210) never accumulate up to Tokio's 512
+    // blocking-thread default on 64-CPU hosts.
+    let workers = available.clamp(2, 16);
+    let max_blocking = available.clamp(16, 64);
+    tracing::info!(
+        "soldr-daemon Tokio runtime: {workers} workers, {max_blocking} max blocking \
+         (host parallelism: {available})"
+    );
     let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.worker_threads(workers).enable_all();
+    builder
+        .worker_threads(workers)
+        .max_blocking_threads(max_blocking)
+        .enable_all();
     // soldr#3210: a retiring pool thread SIGTERMs the compilers it spawned.
     crate::daemon::runtime_threads::keep_threads_for_daemon_lifetime(&mut builder);
     let runtime = builder.build()?;
