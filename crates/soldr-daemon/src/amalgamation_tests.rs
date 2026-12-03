@@ -724,11 +724,11 @@ fn exclusive_gate_covers_only_c_amalgamations_below_memory_floor() {
             "Rust unit must never classify as a C/C++ amalgamation: {args:?}"
         );
     }
-    assert!(!needs_exclusive(false, Some(1 * gib), floor, true));
+    assert!(!needs_exclusive(false, Some(gib), floor, true));
 
     // Threshold precedence: env > config > 16 GiB default.
     assert_eq!(exclusive_threshold_bytes(None, None), 16 * gib);
     assert_eq!(exclusive_threshold_bytes(None, Some(8)), 8 * gib);
     assert_eq!(exclusive_threshold_bytes(Some("4"), Some(8)), 4 * gib);
-    assert!(!needs_exclusive(true, Some(1 * gib), 0, true));
+    assert!(!needs_exclusive(true, Some(gib), 0, true));
 }
