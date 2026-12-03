@@ -10,10 +10,17 @@ import sys
 import tempfile
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 import local_gate
 from push_rust_lint import run_rust_lint
+
+
+@dataclass(frozen=True)
+class PlanReportCheck:
+    ok: bool
+    reason: str
 
 
 def run_python_lint() -> int:
@@ -34,7 +41,9 @@ def fetch_base(remote: str, branch: str) -> str:
     )
     if result.returncode:
         raise ValueError(result.output.strip())
-    head = local_gate.run_captured(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    head = local_gate.run_captured(
+        ["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"]
+    )
     if head.returncode:
         raise ValueError(head.output.strip())
     return head.output.strip()
@@ -44,20 +53,26 @@ def declared_targets(root: Path) -> list[str]:
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
     if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
-        raise ValueError("Cargo.toml workspace.metadata.soldr.targets must be a string list")
+        raise ValueError(
+            "Cargo.toml workspace.metadata.soldr.targets must be a string list"
+        )
     return list(targets)
 
 
 def required_rust_gates(targets: list[str]) -> set[str]:
-    return {f"rust/{target}/{tool}" for target in targets for tool in ("clippy", "dylint")}
+    return {
+        f"rust/{target}/{tool}" for target in targets for tool in ("clippy", "dylint")
+    }
 
 
-def validate_plan_report(report: object, required: set[str]) -> tuple[bool, str]:
+def validate_plan_report(report: object, required: set[str]) -> PlanReportCheck:
     """Refuse authorization if any required gate failed, skipped, missed, or mismatched scope."""
     if not isinstance(report, dict) or report.get("schema_version") != 1:
-        return (False, "attestation plan report missing schema_version=1")
+        return PlanReportCheck(
+            False, "attestation plan report missing schema_version=1"
+        )
     if report.get("authorized") is not True:
-        return (
+        return PlanReportCheck(
             False,
             f"attestation plan refused authorization: "
             f"failed={report.get('failed_gates')}, "
@@ -67,7 +82,7 @@ def validate_plan_report(report: object, required: set[str]) -> tuple[bool, str]
         )
     steps = report.get("steps")
     if not isinstance(steps, list):
-        return (False, "attestation plan report missing steps list")
+        return PlanReportCheck(False, "attestation plan report missing steps list")
     passed: set[str] = set()
     for step in steps:
         if not isinstance(step, dict):
@@ -79,11 +94,11 @@ def validate_plan_report(report: object, required: set[str]) -> tuple[bool, str]
             passed.add(gate)
     missing = required - passed
     if missing:
-        return (
+        return PlanReportCheck(
             False,
             f"attestation plan report missing passing required gate(s): {sorted(missing)}",
         )
-    return (True, "ok")
+    return PlanReportCheck(True, "ok")
 
 
 def build_soldr_plan_command(
@@ -125,7 +140,8 @@ def run_lint(
     run_py_tests = (
         with_python_tests
         if with_python_tests is not None
-        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "").strip() in {"1", "true", "yes"}
+        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "").strip()
+        in {"1", "true", "yes"}
     )
     use_remote_only = (
         remote_only
@@ -172,9 +188,9 @@ def run_lint(
             )
             return 1
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        ok, reason = validate_plan_report(report, required)
-        if not ok:
-            print(f"push_lint: {reason}", file=sys.stderr)
+        check = validate_plan_report(report, required)
+        if not check.ok:
+            print(f"push_lint: {check.reason}", file=sys.stderr)
             return 1
     if not python_changed:
         print("Python lint skipped: no Python inputs changed", flush=True)

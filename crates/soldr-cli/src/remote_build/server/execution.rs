@@ -94,16 +94,30 @@ pub(super) fn prepare_run(
     })
 }
 
+pub(super) struct ExecuteActionContext<'a> {
+    pub(super) soldr: &'a Path,
+    pub(super) cache_root: &'a Path,
+    pub(super) source: &'a Path,
+    pub(super) build_output: &'a Path,
+    pub(super) request: &'a Start,
+    pub(super) transcript: &'a Transcript,
+    pub(super) runtime_requests: &'a Path,
+    pub(super) step_report_path: &'a Path,
+}
+
 pub(super) fn execute_action(
-    soldr: &Path,
-    cache_root: &Path,
-    source: &Path,
-    build_output: &Path,
-    request: &Start,
-    transcript: &Transcript,
-    runtime_requests: &Path,
-    step_report_path: &Path,
+    ctx: &ExecuteActionContext<'_>,
 ) -> io::Result<(std::process::Output, &'static str, bool)> {
+    let ExecuteActionContext {
+        soldr,
+        cache_root,
+        source,
+        build_output,
+        request,
+        transcript,
+        runtime_requests,
+        step_report_path,
+    } = *ctx;
     let action = Action::try_from(request.action).map_err(io::Error::other)?;
     let mut arguments = compile_args(action, &request.args, build_output)?;
     if action == Action::CargoTestRuntime {
@@ -156,4 +170,57 @@ pub(super) fn execute_action(
         )?;
     }
     Ok((result, action, full_lint))
+}
+
+pub(super) struct V2PublishRequest<'a> {
+    pub(super) id: &'a str,
+    pub(super) root: &'a Path,
+    pub(super) output: &'a Path,
+    pub(super) step_report_path: &'a Path,
+    pub(super) request: &'a Start,
+    pub(super) source: &'a Path,
+    pub(super) build_output: &'a Path,
+    pub(super) manifest: Option<&'a super::manifest::Manifest>,
+    pub(super) action: &'a str,
+    pub(super) result_code: i32,
+    pub(super) exit_code: i32,
+    pub(super) command_ms: u64,
+    pub(super) full_lint: bool,
+}
+
+pub(super) fn publish_v2_and_snapshot(
+    signer: &super::AttestationSigner,
+    req: &V2PublishRequest<'_>,
+) -> io::Result<String> {
+    let input = super::attestation_v2::PublishV2Input {
+        id: req.id,
+        blobs_dir: &req.root.join("blobs"),
+        output_dir: req.output,
+        step_report_path: req.step_report_path,
+        request: req.request,
+        repository: req.manifest.map(super::manifest::Manifest::repository_slug),
+        action: req.action,
+        result_code: req.result_code,
+        command_exit_code: req.exit_code,
+        command_ms: req.command_ms,
+    };
+    let tree_id = super::attestation_v2::publish_signed_v2(signer, &input)?;
+    if req.result_code == 0 && req.full_lint {
+        let repo = req
+            .manifest
+            .map(super::manifest::Manifest::repository_slug)
+            .unwrap_or_else(|| "unknown/repo".to_owned());
+        let branch = req
+            .manifest
+            .and_then(super::manifest::Manifest::branch)
+            .unwrap_or("main");
+        let _ = super::super::attest_snapshot::maybe_freeze_worker_target(
+            req.source,
+            &req.build_output.join("target"),
+            &repo,
+            branch,
+            &tree_id,
+        );
+    }
+    Ok(tree_id)
 }

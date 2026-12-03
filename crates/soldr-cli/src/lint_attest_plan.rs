@@ -28,7 +28,7 @@ use crate::remote_build::attestation_v2::{
 
 pub(crate) const PLAN_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct AttestPlanOptions {
     pub(crate) explain_plan: bool,
     pub(crate) json: bool,
@@ -38,21 +38,6 @@ pub(crate) struct AttestPlanOptions {
     pub(crate) python_changed: Option<bool>,
     pub(crate) with_python_tests: bool,
     pub(crate) remote_only: bool,
-}
-
-impl Default for AttestPlanOptions {
-    fn default() -> Self {
-        Self {
-            explain_plan: false,
-            json: false,
-            report_out: None,
-            base_ref: None,
-            with_guards: false,
-            python_changed: None,
-            with_python_tests: false,
-            remote_only: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,36 +156,55 @@ pub(crate) fn build_plan(
     host: &str,
     opts: &AttestPlanOptions,
 ) -> Result<AttestationPlan, SoldrError> {
+    let ordered = resolve_ordered_targets(root, host)?;
+    let mut steps = Vec::new();
+    let mut required_gates = Vec::new();
+    push_rust_compile_steps(&ordered, host, &mut steps, &mut required_gates);
+    push_local_gate_steps(opts, &mut steps, &mut required_gates);
+    Ok(AttestationPlan {
+        schema_version: PLAN_SCHEMA_VERSION,
+        host: host.to_owned(),
+        targets: ordered,
+        required_gates,
+        steps,
+    })
+}
+
+fn resolve_ordered_targets(root: &Path, host: &str) -> Result<Vec<String>, SoldrError> {
     let declared = crate::cargo_metadata_soldr::declared_targets_from(root)?;
-    let mut resolved_targets = Vec::with_capacity(declared.len().max(1));
+    let mut resolved = Vec::with_capacity(declared.len().max(1));
     for raw in &declared {
         let triple = crate::target_alias::resolve_soldr_target_for_host(raw, host)
             .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Lint))?
             .rust_triple;
-        if !resolved_targets.contains(&triple) {
-            resolved_targets.push(triple);
+        if !resolved.contains(&triple) {
+            resolved.push(triple);
         }
     }
-    if resolved_targets.is_empty() {
-        resolved_targets.push(host.to_owned());
+    if resolved.is_empty() {
+        resolved.push(host.to_owned());
     }
-
     // Order matches `ci/push_rust_lint.py`: host first, then remaining declared targets.
-    let mut ordered = Vec::with_capacity(resolved_targets.len());
-    if resolved_targets.iter().any(|t| t == host) {
+    let mut ordered = Vec::with_capacity(resolved.len());
+    if resolved.iter().any(|t| t == host) {
         ordered.push(host.to_owned());
     }
-    for target in &resolved_targets {
+    for target in &resolved {
         if target != host {
             ordered.push(target.clone());
         }
     }
+    Ok(ordered)
+}
 
-    let mut steps = Vec::new();
-    let mut required_gates = Vec::new();
-
+fn push_rust_compile_steps(
+    ordered: &[String],
+    host: &str,
+    steps: &mut Vec<AttestPlanStep>,
+    required_gates: &mut Vec<String>,
+) {
     for tool in ["clippy", "dylint"] {
-        for target in &ordered {
+        for target in ordered {
             let mut argv = if tool == "clippy" {
                 vec![
                     "clippy".into(),
@@ -239,7 +243,13 @@ pub(crate) fn build_plan(
             });
         }
     }
+}
 
+fn push_local_gate_steps(
+    opts: &AttestPlanOptions,
+    steps: &mut Vec<AttestPlanStep>,
+    required_gates: &mut Vec<String>,
+) {
     if opts.with_guards {
         let mut argv = vec![
             "python3".into(),
@@ -261,7 +271,6 @@ pub(crate) fn build_plan(
             argv,
         });
     }
-
     if opts.python_changed == Some(true) {
         let py_steps = [
             (
@@ -292,7 +301,6 @@ pub(crate) fn build_plan(
             });
         }
     }
-
     if opts.with_python_tests {
         let gate = "python/all/tests".to_owned();
         required_gates.push(gate.clone());
@@ -310,14 +318,6 @@ pub(crate) fn build_plan(
             ],
         });
     }
-
-    Ok(AttestationPlan {
-        schema_version: PLAN_SCHEMA_VERSION,
-        host: host.to_owned(),
-        targets: ordered,
-        required_gates,
-        steps,
-    })
 }
 
 /// Evaluate completed step evidence against the plan's required gates.
@@ -415,74 +415,17 @@ pub(crate) async fn run(
     let plan = build_plan(&cwd, &host, &opts)?;
 
     if opts.explain_plan {
-        if opts.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&plan)
-                    .map_err(|e| SoldrError::Other(format!("lint attest-plan: json: {e}")))?
-            );
-        } else {
-            println!(
-                "soldr lint attest-plan: {} step(s) across {} target(s) (host={})",
-                plan.steps.len(),
-                plan.targets.len(),
-                plan.host
-            );
-            for step in &plan.steps {
-                println!("  [{}] {}", step.gate, step.argv.join(" "));
-            }
-        }
-        return Ok(0);
+        return print_explain_plan(&plan, opts.json);
     }
-
-    let rust_steps: Vec<&AttestPlanStep> = plan
-        .steps
-        .iter()
-        .filter(|s| s.kind == PlanStepKind::RustCompile)
-        .collect();
-    let local_steps: Vec<&AttestPlanStep> = plan
-        .steps
-        .iter()
-        .filter(|s| s.kind != PlanStepKind::RustCompile)
-        .collect();
-
-    let mut evidence = if opts.remote_only {
-        let mut all_evidence = run_remote_only_rust_matrix(&plan, cache_enabled).await?;
-        all_evidence.extend(run_local_steps(&cwd, &local_steps)?);
-        all_evidence
-    } else {
-        let rust_planned: Vec<PlannedStep> = rust_steps
-            .iter()
-            .map(|step| PlannedStep::Cargo {
-                label: step.label.clone(),
-                args: step.argv.clone(),
-            })
-            .collect();
-        lint_steps::prepare_plan_targets(&rust_planned)?;
-        let soldr = crate::current_soldr_binary()?;
-
-        // Overlap non-compile local steps (guards / Python checks) with the
-        // single bounded-parallel Rust wave.
-        let (rust_ev, local_ev) = std::thread::scope(|scope| {
-            let local_handle = scope.spawn(|| run_local_steps(&cwd, &local_steps));
-            let rust_res = execute_rust_wave(
-                &rust_planned,
-                &soldr,
-                &cwd,
-                &host,
-                cache_enabled,
-                trust_inherited_soldr_env,
-            );
-            let local_res = local_handle
-                .join()
-                .map_err(|_| SoldrError::Other("lint attest-plan: local worker panicked".into()))?;
-            Ok::<_, SoldrError>((rust_res?, local_res?))
-        })?;
-        let mut combined = rust_ev;
-        combined.extend(local_ev);
-        combined
-    };
-
+    let mut evidence = execute_plan_steps(
+        &plan,
+        &cwd,
+        &host,
+        &opts,
+        cache_enabled,
+        trust_inherited_soldr_env,
+    )
+    .await?;
     if opts.python_changed == Some(false) {
         evidence.push(StepEvidence {
             gate: Some("python/all/unchanged".into()),
@@ -496,15 +439,92 @@ pub(crate) async fn run(
             reason: Some("no Python inputs changed".into()),
         });
     }
-
     let report = evaluate_plan_report(&plan, evidence);
     if let Some(report_out) = &opts.report_out {
         write_report(report_out, &report)?;
     }
-    if opts.json {
+    emit_plan_report(&report, opts.json)?;
+    Ok(report.exit_code)
+}
+
+fn print_explain_plan(plan: &AttestationPlan, json: bool) -> Result<i32, SoldrError> {
+    if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&report)
+            serde_json::to_string_pretty(plan)
+                .map_err(|e| SoldrError::Other(format!("lint attest-plan: json: {e}")))?
+        );
+    } else {
+        println!(
+            "soldr lint attest-plan: {} step(s) across {} target(s) (host={})",
+            plan.steps.len(),
+            plan.targets.len(),
+            plan.host
+        );
+        for step in &plan.steps {
+            println!("  [{}] {}", step.gate, step.argv.join(" "));
+        }
+    }
+    Ok(0)
+}
+
+async fn execute_plan_steps(
+    plan: &AttestationPlan,
+    cwd: &Path,
+    host: &str,
+    opts: &AttestPlanOptions,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+) -> Result<Vec<StepEvidence>, SoldrError> {
+    let rust_steps: Vec<&AttestPlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind == PlanStepKind::RustCompile)
+        .collect();
+    let local_steps: Vec<&AttestPlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind != PlanStepKind::RustCompile)
+        .collect();
+    if opts.remote_only {
+        let mut all_evidence = run_remote_only_rust_matrix(plan, cache_enabled).await?;
+        all_evidence.extend(run_local_steps(cwd, &local_steps)?);
+        return Ok(all_evidence);
+    }
+    let rust_planned: Vec<PlannedStep> = rust_steps
+        .iter()
+        .map(|step| PlannedStep::Cargo {
+            label: step.label.clone(),
+            args: step.argv.clone(),
+        })
+        .collect();
+    lint_steps::prepare_plan_targets(&rust_planned)?;
+    let soldr = crate::current_soldr_binary()?;
+    let (rust_ev, local_ev) = std::thread::scope(|scope| {
+        let local_handle = scope.spawn(|| run_local_steps(cwd, &local_steps));
+        let rust_res = execute_rust_wave(
+            &rust_planned,
+            &soldr,
+            cwd,
+            host,
+            cache_enabled,
+            trust_inherited_soldr_env,
+        );
+        let local_res = local_handle
+            .join()
+            .map_err(|_| SoldrError::Other("lint attest-plan: local worker panicked".into()))?;
+        Ok::<_, SoldrError>((rust_res?, local_res?))
+    })?;
+    let mut combined = rust_ev;
+    combined.extend(local_ev);
+    Ok(combined)
+}
+
+fn emit_plan_report(report: &AttestationPlanReport, json: bool) -> Result<(), SoldrError> {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(report)
                 .map_err(|e| SoldrError::Other(format!("lint attest-plan: json: {e}")))?
         );
     } else {
@@ -520,7 +540,7 @@ pub(crate) async fn run(
             report.required_gates.len()
         );
     }
-    Ok(report.exit_code)
+    Ok(())
 }
 
 async fn run_remote_only_rust_matrix(

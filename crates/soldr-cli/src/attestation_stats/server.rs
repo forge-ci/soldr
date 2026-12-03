@@ -20,7 +20,7 @@ pub(crate) enum AttestationCommand {
         database: PathBuf,
     },
     /// Freeze, resolve, check out (`delta-layer-1`), inspect, or GC attestation base snapshots (soldr#4498).
-    Snapshot(crate::remote_build::attest_snapshot::SnapshotArgs),
+    Snapshot(Box<crate::remote_build::attest_snapshot::SnapshotArgs>),
 }
 
 struct Server {
@@ -60,7 +60,7 @@ pub(crate) async fn run(command: AttestationCommand) -> io::Result<i32> {
         let AttestationCommand::Snapshot(args) = command else {
             unreachable!();
         };
-        return crate::remote_build::attest_snapshot::run_cli(args);
+        return crate::remote_build::attest_snapshot::run_cli(*args);
     };
     let read = credential("SOLDR_ATTESTATION_READ_TOKEN")?;
     let write = credential("SOLDR_ATTESTATION_WRITE_TOKEN")?;

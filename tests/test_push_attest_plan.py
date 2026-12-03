@@ -24,32 +24,34 @@ NINE_TARGETS = [
 ]
 
 
-def _make_passing_report(required: set[str]) -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "host": "x86_64-unknown-linux-gnu",
-        "targets": NINE_TARGETS,
-        "required_gates": sorted(required),
-        "steps": [
-            {
-                "gate": gate,
-                "label": gate,
-                "tool": "clippy" if gate.endswith("/clippy") else "dylint",
-                "target": gate.split("/")[1],
-                "args": [],
-                "status": "passed",
-                "exit_code": 0,
-                "duration_ms": 10,
-            }
-            for gate in sorted(required)
-        ],
-        "failed_gates": [],
-        "skipped_gates": [],
-        "missing_gates": [],
-        "scope_mismatched_gates": [],
-        "authorized": True,
-        "exit_code": 0,
-    }
+def _make_passing_report_json(required: set[str]) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "host": "x86_64-unknown-linux-gnu",
+            "targets": NINE_TARGETS,
+            "required_gates": sorted(required),
+            "steps": [
+                {
+                    "gate": gate,
+                    "label": gate,
+                    "tool": "clippy" if gate.endswith("/clippy") else "dylint",
+                    "target": gate.split("/")[1],
+                    "args": [],
+                    "status": "passed",
+                    "exit_code": 0,
+                    "duration_ms": 10,
+                }
+                for gate in sorted(required)
+            ],
+            "failed_gates": [],
+            "skipped_gates": [],
+            "missing_gates": [],
+            "scope_mismatched_gates": [],
+            "authorized": True,
+            "exit_code": 0,
+        }
+    )
 
 
 @pytest.mark.parametrize("python_changed", [True, False])
@@ -69,7 +71,9 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         assert check is False
         calls.append(cmd)
         report_path = Path(cmd[cmd.index("--report-out") + 1])
-        required = push_lint.required_rust_gates(NINE_TARGETS) | {"general/all/lint-policy"}
+        required = push_lint.required_rust_gates(NINE_TARGETS) | {
+            "general/all/lint-policy"
+        }
         if python_changed:
             required.update(
                 {
@@ -78,7 +82,7 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
                     "python/all/basedpyright",
                 }
             )
-        report_path.write_text(json.dumps(_make_passing_report(required)), encoding="utf-8")
+        report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
@@ -104,7 +108,7 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         report_path = Path(cmd[cmd.index("--report-out") + 1])
         required = push_lint.required_rust_gates(NINE_TARGETS)
         required.remove("rust/aarch64-apple-darwin/dylint")
-        report_path.write_text(json.dumps(_make_passing_report(required)), encoding="utf-8")
+        report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(push_lint.subprocess, "run", fake_missing)

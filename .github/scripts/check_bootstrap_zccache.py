@@ -5,8 +5,15 @@ from __future__ import annotations
 import json
 import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
+
+
+@dataclass(frozen=True)
+class BootstrapCheckResult:
+    ok: bool
+    message: str
 
 
 def workspace_zccache_requirement(manifest_path: Path) -> str:
@@ -19,13 +26,13 @@ def workspace_zccache_requirement(manifest_path: Path) -> str:
     return requirement
 
 
-def check_status_payload(manifest_path: Path, status: object) -> tuple[bool, str]:
+def check_status_payload(manifest_path: Path, status: object) -> BootstrapCheckResult:
     """Compare a `soldr status --json` payload with the workspace zccache pin."""
     requirement = workspace_zccache_requirement(manifest_path)
     if not isinstance(status, dict):
-        return (
-            False,
-            f"Bootstrap status payload is not a JSON object; workspace requires {requirement}.",
+        return BootstrapCheckResult(
+            ok=False,
+            message=f"Bootstrap status payload is not a JSON object; workspace requires {requirement}.",
         )
     actual = status.get("managed_zccache_version")
     zccache = status.get("zccache")
@@ -35,13 +42,18 @@ def check_status_payload(manifest_path: Path, status: object) -> tuple[bool, str
         or not isinstance(actual, str)
         or requirement != f"={actual}"
     ):
-        return (
-            False,
-            f"Bootstrap embeds zccache {actual} (backend={backend!r}), "
-            f"workspace requires {requirement}. "
-            "Pin the bootstrap to a Soldr release that embeds the workspace version.",
+        return BootstrapCheckResult(
+            ok=False,
+            message=(
+                f"Bootstrap embeds zccache {actual} (backend={backend!r}), "
+                f"workspace requires {requirement}. "
+                "Pin the bootstrap to a Soldr release that embeds the workspace version."
+            ),
         )
-    return (True, f"Bootstrap and workspace both use zccache {actual}")
+    return BootstrapCheckResult(
+        ok=True,
+        message=f"Bootstrap and workspace both use zccache {actual}",
+    )
 
 
 def run(
@@ -58,9 +70,9 @@ def run(
             file=stderr,
         )
         return 2
-    ok, message = check_status_payload(Path(argv[1]), json.load(stdin))
-    print(message, file=stdout if ok else stderr)
-    return 0 if ok else 1
+    result = check_status_payload(Path(argv[1]), json.load(stdin))
+    print(result.message, file=stdout if result.ok else stderr)
+    return 0 if result.ok else 1
 
 
 if __name__ == "__main__":

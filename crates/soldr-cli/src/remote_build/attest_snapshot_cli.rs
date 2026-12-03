@@ -153,27 +153,17 @@ pub(crate) fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             backend,
             json,
         } => {
-            let store = SnapshotStore::open(store)?;
-            let key = SnapshotKey {
+            let key = build_key(
                 repo,
-                tree_hash: tree,
+                tree,
                 toolchain_hash,
-                target_triple: target,
-                feature_set: features.into_iter().filter(|f| !f.is_empty()).collect(),
+                target,
                 lockfile_hash,
-                dylint_driver_abi: dylint_abi,
-                codegen_env: parse_codegen_env(&codegen_env)?,
-            };
-            let record = store.freeze(&target_dir, &key, &branch, backend, None)?;
-            emit_value(
-                &record,
-                json,
-                &format!(
-                    "frozen snapshot {} ({} bytes)",
-                    record.key_id, record.total_bytes
-                ),
+                features,
+                dylint_abi,
+                &codegen_env,
             )?;
-            Ok(0)
+            run_freeze(&store, &target_dir, &key, &branch, backend, json)
         }
         SnapshotCommand::Resolve {
             store,
@@ -187,32 +177,17 @@ pub(crate) fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             codegen_env,
             json,
         } => {
-            let store = SnapshotStore::open(store)?;
-            let key = SnapshotKey {
+            let key = build_key(
                 repo,
-                tree_hash: ancestors.first().cloned().unwrap_or_default(),
+                ancestors.first().cloned().unwrap_or_default(),
                 toolchain_hash,
-                target_triple: target,
-                feature_set: features.into_iter().filter(|f| !f.is_empty()).collect(),
+                target,
                 lockfile_hash,
-                dylint_driver_abi: dylint_abi,
-                codegen_env: parse_codegen_env(&codegen_env)?,
-            };
-            let resolved = store.resolve_base(&key, &ancestors, None)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resolved).map_err(io::Error::other)?
-                );
-            } else if let Some(hit) = &resolved {
-                println!(
-                    "resolved snapshot {} ({:?}, tree={})",
-                    hit.record.key_id, hit.match_kind, hit.record.tree_hash
-                );
-            } else {
-                println!("no matching base snapshot");
-            }
-            Ok(if resolved.is_some() { 0 } else { 1 })
+                features,
+                dylint_abi,
+                &codegen_env,
+            )?;
+            run_resolve(&store, &key, &ancestors, json)
         }
         SnapshotCommand::Checkout {
             store,
@@ -221,67 +196,21 @@ pub(crate) fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             max_delta_bytes,
             backend,
             json,
-        } => {
-            let store = SnapshotStore::open(store)?;
-            let marker =
-                store.checkout_delta_layer_1(&key, &dest, max_delta_bytes, backend, None)?;
-            emit_value(
-                &marker,
-                json,
-                &format!(
-                    "checked out delta-layer-1 at {} from base {}",
-                    dest.display(),
-                    marker.base_snapshot_key
-                ),
-            )?;
-            Ok(0)
-        }
+        } => run_checkout(&store, &key, &dest, max_delta_bytes, backend, json),
         SnapshotCommand::DeltaStatus {
             store,
             dest,
             max_delta_bytes,
             json,
-        } => {
-            let store = SnapshotStore::open(store)?;
-            let status = store.measure_delta(&dest, max_delta_bytes)?;
-            emit_value(
-                &status,
-                json,
-                &format!(
-                    "delta-layer-{} hit_rate={:.1}% reused={}B delta={}B needs_rebase={}",
-                    status.depth,
-                    status.warm_start_hit_rate * 100.0,
-                    status.reused_bytes,
-                    status.delta_bytes,
-                    status.needs_rebase
-                ),
-            )?;
-            Ok(0)
-        }
+        } => run_delta_status(&store, &dest, max_delta_bytes, json),
         SnapshotCommand::Gc {
             store,
             max_snapshots,
             max_bytes,
             json,
-        } => {
-            let store = SnapshotStore::open(store)?;
-            let report = store.gc(max_snapshots, max_bytes)?;
-            emit_value(
-                &report,
-                json,
-                &format!(
-                    "gc evicted {} superseded + {} lru ({} bytes reclaimed, {} remaining)",
-                    report.evicted_superseded.len(),
-                    report.evicted_lru.len(),
-                    report.reclaimed_bytes,
-                    report.remaining_snapshots
-                ),
-            )?;
-            Ok(0)
-        }
+        } => run_gc(&store, max_snapshots, max_bytes, json),
         SnapshotCommand::List { store, repo, json } => {
-            let store = SnapshotStore::open(store)?;
-            let records = store.list(repo.as_deref())?;
+            let records = SnapshotStore::open(store)?.list(repo.as_deref())?;
             emit_value(
                 &records,
                 json,
@@ -290,6 +219,137 @@ pub(crate) fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             Ok(0)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_key(
+    repo: String,
+    tree_hash: String,
+    toolchain_hash: String,
+    target_triple: String,
+    lockfile_hash: String,
+    features: Vec<String>,
+    dylint_driver_abi: Option<String>,
+    codegen_env: &[String],
+) -> io::Result<SnapshotKey> {
+    Ok(SnapshotKey {
+        repo,
+        tree_hash,
+        toolchain_hash,
+        target_triple,
+        feature_set: features.into_iter().filter(|f| !f.is_empty()).collect(),
+        lockfile_hash,
+        dylint_driver_abi,
+        codegen_env: parse_codegen_env(codegen_env)?,
+    })
+}
+
+fn run_freeze(
+    store: &Path,
+    target_dir: &Path,
+    key: &SnapshotKey,
+    branch: &str,
+    backend: SnapshotBackend,
+    json: bool,
+) -> io::Result<i32> {
+    let record = SnapshotStore::open(store)?.freeze(target_dir, key, branch, backend, None)?;
+    emit_value(
+        &record,
+        json,
+        &format!(
+            "frozen snapshot {} ({} bytes)",
+            record.key_id, record.total_bytes
+        ),
+    )?;
+    Ok(0)
+}
+
+fn run_checkout(
+    store: &Path,
+    key: &str,
+    dest: &Path,
+    max_delta_bytes: u64,
+    backend: SnapshotBackend,
+    json: bool,
+) -> io::Result<i32> {
+    let marker = SnapshotStore::open(store)?.checkout_delta_layer_1(
+        key,
+        dest,
+        max_delta_bytes,
+        backend,
+        None,
+    )?;
+    emit_value(
+        &marker,
+        json,
+        &format!(
+            "checked out delta-layer-1 at {} from base {}",
+            dest.display(),
+            marker.base_snapshot_key
+        ),
+    )?;
+    Ok(0)
+}
+
+fn run_resolve(
+    store: &Path,
+    key: &SnapshotKey,
+    ancestors: &[String],
+    json: bool,
+) -> io::Result<i32> {
+    let resolved = SnapshotStore::open(store)?.resolve_base(key, ancestors, None)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&resolved).map_err(io::Error::other)?
+        );
+    } else if let Some(hit) = &resolved {
+        println!(
+            "resolved snapshot {} ({:?}, tree={})",
+            hit.record.key_id, hit.match_kind, hit.record.tree_hash
+        );
+    } else {
+        println!("no matching base snapshot");
+    }
+    Ok(if resolved.is_some() { 0 } else { 1 })
+}
+
+fn run_delta_status(
+    store: &Path,
+    dest: &Path,
+    max_delta_bytes: Option<u64>,
+    json: bool,
+) -> io::Result<i32> {
+    let status = SnapshotStore::open(store)?.measure_delta(dest, max_delta_bytes)?;
+    emit_value(
+        &status,
+        json,
+        &format!(
+            "delta-layer-{} hit_rate={:.1}% reused={}B delta={}B needs_rebase={}",
+            status.depth,
+            status.warm_start_hit_rate * 100.0,
+            status.reused_bytes,
+            status.delta_bytes,
+            status.needs_rebase
+        ),
+    )?;
+    Ok(0)
+}
+
+fn run_gc(store: &Path, max_snapshots: usize, max_bytes: u64, json: bool) -> io::Result<i32> {
+    let report = SnapshotStore::open(store)?.gc(max_snapshots, max_bytes)?;
+    emit_value(
+        &report,
+        json,
+        &format!(
+            "gc evicted {} superseded + {} lru ({} bytes reclaimed, {} remaining)",
+            report.evicted_superseded.len(),
+            report.evicted_lru.len(),
+            report.reclaimed_bytes,
+            report.remaining_snapshots
+        ),
+    )?;
+    Ok(0)
 }
 
 fn emit_value(value: &impl Serialize, json: bool, summary: &str) -> io::Result<()> {

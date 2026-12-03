@@ -208,33 +208,13 @@ pub(crate) fn run_porcelain(
         }
         let step = &steps[index];
         index += 1;
-        let mut command = match step {
-            PlannedStep::Cargo { args, .. } => {
-                prepare_cargo_step(args)?;
-                cargo_step_command(&soldr, args, cache_enabled, trust_inherited_soldr_env)
-            }
-            PlannedStep::Extra(extra) => extra_command(extra),
-        };
-        let sink = log.begin_step(step.label(), &describe_command(&command))?;
-        let mark = sink.mark;
-        command
-            .stdin(Stdio::null())
-            .stdout(sink.stdout)
-            .stderr(sink.stderr);
-        crate::exit_guard::mark_spoke();
-        let started = Instant::now();
-        let status = spawn_guarded(&mut command)
-            .and_then(|mut child| {
-                crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
-            })
-            .map_err(|error| {
-                SoldrError::Other(format!(
-                    "lint: failed to run step `{}`: {error}",
-                    step.label()
-                ))
-            })?;
-        let exit_code = status.code().unwrap_or(1);
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (exit_code, duration_ms, mark) = run_porcelain_single_step(
+            &mut log,
+            step,
+            &soldr,
+            cache_enabled,
+            trust_inherited_soldr_env,
+        )?;
         record_step_evidence(&mut evidence, step, host_triple, exit_code, duration_ms);
         outcomes.push(StepOutcome {
             name: step.label().to_string(),
@@ -252,6 +232,43 @@ pub(crate) fn run_porcelain(
     record_missing_tail(&mut evidence, &steps[index..], host_triple);
     let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
     Ok(log.finish(&outcomes, failure_output.as_deref(), autofixed))
+}
+
+fn run_porcelain_single_step(
+    log: &mut LintLog,
+    step: &PlannedStep,
+    soldr: &Path,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+) -> Result<(i32, u64, porcelain_lint::StepMark), SoldrError> {
+    let mut command = match step {
+        PlannedStep::Cargo { args, .. } => {
+            prepare_cargo_step(args)?;
+            cargo_step_command(soldr, args, cache_enabled, trust_inherited_soldr_env)
+        }
+        PlannedStep::Extra(extra) => extra_command(extra),
+    };
+    let sink = log.begin_step(step.label(), &describe_command(&command))?;
+    let mark = sink.mark;
+    command
+        .stdin(Stdio::null())
+        .stdout(sink.stdout)
+        .stderr(sink.stderr);
+    crate::exit_guard::mark_spoke();
+    let started = Instant::now();
+    let status = spawn_guarded(&mut command)
+        .and_then(|mut child| {
+            crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
+        })
+        .map_err(|error| {
+            SoldrError::Other(format!(
+                "lint: failed to run step `{}`: {error}",
+                step.label()
+            ))
+        })?;
+    let exit_code = status.code().unwrap_or(1);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok((exit_code, duration_ms, mark))
 }
 
 /// A lint cargo step as a `soldr cargo <args>` child (soldr#4016). Going

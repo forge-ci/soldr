@@ -204,7 +204,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
 
     // Exact head match returns MatchKind::ExactHead.
     let exact = store
-        .resolve_base(&sample_key(&t3), &[t3.clone()], Some(450))
+        .resolve_base(&sample_key(&t3), std::slice::from_ref(&t3), Some(450))
         .unwrap()
         .expect("should match exact head");
     assert_eq!(exact.match_kind, MatchKind::ExactHead);

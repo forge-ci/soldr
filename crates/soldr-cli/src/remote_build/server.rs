@@ -240,7 +240,7 @@ fn run_session(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run(
     root: &Path,
     session: &Path,
@@ -265,16 +265,17 @@ fn run(
     let prep_ms = timer.command_started();
     live.set_stage(id, Stage::Command, Some(prep_ms));
     let step_report_path = session.join("lint-steps.json");
-    let (result, action, full_lint) = execution::execute_action(
-        &soldr,
-        &build.cache_root,
-        &build.source,
-        &build.build_output,
-        request,
-        &transcript,
-        &session.join("test-runtime"),
-        &step_report_path,
-    )?;
+    let (result, action, full_lint) =
+        execution::execute_action(&execution::ExecuteActionContext {
+            soldr: &soldr,
+            cache_root: &build.cache_root,
+            source: &build.source,
+            build_output: &build.build_output,
+            request,
+            transcript: &transcript,
+            runtime_requests: &session.join("test-runtime"),
+            step_report_path: &step_report_path,
+        })?;
     let command_ms = timer.command_finished();
     live.set_stage(id, Stage::Postprocess, Some(command_ms));
     let exit_code = result.status.code().unwrap_or(1);
@@ -304,43 +305,24 @@ fn run(
     live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
     let publication_started = Instant::now();
     let runner_name = kernal_api::platform::host::hostname();
-    let tree_id = attestation_v2::publish_signed_v2(
+    let tree_id = execution::publish_v2_and_snapshot(
         signer,
-        &attestation_v2::PublishV2Input {
+        &execution::V2PublishRequest {
             id,
-            blobs_dir: &root.join("blobs"),
-            output_dir: output,
+            root,
+            output,
             step_report_path: &step_report_path,
             request,
-            repository: build
-                .manifest
-                .as_ref()
-                .map(manifest::Manifest::repository_slug),
+            source: &build.source,
+            build_output: &build.build_output,
+            manifest: build.manifest.as_ref(),
             action,
             result_code,
-            command_exit_code: exit_code,
+            exit_code,
             command_ms,
+            full_lint,
         },
     )?;
-    if result_code == 0 && full_lint {
-        let repo = build
-            .manifest
-            .as_ref()
-            .map(manifest::Manifest::repository_slug)
-            .unwrap_or_else(|| "unknown/repo".to_owned());
-        let branch = build
-            .manifest
-            .as_ref()
-            .and_then(manifest::Manifest::branch)
-            .unwrap_or("main");
-        let _ = super::attest_snapshot::maybe_freeze_worker_target(
-            &build.source,
-            &build.build_output.join("target"),
-            &repo,
-            branch,
-            &tree_id,
-        );
-    }
     let attestation = encode_attestation(&AttestationPayload {
         id,
         timing: &timing,

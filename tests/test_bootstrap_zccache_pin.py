@@ -27,6 +27,7 @@ import io
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -55,10 +56,17 @@ ZCCACHE_PIN = re.compile(r'^zccache = \{[^}]*version = "=([^"]+)"', re.MULTILINE
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
-def parse_semver(version: str) -> tuple[int, int, int]:
+@dataclass(frozen=True)
+class Semver:
+    major: int
+    minor: int
+    patch: int
+
+
+def parse_semver(version: str) -> Semver:
     match = SEMVER_RE.match(version)
     assert match, f"expected numeric semver X.Y.Z, got {version!r}"
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    return Semver(int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def is_single_release_lag(declared: str, workspace: str) -> bool:
@@ -67,13 +75,13 @@ def is_single_release_lag(declared: str, workspace: str) -> bool:
     Blocks multi-release drift (such as 1.15.0 -> 1.15.26 in soldr#4443) from
     hiding indefinitely behind `# bootstrap-zccache-pending`.
     """
-    d_maj, d_min, d_pat = parse_semver(declared)
-    w_maj, w_min, w_pat = parse_semver(workspace)
-    if (d_maj, d_min) == (w_maj, w_min):
-        return w_pat == d_pat + 1
-    if d_maj == w_maj and w_min == d_min + 1 and w_pat == 0:
+    d = parse_semver(declared)
+    w = parse_semver(workspace)
+    if (d.major, d.minor) == (w.major, w.minor):
+        return w.patch == d.patch + 1
+    if d.major == w.major and w.minor == d.minor + 1 and w.patch == 0:
         return True
-    if w_maj == d_maj + 1 and w_min == 0 and w_pat == 0:
+    if w.major == d.major + 1 and w.minor == 0 and w.patch == 0:
         return True
     return False
 
@@ -230,9 +238,12 @@ def test_pending_marker_cannot_mask_multi_release_drift_or_shipped_release() -> 
 
 
 def _load_check_script():
-    spec = importlib.util.spec_from_file_location("check_bootstrap_zccache", CHECK_SCRIPT)
+    spec = importlib.util.spec_from_file_location(
+        "check_bootstrap_zccache", CHECK_SCRIPT
+    )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

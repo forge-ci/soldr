@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 #[path = "attest_snapshot_cli.rs"]
 mod cli;
 pub(super) use cli::maybe_freeze_worker_target;
-pub(crate) use cli::{run_cli, SnapshotArgs};
+pub(crate) use cli::{run_cli, SnapshotArgs, SnapshotCommand};
 
 pub(crate) const SNAPSHOT_STORE_ENV: &str = "SOLDR_ATTEST_SNAPSHOT_STORE";
 pub(crate) const DELTA_LAYER_MARKER: &str = ".soldr-delta-layer.json";
