@@ -289,6 +289,7 @@ impl SoldrZccacheService {
         );
         let compile_admission = Arc::new(
             crate::resident_compile_admission::ResidentCompileAdmission::with_target(target)
+                .with_host_pool_from_env()
                 .with_estimate_log(crate::memory_estimate::estimate_log_path(paths))
                 .with_unit_history(unit_history.clone()),
         );

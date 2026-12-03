@@ -1,35 +1,39 @@
-//! Per-generation root ownership: the file lock one daemon holds for
-//! its whole lifetime, plus the stop-then-relaunch acquisition grace window.
+//! Per-root daemon ownership: the single `root-owner.lock` one daemon holds for
+//! its whole lifetime across all generations on a `SOLDR_CACHE_DIR`
+//! (soldr#3374/#3456/#4339), plus the stop-then-relaunch acquisition grace window.
 //! Split out of `lifecycle/mod.rs` for the per-file LOC ratchet.
 
 use crate::core::SoldrPaths;
+use crate::daemon::other_generations::{recorded_generation_owners, GenerationOwner};
 use std::fs::{self, OpenOptions};
 use std::time::{Duration, Instant};
 
 const ROOT_OWNER_LOCK_NAME: &str = "root-owner.lock";
 
-/// The one spelling of this route generation's root-owner lock path. The
-/// guard below locks it; diagnostics name it and look up its holders.
+/// The one spelling of this `SOLDR_CACHE_DIR`'s root-owner lock path
+/// (soldr#4339). One daemon owns a root at a time across all generations;
+/// route claims remain per generation under `generations/<service>/`.
 pub(crate) fn root_owner_lock_path(paths: &SoldrPaths) -> std::path::PathBuf {
-    crate::daemon::generation_key::generation_state_dir(paths).join(ROOT_OWNER_LOCK_NAME)
+    crate::cache_lib::soldr_daemon_dir(paths).join(ROOT_OWNER_LOCK_NAME)
 }
 
-/// Ownership of one broker daemon generation. Different images may serve the
-/// same product root concurrently; duplicate starts of one image still race
-/// on this lock.
+/// Exclusive ownership of one `SOLDR_CACHE_DIR` root across all daemon
+/// generations (soldr#4339). Only one daemon is live per root at a time;
+/// a second generation fails loudly with the holder's identity and recovery
+/// steps instead of spawning duplicate slots on the same cache directory.
 pub struct RootOwnershipGuard {
     _lock: kernal_api::platform::fs::OwnedFileLock,
 }
 
 impl RootOwnershipGuard {
     pub fn try_acquire(paths: &SoldrPaths) -> std::io::Result<Option<Self>> {
-        Self::try_acquire_in(&crate::daemon::generation_key::generation_state_dir(paths))
+        Self::try_acquire_in(&crate::cache_lib::soldr_daemon_dir(paths))
     }
 
-    /// Manual maintenance must also respect a daemon from an older Soldr
-    /// image that still holds the pre-generation global lock.
+    /// Alias for [`Self::try_acquire`]: since soldr#4339 the per-root lock and
+    /// the legacy global lock are the same single file under `soldr-daemon/`.
     pub fn try_acquire_legacy_root(paths: &SoldrPaths) -> std::io::Result<Option<Self>> {
-        Self::try_acquire_in(&crate::cache_lib::soldr_daemon_dir(paths))
+        Self::try_acquire(paths)
     }
 
     fn try_acquire_in(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
@@ -80,6 +84,12 @@ impl RootOwnershipGuard {
             if let Some(pid) = is_serving() {
                 return Ok(RootAcquireOutcome::AlreadyServing(pid));
             }
+            if let Some(owner) = recorded_generation_owners(paths)
+                .into_iter()
+                .find(|owner| super::pid_is_alive(owner.pid))
+            {
+                return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
+            }
             if Instant::now() >= deadline {
                 return Ok(RootAcquireOutcome::TimedOut);
             }
@@ -104,8 +114,10 @@ impl RootOwnershipGuard {
 pub enum RootAcquireOutcome {
     /// This process now owns the root.
     Acquired(RootOwnershipGuard),
-    /// A live daemon serves this root; the caller is a redundant spawn.
+    /// A live daemon of this generation already serves this root.
     AlreadyServing(u32),
+    /// A live daemon of another generation holds this root's lock (soldr#4339).
+    HeldByOtherGeneration(GenerationOwner),
     /// The lock stayed busy with nobody serving for the whole budget.
     TimedOut,
 }
