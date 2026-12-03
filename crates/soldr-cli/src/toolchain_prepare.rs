@@ -5,6 +5,8 @@
 //! plugins + build tools" pipeline shared by `prepare` and `ensure`, and the
 //! build-tool provisioning it reports in the `--json` payload.
 
+use std::path::{Path, PathBuf};
+
 use crate::cargo_front_door::provision::{BuildToolsSummary, CrossToolsSummary};
 use crate::core::{SoldrError, SoldrPaths};
 
@@ -60,6 +62,8 @@ pub(crate) fn run_prepare_inner(
             return Ok((code, summary));
         }
     }
+
+    note_and_link_prepared_toolchain(channel);
 
     if let Some(soldr_section) = manifest.soldr.as_ref() {
         if !soldr_section.plugins.is_empty() {
@@ -209,5 +213,255 @@ fn format_plugin_label(name: &str, spec: &crate::core::PluginSpec) -> String {
     match trimmed {
         Some(v) => format!("{name}@{v}"),
         None => name.to_string(),
+    }
+}
+
+/// Whether `ensure_cargo_toolchain` should link the resolved toolchain
+/// directory into the central store (soldr#4517): whenever the base channel
+/// was freshly installed, components or targets were requested in the
+/// manifest, or missing standard-library files were repaired.
+pub(crate) fn should_link_toolchain(
+    fresh_install: bool,
+    manifest: &crate::core::RustToolchainManifest,
+    repaired_std_libs: bool,
+) -> bool {
+    fresh_install
+        || repaired_std_libs
+        || manifest
+            .components
+            .as_deref()
+            .is_some_and(|components| !components.is_empty())
+        || manifest
+            .targets
+            .as_deref()
+            .is_some_and(|targets| !targets.is_empty())
+}
+
+/// Best-effort record toolchain use and link the prepared toolchain directory
+/// into the central store (soldr#4517). Never fails `prepare` or `ensure`.
+fn note_and_link_prepared_toolchain(channel: &str) {
+    let Ok(paths) = SoldrPaths::new() else {
+        return;
+    };
+    let rustup_home = crate::toolchain::effective_rustup_home();
+    link_prepared_toolchain(
+        &paths,
+        rustup_home.as_deref(),
+        channel,
+        crate::pyo3_detect::host_triple(),
+    );
+}
+
+/// Record toolchain use under `paths` and, when `rustup_home` contains the
+/// installed directory for `channel`, hardlink its files into the store.
+pub(crate) fn link_prepared_toolchain(
+    paths: &SoldrPaths,
+    rustup_home: Option<&Path>,
+    channel: &str,
+    host: &str,
+) -> Option<crate::toolchain_store::LinkStats> {
+    let store = crate::toolchain_store::note_use(paths, channel);
+    let rustup_home = rustup_home?;
+    let toolchain_dir = discover_prepared_toolchain_dir(rustup_home, channel, host)?;
+    Some(crate::toolchain_store::link_toolchain_dir(
+        &store,
+        &toolchain_dir,
+    ))
+}
+
+/// Discover the real (non-symlink) installed directory for `channel` under
+/// `<rustup_home>/toolchains`: `<channel>-<host>` first, then bare `<channel>`,
+/// then an unambiguous `<channel>-*` entry.
+fn discover_prepared_toolchain_dir(
+    rustup_home: &Path,
+    channel: &str,
+    host: &str,
+) -> Option<PathBuf> {
+    let channel = channel.trim();
+    if channel.is_empty() || channel.contains(['/', '\\']) {
+        return None;
+    }
+    let toolchains = rustup_home.join("toolchains");
+    for candidate in [format!("{channel}-{host}"), channel.to_string()] {
+        let dir = toolchains.join(candidate);
+        if is_real_dir(&dir) {
+            return Some(dir);
+        }
+    }
+    let prefix = format!("{channel}-");
+    let mut matches = std::fs::read_dir(&toolchains)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| is_real_dir(&entry.path()))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+        })
+        .map(|entry| entry.path());
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().expect("parent dir")).expect("create parent");
+        std::fs::write(path, bytes).expect("write file");
+    }
+
+    fn count_store_objects(store: &Path) -> usize {
+        let Ok(shards) = std::fs::read_dir(store.join("objects")) else {
+            return 0;
+        };
+        shards
+            .flatten()
+            .filter_map(|shard| std::fs::read_dir(shard.path()).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .count()
+    }
+
+    #[test]
+    fn link_prepared_toolchain_records_use_and_links_host_suffixed_dir() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = SoldrPaths::with_root(root.path().join("soldr"));
+        let rustup_home = root.path().join("rustup");
+        let host = "x86_64-unknown-linux-gnu";
+        let toolchain_dir = rustup_home
+            .join("toolchains")
+            .join(format!("1.95.0-{host}"));
+        write_file(&toolchain_dir.join("bin/rustc"), b"rustc-bytes");
+        write_file(&toolchain_dir.join("lib/libstd.rlib"), b"std-bytes");
+
+        let stats = link_prepared_toolchain(&paths, Some(&rustup_home), "1.95.0", host)
+            .expect("should discover and link toolchain dir");
+        assert_eq!(stats.files, 2);
+        assert_eq!(stats.new_objects, 2);
+        assert_eq!(stats.deduplicated_files, 0);
+        assert_eq!(stats.skipped_files, 0);
+
+        let store = crate::toolchain_store::store_root(&paths);
+        assert!(
+            store.join("used").join("1.95.0").is_file(),
+            "use stamp must be recorded under <store>/used/"
+        );
+        assert_eq!(
+            count_store_objects(&store),
+            2,
+            "both toolchain files must be stored under <store>/objects/"
+        );
+        for rel in ["bin/rustc", "lib/libstd.rlib"] {
+            let file = std::fs::File::open(toolchain_dir.join(rel)).expect("open linked file");
+            assert_eq!(
+                crate::platform::fs::links::hard_link_count(&file).expect("link count"),
+                2,
+                "{rel} must be hardlinked into the store"
+            );
+        }
+    }
+
+    #[test]
+    fn link_prepared_toolchain_handles_bare_channel_and_deduplicates_across_homes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = SoldrPaths::with_root(root.path().join("soldr"));
+        let host = "x86_64-unknown-linux-gnu";
+        let bare_home = root.path().join("bare-rustup");
+        let suffixed_home = root.path().join("suffixed-rustup");
+
+        let bare_dir = bare_home.join("toolchains/nightly-2026-08-15");
+        let suffixed_dir = suffixed_home
+            .join("toolchains")
+            .join(format!("nightly-2026-08-15-{host}"));
+        write_file(&bare_dir.join("bin/rustc"), b"shared-rustc-payload");
+        write_file(&suffixed_dir.join("bin/rustc"), b"shared-rustc-payload");
+
+        let first = link_prepared_toolchain(&paths, Some(&bare_home), "nightly-2026-08-15", host)
+            .expect("bare dir linked");
+        assert_eq!(first.new_objects, 1);
+
+        let second =
+            link_prepared_toolchain(&paths, Some(&suffixed_home), "nightly-2026-08-15", host)
+                .expect("suffixed dir linked");
+        assert_eq!(second.deduplicated_files, 1);
+        assert_eq!(second.new_objects, 0);
+        assert!(crate::platform::fs::identity::same_file(
+            &bare_dir.join("bin/rustc"),
+            &suffixed_dir.join("bin/rustc")
+        ));
+    }
+
+    #[test]
+    fn link_prepared_toolchain_records_use_when_home_or_dir_is_missing() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = SoldrPaths::with_root(root.path().join("soldr"));
+        let store = crate::toolchain_store::store_root(&paths);
+        let host = "x86_64-unknown-linux-gnu";
+
+        assert!(link_prepared_toolchain(&paths, None, "1.95.0", host).is_none());
+        assert!(store.join("used").join("1.95.0").is_file());
+
+        let empty_home = root.path().join("empty-rustup");
+        assert!(link_prepared_toolchain(&paths, Some(&empty_home), "1.96.0", host).is_none());
+        assert!(store.join("used").join("1.96.0").is_file());
+    }
+
+    #[test]
+    fn discover_prepared_toolchain_dir_handles_fallback_and_skips_ambiguous_or_links() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let rustup_home = root.path().join("rustup");
+        let toolchains = rustup_home.join("toolchains");
+
+        // Non-host single `<channel>-*` fallback.
+        let other = toolchains.join("1.95.0-x86_64-pc-windows-gnu");
+        std::fs::create_dir_all(&other).expect("create fallback dir");
+        assert_eq!(
+            discover_prepared_toolchain_dir(&rustup_home, "1.95.0", "x86_64-pc-windows-msvc"),
+            Some(other)
+        );
+
+        // Ambiguous `<channel>-*` entries do not guess.
+        std::fs::create_dir_all(toolchains.join("nightly-2026-01-01-x86_64-unknown-linux-gnu"))
+            .expect("create nightly 1");
+        std::fs::create_dir_all(toolchains.join("nightly-2026-02-01-x86_64-unknown-linux-gnu"))
+            .expect("create nightly 2");
+        assert_eq!(
+            discover_prepared_toolchain_dir(&rustup_home, "nightly", "x86_64-unknown-linux-gnu"),
+            None
+        );
+
+        // Empty or path-like channels are rejected.
+        assert_eq!(
+            discover_prepared_toolchain_dir(&rustup_home, "", "x86_64-unknown-linux-gnu"),
+            None
+        );
+        assert_eq!(
+            discover_prepared_toolchain_dir(&rustup_home, "../escape", "x86_64-unknown-linux-gnu"),
+            None
+        );
+
+        // Symlinked toolchain (`rustup toolchain link`) is left alone.
+        let real_target = root.path().join("linked-target");
+        std::fs::create_dir_all(&real_target).expect("create target");
+        let linked = toolchains.join("custom-linked");
+        if crate::platform::fs::links::create(&real_target.to_string_lossy(), &linked, true).is_ok()
+        {
+            assert_eq!(
+                discover_prepared_toolchain_dir(
+                    &rustup_home,
+                    "custom-linked",
+                    "x86_64-unknown-linux-gnu"
+                ),
+                None
+            );
+        }
     }
 }

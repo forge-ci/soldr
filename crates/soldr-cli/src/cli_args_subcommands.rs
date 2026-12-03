@@ -123,6 +123,10 @@ pub(crate) enum ToolchainSubcommand {
         /// Emit a JSON report.
         #[arg(long)]
         json: bool,
+        /// Additional `RUSTUP_HOME` directories to include alongside the
+        /// caller's and managed homes (repeatable, soldr#4516).
+        #[arg(long = "extra", value_name = "RUSTUP_HOME")]
+        extra: Vec<std::path::PathBuf>,
     },
     /// Install the channel and every declared component / target from
     /// `rust-toolchain.toml`. Stops at the first nonzero rustup exit.

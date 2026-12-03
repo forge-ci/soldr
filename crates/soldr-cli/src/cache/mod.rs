@@ -323,6 +323,7 @@ pub(crate) fn print_maintenance_status(
         ("workspace targets", &status.workspace_targets),
         ("daemon events", &status.daemon_events),
         ("legacy zccache", &status.legacy_zccache),
+        ("toolchain store", &status.toolchain_store),
     ] {
         if let Some(error) = component.error.as_deref() {
             println!("  {name} error: {error}");

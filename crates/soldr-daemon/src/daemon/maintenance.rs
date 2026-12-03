@@ -15,11 +15,23 @@ use crate::zccache_embedded::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 mod activity;
+mod persistence;
 mod retired_status;
+mod toolchain_backfill;
 pub use activity::MaintenanceActivity;
+use persistence::{
+    atomic_write, filesystem_space, persist_status, read_last_full, read_last_full_attempt,
+    record_last_full, record_last_full_attempt, store_marker_dir, unix_millis,
+};
+#[cfg(test)]
+use persistence::{
+    carry_forward_zccache_measurement, full_attempt_marker_path, full_marker_path, maintenance_dir,
+};
 
 pub const PRESSURE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub const FULL_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -93,6 +105,10 @@ pub struct MaintenanceStatus {
     pub workspace_targets: ComponentOutcome,
     pub daemon_events: ComponentOutcome,
     pub legacy_zccache: ComponentOutcome,
+    /// Toolchain store dedupe backfill and unreferenced-object GC (soldr#4518).
+    /// Absent in status files written before this field existed.
+    #[serde(default)]
+    pub toolchain_store: ComponentOutcome,
     /// Bytes held by retired embedded zccache version stores, measured before
     /// this pass swept them (soldr#3329). Retired stores sit beside the live
     /// store, so `zccache.usage_before_bytes` alone understates the footprint.
@@ -141,6 +157,7 @@ impl MaintenanceStatus {
             workspace_targets: ComponentOutcome::default(),
             daemon_events: ComponentOutcome::default(),
             legacy_zccache: ComponentOutcome::default(),
+            toolchain_store: ComponentOutcome::default(),
             retired_store_bytes: None,
             retired_store_count: None,
             consecutive_full_deferrals: 0,
@@ -166,7 +183,7 @@ pub async fn run_loop(context: MaintenanceContext) {
     run_loop_inner(&paths, shutdown, PRESSURE_INTERVAL, |kind, now| {
         let context = &context;
         async move {
-            let outcome = run_once_with_lease_state(context, kind, now, true).await;
+            let outcome = run_once_with_lease_state(context, kind, now, true, false).await;
             let status = outcome.status;
             if kind == MaintenanceKind::Full && status.last_full_at_ms == Some(unix_millis(now)) {
                 let _ = record_last_full(&context.paths, now);
@@ -249,7 +266,7 @@ pub async fn run_once(
     kind: MaintenanceKind,
     now: SystemTime,
 ) -> MaintenanceStatus {
-    run_once_with_lease_state(context, kind, now, false)
+    run_once_with_lease_state(context, kind, now, false, false)
         .await
         .status
 }
@@ -270,6 +287,7 @@ fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
             &status.workspace_targets,
             &status.daemon_events,
             &status.legacy_zccache,
+            &status.toolchain_store,
         ]
         .iter()
         .all(|component| component.error.is_none())
@@ -280,6 +298,7 @@ async fn run_once_with_lease_state(
     kind: MaintenanceKind,
     now: SystemTime,
     scheduled: bool,
+    force_toolchain_backfill: bool,
 ) -> RunOnceOutcome {
     let _activity = context.activity.enter();
     let mut status = MaintenanceStatus::new(context, kind, now);
@@ -315,7 +334,7 @@ async fn run_once_with_lease_state(
                 }
             }
             if escape || store_pass_due(previous.as_ref(), now) {
-                run_store_pass(context, kind, now, &mut status).await;
+                run_store_pass(context, kind, now, force_toolchain_backfill, &mut status).await;
             }
             return RunOnceOutcome {
                 status,
@@ -351,30 +370,18 @@ async fn run_once_with_lease_state(
     let local = context
         .activity
         .worker(Some(maintenance_lease), move || {
-            run_local_components(&paths, &db_path, kind, now, do_pressure_cleanup)
+            run_local_components(
+                &paths,
+                &db_path,
+                kind,
+                now,
+                do_pressure_cleanup,
+                force_toolchain_backfill,
+            )
         })
         .await;
     match local {
-        Ok(local) => {
-            status.cook = local.cook;
-            status.history = local.history;
-            status.pep517_targets = local.pep517_targets;
-            status.pep517_wheels = local.pep517_wheels;
-            status.trash = local.trash;
-            status.workspace_targets = local.workspace_targets;
-            status.daemon_events = local.daemon_events;
-            status.legacy_zccache = local.legacy_zccache;
-            if local_components_succeeded(&status) {
-                status.successful_at_ms = Some(unix_millis(now));
-                if kind == MaintenanceKind::Full
-                    && (!scheduled || activity::full_store_pass_completed(&context.paths, now))
-                {
-                    status.last_full_at_ms = Some(unix_millis(now));
-                }
-            } else {
-                status.deferred_reason = Some("one_or_more_components_failed".to_string());
-            }
-        }
+        Ok(local) => apply_local_outcomes(context, kind, now, scheduled, local, &mut status),
         Err(error) => {
             status.deferred_reason = Some(format!("maintenance_worker_failed: {error}"));
         }
@@ -382,6 +389,35 @@ async fn run_once_with_lease_state(
     RunOnceOutcome {
         status,
         lease_acquired: true,
+    }
+}
+
+fn apply_local_outcomes(
+    context: &MaintenanceContext,
+    kind: MaintenanceKind,
+    now: SystemTime,
+    scheduled: bool,
+    local: LocalOutcomes,
+    status: &mut MaintenanceStatus,
+) {
+    status.cook = local.cook;
+    status.history = local.history;
+    status.pep517_targets = local.pep517_targets;
+    status.pep517_wheels = local.pep517_wheels;
+    status.trash = local.trash;
+    status.workspace_targets = local.workspace_targets;
+    status.daemon_events = local.daemon_events;
+    status.legacy_zccache = local.legacy_zccache;
+    status.toolchain_store = local.toolchain_store;
+    if local_components_succeeded(status) {
+        status.successful_at_ms = Some(unix_millis(now));
+        if kind == MaintenanceKind::Full
+            && (!scheduled || activity::full_store_pass_completed(&context.paths, now))
+        {
+            status.last_full_at_ms = Some(unix_millis(now));
+        }
+    } else {
+        status.deferred_reason = Some("one_or_more_components_failed".to_string());
     }
 }
 
@@ -456,7 +492,9 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
         activity: MaintenanceActivity::default(),
     };
     let now = SystemTime::now();
-    let status = run_once(&context, MaintenanceKind::Full, now).await;
+    let status = run_once_with_lease_state(&context, MaintenanceKind::Full, now, false, true)
+        .await
+        .status;
     drop(context);
     if status.successful_at_ms.is_some() {
         record_last_full(&paths, now).map_err(|error| error.to_string())?;
@@ -526,24 +564,34 @@ async fn run_store_pass(
     context: &MaintenanceContext,
     kind: MaintenanceKind,
     now: SystemTime,
+    force_toolchain_backfill: bool,
     status: &mut MaintenanceStatus,
 ) {
     if status.zccache_measured_at_ms.is_none() && status.zccache_error.is_none() {
         measure_store(context, false, now, status).await;
     }
     let paths = context.paths.clone();
-    let legacy = context
+    let work = context
         .activity
         .worker(None, move || {
             let config = paths.load_config().unwrap_or_default();
-            legacy_zccache_outcome(&paths, kind, now, &daemon_policy_actions(config, kind))
+            let legacy =
+                legacy_zccache_outcome(&paths, kind, now, &daemon_policy_actions(config, kind));
+            let toolchain = toolchain_backfill::run_if_due(&paths, now, force_toolchain_backfill);
+            (legacy, toolchain)
         })
         .await;
-    match legacy {
-        Ok(Some(outcome)) => status.legacy_zccache = outcome,
-        Ok(None) => {}
+    match work {
+        Ok((legacy, toolchain)) => {
+            if let Some(outcome) = legacy {
+                status.legacy_zccache = outcome;
+            }
+            status.toolchain_store = toolchain;
+        }
         Err(error) => {
             status.legacy_zccache.error = Some(format!("legacy_sweep_worker_failed: {error}"));
+            status.toolchain_store.error =
+                Some(format!("toolchain_backfill_worker_failed: {error}"));
         }
     }
 }
@@ -606,6 +654,7 @@ struct LocalOutcomes {
     workspace_targets: ComponentOutcome,
     daemon_events: ComponentOutcome,
     legacy_zccache: ComponentOutcome,
+    toolchain_store: ComponentOutcome,
 }
 
 fn run_local_components(
@@ -614,6 +663,7 @@ fn run_local_components(
     kind: MaintenanceKind,
     now: SystemTime,
     _pressure: bool,
+    force_toolchain_backfill: bool,
 ) -> LocalOutcomes {
     let mut out = LocalOutcomes::default();
     let config = paths.load_config();
@@ -624,6 +674,8 @@ fn run_local_components(
     if let Some(legacy) = legacy_zccache_outcome(paths, kind, now, &policy_actions) {
         out.legacy_zccache = legacy;
     }
+    // soldr#4518: throttled, build-safe toolchain dedupe backfill + GC.
+    out.toolchain_store = toolchain_backfill::run_if_due(paths, now, force_toolchain_backfill);
     match &config {
         Ok(config) if has_action("cook") => {
             let cook = crate::cache_lib::cook_gc::cook_evict_pass_with_absolute_age(
@@ -859,139 +911,6 @@ pub fn due_kind(
         now.duration_since(last).unwrap_or(PRESSURE_INTERVAL) >= PRESSURE_INTERVAL
     });
     pressure_due.then_some(MaintenanceKind::Pressure)
-}
-
-fn maintenance_dir(paths: &SoldrPaths) -> PathBuf {
-    paths.cache.join("soldr-daemon").join("maintenance")
-}
-
-/// Full-pass schedule directory for the store this daemon maintains.
-///
-/// soldr#3251: each daemon maintains only its own zccache version's store, so
-/// the schedule is keyed by that version. A single root-wide marker let a daemon
-/// of an old version, maintaining a 1 GiB store, reset the 24-hour clock for a
-/// newer version's 216 GiB store that no full pass had touched in days.
-fn store_marker_dir(paths: &SoldrPaths) -> PathBuf {
-    maintenance_dir(paths).join(zccache::core::config::versioned_subdir())
-}
-
-fn full_marker_path(paths: &SoldrPaths) -> PathBuf {
-    store_marker_dir(paths).join(FULL_MARKER)
-}
-
-fn full_attempt_marker_path(paths: &SoldrPaths) -> PathBuf {
-    store_marker_dir(paths).join(FULL_ATTEMPT_MARKER)
-}
-
-fn read_last_full(paths: &SoldrPaths) -> Option<SystemTime> {
-    let value = std::fs::read_to_string(full_marker_path(paths)).ok()?;
-    let millis = value.trim().parse::<u64>().ok()?;
-    Some(UNIX_EPOCH + Duration::from_millis(millis))
-}
-
-fn read_last_full_attempt(paths: &SoldrPaths) -> Option<SystemTime> {
-    let value = std::fs::read_to_string(full_attempt_marker_path(paths)).ok()?;
-    let millis = value.trim().parse::<u64>().ok()?;
-    Some(UNIX_EPOCH + Duration::from_millis(millis))
-}
-
-fn record_last_full(paths: &SoldrPaths, now: SystemTime) -> std::io::Result<()> {
-    let dir = store_marker_dir(paths);
-    std::fs::create_dir_all(&dir)?;
-    atomic_write(
-        &full_marker_path(paths),
-        format!("{}\n", unix_millis(now)).as_bytes(),
-    )
-}
-
-fn record_last_full_attempt(paths: &SoldrPaths, now: SystemTime) -> std::io::Result<()> {
-    let dir = store_marker_dir(paths);
-    std::fs::create_dir_all(&dir)?;
-    atomic_write(
-        &full_attempt_marker_path(paths),
-        format!("{}\n", unix_millis(now)).as_bytes(),
-    )
-}
-
-/// Write `status`, first carrying the last measured zccache usage forward
-/// when this pass did not reach the store (soldr#3077).
-///
-/// A pass deferred by an active build writes a status with no zccache report.
-/// Replacing the file with that erased the only record of how large the
-/// artifact store is, so on a host that is usually building `soldr status`
-/// showed no store size at all while `.staged-v2` held tens of GiB.
-fn persist_status(
-    paths: &SoldrPaths,
-    mut status: MaintenanceStatus,
-) -> std::io::Result<MaintenanceStatus> {
-    carry_forward_zccache_measurement(read_status(paths).as_ref(), &mut status);
-    write_status(paths, &status)?;
-    Ok(status)
-}
-
-/// Keep the previous pass's zccache report when this one has neither a fresh
-/// report nor an error. A fresh report always wins, and a failed measurement
-/// is reported as failed rather than hidden behind a stale number.
-fn carry_forward_zccache_measurement(
-    previous: Option<&MaintenanceStatus>,
-    status: &mut MaintenanceStatus,
-) {
-    if status.zccache.is_some() || status.zccache_error.is_some() {
-        return;
-    }
-    let Some(previous) = previous else {
-        return;
-    };
-    let Some(report) = previous.zccache.clone() else {
-        return;
-    };
-    status.zccache = Some(report);
-    // A status file written before the measured-at field existed still names
-    // the pass that produced its report.
-    status.zccache_measured_at_ms = previous
-        .zccache_measured_at_ms
-        .or(previous.successful_at_ms)
-        .or(Some(previous.attempted_at_ms));
-}
-
-fn write_status(paths: &SoldrPaths, status: &MaintenanceStatus) -> std::io::Result<()> {
-    let body = serde_json::to_vec_pretty(status).map_err(std::io::Error::other)?;
-    let path = status_path(paths);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    atomic_write(&path, &body)
-}
-
-fn atomic_write(path: &Path, body: &[u8]) -> std::io::Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, body)?;
-    if let Err(error) = std::fs::rename(&temp, path) {
-        if path.exists() {
-            std::fs::remove_file(path)?;
-            std::fs::rename(&temp, path)?;
-        } else {
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
-fn filesystem_space(path: &Path) -> (Option<u64>, Option<u64>) {
-    let probe = path
-        .ancestors()
-        .find(|candidate| candidate.exists())
-        .unwrap_or(path);
-    (
-        kernal_api::platform::resources::total_space(probe).ok(),
-        kernal_api::platform::resources::available_space(probe).ok(),
-    )
-}
-
-fn unix_millis(now: SystemTime) -> i64 {
-    now.duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
