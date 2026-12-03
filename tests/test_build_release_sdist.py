@@ -6,6 +6,7 @@ import io
 import subprocess
 import tarfile
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
@@ -17,20 +18,26 @@ SDIST = load_script_module(
 )
 
 
-def _write_tar_gz(dest: Path, root_prefix: str, files: dict[str, bytes]) -> Path:
+@dataclass(frozen=True)
+class ArchiveFile:
+    rel_path: str
+    content: bytes
+
+
+def _write_tar_gz(dest: Path, root_prefix: str, files: Sequence[ArchiveFile]) -> Path:
     with tarfile.open(dest, "w:gz") as tar:
-        for rel, data in files.items():
-            info = tarfile.TarInfo(name=f"{root_prefix}/{rel}")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+        for entry in files:
+            info = tarfile.TarInfo(name=f"{root_prefix}/{entry.rel_path}")
+            info.size = len(entry.content)
+            tar.addfile(info, io.BytesIO(entry.content))
     return dest
 
 
-def _minimal_valid_files(repo_root: Path = ROOT) -> dict[str, bytes]:
-    files: dict[str, bytes] = dict.fromkeys(SDIST.REQUIRED_STATIC_FILES, b"x")
+def _minimal_valid_files(repo_root: Path = ROOT) -> list[ArchiveFile]:
+    entries = [ArchiveFile(rel, b"x") for rel in SDIST.REQUIRED_STATIC_FILES]
     for rel in SDIST.required_manifest_paths(repo_root):
-        files[rel] = b'[package]\nname = "x"\n'
-    return files
+        entries.append(ArchiveFile(rel, b'[package]\nname = "x"\n'))
+    return entries
 
 
 def test_inspect_sdist_accepts_complete_compact_archive(tmp_path: Path) -> None:
@@ -46,17 +53,22 @@ def test_inspect_sdist_fails_over_size_budget(tmp_path: Path) -> None:
     archive = _write_tar_gz(
         tmp_path / "soldr-0.9.65.tar.gz", "soldr-0.9.65", _minimal_valid_files()
     )
-    result = SDIST.inspect_sdist(archive, expected_version="0.9.65", repo_root=ROOT, max_bytes=10)
+    result = SDIST.inspect_sdist(
+        archive, expected_version="0.9.65", repo_root=ROOT, max_bytes=10
+    )
     assert any("20 MiB" in f for f in result.failures), result.failures
 
 
 def test_inspect_sdist_rejects_missing_patch_manifest_and_forbidden_bloat(
     tmp_path: Path,
 ) -> None:
-    files = _minimal_valid_files()
-    files.pop("_vender/kernal-api/Cargo.toml", None)
-    files["target/debug/soldr"] = b"huge"
-    files["tests/fixtures/blob.bin"] = b"fixture"
+    files = [
+        entry
+        for entry in _minimal_valid_files()
+        if entry.rel_path != "_vender/kernal-api/Cargo.toml"
+    ]
+    files.append(ArchiveFile("target/debug/soldr", b"huge"))
+    files.append(ArchiveFile("tests/fixtures/blob.bin", b"fixture"))
     archive = _write_tar_gz(tmp_path / "soldr-0.9.65.tar.gz", "soldr-0.9.65", files)
     result = SDIST.inspect_sdist(archive, expected_version="0.9.65", repo_root=ROOT)
     assert any("_vender/kernal-api/Cargo.toml" in f for f in result.failures)
@@ -76,7 +88,10 @@ def test_pyproject_maturin_include_covers_every_workspace_patch_path() -> None:
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     for spec in cargo.get("patch", {}).get("crates-io", {}).values():
         path = spec["path"].rstrip("/")
-        assert any(inc.startswith(path) or path.startswith(inc.rstrip("/*")) for inc in includes), (
+        assert any(
+            inc.startswith(path) or path.startswith(inc.rstrip("/*"))
+            for inc in includes
+        ), (
             f"Cargo.toml [patch.crates-io] path {path!r} missing from pyproject.toml include"
         )
 
@@ -112,19 +127,25 @@ def test_smoke_sdist_runs_clean_venv_install_and_version_check(tmp_path: Path) -
             return subprocess.CompletedProcess(list(args), 0, "soldr 0.0.1\n", "")
         return res
 
-    failures = SDIST.smoke_sdist(archive, expected_version="0.9.65", run=bad_version_run)
+    failures = SDIST.smoke_sdist(
+        archive, expected_version="0.9.65", run=bad_version_run
+    )
     assert any("expected version '0.9.65'" in f for f in failures)
 
 
 def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+        encoding="utf-8"
+    )
     assert "  build_sdist:" in workflow
     assert "build_release_sdist.py build" in workflow
     assert "build_release_sdist.py smoke" in workflow
     assert "name: pypi-sdist-soldr" in workflow
     publish_pypi = workflow[workflow.index("  publish-pypi:") :]
     assert "- build_sdist" in publish_pypi
-    assert publish_pypi.index("pypi-sdist-soldr") < publish_pypi.index("pypi_preflight.py")
+    assert publish_pypi.index("pypi-sdist-soldr") < publish_pypi.index(
+        "pypi_preflight.py"
+    )
 
     release_doc = (ROOT / "RELEASE.md").read_text(encoding="utf-8")
     assert "soldr-X.Y.Z.tar.gz" in release_doc
