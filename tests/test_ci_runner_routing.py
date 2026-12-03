@@ -20,6 +20,10 @@ def fleet_runs_on(var: str) -> str:
 
 
 QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
+QUICK_TRUSTED = (
+    "${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target'"
+    f" && {SAME_REPO} && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}}}"
+)
 POOL = (
     "${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted'"
     f" && {SAME_REPO} && needs.fleet.outputs.pool-unavailable != 'true'"
@@ -28,7 +32,7 @@ POOL = (
 
 EXPECTED = {
     "ci.yml": {
-        "cancel-superseded": POOL,
+        "cancel-superseded": QUICK_TRUSTED,
         "ci-mode": POOL,
         "path-selection": POOL,
         "lint-docs": QUICK,
@@ -97,11 +101,12 @@ def test_linux_job_routes_through_its_fleet_kill_switch(
 def test_quick_jobs_fit_the_forge_quick_budget() -> None:
     for workflow, jobs in EXPECTED.items():
         for job_id, runs_on in jobs.items():
-            if runs_on != QUICK:
+            if "FORGE_QUICK_LABELS" not in runs_on:
                 continue
             job = _jobs(workflow)[job_id]
             assert job["timeout-minutes"] <= 2, (workflow, job_id)
             assert "container" not in job and "services" not in job
+    assert "needs" not in _jobs("ci.yml")["cancel-superseded"]
 
 
 def _needs(job: dict) -> list[str]:

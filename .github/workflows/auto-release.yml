@@ -1392,25 +1392,25 @@ jobs:
   dev_gate:
     name: Dev build gate and runner fleet
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       actions: read
       contents: read
     outputs:
       runs-on: ${{ steps.route.outputs.runs-on }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            .github/scripts/dev_build_gate.py
+            .github/scripts/fleet_route.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-        with:
-          enable-cache: false
       - name: Require a merged main commit with green main-push CI
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
+        run: python3 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
       # The same forge-pool selector as ci.yml's `fleet` job (soldr#4410).
       - name: Ask signal whether forge-pool has room
         id: select
@@ -1431,7 +1431,7 @@ jobs:
           FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
           FLEET_SELECTED: ${{ steps.select.outputs.runs-on }}
           FLEET_SAME_REPO: "true"
-        run: uv run --no-project --python 3.13 .github/scripts/fleet_route.py
+        run: python3 .github/scripts/fleet_route.py
 
   dev_build:
     name: Dev build ${{ matrix.target }}
