@@ -708,6 +708,49 @@ def test_explicit_test_threads_are_kept(tmp_path: Path) -> None:
     assert int(env["NEXTEST_TEST_THREADS"]) >= 2
 
 
+def test_host_run_preserves_jobs_env_and_carries_config_bound(tmp_path: Path) -> None:
+    """soldr#4210: explicit CARGO_BUILD_JOBS/SOLDR_JOBS stay intact, and the
+    caller's config.toml [jobs].max_parallel_compiles carries into the private
+    root as SOLDR_JOBS when SOLDR_JOBS is unset."""
+    ws = _workspace_test()
+    real_home = tmp_path / "real"
+    soldr_dir = real_home / ".soldr"
+    soldr_dir.mkdir(parents=True)
+    (soldr_dir / "config.toml").write_text(
+        "[jobs]\nmax_parallel_compiles = 6\n", encoding="utf-8"
+    )
+    layout = ws.host_layout(tmp_path / "gitdir", tmp_path / "cache")
+
+    # Config bound carries over when SOLDR_JOBS is unset.
+    env: dict[str, str] = {}
+    ws.host_environment(layout, {"CARGO_BUILD_JOBS": "4"}, real_home, env)
+    assert env["CARGO_BUILD_JOBS"] == "4"
+    assert env["SOLDR_JOBS"] == "6"
+
+    # Explicit SOLDR_JOBS wins over config.toml.
+    env = {}
+    ws.host_environment(layout, {"SOLDR_JOBS": "3"}, real_home, env)
+    assert env["SOLDR_JOBS"] == "3"
+
+    # Caller's SOLDR_CACHE_DIR config.toml takes precedence over ~/.soldr.
+    custom_root = tmp_path / "custom-soldr"
+    custom_root.mkdir()
+    (custom_root / "config.toml").write_text(
+        "[jobs]\nmax_parallel_compiles = 5\n", encoding="utf-8"
+    )
+    env = {}
+    ws.host_environment(
+        layout, {"SOLDR_CACHE_DIR": str(custom_root)}, real_home, env
+    )
+    assert env["SOLDR_JOBS"] == "5"
+
+    # No step in the validation plan unsets CARGO_BUILD_JOBS or SOLDR_JOBS.
+    plan = ws.workspace_test_plan(target=tmp_path / "t", bootstrap=tmp_path / "b")
+    for step in (*plan.steps, plan.timeout_rerun):
+        assert "CARGO_BUILD_JOBS" not in step.unset, step.argv
+        assert "SOLDR_JOBS" not in step.unset, step.argv
+
+
 TIMED_OUT_RUN = [
     "  TIMEOUT [ 124.919s] (2605/2846) soldr-cli::cargo_front_door"
     " cli_cargo_trampoline_workspace::legacy_no_trampoline_flag_is_not_forwarded\n",

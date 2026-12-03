@@ -56,8 +56,8 @@ class EnvVar:
 class Step:
     argv: list[str]
     env: tuple[EnvVar, ...]
-    # Variables removed from the inherited environment (the image's
-    # CARGO_BUILD_JOBS cap, which CI's ci-test lane also unsets).
+    # Variables removed from the inherited environment (none by default:
+    # soldr#4210 preserves caller/host CARGO_BUILD_JOBS and SOLDR_JOBS bounds).
     unset: tuple[str, ...] = ()
     # Prefixes removed likewise: the image's dev-loop CARGO_PROFILE_*
     # overrides (release at opt-level 0, incremental) make a build differ
@@ -180,7 +180,10 @@ def workspace_test_plan(
     )
     wrapper_text = container_path(target / "debug" / "soldr-nextest-wrapper")
     base_env = (EnvVar("CARGO_TARGET_DIR", container_path(target)),)
-    source_unset = ("CARGO_BUILD_JOBS", "SOLDR_JOBS")
+    # soldr#4210: never discard the host's explicit CARGO_BUILD_JOBS / SOLDR_JOBS
+    # bound. Only scrub CARGO_PROFILE_* overrides, which affect CI parity
+    # (zackees/ci.yml#172).
+    source_unset: tuple[str, ...] = ()
     source_unset_prefixes = ("CARGO_PROFILE_",)
     return WorkspaceTestPlan(
         setup=(
@@ -233,9 +236,8 @@ def workspace_test_plan(
             ),
             Step([container_path(bootstrap), "broker", "remove"], ()),
         ),
-        # The daemon fixes its admission limit at startup. Remove the image's
-        # dev-loop overrides here as well as for Cargo, or the source route
-        # keeps the image's two-compile ceiling for the whole validation run.
+        # Preserve any host CARGO_BUILD_JOBS / SOLDR_JOBS bound (soldr#4210)
+        # while still scrubbing dev-loop CARGO_PROFILE_* overrides.
         source_start=Step(
             [source_text, "daemon", "start"],
             (),
@@ -478,6 +480,32 @@ def load_aware_test_threads(cpus: int, load1: float) -> int:
     return max(2, min(cpus, int(cpus * share)))
 
 
+def _caller_config_max_parallel_compiles(
+    caller: Mapping[str, str], real_home: Path
+) -> int | None:
+    """Read ``[jobs].max_parallel_compiles`` from the caller's soldr config.toml.
+
+    In ``--host`` mode ``SOLDR_CACHE_DIR`` moves to a private root, which would
+    otherwise hide the host operator's ``[jobs]`` cap (soldr#4210).
+    """
+    caller_root = caller.get("SOLDR_CACHE_DIR", "").strip()
+    config_root = Path(caller_root) if caller_root else real_home / ".soldr"
+    config_path = config_root / "config.toml"
+    if not config_path.is_file():
+        return None
+    try:
+        parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    jobs = parsed.get("jobs")
+    if not isinstance(jobs, dict):
+        return None
+    limit = jobs.get("max_parallel_compiles")
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+        return limit
+    return None
+
+
 def host_environment(
     layout: HostLayout,
     caller: Mapping[str, str],
@@ -509,6 +537,13 @@ def host_environment(
             or str(real_home / ".local" / "share" / "uv" / "python"),
         }
     )
+    # soldr#4210: carry the caller's config.toml [jobs].max_parallel_compiles
+    # into the private root as SOLDR_JOBS when SOLDR_JOBS is unset so moving
+    # SOLDR_CACHE_DIR never drops the host's admission ceiling.
+    if not env.get("SOLDR_JOBS", "").strip():
+        config_limit = _caller_config_max_parallel_compiles(caller, real_home)
+        if config_limit is not None:
+            env["SOLDR_JOBS"] = str(config_limit)
     # An explicit NEXTEST_TEST_THREADS (the caller's) stays authoritative.
     if "NEXTEST_TEST_THREADS" not in env:
         env["NEXTEST_TEST_THREADS"] = str(
