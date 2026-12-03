@@ -18,8 +18,105 @@
 //! soldr env --target linux-x64-musl --json
 //! ```
 
+use crate::core::env::{render_registry_schema_json, EnvKey, EnvVisibility};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::target_alias::{resolve_soldr_target, ResolvedTarget, TargetSurface};
+
+/// Subcommands under `soldr env` (soldr#4200).
+#[derive(clap::Subcommand)]
+pub(crate) enum EnvSubcommand {
+    /// List registered environment variables, metadata, and current values.
+    List {
+        /// Include internal parent->child plumbing variables.
+        #[arg(long)]
+        all: bool,
+        /// Emit machine-readable JSON (compatible with ci-lint GEN-035).
+        #[arg(long)]
+        json: bool,
+        /// Emit deterministic metadata-only schema JSON (omits live env values;
+        /// used to generate `docs/env.json`). Implies `--all` and `--json`.
+        #[arg(long)]
+        schema: bool,
+    },
+}
+
+/// Render `soldr env list [--all] [--json] [--schema]` (soldr#4200).
+pub fn run_env_list(all: bool, json: bool, schema: bool) -> Result<i32, SoldrError> {
+    if schema {
+        print!("{}", render_registry_schema_json());
+        return Ok(0);
+    }
+
+    let keys: Vec<EnvKey> = EnvKey::ALL
+        .iter()
+        .copied()
+        .filter(|key| all || key.meta().visibility == EnvVisibility::Public)
+        .collect();
+
+    if json {
+        let entries: Vec<serde_json::Value> = keys
+            .iter()
+            .map(|&key| {
+                let meta = key.meta();
+                let raw = std::env::var(meta.name).ok();
+                let (valid, error) = match raw.as_deref() {
+                    Some(val) => match key.validate_raw(val) {
+                        Ok(()) => (true, None),
+                        Err(err) => (false, Some(err.to_string())),
+                    },
+                    None => (true, None),
+                };
+                serde_json::json!({
+                    "name": meta.name,
+                    "symbol": meta.symbol,
+                    "type": meta.kind.as_str(),
+                    "kind": meta.kind.as_str(),
+                    "default": meta.default,
+                    "owner": meta.owner.as_str(),
+                    "visibility": meta.visibility.as_str(),
+                    "help": meta.help,
+                    "set": raw.is_some(),
+                    "value": raw,
+                    "valid": valid,
+                    "error": error,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "keys": entries,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+        return Ok(0);
+    }
+
+    for key in keys {
+        let meta = key.meta();
+        let default = meta.default.unwrap_or("-");
+        let status = match std::env::var(meta.name) {
+            Ok(val) => match key.validate_raw(&val) {
+                Ok(()) => format!("set={val:?} (ok)"),
+                Err(err) => format!("set={val:?} (INVALID: {err})"),
+            },
+            Err(std::env::VarError::NotPresent) => "(unset)".to_string(),
+            Err(std::env::VarError::NotUnicode(_)) => "(INVALID: non-UTF-8)".to_string(),
+        };
+        println!(
+            "{}  [type={} owner={} vis={} default={}]  {}  -- {}",
+            meta.name,
+            meta.kind.as_str(),
+            meta.owner.as_str(),
+            meta.visibility.as_str(),
+            default,
+            status,
+            meta.help
+        );
+    }
+    Ok(0)
+}
 
 /// Run the `env` subcommand. Three output forms:
 ///

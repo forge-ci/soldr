@@ -467,7 +467,7 @@ Usage, in the lane that produces the artifact:
   with:
     s3-bucket: ${{ secrets.CACHE_BUCKET }}
     s3-endpoint: ${{ secrets.CACHE_ENDPOINT }}
-    placement-path: ${{ env.SOLDR_COOK_CACHE_ROOT }}
+    placement-path: ${{ env.COOK_CACHE_ROOT }}
     placement-prefer: s3        # this layer is hundreds of MB; a ~20 MB layer stays on GitHub
     gh-cache-budget: 7GiB
 ```
@@ -481,8 +481,8 @@ two stores never both receive it:
   if: steps.cache-save.outputs.placement == 'github'
   uses: actions/cache/save@v4
   with:
-    path: ${{ env.SOLDR_COOK_CACHE_ROOT }}
-    key: ${{ env.SOLDR_COOK_CACHE_KEY }}
+    path: ${{ env.COOK_CACHE_ROOT }}
+    key: ${{ env.COOK_CACHE_KEY }}
 ```
 
 Omit `placement-path` and nothing changes: `setup` and `build` keep behaving

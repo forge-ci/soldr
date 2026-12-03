@@ -20,6 +20,7 @@ mod daemon_console_policy_guard;
 mod daemon_env_docs_guard;
 mod daemon_state_db_ownership_guard;
 mod env_lock_lint;
+mod env_registry_guard;
 mod isolated_daemon_readiness_diagnostics;
 mod linker_shared_resolver_lint;
 mod msrv_doc_matches_manifest;
