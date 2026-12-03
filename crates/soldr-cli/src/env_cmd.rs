@@ -40,6 +40,28 @@ pub(crate) enum EnvSubcommand {
     },
 }
 
+/// Dispatch `soldr env`: either `soldr env list` or `soldr env --target`.
+pub(crate) async fn dispatch(
+    action: Option<EnvSubcommand>,
+    target: Option<String>,
+    shell_export: bool,
+    json: bool,
+    plan_only: bool,
+) -> Result<i32, SoldrError> {
+    match action {
+        Some(EnvSubcommand::List { all, json, schema }) => run_env_list(all, json, schema),
+        None => {
+            let target = target.ok_or_else(|| {
+                SoldrError::Other(
+                    "missing `--target <TRIPLE-OR-ALIAS>` (or run `soldr env list` to inspect registered env variables)"
+                        .to_string(),
+                )
+            })?;
+            run_env_command(&target, shell_export, json, plan_only).await
+        }
+    }
+}
+
 /// Render `soldr env list [--all] [--json] [--schema]` (soldr#4200).
 pub fn run_env_list(all: bool, json: bool, schema: bool) -> Result<i32, SoldrError> {
     if schema {

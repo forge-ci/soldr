@@ -129,20 +129,7 @@ async fn dispatch_build_command(
             shell_export,
             json,
             plan_only,
-        } => match action {
-            Some(crate::env_cmd::EnvSubcommand::List { all, json, schema }) => {
-                exit_with(env_cmd::run_env_list(all, json, schema))
-            }
-            None => {
-                let target = target.ok_or_else(|| {
-                    SoldrError::Other(
-                        "missing `--target <TRIPLE-OR-ALIAS>` (or run `soldr env list` to inspect registered env variables)"
-                            .to_string(),
-                    )
-                })?;
-                exit_with(env_cmd::run_env_command(&target, shell_export, json, plan_only).await)
-            }
-        },
+        } => exit_with(env_cmd::dispatch(action, target, shell_export, json, plan_only).await),
         other => return Ok(Some(other)),
     };
     handled.map(|()| None)
