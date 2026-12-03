@@ -337,9 +337,47 @@ fn run(
         result.exit_code,
         timing,
         build.manifest.as_ref(),
+        &build.source,
         live,
     );
     Ok(result)
+}
+
+pub(super) fn infer_repo_slug(source: &Path) -> Option<String> {
+    let text = fs::read_to_string(source.join("Cargo.toml")).ok()?;
+    let manifest: toml::Table = text.parse().ok()?;
+    let repo_url = manifest
+        .get("workspace")
+        .and_then(|ws| ws.get("package"))
+        .and_then(|pkg| pkg.get("repository"))
+        .and_then(toml::Value::as_str)
+        .or_else(|| {
+            manifest
+                .get("package")
+                .and_then(|pkg| pkg.get("repository"))
+                .and_then(toml::Value::as_str)
+        })?;
+    let trimmed = repo_url
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let path = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    let slug = format!("{owner}/{repo}");
+    (slug.len() <= 128
+        && !slug.contains("..")
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/')))
+    .then_some(slug)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -351,6 +389,7 @@ fn record_completion(
     exit_code: i32,
     timing: crate::attestation_stats::Timing,
     manifest: Option<&manifest::Manifest>,
+    source: &Path,
     live: &LiveTracker,
 ) {
     outbox::record(
@@ -362,7 +401,9 @@ fn record_completion(
             args: &request.args,
             exit_code,
             timing,
-            repo: manifest.map(manifest::Manifest::repository_slug),
+            repo: manifest
+                .map(manifest::Manifest::repository_slug)
+                .or_else(|| infer_repo_slug(source)),
             branch: manifest.and_then(|item| item.branch().map(str::to_owned)),
             commit: (!request.commit.is_empty()).then(|| request.commit.clone()),
         },

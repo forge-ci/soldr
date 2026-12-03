@@ -334,6 +334,17 @@ impl LintPlan {
         all_features: bool,
         cross_targets: &[String],
     ) -> Result<Vec<PlannedStep>, SoldrError> {
+        let include_extras = !crate::core::flag(crate::remote_build::auto::WORKER_BUILD_ENV);
+        self.rust_plan_from_with_extras(start, all_features, cross_targets, include_extras)
+    }
+
+    fn rust_plan_from_with_extras(
+        &self,
+        start: &std::path::Path,
+        all_features: bool,
+        cross_targets: &[String],
+        include_extras: bool,
+    ) -> Result<Vec<PlannedStep>, SoldrError> {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
         let profile = crate::cargo_metadata_canonical::profile_from(start)?;
         let built_ins = self.rust_step_args(
@@ -350,13 +361,14 @@ impl LintPlan {
                 },
             ));
         }
-        let root = match root {
-            Some(root) => root,
-            None => {
-                std::env::current_dir().map_err(|e| SoldrError::Other(format!("lint: cwd: {e}")))?
-            }
-        };
-        plan.extend(lint_steps::plan_extras(&config.extra, &root)?);
+        if include_extras {
+            let root = match root {
+                Some(root) => root,
+                None => std::env::current_dir()
+                    .map_err(|e| SoldrError::Other(format!("lint: cwd: {e}")))?,
+            };
+            plan.extend(lint_steps::plan_extras(&config.extra, &root)?);
+        }
         Ok(plan)
     }
 
@@ -702,18 +714,25 @@ pub(crate) async fn run_lint(
     }
 }
 
+fn split_extra_steps(steps: &mut Vec<PlannedStep>) -> Vec<PlannedStep> {
+    let mut extras = Vec::new();
+    let mut index = 0;
+    while index < steps.len() {
+        if matches!(steps[index], PlannedStep::Extra(_)) {
+            extras.push(steps.remove(index));
+        } else {
+            index += 1;
+        }
+    }
+    extras
+}
+
 async fn try_remote_lint(
     args: &[String],
     steps: &mut Vec<PlannedStep>,
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<Option<i32>, SoldrError> {
-    if steps
-        .iter()
-        .any(|step| matches!(step, PlannedStep::Extra(_)))
-    {
-        return Ok(None);
-    }
     let Some(worker) = crate::remote_build::auto::LintWorker::connect(args, cache_enabled).await?
     else {
         return Ok(None);
@@ -732,7 +751,17 @@ async fn try_remote_lint(
             return Ok(Some(code));
         }
     }
-    Ok(worker.run(args).await?)
+    let extras = split_extra_steps(steps);
+    match worker.run(args).await? {
+        Some(0) if !extras.is_empty() => Ok(Some(
+            lint_steps::run_planned_steps(extras, cache_enabled, trust_inherited_soldr_env).await?,
+        )),
+        Some(code) => Ok(Some(code)),
+        None => {
+            steps.extend(extras);
+            Ok(None)
+        }
+    }
 }
 
 /// Run the `ci` policy suite (soldr#2038). Pure filesystem scan over the

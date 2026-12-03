@@ -460,3 +460,38 @@ fn lint_ci_deprecation_names_the_exact_replacement() {
         "{notice}"
     );
 }
+
+#[test]
+fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\nsteps = [\"fmt\", \"clippy\"]\nextra = [[\"nonexistent-client-only-tool\", \"--check\"]]\n",
+    )
+    .unwrap();
+    let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
+    let worker_steps = plan
+        .rust_plan_from_with_extras(dir.path(), false, &[], false)
+        .unwrap();
+    assert_eq!(worker_steps.len(), 2);
+    assert!(worker_steps
+        .iter()
+        .all(|step| !matches!(step, PlannedStep::Extra(_))));
+
+    let mut mixed = vec![
+        PlannedStep::Cargo {
+            label: "clippy".into(),
+            args: strings(&["clippy"]),
+        },
+        PlannedStep::Extra(lint_steps::ExtraCommand {
+            label: "bash lint --static-only".into(),
+            program: std::path::PathBuf::from("bash"),
+            args: strings(&["lint", "--static-only"]),
+            cwd: dir.path().to_path_buf(),
+        }),
+    ];
+    let extras = split_extra_steps(&mut mixed);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(extras.len(), 1);
+    assert_eq!(extras[0].label(), "bash lint --static-only");
+}
