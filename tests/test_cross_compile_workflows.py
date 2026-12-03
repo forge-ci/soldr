@@ -207,7 +207,19 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
 
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     release_build = _job_block(release, "e2e_macos_x64_build", "e2e_macos_x64_replay")
-    assert _job_input(release_build, "use_forge_pool") == "false"
+    assert "use_forge_pool: false" not in release_build
+    assert (
+        _job_input(release_build, "pool_unavailable")
+        == "${{ needs.fleet.outputs.pool-unavailable }}"
+    )
+    release_replay = _job_block(
+        release, "e2e_macos_x64_replay", "release_execution_contract"
+    )
+    assert _job_input(release_replay, "use_forge_pool") == "true"
+    assert (
+        _job_input(release_replay, "pool_unavailable")
+        == "${{ needs.fleet.outputs.pool-unavailable }}"
+    )
 
 
 def test_windows_gnu_target_run_is_bounded_and_disk_safe() -> None:
@@ -814,7 +826,10 @@ def test_production_cross_workflows_do_not_select_legacy_backends() -> None:
         assert legacy_command.search(body) is None
 
     ci_cross = workflows[1].read_text(encoding="utf-8")
-    assert "soldr cargo clippy \\\n            --target" in ci_cross
+    # forge-ci/ci.yml#626: per-platform Clippy in _ci-cross-build-linux.yml is
+    # retired because unified Lint / client attestation already covers every
+    # target once.
+    assert "soldr cargo clippy \\\n            --target" not in ci_cross
     assert "soldr cargo nextest archive" in ci_cross
     assert "Validate native target lifecycle" in cross_all_executable
     assert "Validate target lint and test lifecycle" in cross_all_executable

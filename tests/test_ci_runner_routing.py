@@ -33,6 +33,8 @@ EXPECTED = {
         "path-selection": POOL,
         "lint-docs": QUICK,
         "lint": POOL,
+        "signed-lint": POOL,
+        "python-tests": POOL,
         "windows-e2e-policy": POOL,
         "e2e-cross-bootstrap-soldr": POOL,
         "wheel-cross-policy": POOL,
@@ -43,13 +45,36 @@ EXPECTED = {
         "cancel-on-e2e-linux-x64-failure": QUICK,
         "queue-cache-janitor": POOL,
     },
+    "auto-release.yml": {
+        "prepare": POOL,
+        "full_ci_gate": POOL,
+        "release_execution_contract": POOL,
+        "publish": POOL,
+        "verify_github_release": POOL,
+        "publish-pypi": POOL,
+        "publish-npm": POOL,
+        "release-completeness": POOL,
+        "dev_gate": POOL,
+        "dev_publish": POOL,
+    },
+    "benchmark-stats.yml": {
+        "gate": POOL,
+        "benchmark": POOL,
+        "deploy-pages": POOL,
+    },
+    "macos-universal2-probe.yml": {
+        "run-on-macos-x64": POOL,
+    },
+    "windows-guest-probe.yml": {
+        "guest": POOL,
+        "restore": POOL,
+        "delete-disk": POOL,
+    },
     "ci-pre.yml": {
         "cache-janitor": QUICK,
         "cache-budget": QUICK,
     },
 }
-
-HOSTED_SIGNING = {("ci.yml", "signed-lint")}
 
 
 def _jobs(name: str) -> dict:
@@ -57,28 +82,22 @@ def _jobs(name: str) -> dict:
 
 
 def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
-    hosted_jobs = {
-        "ci.yml": {"signed-lint"},
-        "benchmark-stats.yml": {"benchmark", "deploy-pages"},
-        "macos-universal2-probe.yml": {"run-on-macos-x64"},
-        "windows-guest-probe.yml": {"guest", "restore"},
-    }
+    # forge-ci/ci.yml#626: zero Linux x64 jobs across all workflows are
+    # hardcoded to GitHub's hosted ubuntu-24.04 / ubuntu-latest queue; every
+    # Linux x64 job routes through FORGE_POOL_LABELS or FORGE_QUICK_LABELS
+    # with ubuntu-24.04 fallback only for forks, hosted kill-switch, or outage.
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
-        if workflow.name == "auto-release.yml":
-            continue
         actual = {
             job_id
             for job_id, job in _jobs(workflow.name).items()
             if job.get("runs-on") in ("ubuntu-24.04", "ubuntu-latest")
         }
-        assert actual == hosted_jobs.get(workflow.name, set()), workflow.name
+        assert actual == set(), workflow.name
 
 
 @pytest.mark.parametrize("workflow", sorted(EXPECTED))
 def test_no_linux_job_is_pinned_to_a_hosted_runner(workflow: str) -> None:
     for job_id, job in _jobs(workflow).items():
-        if (workflow, job_id) in HOSTED_SIGNING:
-            continue
         runs_on = job.get("runs-on")
         if isinstance(runs_on, str) and runs_on.startswith("ubuntu-"):
             pytest.fail(f"{workflow}:{job_id} is pinned to hosted {runs_on}")
