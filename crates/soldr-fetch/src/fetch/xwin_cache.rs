@@ -78,13 +78,22 @@ pub async fn ensure_xwin_cache(
         }
     };
 
-    paths.ensure_dirs()?;
     let install_dir = paths
         .root
         .join("sdk")
         .join(target_triple)
         .join("xwin")
         .join(MANAGED_XWIN_CACHE_VERSION);
+    // soldr#4319: serve a stamped xwin bundle from the read-only lower in place
+    // (never mutating case aliases or consulting the catalogue).
+    for lower_dir in super::toolchain_lower::root_candidates(paths, &install_dir) {
+        if lower_dir.join(".complete").is_file() {
+            if let Some(cache_dir) = resolve_xwin_cache_dir(&lower_dir) {
+                return Ok(cache_dir);
+            }
+        }
+    }
+    paths.ensure_dirs()?;
     let stamp = install_dir.join(".complete");
     if stamp.is_file() {
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {

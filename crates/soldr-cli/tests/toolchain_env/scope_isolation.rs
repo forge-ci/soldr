@@ -410,3 +410,140 @@ fn lower_hit_makes_zero_network_attempts() {
             .join("\n---\n")
     );
 }
+
+/// soldr#4319: when `SOLDR_TOOLCHAIN_LOWER` provides the stamped toolchain and
+/// every build tool the build needs (managed LLVM, cmake, ninja), both
+/// `soldr toolchain prepare` and `soldr cargo build` make zero network
+/// attempts (never reaching `catalogue_transport` / `manifest_lookup`).
+#[test]
+fn build_and_prepare_with_complete_lower_make_zero_network_attempts() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    if is_windows() {
+        return;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind origin listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let origin = format!("http://{}", listener.local_addr().expect("origin addr"));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counter = {
+        let hits = Arc::clone(&hits);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        })
+    };
+
+    let fixture = Fixture::new();
+    // Make the workspace look like a cmake-using project so `host_tooling::inject`
+    // and `provision_build_tools` both require cmake/ninja in addition to LLVM.
+    fs::write(
+        fixture.workspace.join("Cargo.toml"),
+        "[package]\nname = \"offline-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        fixture.workspace.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"cmake\"\nversion = \"0.1.54\"\n",
+    )
+    .expect("write Cargo.lock");
+
+    // Seed stamped managed LLVM in the read-only lower (both exec + host-libs markers).
+    let dummy_paths = soldr_cli::core::SoldrPaths::with_root(fixture.base.clone());
+    let llvm_leaf = soldr_cli::fetch::managed_llvm_install_dir(&dummy_paths)
+        .file_name()
+        .expect("llvm leaf")
+        .to_os_string();
+    let lower_llvm = fixture.lower.join(&llvm_leaf);
+    let lower_llvm_bin = lower_llvm.join("hardlinked").join("bin");
+    fs::create_dir_all(&lower_llvm_bin).expect("create lower llvm bin");
+    let fake_clang = lower_llvm_bin.join("clang");
+    fs::write(&fake_clang, "#!/bin/sh\nexit 0\n").expect("seed lower clang");
+    soldr_platform::fs::permissions::make_executable(&fake_clang).expect("chmod lower clang");
+    fs::write(
+        lower_llvm.join(".complete"),
+        "exec-bits-v1\nhost-libs-v1\n",
+    )
+    .expect("seed lower llvm stamp");
+
+    // Seed stamped cmake and ninja bundles in the read-only lower.
+    let host = soldr_cli::fetch::cmake_tools::current_host_triple();
+    if let Some(slug) = soldr_cli::fetch::cmake_tools::host_slug_for(host) {
+        for (tool, version) in [
+            ("cmake", soldr_cli::fetch::cmake_tools::MANAGED_CMAKE_VERSION),
+            ("ninja", soldr_cli::fetch::cmake_tools::MANAGED_NINJA_VERSION),
+        ] {
+            let install = fixture.lower.join("syslib").join(tool).join(version).join(slug);
+            let pkg = install.join("package");
+            let exe = if tool == "cmake" {
+                soldr_cli::fetch::cmake_tools::cmake_exe(&pkg)
+            } else {
+                soldr_cli::fetch::cmake_tools::ninja_exe(&pkg)
+            };
+            fs::create_dir_all(exe.parent().expect("tool bin parent")).expect("create tool bin");
+            fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("seed tool exe");
+            soldr_platform::fs::permissions::make_executable(&exe).expect("chmod tool exe");
+            fs::write(install.join(".complete"), "ok\n").expect("seed tool stamp");
+        }
+    }
+
+    let target_dir = fixture.workspace.join("target");
+    let target_dir_arg = target_dir.to_string_lossy().into_owned();
+    let build_args = ["--no-cache", "cargo", "build", "--target-dir", &target_dir_arg];
+    set_tree_read_only(&fixture.lower, true);
+    let mut outputs = Vec::new();
+    for args in [&["toolchain", "prepare"][..], &build_args[..]] {
+        let output = fixture
+            .soldr_command("scope-offline", args)
+            .env("SOLDR_TOOLCHAIN_ORIGIN", &origin)
+            .env("HTTP_PROXY", &origin)
+            .env("HTTPS_PROXY", &origin)
+            .env("ALL_PROXY", &origin)
+            .env("http_proxy", &origin)
+            .env("https_proxy", &origin)
+            .env("all_proxy", &origin)
+            .env_remove("CMAKE")
+            .env_remove("CMAKE_GENERATOR")
+            .env_remove("SOLDR_USE_SYSTEM_CMAKE")
+            .env_remove("SOLDR_LLVM_DIR")
+            .env_remove("SOLDR_LINKER")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .expect("run soldr");
+        assert_success(&output, &format!("{args:?} over complete lower"));
+        outputs.push(output);
+    }
+    set_tree_read_only(&fixture.lower, false);
+    stop.store(true, Ordering::SeqCst);
+    counter.join().expect("join origin counter");
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "soldr#4319: expected 0 network attempts when SOLDR_TOOLCHAIN_LOWER provides \
+         toolchain + LLVM + cmake/ninja; stderr:\n{}",
+        outputs
+            .iter()
+            .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    );
+}

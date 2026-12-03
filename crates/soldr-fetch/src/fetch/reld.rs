@@ -126,6 +126,17 @@ pub(crate) async fn ensure_reld_from(
 ) -> Result<PathBuf, SoldrError> {
     let host = TargetTriple::host()?;
     let binary = managed_binary_path(paths, asset);
+    // soldr#4319: serve a complete reld bundle from SOLDR_TOOLCHAIN_LOWER
+    // before checking writable cache or touching the network.
+    for lower_binary in super::toolchain_lower::bin_candidates(paths, &binary) {
+        if asset
+            .files
+            .iter()
+            .all(|name| lower_binary.with_file_name(installed_name(name)).is_file())
+        {
+            return Ok(lower_binary);
+        }
+    }
     // Reuse only a complete install: one from an older soldr kept only
     // `reld`, without `reld-link` or the COFF engine (soldr#4281).
     if asset

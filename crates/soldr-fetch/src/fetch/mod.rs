@@ -67,13 +67,13 @@ pub mod manifest_v6;
 pub mod msvc_resources;
 /// soldr#997 Phase A — Node.js node.lib bundle for Windows MSVC cross (#944).
 pub mod nodelib;
-/// soldr#3246 — managed static, source-built OpenSSL sysroot for every
-/// syslib shape, exposed to `openssl-sys` by `blessed_build::prepare`.
+/// soldr#3246 — managed static, source-built OpenSSL sysroot.
 pub mod openssl_sysroot;
 /// Target Python compatibility assets for older PyO3, embedding, and other
 /// explicitly selected build shapes. Ordinary ABI3 extension cross-builds do
 /// not fetch this bundle (soldr#1610).
 pub mod python_sysroot;
+mod toolchain_lower;
 mod toolchain_packaged;
 pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
 /// soldr#1012 PR 5 — xwin-cache catalogue for blessed `*-pc-windows-msvc` cross.
@@ -130,8 +130,8 @@ pub use apple_sdk::{ensure_apple_sdk, MANAGED_APPLE_SDK_VERSION};
 pub use llvm::{ensure_llvm_toolchain, MANAGED_LLVM_VERSION};
 pub use llvm_background::{
     check_managed_llvm_host, llvm_fetch_wait_from_env, llvm_install_complete, managed_llvm_bin_dir,
-    managed_llvm_install_dir, start_background_llvm_fetch, wait_for_managed_llvm,
-    LLVM_FETCH_WAIT_ENV_VAR,
+    managed_llvm_install_dir, managed_llvm_lower_dir, start_background_llvm_fetch,
+    wait_for_managed_llvm, LLVM_FETCH_WAIT_ENV_VAR,
 };
 pub use manifest_lookup::{
     fetch_verified_catalogue_asset, supports_min_client_version, AssetTransport, ManifestEntry,

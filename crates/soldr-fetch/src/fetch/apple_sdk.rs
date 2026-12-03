@@ -288,9 +288,19 @@ async fn fetch_managed_sdk(
     paths: &SoldrPaths,
     target_triple: Option<&str>,
 ) -> Result<PathBuf, SoldrError> {
-    paths.ensure_dirs()?;
     let selection = resolve_apple_sdk_selection(target_triple);
     let install_dir = install_dir_for_selection(paths, &selection);
+    for lower_dir in super::toolchain_lower::root_candidates(paths, &install_dir) {
+        if cache_stamp_is_current(&lower_dir.join(".complete"), &selection) {
+            let expected = lower_dir.join(format!("MacOSX{}.sdk", selection.version));
+            if let Ok(found) = find_extracted_sdk_dir(&lower_dir, &expected) {
+                if validate_extracted_sdk(&found).is_ok() {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    paths.ensure_dirs()?;
     let stamp = install_dir.join(".complete");
     let expected_sdk_dir = sdk_dir_for_selection(paths, &selection);
 

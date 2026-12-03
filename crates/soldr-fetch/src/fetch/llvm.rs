@@ -189,7 +189,7 @@ pub(super) fn unsupported_host_error() -> SoldrError {
 }
 
 /// A stamp that records both the exec and host-libs repairs.
-fn stamp_is_complete(stamp: &Path) -> bool {
+pub(super) fn stamp_is_complete(stamp: &Path) -> bool {
     std::fs::read_to_string(stamp).is_ok_and(|stamped| {
         stamped.contains(STAMP_EXEC_MARKER) && stamped.contains(STAMP_HOST_LIBS_MARKER)
     })
@@ -200,15 +200,12 @@ async fn fetch_managed_llvm(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
         return Err(unsupported_host_error());
     };
 
-    let install_dir = super::llvm_background::managed_llvm_install_dir(paths);
-    // soldr#4308: a complete bundle in the read-only lower is used in place
-    // and never repaired; anything less falls through to the writable root.
-    if let (Some(lower), Some(leaf)) = (crate::core::toolchain_lower(), install_dir.file_name()) {
-        let lower_dir = lower.join(leaf);
-        if stamp_is_complete(&lower_dir.join(".complete")) {
-            return Ok(lower_dir.join("hardlinked").join("bin"));
-        }
+    // soldr#4308 / soldr#4319: a complete bundle in the read-only lower is used
+    // in place and never repaired; anything less falls through to the writable root.
+    if let Some(lower_dir) = super::llvm_background::managed_llvm_lower_dir(paths) {
+        return Ok(lower_dir.join("hardlinked").join("bin"));
     }
+    let install_dir = super::llvm_background::managed_llvm_install_dir(paths);
     paths.ensure_dirs()?;
     let bin_dir = super::llvm_background::managed_llvm_bin_dir(paths);
     let stamp = install_dir.join(".complete");
