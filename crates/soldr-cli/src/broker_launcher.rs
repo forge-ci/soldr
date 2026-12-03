@@ -44,7 +44,6 @@ pub(crate) struct LauncherProgress {
 
 struct PlacedImage {
     path: PathBuf,
-    source_fingerprint: FileFingerprint,
     placed_fingerprint: FileFingerprint,
 }
 
@@ -195,7 +194,7 @@ impl SoldrBackendLauncher {
                     request,
                     "image-source-resolved",
                     format!(
-                        "registered daemon image {} is gone; reusing the broker-placed copy {}",
+                        "registered daemon image {} is unavailable or was replaced; reusing the broker-placed copy {}",
                         request.service_definition.binary_path,
                         path.display()
                     ),
@@ -260,14 +259,22 @@ impl SoldrBackendLauncher {
         );
         self.ensure_route_deadline(request)?;
         let paths = routed_paths(request)?;
-        let source_binary = self.resolve_image_source(request)?;
-        // The broker is the sole owner of daemon placement.  Resolve the
-        // request's allow-listed source image into this route's stable runtime
-        // tree before spawning so the child PID registered below is the
-        // long-lived daemon, never a short-lived self-relocation trampoline.
-        // `ensure_daemon_relocated` serializes concurrent copies under the
-        // route root; running-process serializes launch for the backend key.
-        let binary_path = self.place_backend_image(request, &source_binary)?;
+        // soldr#4345: once this route's verified image is placed in the
+        // broker-owned runtime, never re-validate it against the mutable
+        // installed binary path (which `uv tool install` may overwrite
+        // mid-build).
+        let binary_path = if let Some(cached) = self.cached_placed_image(request)? {
+            cached
+        } else {
+            let source_binary = self.resolve_image_source(request)?;
+            // The broker is the sole owner of daemon placement.  Resolve the
+            // request's allow-listed source image into this route's stable runtime
+            // tree before spawning so the child PID registered below is the
+            // long-lived daemon, never a short-lived self-relocation trampoline.
+            // `ensure_daemon_relocated` serializes concurrent copies under the
+            // route root; running-process serializes launch for the backend key.
+            self.place_backend_image(request, &source_binary)?
+        };
         self.ensure_route_deadline(request)?;
         self.report_progress(
             request,
@@ -512,6 +519,24 @@ impl SoldrBackendLauncher {
         }
     }
 
+    fn cached_placed_image(
+        &self,
+        request: &BackendLaunchRequest<'_>,
+    ) -> Result<Option<PathBuf>, BackendLaunchError> {
+        let image_hash = route_image_hash(request)?;
+        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
+        let mut placed = self.placed_images.lock();
+        if let Some(image) = placed.get(&cache_key) {
+            let placed_unchanged = file_fingerprint(&image.path)
+                .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+            if placed_unchanged {
+                return Ok(Some(image.path.clone()));
+            }
+            placed.remove(&cache_key);
+        }
+        Ok(None)
+    }
+
     #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
     #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     fn place_backend_image(
@@ -520,11 +545,7 @@ impl SoldrBackendLauncher {
         source_binary: &std::path::Path,
     ) -> Result<PathBuf, BackendLaunchError> {
         let image_hash = route_image_hash(request)?;
-        let cache_key = format!(
-            "{}\0{}\0{image_hash}",
-            request.key.service_name,
-            source_binary.display()
-        );
+        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
         let lock_started = std::time::Instant::now();
         let mut next_lock_progress = Duration::from_secs(1);
         let key_lock = self.placement_lock_for(&cache_key);
@@ -551,23 +572,23 @@ impl SoldrBackendLauncher {
                 }
             }
         };
+        {
+            let mut placed = self.placed_images.lock();
+            if let Some(image) = placed.get(&cache_key) {
+                let placed_unchanged = file_fingerprint(&image.path)
+                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+                if placed_unchanged {
+                    return Ok(image.path.clone());
+                }
+                placed.remove(&cache_key);
+            }
+        }
         let source_fingerprint = file_fingerprint(source_binary).map_err(|err| {
             BackendLaunchError::Launcher(format!(
                 "could not inspect registered soldr-daemon image {}: {err}",
                 source_binary.display()
             ))
         })?;
-        {
-            let mut placed = self.placed_images.lock();
-            if let Some(image) = placed.get(&cache_key) {
-                let placed_unchanged = file_fingerprint(&image.path)
-                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
-                if image.source_fingerprint == source_fingerprint && placed_unchanged {
-                    return Ok(image.path.clone());
-                }
-                placed.remove(&cache_key);
-            }
-        }
         // soldr#2442 / 0.9.0: blake3 (via zccache's shared hasher) with a
         // (path,size,mtime) cache instead of a whole-file SHA-256 read, so a
         // warm image is not re-read on every launch. Matches the registration
@@ -675,7 +696,6 @@ impl SoldrBackendLauncher {
             cache_key,
             PlacedImage {
                 path: path.clone(),
-                source_fingerprint,
                 placed_fingerprint,
             },
         );
@@ -792,10 +812,23 @@ fn resolve_image_source(
     runtime_root: &Path,
     digest: &dyn Fn(&Path) -> std::io::Result<String>,
 ) -> Result<ImageSource, BackendLaunchError> {
+    let image_hash = route_image_hash(request)?;
     match canonical_backend_binary(request) {
-        Ok(path) => Ok(ImageSource::Registered(path)),
+        Ok(path) => {
+            // soldr#4345: an in-place upgrade (e.g. `uv tool install`)
+            // overwrites the registered binary path while an older generation's
+            // build is still running. Prefer the broker-owned copy placed
+            // earlier for this route whenever the installed path no longer
+            // hashes to this route's image digest.
+            if digest(&path).is_ok_and(|hash| hash.eq_ignore_ascii_case(image_hash)) {
+                Ok(ImageSource::Registered(path))
+            } else if let Some(placed) = placed_route_image(runtime_root, image_hash, digest) {
+                Ok(ImageSource::Placed(placed))
+            } else {
+                Ok(ImageSource::Registered(path))
+            }
+        }
         Err(error @ BackendLaunchError::CanonicalizeBinary { .. }) => {
-            let image_hash = route_image_hash(request)?;
             placed_route_image(runtime_root, image_hash, digest)
                 .map(ImageSource::Placed)
                 .ok_or(error)

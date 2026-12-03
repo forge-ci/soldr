@@ -316,3 +316,77 @@ fn a_present_registered_image_is_used_as_registered() {
         ImageSource::Registered(std::fs::canonicalize(&registered).expect("canonical"))
     );
 }
+
+/// soldr#4345: upgrading the installed soldr binary in-place (e.g.
+/// `uv tool install`) overwrites the registered binary path with a newer
+/// image while builds on the previous generation are still active. Once the
+/// broker has placed a verified copy of the route's image, later launches for
+/// that route must reuse the placed copy instead of refusing with
+/// "registered soldr-daemon image changed before broker launch".
+#[test]
+fn an_upgraded_registered_image_reuses_the_broker_placed_copy() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let old_image = b"soldr-daemon v1 image";
+    let (registered, hash, runtime) = registered_then_vanished_image(&temp, old_image);
+    let placed = place_copy(&runtime, &format!("v0.0.0-{hash}"), old_image);
+    let root = temp.path().join("root");
+    let (definition, key, trace_context) = request_parts(&root, &registered, &hash);
+    let request = BackendLaunchRequest {
+        key: &key,
+        service_definition: &definition,
+        trace_context: &trace_context,
+        session_token: None,
+    };
+
+    // Simulate an in-place upgrade (`uv tool install`) overwriting the binary.
+    std::fs::write(&registered, b"soldr-daemon v2 upgraded image").expect("overwrite binary");
+
+    let source = resolve_image_source(&request, &runtime, &crate::daemon::image_hash::blake3_hex)
+        .expect("placed copy of v1 must survive an in-place upgrade of the installed binary");
+    assert_eq!(source, ImageSource::Placed(placed));
+}
+
+/// soldr#4345: once `SoldrBackendLauncher` has cached a route's placed image,
+/// overwriting the installed source binary must not invalidate that cached
+/// placement.
+#[test]
+fn cached_placed_image_survives_in_place_upgrade_of_source_binary() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let old_image = b"soldr-daemon v1 cached image";
+    let (registered, hash, runtime) = registered_then_vanished_image(&temp, old_image);
+    let placed = place_copy(&runtime, &format!("v0.0.0-{hash}"), old_image);
+    let root = temp.path().join("root");
+    let (definition, key, trace_context) = request_parts(&root, &registered, &hash);
+    let request = BackendLaunchRequest {
+        key: &key,
+        service_definition: &definition,
+        trace_context: &trace_context,
+        session_token: None,
+    };
+
+    let launcher = SoldrBackendLauncher::new();
+    let placed_fingerprint = file_fingerprint(&placed).expect("placed fingerprint");
+    launcher.placed_images.lock().expect("lock").insert(
+        format!("{}\0{hash}", request.key.service_name),
+        PlacedImage {
+            path: placed.clone(),
+            placed_fingerprint,
+        },
+    );
+
+    // Overwrite and then delete the registered source binary.
+    std::fs::write(&registered, b"soldr-daemon v2 upgraded image").expect("overwrite binary");
+    assert_eq!(
+        launcher
+            .cached_placed_image(&request)
+            .expect("cache lookup after overwrite"),
+        Some(placed.clone())
+    );
+    std::fs::remove_file(&registered).expect("remove source binary");
+    assert_eq!(
+        launcher
+            .cached_placed_image(&request)
+            .expect("cache lookup after delete"),
+        Some(placed)
+    );
+}
