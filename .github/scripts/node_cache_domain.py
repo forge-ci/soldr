@@ -50,6 +50,18 @@ STATE_FILE = "forge-node-cache-slot"
 FALLBACK_STATE_FILE = "forge-host-ci-fallback"
 DYLINT_ATTACHED = "forge-node-cache-dylint-attached"
 DYLINT_TREES = ("libraries", "target")
+# soldr#4442: workspace-relative staging root so @actions/cache hashes one
+# identical path string on both Dell and GitHub-hosted runners.
+ACTIONS_CACHE_STAGE_ROOT = ".soldr-actions-cache"
+ACTIONS_CACHE_LAYERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "tier-2": (
+        ("zccache-daemon-state", "cache/zccache/daemon-state"),
+    ),
+    "dylint-driver": (
+        ("dylint/drivers", "dylint/drivers"),
+        ("dylint/prepared", "dylint/prepared"),
+    ),
+}
 RUNNER_CACHE_DIRS = (
     "SOLDR_CACHE_DIR",
     "ZCCACHE_CACHE_DIR",
@@ -358,6 +370,86 @@ def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) ->
         return False
 
 
+def _adopt_directory(source: Path, dest: Path) -> None:
+    """Atomically replace ``dest`` with ``source``, keeping ``dest`` a real dir."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    suffix = uuid4().hex
+    incoming = dest.with_name(f".{dest.name}-{suffix}.incoming")
+    previous = dest.with_name(f".{dest.name}-{suffix}.previous")
+    keep_previous = False
+    try:
+        try:
+            source.rename(incoming)
+        except OSError:
+            shutil.copytree(source, incoming, symlinks=True)
+            _discard_dylint_tree(source)
+        if dest.is_symlink() or dest.exists():
+            dest.rename(previous)
+            keep_previous = True
+        try:
+            incoming.rename(dest)
+        except (Exception, KeyboardInterrupt):
+            if keep_previous:
+                previous.rename(dest)
+                keep_previous = False
+            raise
+        keep_previous = False
+    finally:
+        _discard_dylint_tree(incoming)
+        if not keep_previous:
+            _discard_dylint_tree(previous)
+
+
+def attach_restored(
+    workspace: Path, soldr_cache_dir: Path, layer: str
+) -> bool:
+    """Adopt workspace-relative Actions cache payload into ``SOLDR_CACHE_DIR``.
+
+    soldr#4442: ``@actions/cache`` hashes the literal ``path`` into the entry
+    version. Restoring into a workspace-relative directory guarantees identical
+    versions across Dell and hosted runners, while moving the payload into
+    ``SOLDR_CACHE_DIR`` keeps ``SOLDR_CACHE_DIR`` a non-symlink directory
+    (soldr#4420) and leaves the workspace clean for ``git status``.
+    """
+    if soldr_cache_dir.is_symlink():
+        raise ValueError(f"host CI cache root is a symlink: {soldr_cache_dir}")
+    stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
+    moved = False
+    for stage_rel, cache_rel in ACTIONS_CACHE_LAYERS[layer]:
+        src = stage_root / stage_rel
+        dst = soldr_cache_dir / cache_rel
+        if src.is_dir() and not src.is_symlink():
+            _adopt_directory(src, dst)
+            moved = True
+    cleanup_stage(workspace)
+    return moved
+
+
+def stage_save(
+    workspace: Path, soldr_cache_dir: Path, layer: str
+) -> bool:
+    """Stage a ``SOLDR_CACHE_DIR`` subtree at its workspace-relative path for save."""
+    stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
+    staged = False
+    for stage_rel, cache_rel in ACTIONS_CACHE_LAYERS[layer]:
+        src = soldr_cache_dir / cache_rel
+        dst = stage_root / stage_rel
+        if not src.is_dir():
+            continue
+        _discard_dylint_tree(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst, symlinks=True)
+        staged = True
+    return staged
+
+
+def cleanup_stage(workspace: Path) -> None:
+    """Remove the temporary workspace-relative Actions cache staging directory."""
+    stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
+    if stage_root.exists() or stage_root.is_symlink():
+        _discard_dylint_tree(stage_root)
+
+
 def release(runner_temp: Path, *, success: bool = False) -> None:
     fallback = runner_temp / FALLBACK_STATE_FILE
     if fallback.is_file():
@@ -394,9 +486,20 @@ def release(runner_temp: Path, *, success: bool = False) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("acquire", "select", "attach-dylint", "release")
+        "action",
+        choices=(
+            "acquire",
+            "select",
+            "attach-dylint",
+            "attach-restored",
+            "stage-save",
+            "cleanup-stage",
+            "release",
+        ),
     )
     parser.add_argument("--target")
+    parser.add_argument("--layer", choices=tuple(ACTIONS_CACHE_LAYERS))
+    parser.add_argument("--soldr-cache-dir", type=Path)
     parser.add_argument("--runner-temp", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
@@ -408,6 +511,24 @@ def main(argv: list[str]) -> int:
         return 0
     if args.action == "attach-dylint":
         attach_dylint(args.runner_temp, args.workspace)
+        return 0
+    if args.action == "cleanup-stage":
+        cleanup_stage(args.workspace)
+        return 0
+    if args.action in ("attach-restored", "stage-save"):
+        if not args.layer:
+            parser.error(f"{args.action} needs --layer")
+        cache_dir = args.soldr_cache_dir or (
+            Path(os.environ["SOLDR_CACHE_DIR"])
+            if os.environ.get("SOLDR_CACHE_DIR")
+            else None
+        )
+        if cache_dir is None:
+            parser.error(f"{args.action} needs --soldr-cache-dir or SOLDR_CACHE_DIR")
+        if args.action == "attach-restored":
+            attach_restored(args.workspace, cache_dir, args.layer)
+        else:
+            stage_save(args.workspace, cache_dir, args.layer)
         return 0
     if not args.target:
         parser.error(f"{args.action} needs --target")

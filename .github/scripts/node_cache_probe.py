@@ -111,7 +111,34 @@ def report(clock: Path, layer: str) -> None:
     )
 
 
+def check_freshness(env: dict[str, str]) -> list[dict[str, object]]:
+    """Report missing exact main Actions cache entries on trusted Dell runs (soldr#4442)."""
+    records: list[dict[str, object]] = []
+    for layer in ("dylint-trees", "dylint-driver"):
+        prefix = f"FRESHNESS_{layer.upper().replace('-', '_')}"
+        key = env.get(f"{prefix}_KEY", "")
+        hit = env.get(f"{prefix}_HIT", "") == "true"
+        record: dict[str, object] = {
+            "mode": "freshness-check",
+            "host": env.get("RUNNER_NAME"),
+            "layer": layer,
+            "key": key,
+            "actions_cache_present": hit,
+        }
+        records.append(record)
+        print(json.dumps(record))
+        if not hit:
+            print(
+                f"::warning::actions cache fallback missing on main for {layer} "
+                f"(key={key}); a hosted main run is needed to refresh it (soldr#4442)"
+            )
+    return records
+
+
 def main() -> None:
+    if sys.argv[1] == "check-freshness":
+        check_freshness(dict(os.environ))
+        return
     runner_temp = Path(os.environ["RUNNER_TEMP"])
     clock = runner_temp / "forge-node-cache-probe-clock"
     if sys.argv[1] == "probe":
