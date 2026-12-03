@@ -639,6 +639,27 @@ def test_a_dead_builders_lock_is_taken_over(tmp_path: Path) -> None:
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1
 
 
+@UNIX_ONLY
+def test_no_lazy_build_flag_refuses_without_compiling_inside_test_budget(
+    tmp_path: Path,
+) -> None:
+    """soldr#4211: when the front door disables in-test lazy builds, a missing
+    wrapper fails fast (exit 98) without invoking $CARGO inside a test budget."""
+    profile = tmp_path / "target" / "debug"
+    test_binary = _echo_script(profile / "deps" / "t", "test")
+    fake = _fake_cargo(tmp_path)
+    run = _shim(
+        [str(test_binary)],
+        None,
+        CI="true",
+        CARGO=str(fake.path),
+        SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD="1",
+    )
+    assert run.returncode == 98
+    assert "soldr#4211" in run.stderr
+    assert not fake.log.exists(), "must not invoke $CARGO inside the test timeout budget"
+
+
 def _workspace_test():  # type: ignore[no-untyped-def]
     return load_script_module(
         ROOT / "ci" / "workspace_test.py", "soldr_workspace_test_host"
