@@ -17,16 +17,15 @@ use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
 use crate::core::SoldrPaths;
 use crate::GcCargoArgs;
 
-use super::cargo_native::invoke_cargo_native_gc;
+use super::cargo_native::{invoke_cargo_native_gc, CARGO_GC_CHILD_TIMEOUT};
 use super::discovery::target_still_cold;
 use super::purge::resolve_gc_dev_roots;
 
 #[path = "auto_schedule.rs"]
 mod schedule;
 use schedule::{
-    auto_gc_throttle_expired, request_sweep, run_reserved_sweep, sweep_lock, touch_auto_gc_marker,
+    auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker,
 };
-const AUTO_CARGO_GC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const AUTO_GC_DISABLE_ENV_VAR: &str = "SOLDR_AUTO_GC_DISABLED";
 /// Retain daemon event rows for 30 days when no daemon owns this root.
@@ -490,31 +489,18 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         );
         let _ = append_auto_gc_log_line(&log_path, &line);
 
-        // Tier 1: conservative cargo GC (no explicit --max-*-age flags
-        // so cargo uses its own conservative defaults). Only attempt
-        // when the volume holds the cargo home.
-        let mut last_tier = 0u8;
-        let mut cargo_gc_failed = false;
+        // soldr#4209: auto Tier 1 (`cargo -Zgc clean gc` with default ages) is
+        // redundant with stable Cargo's own daily auto-GC (1.88+), which runs
+        // inside ordinary Cargo commands that already hold `.package-cache-mutate`.
+        // Skip straight to Tier 2 (workspace target purge) and Tier 3
+        // (aggressive `--max-*-age` cargo GC, gated on a non-blocking
+        // `.package-cache-mutate` probe).
+        let mut last_tier = 1u8;
         let cargo_volume_paths = plan
             .paths
             .iter()
             .filter(|p| matches!(p.kind, crate::cache_lib::auto_gc::AutoGcPathKind::CargoHome))
             .count();
-        if cargo_volume_paths > 0 {
-            let outcome = run_conservative_cargo_gc_background(&log_path);
-            last_tier = 1;
-            cargo_gc_failed = outcome.exit_code != 0;
-            let _ = append_auto_gc_log_line(
-                &log_path,
-                &format!(
-                    "tier=1 volume={} exit_code={} skipped={} reason={}",
-                    plan.volume_key,
-                    outcome.exit_code,
-                    outcome.skipped,
-                    outcome.reason.as_deref().unwrap_or("ran")
-                ),
-            );
-        }
 
         // Re-probe and decide whether to escalate.
         let mut free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(0);
@@ -525,6 +511,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         if has_policy_action("workspace_targets")
             && crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
         {
+            if let Some(_target_pass_lock) = try_target_pass_lock(&paths, &log_path) {
             let mut workspace_targets: Vec<_> = plan
                 .paths
                 .iter()
@@ -622,6 +609,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
                     ),
                 );
             }
+            }
         }
 
         // Tier 3: aggressive cargo GC (clamped to min_age_secs).
@@ -633,7 +621,6 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         // nightly or accept that tier 3 won't fire on this box.
         if crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
             && cargo_volume_paths > 0
-            && !cargo_gc_failed
         {
             if !nightly_toolchain_available() {
                 last_tier = 3;
@@ -760,47 +747,7 @@ struct AutoGcCargoOutcome {
 fn invoke_background_cargo_gc(
     args: &GcCargoArgs,
 ) -> Result<super::cargo_native::GcCargoOutput, crate::core::SoldrError> {
-    let cargo_home = crate::core::resolve_cargo_home()
-        .ok_or_else(|| crate::core::SoldrError::Other("could not resolve Cargo home".into()))?;
-    let _cargo_gc_lock = sweep_lock(&cargo_home.join(".soldr-auto-gc")).ok_or_else(|| {
-        crate::core::SoldrError::Other(
-            "automatic Cargo GC is busy or its lock is unavailable".into(),
-        )
-    })?;
-    invoke_cargo_native_gc(args, true, AUTO_CARGO_GC_TIMEOUT)
-}
-
-fn run_conservative_cargo_gc_background(log_path: &std::path::Path) -> AutoGcCargoOutcome {
-    let args = GcCargoArgs {
-        dry_run: false,
-        toolchain: None,
-        max_src_age: None,
-        max_crate_age: None,
-        max_index_age: None,
-        max_git_co_age: None,
-        max_git_db_age: None,
-        max_download_age: None,
-        max_src_size: None,
-        max_crate_size: None,
-        max_git_size: None,
-        max_download_size: None,
-        json: true,
-    };
-    match invoke_background_cargo_gc(&args) {
-        Ok(outcome) => AutoGcCargoOutcome {
-            exit_code: outcome.exit_code,
-            skipped: outcome.skipped,
-            reason: outcome.skipped_reason,
-        },
-        Err(e) => {
-            let _ = append_auto_gc_log_line(log_path, &format!("tier=1 invoke_error={e}"));
-            AutoGcCargoOutcome {
-                exit_code: 1,
-                skipped: true,
-                reason: Some(format!("invoke_error: {e}")),
-            }
-        }
-    }
+    invoke_cargo_native_gc(args, true, CARGO_GC_CHILD_TIMEOUT)
 }
 
 fn aggressive_cargo_gc_args(ages: &crate::cache_lib::auto_gc::CargoGcAgeSeconds) -> GcCargoArgs {

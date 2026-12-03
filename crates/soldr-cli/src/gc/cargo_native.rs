@@ -72,9 +72,94 @@ struct SoldrTargetsSummary {
     reclaimed_human: String,
 }
 
+/// Upper bound for any `cargo -Zgc clean gc` child process (soldr#4209).
+/// Opportunistic GC must never queue indefinitely behind busy Cargo builds.
+pub(super) const CARGO_GC_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Why `cargo -Zgc clean gc` was deferred before spawning a child process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CargoGcSkipReason {
+    /// Another soldr process is already running Cargo GC for this `CARGO_HOME`.
+    InFlight,
+    /// A live `cargo` process holds `.package-cache-mutate` or `.package-cache`.
+    CargoHomeBusy,
+}
+
+impl CargoGcSkipReason {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::InFlight => "cargo_gc_in_flight",
+            Self::CargoHomeBusy => "cargo_home_busy",
+        }
+    }
+}
+
+/// Process-lifetime single-flight guard for one canonical `CARGO_HOME`.
+pub(super) struct CargoHomeGcGate {
+    _single_flight: kernal_api::platform::fs::OwnedFileLock,
+}
+
+/// Non-blocking admission check for `cargo -Zgc clean gc` (soldr#4209).
+///
+/// 1. Acquires a single-flight exclusive lock per canonical `CARGO_HOME` so
+///    concurrent sweepers across roots never queue multiple Cargo GC children.
+/// 2. Probes Cargo's own `.package-cache-mutate` and `.package-cache` lock
+///    files with a non-blocking exclusive `try_lock` and releases each probe
+///    immediately. Because Linux `flock` has no writer preference, spawning
+///    `cargo -Zgc clean gc` while builds hold the shared lock starves it for
+///    hours; skipping when busy avoids the queue completely.
+pub(super) fn probe_cargo_home_admission(
+    cargo_home: &std::path::Path,
+) -> Result<CargoHomeGcGate, CargoGcSkipReason> {
+    let canonical = std::fs::canonicalize(cargo_home).unwrap_or_else(|_| cargo_home.to_path_buf());
+    let _ = std::fs::create_dir_all(&canonical);
+    let single_flight_path = canonical.join(".soldr-auto-gc.lock");
+    let single_flight = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&single_flight_path)
+        .ok()
+        .and_then(|file| {
+            kernal_api::platform::fs::try_lock_exclusive_owned(file)
+                .ok()
+        })
+        .ok_or(CargoGcSkipReason::InFlight)?;
+
+    for lock_name in [".package-cache-mutate", ".package-cache"] {
+        let lock_path = canonical.join(lock_name);
+        if !lock_path.exists() {
+            continue;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        else {
+            continue;
+        };
+        match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+            Ok(probe_lock) => {
+                // Drop immediately so `fs_unlock` releases Cargo's lock before
+                // the child `cargo -Zgc clean gc` acquires it.
+                drop(probe_lock);
+            }
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => {
+                return Err(CargoGcSkipReason::CargoHomeBusy);
+            }
+            Err(_) => {}
+        }
+    }
+
+    Ok(CargoHomeGcGate {
+        _single_flight: single_flight,
+    })
+}
+
 /// `soldr gc cargo` — shell out to nightly cargo's `-Zgc clean gc`.
 pub(crate) fn run_gc_cargo_command(args: GcCargoArgs) -> Result<(), SoldrError> {
-    let outcome = invoke_cargo_native_gc(&args, false, crate::platform::wait::LONG_CHILD)?;
+    let outcome = invoke_cargo_native_gc(&args, false, CARGO_GC_CHILD_TIMEOUT)?;
     if args.json {
         print_json(&outcome)?;
     }
@@ -163,6 +248,38 @@ pub(super) fn invoke_cargo_native_gc(
     let mut cargo_argv: Vec<String> =
         vec!["-Zgc".to_string(), "clean".to_string(), "gc".to_string()];
     cargo_argv.extend(forwarded.iter().cloned());
+
+    // soldr#4209: single-flight per canonical CARGO_HOME plus non-blocking
+    // probe of Cargo's package-cache locks before spawning `cargo -Zgc`.
+    let _cargo_home_gate = if let Some(cargo_home) = crate::core::resolve_cargo_home() {
+        match probe_cargo_home_admission(&cargo_home) {
+            Ok(gate) => Some(gate),
+            Err(reason) => {
+                if skip_when_missing {
+                    return Ok(GcCargoOutput {
+                        schema_version: JSON_SCHEMA_VERSION,
+                        command: "gc",
+                        mode: "cargo",
+                        toolchain,
+                        exit_code: 0,
+                        dry_run: args.dry_run,
+                        args: cargo_argv,
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                        skipped: true,
+                        skipped_reason: Some(reason.as_str().to_string()),
+                    });
+                }
+                return Err(SoldrError::Other(format!(
+                    "cargo GC skipped ({}): another cargo process is currently using {}",
+                    reason.as_str(),
+                    cargo_home.display()
+                )));
+            }
+        }
+    } else {
+        None
+    };
 
     // We invoke via `rustup run <toolchain> cargo ...` so the
     // workspace's rust-toolchain.toml override does not silently win.
@@ -434,7 +551,7 @@ pub(crate) fn run_gc_sweep_command(args: GcSweepArgs) -> Result<(), SoldrError> 
         Some(invoke_cargo_native_gc(
             &cargo_args,
             true,
-            crate::platform::wait::LONG_CHILD,
+            CARGO_GC_CHILD_TIMEOUT,
         )?)
     } else {
         None
@@ -462,7 +579,7 @@ pub(crate) fn run_gc_sweep_command(args: GcSweepArgs) -> Result<(), SoldrError> 
         Some(invoke_cargo_native_gc(
             &aggressive_args,
             true,
-            crate::platform::wait::LONG_CHILD,
+            CARGO_GC_CHILD_TIMEOUT,
         )?)
     } else {
         None
@@ -566,5 +683,62 @@ mod tests {
         assert_eq!(args.max_src_age.as_deref(), Some("604800 seconds"));
         assert_eq!(args.max_crate_age.as_deref(), Some("1209600 seconds"));
         assert_eq!(args.max_git_co_age.as_deref(), Some("604800 seconds"));
+    }
+
+    /// soldr#4209: a running `cargo build` holds a shared lock on
+    /// `.package-cache-mutate`. Admission must immediately report
+    /// `CargoHomeBusy` instead of spawning a starving `cargo -Zgc clean gc`.
+    #[test]
+    fn cargo_home_admission_skips_when_package_cache_mutate_is_held_shared() {
+        let dir = tempfile::tempdir().expect("temp cargo home");
+        let mutate_lock = dir.path().join(".package-cache-mutate");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&mutate_lock)
+            .expect("open mutate lock");
+        let shared = kernal_api::platform::fs::lock_shared_owned_for(
+            file,
+            std::time::Duration::from_secs(1),
+        )
+        .expect("acquire shared lock");
+
+        assert_eq!(
+            probe_cargo_home_admission(dir.path()).err(),
+            Some(CargoGcSkipReason::CargoHomeBusy),
+            "shared reader on .package-cache-mutate must defer Cargo GC"
+        );
+
+        drop(shared);
+
+        let gate = probe_cargo_home_admission(dir.path())
+            .expect("admission succeeds once Cargo releases .package-cache-mutate");
+        // Verify the probe released `.package-cache-mutate` immediately so
+        // Cargo itself can acquire it while the single-flight gate is held.
+        let reopen = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&mutate_lock)
+            .expect("reopen mutate lock");
+        let probe_unlocked = kernal_api::platform::fs::try_lock_exclusive_owned(reopen)
+            .expect("probe must not retain .package-cache-mutate");
+        drop(probe_unlocked);
+        drop(gate);
+    }
+
+    /// soldr#4209: single-flight lock per canonical CARGO_HOME prevents
+    /// concurrent sweepers from queueing multiple Cargo GC processes.
+    #[test]
+    fn cargo_home_admission_enforces_single_flight() {
+        let dir = tempfile::tempdir().expect("temp cargo home");
+        let first = probe_cargo_home_admission(dir.path()).expect("first gate");
+        assert_eq!(
+            probe_cargo_home_admission(dir.path()).err(),
+            Some(CargoGcSkipReason::InFlight)
+        );
+        drop(first);
+        probe_cargo_home_admission(dir.path()).expect("second gate after release");
     }
 }
