@@ -68,16 +68,17 @@ jobs:
       matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-
-      # soldr#2763: uv must exist before the first step that uses it.
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: .github/scripts/cross_stress_matrix.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Resolve cells
         id: resolve
         shell: bash
         run: |
-          uv run --no-project --python 3.13 python .github/scripts/cross_stress_matrix.py matrix \
+          python3 .github/scripts/cross_stress_matrix.py matrix \
             --host-arch "${{ inputs.host_arch }}" \
             --include-known-gaps "${{ inputs.include_known_gaps }}" \
             --output "$GITHUB_OUTPUT"

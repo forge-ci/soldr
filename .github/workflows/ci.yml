@@ -130,6 +130,7 @@ jobs:
         with:
           sparse-checkout: .github/scripts/cancel_superseded.py
           sparse-checkout-cone-mode: false
+          filter: blob:none
           persist-credentials: false
       - name: Cancel
         env:
@@ -167,9 +168,15 @@ jobs:
           # and diffs the PR from its merge base; GATE-003 accepts a GitHub
           # "Update branch" merge head through its attested first parent.
           fetch-depth: 0
-          # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
+          # Blobless partial clone + sparse checkout: stays well inside
+          # forge-quick's 256 MiB memory ceiling while keeping full commit+tree
+          # history (tests/test_ci_checkout_depth.py).
           filter: blob:none
+          sparse-checkout: |
+            ci.toml
+            local-gate.toml
+            ci-attestations.yml
+          sparse-checkout-cone-mode: false
       # The selector executes base-repository code, never the PR helper.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -186,6 +193,7 @@ jobs:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Select mode and verify checkout
@@ -217,9 +225,12 @@ jobs:
           ref: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           # `git diff --name-only base...head` needs commits and trees only.
           fetch-depth: 0
-          # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
+          # Blobless partial clone + sparse checkout: full commit+tree history
+          # without materializing 4,800 working-tree files inside forge-quick's
+          # 256 MiB cgroup (tests/test_ci_checkout_depth.py).
           filter: blob:none
+          sparse-checkout: .github/scripts/ci_path_policy.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -589,15 +600,15 @@ jobs:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github/scripts/windows_e2e_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      # soldr#2763: uv must exist before the first step that uses it.
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Classify Windows E2E requirement
         id: policy
-        run: uv run --no-project --python 3.13 python .github/scripts/windows_e2e_policy.py --full
+        run: python3 .github/scripts/windows_e2e_policy.py --full
 
   # soldr#1248: darwin/MSVC cross-build lanes need a current in-tree
   # host soldr to drive the blessed `soldr build --target ...` surface.
@@ -1108,15 +1119,15 @@ jobs:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github/scripts/wheel_lane_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      # soldr#2763: uv must exist before the first step that uses it.
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Select wheel lane matrix
         id: policy
-        run: uv run --no-project --python 3.13 python .github/scripts/wheel_lane_policy.py --full
+        run: python3 .github/scripts/wheel_lane_policy.py --full
 
   wheel-cross-verify:
     name: soldr wheel --target ${{ matrix.target }} (tag vs bytes)
@@ -1694,6 +1705,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.sha }}
+          filter: blob:none
           sparse-checkout: ci.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1702,6 +1714,7 @@ jobs:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Evict down to the cache budget

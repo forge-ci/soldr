@@ -75,12 +75,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.sha }}
+          filter: blob:none
+          sparse-checkout: ci.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Evict down to the cache budget
@@ -103,6 +107,7 @@ jobs:
           # The PR's merge ref may be gone once it is closed; run the default
           # branch's reviewed script instead of the PR's.
           ref: ${{ github.event.repository.default_branch }}
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/check_cache_budget.py

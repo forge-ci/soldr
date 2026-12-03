@@ -65,6 +65,10 @@ jobs:
           # the check has data to work with. Well above the default
           # shallow depth of 1.
           fetch-depth: 250
+          filter: blob:none
+          sparse-checkout: .github/scripts/perf_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Evaluate activity gate
         id: check
         shell: bash

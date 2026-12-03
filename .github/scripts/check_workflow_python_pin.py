@@ -92,10 +92,16 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/check_cache_budget.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_mode.py",
+        ".github/scripts/ci_path_policy.py",
+        ".github/scripts/cross_stress_matrix.py",
+        ".github/scripts/dev_build_gate.py",
         ".github/scripts/fleet_route.py",
         ".github/scripts/perf_gate.py",
+        ".github/scripts/release_completeness.py",
         ".github/scripts/settings_audit.py",
         ".github/scripts/verify_owner_attestation.py",
+        ".github/scripts/wheel_lane_policy.py",
+        ".github/scripts/windows_e2e_policy.py",
     }
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")

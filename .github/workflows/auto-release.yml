@@ -996,6 +996,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_completeness.py
+            Cargo.toml
+            ci/canonical-targets.json
+            .github/workflows/ci.yml
+            .github/workflows/auto-release.yml
+            .github/workflows/_ci-target-run.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Setup uv for pinned release scripts
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
@@ -1418,6 +1428,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/dev_build_gate.py
+            .github/scripts/fleet_route.py
+            Cargo.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Setup uv for pinned release scripts
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)

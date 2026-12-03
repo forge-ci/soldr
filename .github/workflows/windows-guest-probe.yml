@@ -184,6 +184,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            ci/windows_guest_probe.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+            .github/scripts/cache_families.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
       - name: Delete guest disk artifact
         run: >-
