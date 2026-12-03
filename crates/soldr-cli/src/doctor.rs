@@ -54,6 +54,9 @@ struct DoctorOutput {
     broker_deadlines: Vec<crate::broker_deadlines::DoctorBrokerDeadline>,
     /// Authoritative broker installation identity and physical bind endpoint.
     broker_endpoint: crate::broker_identity::DoctorBrokerEndpoint,
+    /// Non-null when the running broker's image identity differs from this
+    /// binary (soldr#4221).
+    broker_skew: Option<crate::broker_skew::BrokerSkew>,
     /// soldr-broker / soldr-daemon processes on this host serving a HOME
     /// other than the invoking one (soldr#3193). `None` when HOME is unset.
     leaked_processes: Option<crate::broker_inventory::DoctorInventory>,
@@ -169,6 +172,7 @@ pub(crate) fn run_doctor(
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_CACHE_HEALTH);
     let leaked_processes = crate::broker_inventory::scan_for_doctor();
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_BROKER_INVENTORY);
+    let broker_skew = crate::broker_skew::probe_broker_skew();
 
     let Some(channel) = manifest.channel.as_deref() else {
         if json {
@@ -185,6 +189,7 @@ pub(crate) fn run_doctor(
                 timeouts: crate::timeout_registry::doctor_rows(),
                 broker_deadlines: crate::broker_deadlines::doctor_deadlines(),
                 broker_endpoint: crate::broker_identity::doctor_endpoint(),
+                broker_skew: broker_skew.clone(),
                 leaked_processes: leaked_processes.clone(),
                 fallbacks: fallbacks.clone(),
                 zccache: bundle.clone(),
@@ -205,6 +210,7 @@ pub(crate) fn run_doctor(
             crate::worktree_target::print_human(worktree_target.as_ref());
             crate::broker_deadlines::print_doctor_deadlines();
             crate::broker_identity::print_doctor_endpoint();
+            print_doctor_broker_skew(broker_skew.as_ref());
             crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
             print_soldr_debug_info_human(&soldr_debug_info);
             print_defender_probe_human(defender.as_ref());
@@ -223,6 +229,7 @@ pub(crate) fn run_doctor(
             crate::worktree_target::print_human(worktree_target.as_ref());
             crate::broker_deadlines::print_doctor_deadlines();
             crate::broker_identity::print_doctor_endpoint();
+            print_doctor_broker_skew(broker_skew.as_ref());
             crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
             print_soldr_debug_info_human(&soldr_debug_info);
             print_defender_probe_human(defender.as_ref());
@@ -297,6 +304,7 @@ pub(crate) fn run_doctor(
             timeouts: crate::timeout_registry::doctor_rows(),
             broker_deadlines: crate::broker_deadlines::doctor_deadlines(),
             broker_endpoint: crate::broker_identity::doctor_endpoint(),
+            broker_skew: broker_skew.clone(),
             leaked_processes: leaked_processes.clone(),
             fallbacks: fallbacks.clone(),
             zccache: bundle.clone(),
@@ -327,6 +335,7 @@ pub(crate) fn run_doctor(
         crate::timeout_registry::print_doctor_section();
         crate::broker_deadlines::print_doctor_deadlines();
         crate::broker_identity::print_doctor_endpoint();
+        print_doctor_broker_skew(broker_skew.as_ref());
         crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
         crate::compile_fallback_rollup::print_section(&fallbacks);
     }
@@ -880,6 +889,22 @@ fn parse_rustup_list_output(bytes: &[u8]) -> Vec<String> {
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty())
         .collect()
+}
+
+fn print_doctor_broker_skew(skew: Option<&crate::broker_skew::BrokerSkew>) {
+    let Some(skew) = skew else {
+        return;
+    };
+    println!("\nbroker health: MISMATCH (version/image skew)");
+    println!(
+        "  running broker: {}",
+        crate::broker_skew::short_broker_identity(&skew.running_broker)
+    );
+    println!(
+        "  this soldr:     {}",
+        crate::broker_skew::short_broker_identity(&skew.this_soldr)
+    );
+    println!("  remedy:         {}", skew.remedy);
 }
 
 #[cfg(test)]

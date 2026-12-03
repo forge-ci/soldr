@@ -384,7 +384,12 @@ impl SoldrBackendLauncher {
                 // up must not be published as this route's backend.
                 if let Err(error) = self.ensure_route_deadline(request) {
                     let _ = child.kill();
-                    reap_on_exit(child);
+                    reap_on_exit_for_route(
+                        child,
+                        request.key.service_name.clone(),
+                        paths.clone(),
+                        daemon_log_path.clone(),
+                    );
                     return Err(error);
                 }
                 // soldr#3561: the request converged on the generation's
@@ -393,7 +398,12 @@ impl SoldrBackendLauncher {
                 if handle.daemon_process.pid != child.id() {
                     let _ = child.kill();
                 }
-                reap_on_exit(child);
+                reap_on_exit_for_route(
+                    child,
+                    request.key.service_name.clone(),
+                    paths.clone(),
+                    daemon_log_path.clone(),
+                );
                 if debug {
                     eprintln!(
                         "soldr broker: route ready route={} elapsed={:?}",
@@ -405,7 +415,12 @@ impl SoldrBackendLauncher {
             }
             Err(err) => {
                 let _ = child.kill();
-                reap_on_exit(child);
+                reap_on_exit_for_route(
+                    child,
+                    request.key.service_name.clone(),
+                    paths.clone(),
+                    daemon_log_path.clone(),
+                );
                 drop(log);
                 let err = daemon_launch_failure(&err, &daemon_log_path);
                 if debug {
@@ -429,11 +444,38 @@ impl SoldrBackendLauncher {
 /// 48 on one host, 100+ on another (soldr#3057, soldr#3075). The reaper thread
 /// is per daemon and parks in `wait`, so it costs nothing while the daemon runs.
 /// The handle is returned only so a test can join it.
+#[cfg(test)]
 fn reap_on_exit(mut child: running_process::DaemonChild) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("soldr-daemon-reaper".into())
         .spawn(move || {
             let _ = child.wait();
+        })
+        .ok()
+}
+
+/// Wait on a spawned daemon child, log its exit status/signal, and persist
+/// abnormal exit attribution so affected clients see why a route died
+/// (soldr#3057, soldr#4222).
+fn reap_on_exit_for_route(
+    mut child: running_process::DaemonChild,
+    route: String,
+    paths: crate::core::SoldrPaths,
+    daemon_log_path: PathBuf,
+) -> Option<std::thread::JoinHandle<()>> {
+    let pid = child.id();
+    std::thread::Builder::new()
+        .name("soldr-daemon-reaper".into())
+        .spawn(move || {
+            if let Ok(status) = child.wait() {
+                crate::daemon_exit_attribution::record_reaped_exit(
+                    &paths,
+                    &route,
+                    pid,
+                    status,
+                    &daemon_log_path,
+                );
+            }
         })
         .ok()
 }

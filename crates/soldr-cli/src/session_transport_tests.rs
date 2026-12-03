@@ -572,3 +572,72 @@ async fn handoff_deadline_honors_custom_progress_silence_budget() {
         "expected timeout near {expected:?}, waited {waited:?}"
     );
 }
+
+/// soldr#4221: a version-skewed broker failure must explicitly name the skew,
+/// mark itself as a control-plane failure (not a crate source error), and
+/// direct the user to `soldr broker remove` rather than `soldr daemon stop`.
+#[test]
+fn skewed_broker_failure_names_broker_remove_and_control_plane() {
+    let err = SessionError::pre_output(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "broker first-response deadline exceeded",
+    ));
+    let ctx = failure::ConnectionFailureContext {
+        broker_skew: Some(crate::broker_skew::BrokerSkew {
+            running_broker: format!("soldr-0.9.54-{}", "a".repeat(64)),
+            this_soldr: format!("soldr-0.9.65-{}", "b".repeat(64)),
+            remedy: crate::broker_spawn::BROKER_REMOVE_COMMAND,
+        }),
+        recent_daemon_exit: None,
+    };
+    let text = failure::format_connection_failure(
+        &err,
+        "soldr-daemon-route",
+        Duration::from_secs(10),
+        false,
+        &ctx,
+    );
+    assert!(text.contains("control-plane failure"), "{text}");
+    assert!(text.contains("0.9.54-aaaaaaaa"), "{text}");
+    assert!(text.contains("0.9.65-bbbbbbbb"), "{text}");
+    assert!(text.contains("soldr broker remove"), "{text}");
+    assert!(
+        !text.contains("soldr daemon stop"),
+        "skewed-broker recovery must not point at daemon stop: {text}"
+    );
+}
+
+/// soldr#4222: when a daemon child recently aborted with a signal and left a
+/// zccache watchdog diagnostic, the client connection-loss message surfaces
+/// both the signal and the watchdog line.
+#[test]
+fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
+    let err = SessionError {
+        output_started: false,
+        broker_unreachable: false,
+        source: io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"),
+    };
+    let ctx = failure::ConnectionFailureContext {
+        broker_skew: None,
+        recent_daemon_exit: Some(crate::daemon_exit_attribution::DaemonExitSummary {
+            pid: 9876,
+            route: "soldr-daemon-route".into(),
+            exit_code: None,
+            signal: Some(6),
+            signal_name: Some("SIGABRT".into()),
+            summary: "signal SIGABRT (6)".into(),
+            watchdog_cause: Some("zccache: lock hold exceeded its budget.".into()),
+            unix_ms: 1_000,
+        }),
+    };
+    let text = failure::format_connection_failure(
+        &err,
+        "soldr-daemon-route",
+        Duration::from_secs(2),
+        false,
+        &ctx,
+    );
+    assert!(text.contains("pid=9876"), "{text}");
+    assert!(text.contains("SIGABRT"), "{text}");
+    assert!(text.contains("zccache: lock hold exceeded"), "{text}");
+}

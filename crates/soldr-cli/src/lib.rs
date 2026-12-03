@@ -293,6 +293,7 @@ pub mod daemon_entry;
 /// line ceiling) into its own module.
 /// soldr#2023 — `soldr daemon status` rendering, split out of
 /// `soldr_main.rs` so that file could stop growing.
+pub(crate) mod daemon_exit_attribution;
 pub(crate) mod daemon_status_render;
 mod darwin_lld_config;
 pub mod docker_cross;
