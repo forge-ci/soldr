@@ -16,6 +16,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::Duration;
 
+#[path = "lint_attest_plan.rs"]
+pub(crate) mod attest_plan;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LintMode {
     Rust,
@@ -637,6 +640,9 @@ pub(crate) async fn run_lint(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
+    if args.first().is_some_and(|arg| arg == "attest-plan") {
+        return attest_plan::run(&args[1..], cache_enabled, trust_inherited_soldr_env).await;
+    }
     if args.first().is_some_and(|arg| arg == "plan") {
         return crate::lint_attest::print_plan(&args[1..]);
     }
