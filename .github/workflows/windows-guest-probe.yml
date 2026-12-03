@@ -37,16 +37,18 @@ jobs:
       route_only: true
 
   cross-build:
+    needs: fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
+      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc
       artifact_name: windows-guest-probe-msvc
       source_ref: ${{ github.sha }}
 
   guest:
     name: Windows ${{ inputs.guest_edition }} cold guest on ubuntu-24.04
-    needs: cross-build
-    runs-on: ubuntu-24.04
+    needs: [fleet, cross-build]
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 150
     outputs:
       disk_exported: ${{ steps.probe.outputs.disk_exported }}
@@ -114,9 +116,9 @@ jobs:
 
   restore:
     name: Windows ${{ inputs.guest_edition }} restored-image boot on ubuntu-24.04
-    needs: [cross-build, guest]
+    needs: [fleet, cross-build, guest]
     if: inputs.measure_restore && needs.guest.outputs.disk_exported == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}

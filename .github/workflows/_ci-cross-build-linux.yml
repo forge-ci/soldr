@@ -827,16 +827,9 @@ jobs:
           python3 .github/scripts/verify_static_link.py \
             "target/${{ inputs.target }}/ci-nextest/soldr"
 
-      - name: Target clippy uses the blessed lifecycle
-        shell: bash
-        run: |
-          soldr cargo clippy \
-            --target '${{ inputs.target }}' \
-            --package soldr-cli \
-            --lib \
-            --no-deps \
-            \
-            -- -D warnings
+      # forge-ci/ci.yml#626: per-platform `soldr cargo clippy` is retired here.
+      # Unified cross-target Clippy + Dylint already runs once in the `Lint`
+      # job (`ci/push_rust_lint.py` / client `soldr lint` attestation).
 
       - name: Validate warm Windows cache restoration (ci-nextest binary)
         if: contains(inputs.target, 'pc-windows-msvc')
