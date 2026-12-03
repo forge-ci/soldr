@@ -222,7 +222,9 @@ def build_sdist(
             out_dir,
             0,
             0,
-            (f"expected 1 sdist archive in {out_dir}, found {[p.name for p in matches]}",),
+            (
+                f"expected 1 sdist archive in {out_dir}, found {[p.name for p in matches]}",
+            ),
         )
     return inspect_sdist(
         matches[0],
@@ -271,10 +273,14 @@ def smoke_sdist(
             return [f"installed venv missing soldr binary at {soldr_exe}"]
         ver_res = run([str(soldr_exe), "--version"])
         if ver_res.returncode != 0:
-            return [f"soldr --version failed: {(ver_res.stderr or ver_res.stdout).strip()}"]
+            return [
+                f"soldr --version failed: {(ver_res.stderr or ver_res.stdout).strip()}"
+            ]
         output = (ver_res.stdout or "").strip()
         if version not in output:
-            return [f"soldr --version reported {output!r}, expected version {version!r}"]
+            return [
+                f"soldr --version reported {output!r}, expected version {version!r}"
+            ]
     return []
 
 
@@ -288,7 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     build_p.add_argument("--maturin-bin", default=None)
     build_p.add_argument("--max-bytes", type=int, default=MAX_SDIST_BYTES)
 
-    smoke_p = sub.add_parser("smoke", help="Install sdist in a clean venv and check --version")
+    smoke_p = sub.add_parser(
+        "smoke", help="Install sdist in a clean venv and check --version"
+    )
     smoke_p.add_argument("--sdist", type=Path, required=True)
     smoke_p.add_argument("--version", default=None)
 
