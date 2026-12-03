@@ -322,6 +322,25 @@ fn run(
             command_ms,
         },
     )?;
+    if result_code == 0 && full_lint {
+        let repo = build
+            .manifest
+            .as_ref()
+            .map(manifest::Manifest::repository_slug)
+            .unwrap_or_else(|| "unknown/repo".to_owned());
+        let branch = build
+            .manifest
+            .as_ref()
+            .and_then(manifest::Manifest::branch)
+            .unwrap_or("main");
+        let _ = super::attest_snapshot::maybe_freeze_worker_target(
+            &build.source,
+            &build.build_output.join("target"),
+            &repo,
+            branch,
+            &tree_id,
+        );
+    }
     let attestation = encode_attestation(&AttestationPayload {
         id,
         timing: &timing,

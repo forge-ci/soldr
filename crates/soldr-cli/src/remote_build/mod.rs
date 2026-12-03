@@ -2,6 +2,7 @@
 
 mod access;
 mod artifacts;
+pub(crate) mod attest_snapshot;
 pub(crate) mod attestation_v2;
 mod auth;
 pub(crate) mod auto;
