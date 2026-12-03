@@ -19,9 +19,9 @@ pub(super) struct ConnectionFailureContext {
 impl ConnectionFailureContext {
     pub(super) fn collect(service_name: &str) -> Self {
         let broker_skew = crate::broker_skew::probe_broker_skew();
-        let recent_daemon_exit = crate::core::SoldrPaths::new()
-            .ok()
-            .and_then(|paths| crate::daemon_exit_attribution::recent_abnormal_exit(&paths, service_name));
+        let recent_daemon_exit = crate::core::SoldrPaths::new().ok().and_then(|paths| {
+            crate::daemon_exit_attribution::recent_abnormal_exit(&paths, service_name)
+        });
         Self {
             broker_skew,
             recent_daemon_exit,
@@ -66,7 +66,9 @@ pub(super) fn format_connection_failure(
             exit.pid, exit.summary
         ));
         if let Some(cause) = &exit.watchdog_cause {
-            text.push_str(&format!("\nsoldr: last daemon watchdog diagnostic: {cause}"));
+            text.push_str(&format!(
+                "\nsoldr: last daemon watchdog diagnostic: {cause}"
+            ));
         }
     }
 

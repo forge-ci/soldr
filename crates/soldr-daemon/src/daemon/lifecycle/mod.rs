@@ -581,7 +581,10 @@ pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>
     // claims our exact current build, wait for drain instead of force-killing
     // it as `protocol-mismatch`.
     let draining = shutdown_wait::pid_is_draining_shutdown(paths, pid);
-    if !shutdown_wait::should_force_kill_unacknowledged(current_version_claim_matches(paths), draining) {
+    if !shutdown_wait::should_force_kill_unacknowledged(
+        current_version_claim_matches(paths),
+        draining,
+    ) {
         return draining && wait_for_pid_exit(pid, displacement_drain_timeout());
     }
     terminate_pid(pid, None);
