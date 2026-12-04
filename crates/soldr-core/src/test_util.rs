@@ -170,7 +170,7 @@ pub fn format_leaked_daemons(daemons: &[LeakedDaemonInfo]) -> Option<String> {
 /// which the `soldr_platform::sync` critical-section watchdog (15 s) must not
 /// bound, and every acquisition happens in test-harness builds, outside
 /// `ban_raw_sync_primitive`'s scope (soldr#3836).
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 pub static TEST_PROCESS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]

@@ -65,7 +65,7 @@ impl SoldrBackendLauncher {
         }
     }
 
-    #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
     fn placement_lock_for(&self, cache_key: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
         let mut locks = self.placement_locks.lock();
         locks
@@ -512,7 +512,7 @@ impl SoldrBackendLauncher {
         }
     }
 
-    #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
     #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     fn place_backend_image(
         &self,

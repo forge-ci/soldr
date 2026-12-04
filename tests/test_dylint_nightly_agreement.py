@@ -57,7 +57,8 @@ def dylint_toolchain_files() -> list[Path]:
 def test_the_scan_finds_the_files_it_is_meant_to_guard():
     """A guard that scans nothing reports clean (soldr#2013)."""
     files = dylint_toolchain_files()
-    assert len(files) >= 7, f"expected the six dylints plus the fixture, got {files}"
+    assert files[0] == REPO_ROOT / "dylints/soldr_dylints/rust-toolchain.toml"
+    assert len(files) == 2
     assert any("fixtures" in str(p) for p in files), "the fixture must be covered"
 
 

@@ -328,7 +328,7 @@ def test_catalogue_without_entries_is_reported_as_malformed_not_missing():
 
 def test_the_nightly_comes_from_the_lint_libraries():
     manifests = GUARD.dylint_library_manifests(REPO_ROOT)
-    assert len(manifests) >= 6, f"expected the six dylints, got {manifests}"
+    assert manifests == [REPO_ROOT / "dylints/soldr_dylints/rust-toolchain.toml"]
     channel = GUARD.library_nightly(
         {
             path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8")
@@ -488,7 +488,7 @@ def test_main_failure_names_every_gap_and_where_each_pin_came_from(monkeypatch, 
         assert GUARD.driver_asset_name(version, channel, triple) in out
     assert channel in out
     assert version in out
-    assert "dylints/ban_raw_env_flag/rust-toolchain.toml" in out
+    assert "dylints/soldr_dylints/rust-toolchain.toml" in out
     assert GUARD.KNOWN_TOOLS_RELATIVE in out
     assert GUARD.CONTRACT_RELATIVE in out
     assert "soldr#2945" in out

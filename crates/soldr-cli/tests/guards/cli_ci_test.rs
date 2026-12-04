@@ -314,31 +314,10 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
             "rustfmt",
             "lint-ci",
             "clippy",
-            "dylint-library-ban_raw_process_creation",
-            "dylint-library-ban_raw_network_access",
-            "dylint-library-ban_raw_local_socket_name",
-            "dylint-library-ban_raw_ipc_transport",
-            "dylint-library-ban_platform_cfg_outside_boundary",
-            "dylint-library-ban_raw_env_flag",
-            "dylint-library-ban_swallowed_child_stdio",
-            "dylint-library-ban_raw_sync_primitive",
-            "dylint-cook-ban_raw_process_creation",
-            "dylint-cook-ban_raw_network_access",
-            "dylint-cook-ban_raw_local_socket_name",
-            "dylint-cook-ban_raw_ipc_transport",
-            "dylint-cook-ban_platform_cfg_outside_boundary",
-            "dylint-cook-ban_raw_env_flag",
-            "dylint-cook-ban_swallowed_child_stdio",
-            "dylint-cook-ban_raw_sync_primitive",
+            "dylint-library-soldr_dylints",
+            "dylint-cook-soldr_dylints",
             "dylint-workspace",
-            "dylint-test-ban_raw_process_creation",
-            "dylint-test-ban_raw_network_access",
-            "dylint-test-ban_raw_local_socket_name",
-            "dylint-test-ban_raw_ipc_transport",
-            "dylint-test-ban_platform_cfg_outside_boundary",
-            "dylint-test-ban_raw_env_flag",
-            "dylint-test-ban_swallowed_child_stdio",
-            "dylint-test-ban_raw_sync_primitive",
+            "dylint-test-soldr_dylints",
             "nextest-compile",
             "nextest",
             "doctests",
@@ -440,110 +419,53 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     );
     let dylint = find_stage(&plan, "dylint-workspace");
     assert_eq!(dylint["domain"], "dylint-analysis");
-    let libraries = [
-        "dylint-library-ban_raw_process_creation",
-        "dylint-library-ban_raw_network_access",
-        "dylint-library-ban_raw_local_socket_name",
-        "dylint-library-ban_raw_ipc_transport",
-        "dylint-library-ban_platform_cfg_outside_boundary",
-        "dylint-library-ban_raw_env_flag",
-        "dylint-library-ban_swallowed_child_stdio",
-        "dylint-library-ban_raw_sync_primitive",
-    ];
-    for (index, stage_name) in libraries.iter().enumerate() {
-        let expected = if index == 0 {
-            "clippy"
-        } else {
-            libraries[index - 1]
-        };
-        assert_eq!(
-            find_stage(&plan, stage_name)["depends_on"],
-            serde_json::json!([expected]),
-            "Dylint libraries share one target tree and must remain serial"
-        );
-    }
-    // soldr#3460: the UI tests' dependency layer is cooked inside the Dylint
-    // branch -- after the libraries, before workspace analysis -- so it
-    // overlaps Nextest compilation but never a running test (soldr#3042).
-    let cooks = [
-        "ban_raw_process_creation",
-        "ban_raw_network_access",
-        "ban_raw_local_socket_name",
-        "ban_raw_ipc_transport",
-        "ban_platform_cfg_outside_boundary",
-        "ban_raw_env_flag",
-        "ban_swallowed_child_stdio",
-        "ban_raw_sync_primitive",
-    ];
+    let library = "dylint-library-soldr_dylints";
+    assert_eq!(
+        find_stage(&plan, library)["depends_on"],
+        serde_json::json!(["clippy"])
+    );
+    // Cook the UI test dependencies before workspace analysis (soldr#3460).
+    let cook_name = "dylint-cook-soldr_dylints";
+    let cook = find_stage(&plan, cook_name);
     let target_root = plan["dylint_target_trees"]["tests"]
         .as_str()
         .and_then(|tests| std::path::Path::new(tests).ancestors().nth(3))
         .expect("the tests tree is <target-root>/dylint/tests/<key>")
         .display()
         .to_string();
-    for (index, lint) in cooks.iter().enumerate() {
-        let name = format!("dylint-cook-{lint}");
-        let cook = find_stage(&plan, &name);
-        let expected = if index == 0 {
-            libraries[libraries.len() - 1].to_string()
-        } else {
-            format!("dylint-cook-{}", cooks[index - 1])
-        };
-        assert_eq!(
-            cook["depends_on"],
-            serde_json::json!([expected]),
-            "the cooks share one tests tree and must remain serial"
-        );
-        assert_eq!(cook["domain"], "dylint-ui-tests");
-        assert!(cook["working_directory"]
-            .as_str()
-            .is_some_and(|dir| std::path::Path::new(dir).ends_with(format!("dylints/{lint}"))));
-        assert_eq!(
-            cook["command"],
-            serde_json::json!([
-                "soldr",
-                "dylint",
-                "cook",
-                "--tree",
-                "tests",
-                "--tests",
-                "--target-root",
-                target_root,
-                "--json"
-            ])
-        );
-    }
+    assert_eq!(cook["depends_on"], serde_json::json!([library]));
+    assert_eq!(cook["domain"], "dylint-ui-tests");
+    assert!(cook["working_directory"]
+        .as_str()
+        .is_some_and(|dir| std::path::Path::new(dir).ends_with("dylints/soldr_dylints")));
     assert_eq!(
-        dylint["depends_on"],
-        serde_json::json!([format!("dylint-cook-{}", cooks[cooks.len() - 1])])
+        cook["command"],
+        serde_json::json!([
+            "soldr",
+            "dylint",
+            "cook",
+            "--tree",
+            "tests",
+            "--tests",
+            "--target-root",
+            target_root,
+            "--json"
+        ])
     );
-    let ui_tests = [
-        "dylint-test-ban_raw_process_creation",
-        "dylint-test-ban_raw_network_access",
-        "dylint-test-ban_raw_local_socket_name",
-        "dylint-test-ban_raw_ipc_transport",
-        "dylint-test-ban_platform_cfg_outside_boundary",
-        "dylint-test-ban_raw_env_flag",
-        "dylint-test-ban_swallowed_child_stdio",
-        "dylint-test-ban_raw_sync_primitive",
-    ];
-    for (index, stage_name) in ui_tests.iter().enumerate() {
-        let expected = if index == 0 {
-            "dylint-workspace"
-        } else {
-            ui_tests[index - 1]
-        };
-        assert_eq!(
-            find_stage(&plan, stage_name)["depends_on"],
-            serde_json::json!([expected]),
-            "Dylint UI tests share one target tree and must remain serial"
-        );
-    }
+    assert_eq!(dylint["depends_on"], serde_json::json!([cook_name]));
+    assert!(array(dylint, "command")
+        .windows(2)
+        .any(|args| { args[0] == "--lib" && args[1] == "soldr_dylints" }));
+    let ui_test = "dylint-test-soldr_dylints";
+    assert_eq!(
+        find_stage(&plan, ui_test)["depends_on"],
+        serde_json::json!(["dylint-workspace"])
+    );
     let doctests = find_stage(&plan, "doctests");
     assert_eq!(doctests["domain"], "rustdoc");
     assert_eq!(
         doctests["depends_on"],
-        serde_json::json!(["nextest", ui_tests[ui_tests.len() - 1]]),
+        serde_json::json!(["nextest", ui_test]),
         "doctests consume the join after both compiler-bearing branches"
     );
     assert_eq!(
@@ -561,7 +483,7 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
         assert_eq!(
             find_stage(&plan, policy)["depends_on"],
-            serde_json::json!(["nextest", ui_tests[ui_tests.len() - 1]]),
+            serde_json::json!(["nextest", ui_test]),
             "{policy} consumes the same join as doctests so the independent tail can overlap"
         );
     }
@@ -664,7 +586,7 @@ fn ci_test_preserves_scope_and_exposes_incompatible_overrides_as_domains_or_erro
         .any(|name| name.starts_with("dylint-cook-")));
     assert_eq!(
         find_stage(&compile_only, "dylint-workspace")["depends_on"],
-        serde_json::json!(["dylint-library-ban_raw_sync_primitive"])
+        serde_json::json!(["dylint-library-soldr_dylints"])
     );
     assert!(array(&compile_only, "domains")
         .iter()

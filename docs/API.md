@@ -990,18 +990,17 @@ before each test process starts. Nested compiler fixtures remain supported
 when they invoke `$CARGO`. An intentional absolute path to another Cargo
 binary bypasses this name-based diagnostic; this guard is not an OS sandbox.
 
-All six repository Dylints are retained. They intentionally use their exact
-pinned nightly rather than the stable project toolchain. The command reads all
-seven lint manifests, requires their pins to agree, and rejects an environment
-override that selects another nightly. Before entering the Dylint domain it
+The `soldr_dylints` library registers all eight repository lints. The command
+reads the library's pinned nightly and rejects an environment override that
+selects another nightly. Before entering the Dylint domain it
 self-provisions the catalogue-pinned `cargo-dylint`, `dylint-link`, and matching
 prebuilt driver, so a caller does not need to install Dylint tooling separately.
-Release-profile lint libraries share
+The release-profile lint library uses
 `target/dylint/libraries/<nightly-host>`, workspace analysis uses
 `target/dylint/target/<nightly-host>`, and UI tests share
 `target/dylint/tests/<nightly-host>` through both `--target-dir` and
 `CARGO_TARGET_DIR`. The command verifies all three trees and rejects material
-artifacts in per-lint `dylints/*/target` directories. This exception preserves
+artifacts in the `dylints/soldr_dylints/target` directory. This exception preserves
 Dylint correctness without causing stable Cargo fingerprints to flip between
 toolchains.
 
@@ -1277,20 +1276,19 @@ artifacts to be *reused* rather than merely present:
 stages compile for the host only, so a cross-target cook would land its
 artifacts one directory deeper than Cargo will look.
 
-`--target-root <DIR>` overrides where `target/dylint/...` is rooted. Each
-lint crate under `dylints/` is its own Cargo workspace, so a tests-tree cook
-runs with the working directory inside `dylints/<lint>` while the tree it
+`--target-root <DIR>` overrides where `target/dylint/...` is rooted. The lint library is
+its own Cargo workspace, so a tests-tree cook runs with the working directory
+inside `dylints/soldr_dylints` while the tree it
 must fill belongs to the *repository*. A relative path resolves against the
 current directory. Without the flag, the tree would be created at
-`dylints/<lint>/target/...`, which
+`dylints/soldr_dylints/target/...`, which
 `.github/scripts/verify_dylint_target_dirs.py` rejects.
 
 The two trees never share a cook key: the tree name is folded into the cache
 digest, so one tree's marker can never satisfy the other's.
 
-`soldr ci-test` is the CI driver: its `dylint-cook-<lint>` stages run one
-`--tree tests` cook per `dylints/*` crate inside the Dylint branch, after the
-lint libraries and before workspace analysis, so none of these compiles
+`soldr ci-test` is the CI driver: its `dylint-cook-soldr_dylints` stage runs
+`--tree tests` after the lint library build and before workspace analysis, so none of these compiles
 overlap running tests (soldr#3460).
 Neither tree is uploaded anywhere: the cook fills an in-run target tree, and
 cross-run reuse comes from the per-unit object store
@@ -3038,7 +3036,7 @@ Commands:
 | `SOLDR_ALLOW_UNPINNED` | Unpinned builds are allowed by default (soldr#3887): a workspace with no `rust-toolchain.toml` / `RUSTUP_TOOLCHAIN` pin uses the ambient toolchain. Set to `0`/`false`/`no`/`off` to turn on the strict toolchain-pin guard (soldr#1766), which refuses such a build. Absent, empty, or unrecognised values leave unpinned builds allowed. `--allow-unpinned` sets it to `1`. | unset (unpinned allowed) |
 | `SOLDR_DYLINT_PREPARE_TTL_SECS` | Freshness window (seconds) for the dylint prepared-toolchain marker under `<soldr root>/dylint/prepared/v1/`. A fresh, valid marker lets a warm top-level `soldr cargo dylint` skip the nightly-map HTTP fetch and the `rustup component list` / `rustc -vV` probes entirely. `0` means never trust the marker (every run pays the full cold path). | `86400` (24 h) |
 | `SOLDR_DYLINT_REVERIFY` | Truthy (`1`/`true`) bypasses the dylint prepared-toolchain marker and always re-runs the full catalogue-fetch + rustup verification path. Use after manually mutating the nightly toolchain or when diagnosing identity mismatches. | unset |
-| `SOLDR_DYLINT_LIBRARY_SKIP` | **Opt-in** (soldr#2349). `on`/`1`/`true`/`yes` lets `soldr ci-test` skip the six `dylint-library-*` build stages when an input-keyed marker under `target/dylint/libraries/<channel>-<host>/.soldr-dylint-library-marker-v1.json` matches AND the tree holds a built `release/` payload. The marker hashes each lint's `src/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `.cargo/config.toml`, the nightly compiler identity, the resolved driver's content hash, and the same `RUSTFLAGS`/`CARGO_PROFILE_*`/wrapper env slice `dylint_cook.rs` hashes; `dylints/*/ui/**` is excluded by construction. Unset or any other value keeps the six stages running. Stays off (soldr#3132): skipping the library builds moves the Dylint UI-test compiles into Fresh Nextest's resident-memory peak, and the builds it would skip now take 7-12 s in total on a warm `main` gate (measured over three runs), so the default is not worth that exposure. Revisit only if those stages regress back to minutes. The marker is recorded either way, so a run with the skip off still leaves an accurate marker for a later opt-in run. | unset (off) |
+| `SOLDR_DYLINT_LIBRARY_SKIP` | **Opt-in** (soldr#2349). `on`/`1`/`true`/`yes` lets `soldr ci-test` skip the `dylint-library-soldr_dylints` build stage when an input-keyed marker under `target/dylint/libraries/<channel>-<host>/.soldr-dylint-library-marker-v1.json` matches AND the tree holds a built `release/` payload. The marker hashes the library's `src/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `.cargo/config.toml`, the nightly compiler identity, the resolved driver's content hash, and the same `RUSTFLAGS`/`CARGO_PROFILE_*`/wrapper env slice `dylint_cook.rs` hashes; `dylints/soldr_dylints/ui/**` is excluded by construction. Unset or any other value keeps the stage running. Stays off (soldr#3132): skipping the library builds moves the Dylint UI-test compiles into Fresh Nextest's resident-memory peak, so the default keeps the build in the Dylint compile branch. The marker is recorded either way, so a run with the skip off still leaves an accurate marker for a later opt-in run. | unset (off) |
 | `SOLDR_DYLINT_DRIVER_FALLBACK` | `off`/`0`/`false`/`no` disables the cached local `dylint-driver` build that `soldr` falls back to when the soldr-toolchain catalogue publishes no driver asset for `(pinned nightly, host triple)` — routinely the case on macOS and Windows. The fallback builds once per `(channel, compiler release, compiler commit, cargo-dylint version, host triple)` tuple under an exclusive file lock, records the result `trust: unverified`, and is refused outright under `SOLDR_TRUST_MODE=strict`. It is also skipped when the driver's bounded `-V` probe *timed out* (soldr#2436's bounded-failure invariant): a driver binary that exists and hangs is a wedged host, not a missing asset, so soldr fails immediately with the hung-probe diagnostic rather than spending a `rustup component add` plus a full `rustc_private` build to reach the same verdict. | unset (on) |
 | `SOLDR_DYLINT_PROBE_TIMEOUT_SECS` | Deadline, in whole seconds, for the Dylint driver's `-V` probe. A probe that times out is retried once at twice the deadline, so a driver read from a cold page cache (an HDD-backed self-hosted runner reading its rustc libraries) still counts as present. Only a driver that misses both attempts is reported as hung. Zero, negative and non-numeric values fall back to the default. | `10` |
 | `SOLDR_RESOLVER_ORDER` | Comma-separated subset of `embed`, `live`, `api`, `binstall`, `quickinstall` (case-insensitive) selecting which tool-fetch resolver hops may run. The order is fixed (embed -> live -> api -> binstall -> quickinstall) and cannot be reordered, only disabled. `binstall` (#3726) and `quickinstall` (#3700) run only for exact versions after the `api` hop misses or is excluded. Unknown tokens are ignored with a warning; if no token is recognised (e.g. `bogus`) soldr warns and uses all hops, so a typo never disables the sha-pinned manifest hops. When `api` is excluded, a manifest miss fails with `no resolver hop permitted` instead of doing an unpinned GitHub Releases API lookup (#3640). | unset/empty (all five) |

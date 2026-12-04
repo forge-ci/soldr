@@ -37,7 +37,7 @@ hit/miss status of cannot demonstrate "dylint is fast".
 "this Dylint library build was skipped, not just its target tree restored"
 signal: `.soldr-dylint-library-marker-v1.json` next to the built libraries
 (`<target>/dylint/libraries/<nightly>-<host>/`), rewritten by `record()` only
-when the six `dylint-library-*` stages actually ran (a skip leaves it
+when the lint library build stage actually ran (a skip leaves it
 untouched). Presence alone therefore never distinguishes skip from rebuilt --
 cache-restore already put a marker on disk before `ci-test` runs at all, and a
 rebuild rewrites the same filename. What distinguishes them is whether the

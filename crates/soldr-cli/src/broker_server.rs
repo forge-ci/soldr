@@ -157,7 +157,7 @@ struct BrokerState {
     route_owners: Arc<crate::platform::sync::Mutex<crate::broker_reaper::RouteOwnership>>,
 }
 
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 impl BrokerState {
     /// No connection open and no route owned (soldr#3193).
     fn is_idle(&self) -> bool {
@@ -280,7 +280,7 @@ impl Drop for OpenConnection {
     }
 }
 
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))] // broker lifetime
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))] // broker lifetime
 pub(crate) fn serve(endpoint: &crate::broker_identity::ResolvedBrokerEndpoint) -> io::Result<()> {
     let endpoint = endpoint.clone();
     std::thread::Builder::new()
@@ -293,7 +293,7 @@ pub(crate) fn serve(endpoint: &crate::broker_identity::ResolvedBrokerEndpoint) -
         .map_err(|_| io::Error::other("broker runtime thread panicked"))?
 }
 
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 fn serve_on_runtime_thread(
     endpoint: &crate::broker_identity::ResolvedBrokerEndpoint,
 ) -> io::Result<()> {

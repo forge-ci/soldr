@@ -146,7 +146,7 @@ def test_smoke_installs_exact_wheel_and_proves_version_channel_and_driver(
         "--path",
         str(repo / "dylints"),
         "--pattern",
-        "ban_raw_env_flag",
+        "soldr_dylints",
     ]
 
 
@@ -167,7 +167,7 @@ def test_driver_probe_rejects_removed_list_flag_and_targets_only_one_lint(
         "--path",
         str(tmp_path / "repo" / "dylints"),
         "--pattern",
-        "ban_raw_env_flag",
+        "soldr_dylints",
     ]
 
 

@@ -398,7 +398,7 @@ fn run_main(
 }
 
 // Process-lifetime runtime: this drives the whole CLI command (soldr#3836).
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 fn block_on_exit_code<F>(future: F) -> i32
 where
     F: std::future::Future<Output = Result<i32, SoldrError>>,

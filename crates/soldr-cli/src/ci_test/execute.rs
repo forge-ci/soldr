@@ -31,8 +31,8 @@ pub(super) use super::executor_contract::{require_dependencies, validate_tail_de
 /// succeeds rather than after Dylint's analysis (soldr#3446). Individual tests
 /// may launch nested compiler fixtures; those and Dylint still share the
 /// daemon's canonical admission gate.
-/// Dylint manifests remain sequential because all eight intentionally share one
-/// target tree per domain. After both branches join, doctests and the three
+/// Dylint stages run in sequence with a separate target tree per domain.
+/// After both branches join, doctests and the three
 /// non-compiling policy consumers run together from that completed join.
 ///
 /// soldr#2349: the library half of the Dylint branch may be fast-forwarded
@@ -620,7 +620,7 @@ fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
                 String::new()
             };
             return Err(SoldrError::Other(format!(
-                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; all eight tests must share {}. Found:{listing}{more}",
+                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; the suites must use {}. Found:{listing}{more}",
                 local_target.display(),
                 shared.display()
             )));

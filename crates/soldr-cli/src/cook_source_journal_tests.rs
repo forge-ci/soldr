@@ -4,7 +4,7 @@
 
 use super::*;
 
-const MANIFEST: &str = "[package]\nname = \"ban_raw_process_creation\"\nversion = \"0.4.2\"\n";
+const MANIFEST: &str = "[package]\nname = \"soldr_dylints\"\nversion = \"0.4.2\"\n";
 const LIB_RS: &str = "pub fn dylint_version() -> &'static str {\n    \"0.1.0\"\n}\n";
 
 /// A one-crate workspace inside a git checkout (journal under `.git/`).
@@ -25,7 +25,7 @@ fn workspace(git: bool) -> tempfile::TempDir {
 fn skeletonize(root: &Path) {
     std::fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"ban_raw_process_creation\"\nversion = \"0.0.1\"\n",
+        "[package]\nname = \"soldr_dylints\"\nversion = \"0.0.1\"\n",
     )
     .unwrap();
     std::fs::write(root.join("src/lib.rs"), "").unwrap();
@@ -86,7 +86,7 @@ fn recovery_is_found_from_a_parent_directory() {
     // ci-test cooks `dylints/<lib>` while a later build runs at the repo root.
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
-    let nested = tmp.path().join("dylints/ban_raw_process_creation");
+    let nested = tmp.path().join("dylints/soldr_dylints");
     std::fs::create_dir_all(nested.join("src")).unwrap();
     std::fs::write(nested.join("Cargo.toml"), MANIFEST).unwrap();
     std::fs::write(nested.join("src/lib.rs"), LIB_RS).unwrap();

@@ -237,11 +237,7 @@ fn only_nextest_execution_receives_the_memory_admission_controls() {
             "{key}: {execution:?}"
         );
     }
-    for stage in [
-        "nextest-compile",
-        "doctests",
-        "dylint-test-ban_raw_env_flag",
-    ] {
+    for stage in ["nextest-compile", "doctests", "dylint-test-soldr_dylints"] {
         assert!(
             admission_keys(stage).is_empty(),
             "{stage} must not be gated"

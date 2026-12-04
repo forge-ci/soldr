@@ -62,10 +62,7 @@ const SCRATCH_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// spawn per throttle window.
 // reason: detached sweeper outlives this process; it writes its own
 // diagnostics to `auto-gc.log`, so the inherited streams carry nothing.
-#[cfg_attr(
-    dylint_lib = "ban_swallowed_child_stdio",
-    allow(ban_swallowed_child_stdio)
-)]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
     if auto_gc_env_disabled() {
         return;
@@ -101,7 +98,7 @@ pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
 /// setup, this process was entered through a cargo-named multicall
 /// hardlink. Spawning that path bare re-enters as `cargo gc auto-sweep`,
 /// which the cargo front door runs in whatever cwd it inherited: on run
-/// 33925584046 that was `dylints/ban_raw_env_flag`, where it created a
+/// 33925584046 that was the former `ban_raw_env_flag` crate, where it created a
 /// lint-local `target/` (with soldr's scrub marker) and died with exit 101
 /// on cargo's "no such command", and the shared-tree guard then failed the
 /// whole host validation. The argv0 override pins the identity to `soldr`;

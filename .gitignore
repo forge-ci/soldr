@@ -94,16 +94,16 @@ target/
 /.cargo/advisory-db..lock
 /.cargo/advisory-dbs/
 
-# Same caches, one level down. Every dylint crate carries its own
+# The Dylint library has its own
 # `.cargo/config.toml` (it selects the `dylint-link` linker), and running its
 # test suite fills that directory with a registry cache -- 141 MB for a single
 # `cargo test` run, none of it ignored by the root-anchored rules above. The
 # tracked `config.toml` stays; only the caches are ignored (soldr#2749).
-dylints/*/.cargo/registry/
-dylints/*/.cargo/git/
-dylints/*/.cargo/.global-cache
-dylints/*/.cargo/.package-cache
-dylints/*/.cargo/.package-cache-mutate
+dylints/soldr_dylints/.cargo/registry/
+dylints/soldr_dylints/.cargo/git/
+dylints/soldr_dylints/.cargo/.global-cache
+dylints/soldr_dylints/.cargo/.package-cache
+dylints/soldr_dylints/.cargo/.package-cache-mutate
 
 # Jupyter Notebook
 .ipynb_checkpoints
@@ -204,7 +204,7 @@ act-run-*.log
 
 # `soldr dylint cook` takes an advisory workspace-source lock so two nightlies
 # cannot be inside cargo-chef's in-place skeleton reconstruction at once. In a
-# git checkout it lives under `.git/`, but each crate under `dylints/` is its
+# git checkout it lives under `.git/`, but `dylints/soldr_dylints` is its
 # own Cargo workspace with no `.git/` of its own, so the lock lands beside the
 # manifest instead. It holds no state (soldr#3042).
 .soldr-dylint-cook.lock
