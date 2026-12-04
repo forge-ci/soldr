@@ -1003,7 +1003,7 @@ fn an_unavailable_managed_llvm_falls_back_to_the_system_clang_with_a_warning() {
 
 /// Every Dylint lint crate declares its linker under the universally-matching
 /// `[target.'cfg(all())']` section (running-process: `linker = "dylint-link"`;
-/// this repo's six lints: `rustflags = ["-C", "linker=dylint-link"]`). Cargo
+/// this repo's lint library: `rustflags = ["-C", "linker=dylint-link"]`). Cargo
 /// applies that section to every target; before soldr#3483 the guard only
 /// looked at exact-triple sections, found nothing, resolved the automatic
 /// `Fast` default, and injected `CARGO_TARGET_<triple>_LINKER` — which Cargo

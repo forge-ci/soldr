@@ -6,8 +6,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_root_workspace_loads_process_boundary_dylint() -> None:
     manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     assert "[workspace.metadata.dylint]" in manifest
-    assert 'libraries = [{ path = "dylints/*" }]' in manifest
-    assert (ROOT / "dylints" / "ban_raw_process_creation" / "src" / "lib.rs").is_file()
+    assert 'libraries = [{ path = "dylints/soldr_dylints" }]' in manifest
+    assert (
+        ROOT / "dylints" / "soldr_dylints" / "src" / "ban_raw_process_creation.rs"
+    ).is_file()
 
 
 def test_required_ci_runs_root_dylint_policy() -> None:
@@ -25,7 +27,9 @@ def test_required_ci_runs_root_dylint_policy() -> None:
     assert 'ci-test --target "${{ inputs.target }}"' in host_workflow
     assert "Enforce daemon process-creation boundary" not in lint_workflow
     assert "Build Soldr Dylint front door" not in lint_workflow
-    assert "DYLINTS" in plan
+    assert '"dylint-test-soldr_dylints"' in plan
+    library = ROOT / "dylints" / "soldr_dylints"
+    registry = (library / "src" / "lib.rs").read_text(encoding="utf-8")
     for name in (
         "ban_raw_process_creation",
         "ban_raw_network_access",
@@ -36,7 +40,9 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         "ban_swallowed_child_stdio",
         "ban_raw_sync_primitive",
     ):
-        assert f'"{name}"' in plan
+        assert f"mod {name};" in registry
+        assert (library / "src" / f"{name}.rs").is_file()
+        assert (library / "ui" / name).is_dir()
 
     for target in ('join("libraries")', 'join("target")', 'join("tests")'):
         assert target in plan
@@ -45,12 +51,12 @@ def test_required_ci_runs_root_dylint_policy() -> None:
     assert '"--all-targets"' in plan
 
     dylint_config = (
-        ROOT / "dylints" / "ban_raw_process_creation" / ".cargo" / "config.toml"
+        ROOT / "dylints" / "soldr_dylints" / ".cargo" / "config.toml"
     ).read_text(encoding="utf-8")
     assert 'rustflags = ["-C", "linker=dylint-link"]' in dylint_config
-    dylint_manifest = (
-        ROOT / "dylints" / "ban_raw_process_creation" / "Cargo.toml"
-    ).read_text(encoding="utf-8")
+    dylint_manifest = (ROOT / "dylints" / "soldr_dylints" / "Cargo.toml").read_text(
+        encoding="utf-8"
+    )
     assert "[profile.release]" in dylint_manifest
     assert "opt-level = 0" in dylint_manifest
     assert "lto = false" in dylint_manifest
@@ -61,7 +67,7 @@ def test_required_ci_runs_root_dylint_policy() -> None:
 
 
 def test_process_boundary_has_required_ui_fixtures() -> None:
-    ui = ROOT / "dylints" / "ban_raw_process_creation" / "ui"
+    ui = ROOT / "dylints" / "soldr_dylints" / "ui" / "ban_raw_process_creation"
     expected = {
         "disallowed_spawn.rs",
         "disallowed_spawn_ufcs.rs",

@@ -22,7 +22,7 @@ const CLI_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 // Process-lifetime join on the CLI thread: it is the whole command, which
 // may legitimately run indefinitely (`soldr cargo watch`) (soldr#3836).
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 fn main() -> std::process::ExitCode {
     // soldr#4309: the daemon's spawn helper is this same image. It must take
     // over before any thread exists, so it stays single-threaded.

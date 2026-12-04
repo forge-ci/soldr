@@ -27,7 +27,7 @@ Dylint `allow`/`expect` escape hatch for that lint carries a reason
   equivalent (same "does this exist" idiom) and exempted the same way.
 * **Rust** (`*.rs`, repo-wide): an `allow(ban_swallowed_child_stdio)` or
   `expect(ban_swallowed_child_stdio)` -- bare or inside
-  `#[cfg_attr(dylint_lib = "ban_swallowed_child_stdio", ...)]`, whichever form
+  `#[cfg_attr(dylint_lib = "soldr_dylints", ...)]`, whichever form
   is actually written -- that carries no reason. This repo's seven existing
   sites (PR #3393) spell the reason as a `// reason: ...` comment on the line
   (or the first line of a multi-line comment block) immediately above the

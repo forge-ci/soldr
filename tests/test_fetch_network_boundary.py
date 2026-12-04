@@ -34,7 +34,7 @@ def test_http_client_is_owned_only_by_soldr_fetch() -> None:
 
 
 def test_network_dylint_and_ci_gate_exist() -> None:
-    lint = ROOT / "dylints" / "ban_raw_network_access" / "src" / "lib.rs"
+    lint = ROOT / "dylints" / "soldr_dylints" / "src" / "ban_raw_network_access.rs"
     plan = (ROOT / "crates" / "soldr-cli" / "src" / "ci_test" / "plan.rs").read_text(
         encoding="utf-8"
     )
@@ -43,8 +43,7 @@ def test_network_dylint_and_ci_gate_exist() -> None:
     )
     assert lint.is_file()
     assert "fetch::stream_download" in lint.read_text(encoding="utf-8")
-    assert '"ban_raw_network_access"' in plan
-    assert 'format!("dylint-test-{lint}")' in plan
+    assert '"dylint-test-soldr_dylints"' in plan
     assert workflow.count("name: Run prescribed host validation") == 1
     assert "ci-test --target" in workflow
 

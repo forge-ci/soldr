@@ -3,11 +3,8 @@
 
 `soldr ci-test` cooks the `target/dylint/tests` third-party layer
 (`dylint_testing` -> `compiletest_rs` / `git2` / `libgit2-sys`, plus
-`dylint`'s own build script) as its `dylint-cook-*` stages (soldr#3460;
-before that, this script drove the cook as a serial workflow step,
-soldr#3042). All seven lint crates share that one tree, so it only stays one
-layer while their lockfiles resolve the same third-party closure. This module
-owns that definition; `tests/test_cook_dylint_tests_tree.py` enforces it.
+`dylint`'s own build script) in its `dylint-cook-soldr_dylints` stage. The combined library uses one
+lockfile. This module can compare closures when given several library roots; `tests/test_cook_dylint_tests_tree.py` enforces it.
 """
 
 from __future__ import annotations
@@ -48,7 +45,7 @@ def dependency_closure(lint_root: Path) -> frozenset[LockedPackage]:
     """The `(name, version, checksum)` set a lint crate's lockfile resolves to.
 
     The crate's own entry is excluded: it is the one package guaranteed to
-    differ between the six, and it contributes nothing to the third-party
+    differ between lint crates, and it contributes nothing to the third-party
     layer this script cooks.
     """
     lock = tomllib.loads((lint_root / "Cargo.lock").read_text(encoding="utf-8"))
@@ -62,7 +59,7 @@ def dependency_closure(lint_root: Path) -> frozenset[LockedPackage]:
 def diverging_closures(roots: Sequence[Path]) -> list[str]:
     """Lint crates whose dependency closure differs from the first root's.
 
-    The six crates are separate cargo workspaces with separate lockfiles and
+    Separate lint crates can have separate Cargo workspaces with separate lockfiles and
     nothing keeping them in step, so they drift apart silently: before
     soldr#3159 twelve shared deps had diverged (`cc` alone at 1.4.0, 1.4.1,
     1.4.2 and 1.4.4), which made the shared tests tree compile four copies of

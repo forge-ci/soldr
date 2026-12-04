@@ -471,7 +471,7 @@ pub(crate) fn defer_busy_candidates(
 /// `broker_server`. Its type is fixed by `running_process`, which locks it
 /// itself, so it cannot move behind `soldr_platform::sync` (soldr#3836).
 /// Callers hold it only for an in-memory lookup or prune.
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 pub(crate) fn lock_registry(
     registry: &std::sync::Mutex<BackendRegistry>,
 ) -> std::sync::MutexGuard<'_, BackendRegistry> {

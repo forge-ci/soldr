@@ -190,7 +190,7 @@ fn describe(pinned: &[(String, String)]) -> String {
 
 /// Every directory named by `workspace.metadata.dylint.libraries`, with `*`
 /// expanded. Sorted and de-duplicated so two entries whose globs overlap
-/// (`dylints/*` plus `dylints/ban_raw_env_flag`) do not report the same
+/// (`dylints/*` plus `dylints/one`) do not report the same
 /// library twice.
 ///
 /// A missing or unparseable-as-metadata `Cargo.toml` yields an empty list
@@ -346,47 +346,24 @@ mod tests {
         temp
     }
 
-    const SIX: &[(&str, &str)] = &[
-        ("dylints/ban_raw_process_creation", "nightly-2026-08-15"),
-        ("dylints/ban_raw_network_access", "nightly-2026-08-15"),
-        ("dylints/ban_raw_local_socket_name", "nightly-2026-08-15"),
-        ("dylints/ban_raw_ipc_transport", "nightly-2026-08-15"),
-        (
-            "dylints/ban_platform_cfg_outside_boundary",
-            "nightly-2026-08-15",
-        ),
-        ("dylints/ban_raw_env_flag", "nightly-2026-08-15"),
-    ];
-
-    /// The defect soldr#2945 was filed for: `dylints/*` must enumerate every
-    /// lint directory. Before the fix this joined the literal `dylints/*`,
-    /// read no manifest, and reported no libraries at all.
     #[test]
     fn glob_expansion_finds_every_lint_directory() {
-        let temp = workspace("{path='dylints/*'}", SIX);
-        let directories = library_directories(temp.path()).expect("expand libraries");
-        assert_eq!(
-            directories.len(),
-            6,
-            "expected the six lint directories, got {directories:?}"
+        let temp = workspace(
+            "{path='dylints/*'}",
+            &[
+                ("dylints/lint-b", "nightly-2026-08-15"),
+                ("dylints/lint-a", "nightly-2026-08-15"),
+            ],
         );
+        let directories = library_directories(temp.path()).expect("expand libraries");
+        assert_eq!(directories.len(), 2);
         let LibraryToolchainState::Pinned { channel, libraries } =
             toolchain_state(temp.path()).expect("read library pins")
         else {
             panic!("libraries must report their shared pin");
         };
         assert_eq!(channel, "nightly-2026-08-15");
-        assert_eq!(
-            libraries,
-            vec![
-                "dylints/ban_platform_cfg_outside_boundary",
-                "dylints/ban_raw_env_flag",
-                "dylints/ban_raw_ipc_transport",
-                "dylints/ban_raw_local_socket_name",
-                "dylints/ban_raw_network_access",
-                "dylints/ban_raw_process_creation",
-            ]
-        );
+        assert_eq!(libraries, vec!["dylints/lint-a", "dylints/lint-b"]);
     }
 
     #[test]
