@@ -1334,3 +1334,31 @@ def test_every_artifact_consumer_derives_soldr_daemon() -> None:
                 assert derive.search(job), (
                     f"{workflow.name}: a job uses soldr-daemon without deriving it"
                 )
+
+
+def test_cross_build_sdk_caches_use_soldr_cache_dir_and_skip_node_cache() -> None:
+    """soldr#4548: resolve SDK caches under SOLDR_CACHE_DIR, skip on Dell node cache."""
+    cross = (WORKFLOWS / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
+    assert "${{ runner.temp }}/setup-soldr-soldr/" not in cross
+    sdk_steps = (
+        "Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)",
+        "Restore Apple SDK (x86_64)",
+        "Restore Apple SDK (aarch64)",
+        "Save MSVC CRT+SDK (via XWIN_CACHE_DIR)",
+        "Save Apple SDK (x86_64)",
+        "Save Apple SDK (aarch64)",
+    )
+    expected_root = (
+        "${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}"
+    )
+    for step_name in sdk_steps:
+        body = _step_block(cross, step_name)
+        assert expected_root in body, step_name
+        assert "env.FORGE_NODE_CACHE != '1'" in body, step_name
+
+    logs_upload = _step_block(cross, "Upload build log artifacts")
+    assert "if: failure() || cancelled()" in logs_upload
+    assert (
+        "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7"
+        in logs_upload
+    )

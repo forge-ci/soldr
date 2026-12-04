@@ -28,7 +28,7 @@ POOL = (
 
 EXPECTED = {
     "ci.yml": {
-        "cancel-superseded": POOL,
+        "cancel-superseded": QUICK,
         "ci-mode": POOL,
         "path-selection": POOL,
         "lint-docs": QUICK,
@@ -43,7 +43,7 @@ EXPECTED = {
         "ci-summary": POOL,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
-        "queue-cache-janitor": POOL,
+        "queue-cache-janitor": QUICK,
     },
     "auto-release.yml": {
         "prepare": POOL,

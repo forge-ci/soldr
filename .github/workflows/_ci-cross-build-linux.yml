@@ -294,12 +294,16 @@ jobs:
       #
       # Cache key embeds MANAGED_XWIN_CACHE_VERSION (2026-06-22 today —
       # bump when crates/soldr-cli/src/fetch/xwin_cache.rs changes).
+      # soldr#4548: resolve under SOLDR_CACHE_DIR (which points at the persistent
+      # node cache on Dell runners, not $RUNNER_TEMP/setup-soldr-soldr) and skip
+      # redundant Actions cache restore/save when FORGE_NODE_CACHE=1 already
+      # persists the SDK across jobs on the node.
       - name: Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)
         id: xwin_cache
-        if: contains(inputs.target, 'pc-windows-msvc')
+        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc')
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/sdk/${{ inputs.target }}/xwin/2026-06-22
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       # soldr#1425 - cache the target-shaped Apple SDK v14.5 fetched by
@@ -308,18 +312,18 @@ jobs:
       # lanes never reuse the wrong SDK slice.
       - name: Restore Apple SDK (x86_64)
         id: apple_sdk_x86_64_cache
-        if: inputs.target == 'x86_64-apple-darwin'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-x86_64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Restore Apple SDK (aarch64)
         id: apple_sdk_aarch64_cache
-        if: inputs.target == 'aarch64-apple-darwin'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-aarch64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
           key: soldr-apple-sdk-14.5-darwin-aarch64-v1
 
       # soldr#3047 — removed the Swatinem/rust-cache step that used to live
@@ -933,24 +937,24 @@ jobs:
       # zackees/ci.yml#6: the SDKs are immutable downloads shared with main;
       # a PR restores main's entries above but never saves its own copies.
       - name: Save MSVC CRT+SDK (via XWIN_CACHE_DIR)
-        if: contains(inputs.target, 'pc-windows-msvc') && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc') && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/sdk/${{ inputs.target }}/xwin/2026-06-22
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       - name: Save Apple SDK (x86_64)
-        if: inputs.target == 'x86_64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-x86_64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Save Apple SDK (aarch64)
-        if: inputs.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-aarch64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
           key: soldr-apple-sdk-14.5-darwin-aarch64-v1
 
       - name: Stage artifact bundle
@@ -1052,8 +1056,10 @@ jobs:
             --root "$RUNNER_TEMP" \
             --artifact-name "build-logs-cross-${{ inputs.artifact_name }}"
 
+      # soldr#4548: upload diagnostic build logs only when the lane fails or is
+      # cancelled; green runs no longer push unread log zips over Dell WAN.
       - name: Upload build log artifacts
-        if: always()
+        if: failure() || cancelled()
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

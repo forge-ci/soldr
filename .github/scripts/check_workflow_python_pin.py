@@ -88,7 +88,9 @@ RELEASE_WORKFLOW = "auto-release.yml"
 # known python3 (ubuntu-24.04: 3.12), never on a floating `-latest` label.
 STDLIB_SCRIPTS: frozenset[str] = frozenset(
     {
+        ".github/scripts/cancel_superseded.py",
         ".github/scripts/check_cache_budget.py",
+        ".github/scripts/ci_path_policy.py",
         ".github/scripts/fleet_route.py",
         ".github/scripts/verify_owner_attestation.py",
     }

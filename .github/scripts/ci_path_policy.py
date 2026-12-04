@@ -10,6 +10,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"ci_path_policy.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 # Dependency-free capture also works when this script is invoked by absolute path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
