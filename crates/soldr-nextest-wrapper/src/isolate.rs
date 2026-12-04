@@ -47,12 +47,14 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// root, a route that does not exist there ("could not connect to the soldr
 /// daemon (route ...)"). The runner cache opt-in would similarly let the
 /// test's own daemon use the caller's mount instead of the private root.
-const OUTER_SESSION_ENVS: [&str; 6] = [
+/// A runner's extraction cache override likewise bypasses the private root.
+const OUTER_SESSION_ENVS: [&str; 7] = [
     "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
+    "SOLDR_EXTRACT_CACHE_DIR",
     "RUSTC_WRAPPER",
 ];
 
