@@ -85,6 +85,15 @@ impl Fixture {
     }
 
     async fn start_with_hdd(hdd: bool) -> Self {
+        Self::start_with_shutdown(hdd, std::future::pending())
+            .await
+            .0
+    }
+
+    async fn start_with_shutdown(
+        hdd: bool,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (Self, tokio::task::JoinHandle<io::Result<()>>) {
         let store = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = listener.local_addr().unwrap();
@@ -171,14 +180,17 @@ impl Fixture {
         .unwrap();
         let address = proxy.local_addr().unwrap();
         let stats = proxy.stats();
-        tokio::spawn(proxy.serve());
-        Self {
-            store,
-            address,
-            upstream,
-            archive_gets,
-            stats,
-        }
+        let proxy_task = tokio::spawn(proxy.serve_until(shutdown));
+        (
+            Self {
+                store,
+                address,
+                upstream,
+                archive_gets,
+                stats,
+            },
+            proxy_task,
+        )
     }
 
     fn job(&self, token: &str, repository: &str, reference: &str, read_refs: &[&str]) {
@@ -329,6 +341,30 @@ async fn cache_v2_save_restore_uses_zero_upstream_requests() {
         (206, b"chi".to_vec())
     );
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn graceful_shutdown_persists_actions_upload_and_stats() {
+    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    let (fixture, proxy_task) = Fixture::start_with_shutdown(false, async {
+        stop.await.unwrap();
+    })
+    .await;
+    fixture.job("writer", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
+    fixture.save("writer", "cache", b"archive", true).await;
+
+    shutdown.send(()).unwrap();
+    proxy_task.await.unwrap().unwrap();
+
+    let digest = store::sha256_hex(b"archive");
+    let store = fixture.store.path();
+    assert_eq!(
+        fs::read(store::actions_blob_path(store, &digest)).unwrap(),
+        b"archive"
+    );
+    let stats = fs::read(store.join("stats.json")).unwrap();
+    assert!(serde_json::from_slice::<Value>(&stats).unwrap().is_object());
+    assert!(TcpStream::connect(fixture.address).await.is_err());
 }
 
 #[tokio::test]
@@ -540,7 +576,7 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
             .load(Ordering::Relaxed),
         17
     );
-    fixture.stats.persist(fixture.store.path());
+    fixture.stats.persist(fixture.store.path()).unwrap();
     let snapshot: Value =
         serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap())
             .unwrap();

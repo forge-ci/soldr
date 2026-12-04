@@ -206,7 +206,7 @@ pub(super) async fn passthrough(
     if signed || req.private.load(Ordering::Relaxed) {
         req.private.store(true, Ordering::Relaxed);
     } else {
-        note_status(req, response.status());
+        note_status(req, response.status()).await;
     }
     relay_response(inner, socket, req, response, &[]).await
 }

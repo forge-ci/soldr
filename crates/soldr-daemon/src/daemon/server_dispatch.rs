@@ -163,6 +163,22 @@ fn request_counts_as_activity(req: &Request) -> bool {
     !matches!(req, Request::Status | Request::CompileStats)
 }
 
+// Explicit persistence boundary used by archive export and soldr cache flush.
+async fn flush_caches(state: &State) -> Response {
+    // Event rows are diagnostic. A snapshot conflict there must not prevent
+    // the compiler cache from being checkpointed (#3288, #3290).
+    if let Err(error) = state.event_batcher.checkpoint().await {
+        tracing::warn!("state database checkpoint failed during cache flush: {error}");
+    }
+    let compile = state.compile_service.flush().await;
+    let durability = soldr_platform::durability::flush_process().await;
+    match (compile, durability) {
+        (Ok(report), Ok(())) => Response::CacheFlushed(report),
+        (Ok(_), Err(error)) => Response::Error(format!("soldr deferred flush failed: {error}")),
+        (Err(error), _) => Response::Error(format!("embedded zccache flush failed: {error}")),
+    }
+}
+
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn dispatch_request<S>(
@@ -356,37 +372,7 @@ where
             state.shutdown.request();
         }
         Request::FlushCaches => {
-            // Issue #1286 (F1): checkpoint the embedded zccache state
-            // (artifact index, depgraph snapshot, metadata cache) to
-            // disk without shutting down. `soldr save` / `soldr cache
-            // flush` call this before archiving — otherwise the state
-            // is memory-only until a graceful daemon exit and archives
-            // taken from a live daemon restore with zero rustc hits.
-            // soldr#3288/#3290: an event-batcher flush failure used to
-            // short-circuit here with `Response::Error` and skip the
-            // zccache checkpoint below entirely — so a momentary
-            // contention blip on a *diagnostics* table (`daemon_events`)
-            // could fail a build whose cargo run had already finished
-            // successfully. Event rows are reconstructible bookkeeping,
-            // not the thing this request exists to persist, and
-            // `flush_batch` already retains them on failure so the next
-            // flush retries the same rows (`event_batcher.rs`). The
-            // identical flush reached via `BuildSessionEnd`
-            // (`cargo_front_door/run.rs`) is already explicitly
-            // best-effort and never fails the build over this; this path
-            // now matches that severity. The response is determined only
-            // by whether the zccache checkpoint itself succeeded.
-            if let Err(err) = state.event_batcher.flush().await {
-                tracing::warn!(
-                    "event persistence flush failed (non-fatal; rows retained for the next \
-                     flush): {err}"
-                );
-            }
-            let response = match state.compile_service.flush().await {
-                Ok(report) => Response::CacheFlushed(report),
-                Err(err) => Response::Error(format!("embedded zccache flush failed: {err}")),
-            };
-            let _ = write_frame_async(&mut stream, &response).await;
+            let _ = write_frame_async(&mut stream, &flush_caches(&state).await).await;
         }
         Request::CompileStats => {
             // soldr#1368: return the embedded zccache service's cumulative

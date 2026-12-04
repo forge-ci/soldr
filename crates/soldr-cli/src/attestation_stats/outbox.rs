@@ -176,8 +176,10 @@ pub(super) fn enqueue(directory: &Path, event: &Completion) -> io::Result<()> {
     let mut staging = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut staging, event)?;
     staging.flush()?;
-    staging.as_file().sync_all()?;
-    staging.persist(directory.join(format!("{}.json", event.session)))?;
+    soldr_platform::durability::sync_before_publish(staging.as_file())?;
+    let path = directory.join(format!("{}.json", event.session));
+    staging.into_temp_path().persist(&path)?;
+    soldr_platform::durability::record_published(&path);
     Ok(())
 }
 

@@ -206,6 +206,7 @@ pub(crate) fn write_explicit_client_receipt(
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let database = Connection::open(path)?;
     database.busy_timeout(std::time::Duration::from_secs(2))?;
+    database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     database.execute_batch(
         "CREATE TABLE IF NOT EXISTS completions (
              worker TEXT NOT NULL, session TEXT NOT NULL,

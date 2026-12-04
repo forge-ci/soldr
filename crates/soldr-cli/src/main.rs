@@ -27,6 +27,7 @@ fn main() -> std::process::ExitCode {
     // soldr#4309: the daemon's spawn helper is this same image. It must take
     // over before any thread exists, so it stays single-threaded.
     soldr_platform::process::spawn_helper::run_if_requested();
+    let _flush = soldr_platform::durability::FlushGuard::default();
     // soldr#4519 (P1.3): compiler wrapper callbacks never construct clap's
     // recursive Command tree, so run them directly on the main thread without
     // spawning a 16 MiB OS thread per compile unit.

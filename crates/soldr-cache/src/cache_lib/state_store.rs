@@ -184,15 +184,24 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     // can flip it back to the default deferred behavior.
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     conn.busy_timeout(busy).map_err(sqlite_io)?;
-    // WAL is what buys reader/writer concurrency; NORMAL synchronous is
-    // the documented safe pairing with WAL (fsync on checkpoint, not on
-    // every commit) and everything in this store is reconstructible
-    // bookkeeping. `journal_mode` returns a row, so it must be queried.
+    // WAL lets readers and writers overlap. Defer disk barriers and
+    // checkpoints to the daemon’s explicit persistence boundaries.
     let _mode: String = conn
         .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
         .map_err(sqlite_io)?;
-    conn.execute_batch("PRAGMA synchronous=NORMAL;")
+    use soldr_platform::durability::DurabilityMode;
+    if DurabilityMode::current() == DurabilityMode::Strict {
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")
+            .map_err(sqlite_io)?;
+    } else {
+        conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")
+            .map_err(sqlite_io)?;
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
         .map_err(sqlite_io)?;
+    }
     ensure_schema(&conn).map_err(sqlite_io)?;
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     Ok(StateDbHandle { conn })

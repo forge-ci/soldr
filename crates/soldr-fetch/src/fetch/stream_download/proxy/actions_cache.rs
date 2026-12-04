@@ -350,14 +350,14 @@ async fn local(
 ) -> io::Result<Option<Value>> {
     let store = &inner.store;
     if method == "GetCacheEntryDownloadURL" {
-        if let Some(hit) = restore(store, job, id, request)? {
+        if let Some(hit) = restore(store, job, id, request).await? {
             return Ok(Some(hit));
         }
         if let Some(lookup) = peer::Lookup::from_job(job, request) {
             return match peer::restore(inner, lookup).await {
-                Some(record) => {
-                    restore_response(store, job, id, &record.key, &record.digest).map(Some)
-                }
+                Some(record) => restore_response(store, job, id, &record.key, &record.digest)
+                    .await
+                    .map(Some),
                 None => Ok(None),
             };
         }
@@ -379,7 +379,7 @@ async fn local(
             }
             fs::create_dir_all(store.join("actions-blobs"))?;
             fs::create_dir_all(&staging)?;
-            store::write_atomic(store, &staging.join("reserved"), b"")?;
+            store::write_atomic_async(store, staging.join("reserved"), Vec::new()).await?;
             Ok(Some(
                 json!({"ok": true, "signedUploadUrl": job.blob_url(id, "put", &upload)}),
             ))
@@ -391,29 +391,38 @@ async fn local(
             let Some(digest) = blob::publish(store, &staging, size).await? else {
                 return Ok(Some(json!({"ok": false})));
             };
-            if let Some(parent) = entry_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut entry = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
-            serde_json::to_writer(
-                &mut entry,
-                &Entry {
-                    key: request.key.clone(),
-                    digest: digest.clone(),
-                },
-            )?;
-            entry.as_file().sync_all()?;
-            let saved = match entry.persist_noclobber(&entry_path) {
+            let record = Entry {
+                key: request.key.clone(),
+                digest: digest.clone(),
+            };
+            let tmp_dir = store.join("tmp");
+            let publish_path = entry_path.clone();
+            let published = tokio::task::spawn_blocking(move || {
+                if let Some(parent) = publish_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut entry = tempfile::NamedTempFile::new_in(tmp_dir)?;
+                serde_json::to_writer(&mut entry, &record)?;
+                soldr_platform::durability::sync_before_publish(entry.as_file())?;
+                entry
+                    .into_temp_path()
+                    .persist_noclobber(&publish_path)
+                    .map_err(|error| error.error)?;
+                soldr_platform::durability::record_published(&publish_path);
+                Ok::<(), io::Error>(())
+            })
+            .await?;
+            let saved = match published {
                 Ok(_) => {
                     if let Some(lookup) = peer::Lookup::from_job(job, request) {
                         peer::record(inner, &lookup, &digest, size).await;
                     }
                     true
                 }
-                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     load_entry(store, &entry_path).is_some()
                 }
-                Err(error) => return Err(error.error),
+                Err(error) => return Err(error),
             };
             let _ = fs::remove_dir_all(staging);
             Ok(Some(json!({"ok": saved, "entryId": "1"})))
@@ -428,9 +437,9 @@ fn load_entry(store: &Path, path: &Path) -> Option<Entry> {
         .then_some(entry)
 }
 
-fn grant_archive(store: &Path, id: &str, digest: &str) -> io::Result<()> {
+async fn grant_archive(store: &Path, id: &str, digest: &str) -> io::Result<()> {
     let grants = store.join("tmp").join("actions-downloads").join(id);
-    store::write_atomic(store, &grants.join(digest), b"")?;
+    store::write_atomic_async(store, grants.join(digest), Vec::new()).await?;
     store::touch(&store::actions_blob_path(store, digest));
     Ok(())
 }
@@ -458,7 +467,12 @@ pub(super) fn live_archive_grants(store: &Path) -> std::collections::HashSet<Str
     grants
 }
 
-fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Result<Option<Value>> {
+async fn restore(
+    store: &Path,
+    job: &Job,
+    id: &str,
+    request: &CacheRequest,
+) -> io::Result<Option<Value>> {
     for reference in job.refs() {
         let scope = job.scope(store, reference, &request.version);
         let entry = load_entry(
@@ -467,20 +481,22 @@ fn restore(store: &Path, job: &Job, id: &str, request: &CacheRequest) -> io::Res
         )
         .or_else(|| prefix_entry(store, &scope, request));
         if let Some(entry) = entry {
-            return restore_response(store, job, id, &entry.key, &entry.digest).map(Some);
+            return restore_response(store, job, id, &entry.key, &entry.digest)
+                .await
+                .map(Some);
         }
     }
     Ok(None)
 }
 
-fn restore_response(
+async fn restore_response(
     store: &Path,
     job: &Job,
     id: &str,
     key: &str,
     digest: &str,
 ) -> io::Result<Value> {
-    grant_archive(store, id, digest)?;
+    grant_archive(store, id, digest).await?;
     Ok(json!({
         "ok": true,
         "matchedKey": key,

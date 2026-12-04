@@ -90,6 +90,7 @@ pub(crate) fn run_gc_cargo_command(args: GcCargoArgs) -> Result<(), SoldrError> 
         ));
     }
     if outcome.exit_code != 0 {
+        drop(soldr_platform::durability::FlushGuard::default());
         std::process::exit(outcome.exit_code);
     }
     Ok(())

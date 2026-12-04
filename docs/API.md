@@ -1580,6 +1580,16 @@ soldr cache flush
 soldr cache flush --json
 ```
 
+#### Cache durability
+
+`SOLDR_DURABILITY=async` (also `async-on-exit`, the default) publishes
+Soldr-native cache files atomically and defers disk synchronization to explicit
+flushes and graceful shutdown. `SOLDR_DURABILITY=none` relies on the OS page
+cache for disk writeback. Both modes allow data loss if power fails before
+writeback. `SOLDR_DURABILITY=strict` synchronizes cache files before publication
+and restores SQLite's normal WAL checkpoint policy. These modes apply to
+Soldr-native writes. The embedded compiler cache controls its own durability.
+
 #### `soldr cache shutdown`
 
 Checkpoint the embedded cache, request graceful daemon shutdown, and by default

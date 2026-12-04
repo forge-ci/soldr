@@ -51,8 +51,7 @@ pub(super) fn replace_actions_blob(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    persist(temp, &path)
 }
 
 fn url_key(url: &str) -> String {
@@ -73,9 +72,30 @@ pub fn write_atomic(store: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let mut temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
     io::Write::write_all(&mut temp, bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
+    persist(temp, path)
+}
+
+pub(super) async fn write_atomic_async(
+    store: &Path,
+    path: PathBuf,
+    bytes: Vec<u8>,
+) -> io::Result<()> {
+    let store = store.to_path_buf();
+    tokio::task::spawn_blocking(move || write_atomic(&store, &path, &bytes)).await?
+}
+
+/// Close the write handle before the atomic rename, then record the final path.
+pub(super) fn persist(temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    soldr_platform::durability::sync_before_publish(temp.as_file())?;
+    temp.into_temp_path()
+        .persist(path)
+        .map_err(|error| error.error)?;
+    soldr_platform::durability::record_published(path);
     Ok(())
+}
+
+pub(super) async fn persist_async(temp: tempfile::NamedTempFile, path: PathBuf) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || persist(temp, &path)).await?
 }
 
 /// Continue spooling a verified download outside a store that stopped accepting writes.
@@ -97,6 +117,15 @@ pub fn index_record(store: &Path, url: &str, digest: &str) -> io::Result<()> {
         &sharded(store, "index", &url_key(url)),
         digest.as_bytes(),
     )
+}
+
+pub(super) async fn index_record_async(store: &Path, url: &str, digest: &str) -> io::Result<()> {
+    write_atomic_async(
+        store,
+        sharded(store, "index", &url_key(url)),
+        digest.as_bytes().to_vec(),
+    )
+    .await
 }
 
 /// The recorded digest for `url`, when its blob is still present.
@@ -182,17 +211,17 @@ pub fn mutable_load(store: &Path, url: &str) -> Option<MutableEntry> {
 
 /// Validators and content type saved beside a mutable body.
 #[derive(Default)]
-pub struct MutableMeta<'a> {
-    pub etag: Option<&'a str>,
-    pub last_modified: Option<&'a str>,
-    pub content_type: Option<&'a str>,
+pub struct MutableMeta {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_type: Option<String>,
 }
 
 pub fn mutable_store(
     store: &Path,
     url: &str,
     body: Option<&[u8]>,
-    meta_fields: &MutableMeta<'_>,
+    meta_fields: &MutableMeta,
 ) -> io::Result<()> {
     let (body_path, meta) = mutable_paths(store, url);
     if let Some(bytes) = body {
@@ -200,10 +229,10 @@ pub fn mutable_store(
     }
     let text = format!(
         "{}\n{}\n{}\n{}\n",
-        meta_fields.etag.unwrap_or_default(),
-        meta_fields.last_modified.unwrap_or_default(),
+        meta_fields.etag.as_deref().unwrap_or_default(),
+        meta_fields.last_modified.as_deref().unwrap_or_default(),
         now_ms(),
-        meta_fields.content_type.unwrap_or_default(),
+        meta_fields.content_type.as_deref().unwrap_or_default(),
     );
     write_atomic(store, &meta, text.as_bytes())
 }
