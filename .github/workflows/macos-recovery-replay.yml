@@ -44,6 +44,9 @@ jobs:
   fleet:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
@@ -54,6 +57,9 @@ jobs:
     # fires for every label, so the gate is on the label that was applied.
     if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-apple-darwin
@@ -69,6 +75,9 @@ jobs:
     needs: [fleet, build]
     if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       use_forge_pool: true

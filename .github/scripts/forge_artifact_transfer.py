@@ -13,6 +13,7 @@ Zero third-party dependencies (Python 3 stdlib only) so it runs identically on:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import http.client
 import json
@@ -27,15 +28,23 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 CHUNK_SIZE = 64 * 1024
 VALID_PRIORITIES = ("high", "normal", "low")
 DEFAULT_PRIORITY = "normal"
+VALID_COMPRESS_MODES = ("auto", "zstd", "none")
+DEFAULT_COMPRESS = "auto"
 LOCAL_LAN_PROBE_TIMEOUT_SECS = 2.0
 LOCAL_LAN_STREAM_TIMEOUT_SECS = 120.0
+OIDC_TIMEOUT_SECS = 10.0
+DIRECT_R2_MIN_BYTES = 8 * 1024 * 1024
+DIRECT_R2_MAX_WORKERS = 3
+DIRECT_R2_MAX_PART_RETRIES = 3
+DIRECT_R2_INITIAL_BACKOFF_SECS = 0.25
+DIRECT_R2_MAX_BACKOFF_SECS = 30.0
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,58 @@ class DaemonHandoffResult:
 class UploadResult:
     size_bytes: int
     sha256: str
+    mode: str = "direct"
+
+
+@dataclass(frozen=True)
+class DirectR2Part:
+    part_number: int
+    offset: int
+    size: int
+    url: str
+
+
+@dataclass(frozen=True)
+class DirectR2Session:
+    upload_id: str
+    r2_upload_id: str
+    parts: tuple[DirectR2Part, ...]
+
+
+@dataclass(frozen=True)
+class DirectR2CompletedPart:
+    part_number: int
+    etag: str
+
+
+@dataclass(frozen=True)
+class DirectR2InitPayload:
+    size_bytes: int
+    sha256: str
+    content_type: str
+    ttl_secs: int | None = None
+
+
+@dataclass(frozen=True)
+class DirectR2CompletePayload:
+    upload_id: str
+    r2_upload_id: str
+    parts: tuple[DirectR2CompletedPart, ...]
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class DirectR2PartPutResponse:
+    status: int
+    etag: str | None
+    body: str
+
+
+@dataclass(frozen=True)
+class DirectR2PartAttempt:
+    completed: DirectR2CompletedPart | None
+    error: str | None
 
 
 @dataclass(frozen=True)
@@ -102,11 +163,29 @@ class NativeTelemetry:
     size_bytes: int
 
 
+@dataclass(frozen=True)
+class PurgePrefixResult:
+    deleted: int
+    bytes_reclaimed: int
+
+
 def _default_daemon_url() -> str | None:
     return (
         os.environ.get("FORGE_ARTIFACT_UPLOADER_URL")
         or os.environ.get("FORGE_ARTIFACT_DAEMON_URL")
         or None
+    )
+
+
+def _default_use_oidc() -> bool:
+    raw = os.environ.get("FORGE_ARTIFACT_USE_OIDC", "").strip().lower()
+    return raw in ("1", "true", "yes")
+
+
+def _oidc_env_available() -> bool:
+    return bool(
+        _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+        and _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
     )
 
 
@@ -200,6 +279,103 @@ def _optional_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _first_int(mapping: object, *keys: str) -> int:
+    if not isinstance(mapping, dict):
+        return 0
+    for key in keys:
+        val = _optional_int(mapping.get(key))
+        if val is not None:
+            return val
+    return 0
+
+
+def _extract_json_str_field(body_text: str, field: str, context: str) -> str:
+    try:
+        parsed: object = json.loads(body_text) if body_text.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{context} returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"{context} returned non-object JSON")
+    value = _optional_str(parsed.get(field))
+    if value is None:
+        raise RuntimeError(f"{context} missing '{field}'")
+    return value
+
+
+def _build_oidc_request_url(base_req_url: str, audience: str) -> str:
+    if base_req_url.endswith(("?", "&")):
+        sep = ""
+    elif "?" in base_req_url:
+        sep = "&"
+    else:
+        sep = "?"
+    query = urllib.parse.urlencode({"audience": audience})
+    return f"{base_req_url}{sep}{query}"
+
+
+def exchange_github_oidc_token(
+    cache_url: str,
+    audience: str | None = None,
+    timeout_s: float = OIDC_TIMEOUT_SECS,
+) -> str:
+    """Exchange a GitHub Actions OIDC JWT for a run-scoped `fo1.*` bearer token."""
+    req_url = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+    req_token = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+    if not req_url or not req_token:
+        raise RuntimeError(
+            "GitHub Actions OIDC environment variables "
+            "ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN "
+            "are required"
+        )
+    base = cache_url.rstrip("/")
+    resolved_audience = audience if audience else base
+    oidc_url = _build_oidc_request_url(req_url, resolved_audience)
+    try:
+        oidc_resp = _http_json_request(
+            "GET", oidc_url, token=req_token, timeout=timeout_s
+        )
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GitHub OIDC token request failed: {exc.reason}") from exc
+    if not (200 <= oidc_resp.status < 300):
+        raise RuntimeError(f"GitHub OIDC token request failed: HTTP {oidc_resp.status}")
+    jwt = _extract_json_str_field(oidc_resp.body_text, "value", "GitHub OIDC response")
+
+    exchange_url = f"{base}/v1/auth/oidc"
+    try:
+        exchange_resp = _http_json_request(
+            "POST",
+            exchange_url,
+            payload_json=json.dumps({"token": jwt}),
+            timeout=timeout_s,
+        )
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"OIDC token exchange failed: {exc.reason}") from exc
+    if not (200 <= exchange_resp.status < 300):
+        raise RuntimeError(f"OIDC token exchange failed: HTTP {exchange_resp.status}")
+    return _extract_json_str_field(
+        exchange_resp.body_text, "token", "OIDC exchange response"
+    )
+
+
+def _resolve_auth_token(args: argparse.Namespace) -> str | None:
+    static_token = _optional_str(getattr(args, "token", None))
+    use_oidc = bool(getattr(args, "oidc", False)) or _default_use_oidc()
+    should_try_oidc = _oidc_env_available() and (use_oidc or not static_token)
+    if not should_try_oidc:
+        return static_token
+    try:
+        return exchange_github_oidc_token(args.cache_url)
+    except Exception as exc:
+        if static_token:
+            print(
+                f"forge-artifact: OIDC token exchange failed ({exc}); "
+                "falling back to static token",
+                file=sys.stderr,
+            )
+            return static_token
+        raise
+
+
 def _stream_put_file(
     url: str,
     tar_path: Path,
@@ -227,6 +403,246 @@ def _stream_put_file(
         conn.close()
 
 
+def _parse_direct_r2_part(item: object, file_size: int) -> DirectR2Part:
+    if not isinstance(item, dict):
+        raise RuntimeError("direct-r2/init part entry must be a JSON object")
+    part_number = _optional_int(item.get("part_number"))
+    offset = _optional_int(item.get("offset"))
+    size = _optional_int(item.get("size"))
+    url = _optional_str(item.get("url"))
+    if (
+        part_number is None
+        or part_number < 1
+        or offset is None
+        or offset < 0
+        or size is None
+        or size <= 0
+        or offset + size > file_size
+        or url is None
+    ):
+        raise RuntimeError(f"invalid direct-r2 part descriptor: {item!r}")
+    return DirectR2Part(part_number=part_number, offset=offset, size=size, url=url)
+
+
+def _init_direct_r2_session(
+    base: str,
+    token: str | None,
+    key: str,
+    file_digest: FileDigest,
+    ttl_secs: int | None,
+) -> DirectR2Session | None:
+    init_req = DirectR2InitPayload(
+        size_bytes=file_digest.size_bytes,
+        sha256=file_digest.sha256,
+        content_type="application/octet-stream",
+        ttl_secs=ttl_secs,
+    )
+    init_body = {k: v for k, v in asdict(init_req).items() if v is not None}
+    resp = _http_json_request(
+        "POST",
+        f"{base}/v1/direct-r2/init/{key.lstrip('/')}",
+        token=token,
+        payload_json=json.dumps(init_body),
+        timeout=30.0,
+    )
+    if resp.status in (404, 405, 501):
+        return None
+    if not (200 <= resp.status < 300):
+        raise RuntimeError(f"direct-r2/init HTTP {resp.status}: {resp.body_text}")
+    parsed: object = json.loads(resp.body_text) if resp.body_text.strip() else {}
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"invalid direct-r2/init JSON: {resp.body_text}")
+    mode = _optional_str(parsed.get("mode"))
+    if mode != "direct_r2":
+        return None
+    upload_id = _optional_str(parsed.get("upload_id"))
+    r2_upload_id = _optional_str(parsed.get("r2_upload_id"))
+    raw_parts = parsed.get("parts")
+    if (
+        not upload_id
+        or not r2_upload_id
+        or not isinstance(raw_parts, list)
+        or not raw_parts
+    ):
+        raise RuntimeError(f"invalid direct-r2/init response: {resp.body_text}")
+    parts = tuple(
+        _parse_direct_r2_part(item, file_digest.size_bytes) for item in raw_parts
+    )
+    return DirectR2Session(
+        upload_id=upload_id,
+        r2_upload_id=r2_upload_id,
+        parts=parts,
+    )
+
+
+def _put_direct_r2_part_once(
+    tar_path: Path, part: DirectR2Part
+) -> DirectR2PartPutResponse:
+    parsed = urllib.parse.urlparse(part.url)
+    conn = _open_http_conn(parsed, timeout=300.0)
+    path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    try:
+        # CRITICAL: zero Authorization header on presigned R2 URLs!
+        conn.putrequest("PUT", path)
+        conn.putheader("Content-Length", str(part.size))
+        conn.endheaders()
+        with tar_path.open("rb") as f:
+            f.seek(part.offset)
+            remaining = part.size
+            while remaining > 0:
+                chunk = f.read(min(CHUNK_SIZE, remaining))
+                if not chunk:
+                    raise RuntimeError(
+                        f"short read on direct-r2 part {part.part_number}"
+                    )
+                conn.send(chunk)
+                remaining -= len(chunk)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", "replace")
+        raw_etag = resp.getheader("ETag")
+        etag = (
+            raw_etag.strip() if isinstance(raw_etag, str) and raw_etag.strip() else None
+        )
+        return DirectR2PartPutResponse(status=resp.status, etag=etag, body=body)
+    finally:
+        conn.close()
+
+
+def _attempt_direct_r2_part_put(
+    tar_path: Path, part: DirectR2Part
+) -> DirectR2PartAttempt:
+    try:
+        put_resp = _put_direct_r2_part_once(tar_path, part)
+    except (OSError, http.client.HTTPException) as exc:
+        return DirectR2PartAttempt(completed=None, error=f"network error: {exc}")
+    if 200 <= put_resp.status < 300:
+        if put_resp.etag:
+            return DirectR2PartAttempt(
+                completed=DirectR2CompletedPart(
+                    part_number=part.part_number, etag=put_resp.etag
+                ),
+                error=None,
+            )
+        return DirectR2PartAttempt(completed=None, error="missing ETag header")
+    if put_resp.status in (400, 403, 404, 413):
+        raise RuntimeError(
+            f"direct-r2 part {part.part_number} HTTP {put_resp.status}: {put_resp.body}"
+        )
+    return DirectR2PartAttempt(
+        completed=None, error=f"HTTP {put_resp.status}: {put_resp.body}"
+    )
+
+
+def _upload_direct_r2_part(
+    tar_path: Path,
+    part: DirectR2Part,
+    *,
+    max_retries: int | None = None,
+    initial_backoff: float | None = None,
+) -> DirectR2CompletedPart:
+    retries = DIRECT_R2_MAX_PART_RETRIES if max_retries is None else max_retries
+    backoff = (
+        DIRECT_R2_INITIAL_BACKOFF_SECS if initial_backoff is None else initial_backoff
+    )
+    last_err = "unknown error"
+    for attempt in range(retries + 1):
+        res = _attempt_direct_r2_part_put(tar_path, part)
+        if res.completed is not None:
+            return res.completed
+        last_err = res.error or last_err
+        if attempt < retries:
+            time.sleep(backoff)
+            backoff = min(backoff * 2.0, DIRECT_R2_MAX_BACKOFF_SECS)
+    raise RuntimeError(
+        f"direct-r2 part {part.part_number} failed after {retries} retries: {last_err}"
+    )
+
+
+def _upload_direct_r2_parts_concurrent(
+    tar_path: Path,
+    parts: tuple[DirectR2Part, ...],
+    *,
+    max_workers: int | None = None,
+) -> list[DirectR2CompletedPart]:
+    workers = DIRECT_R2_MAX_WORKERS if max_workers is None else max_workers
+    worker_count = max(1, min(workers, len(parts)))
+    completed: list[DirectR2CompletedPart] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [
+            pool.submit(_upload_direct_r2_part, tar_path, part) for part in parts
+        ]
+        try:
+            for fut in concurrent.futures.as_completed(futures):
+                completed.append(fut.result())
+        except Exception:
+            for fut in futures:
+                fut.cancel()
+            raise
+    completed.sort(key=lambda p: p.part_number)
+    return completed
+
+
+def _complete_direct_r2_upload(
+    base: str,
+    token: str | None,
+    key: str,
+    session: DirectR2Session,
+    completed_parts: list[DirectR2CompletedPart],
+    file_digest: FileDigest,
+) -> UploadResult:
+    complete_req = DirectR2CompletePayload(
+        upload_id=session.upload_id,
+        r2_upload_id=session.r2_upload_id,
+        parts=tuple(completed_parts),
+        sha256=file_digest.sha256,
+        size_bytes=file_digest.size_bytes,
+    )
+    resp = _http_json_request(
+        "POST",
+        f"{base}/v1/direct-r2/complete/{key.lstrip('/')}",
+        token=token,
+        payload_json=json.dumps(asdict(complete_req)),
+        timeout=300.0,
+    )
+    if not (200 <= resp.status < 300):
+        raise RuntimeError(f"direct-r2/complete HTTP {resp.status}: {resp.body_text}")
+    parsed_body: object = json.loads(resp.body_text) if resp.body_text.strip() else {}
+    if isinstance(parsed_body, dict):
+        remote_sha = _optional_str(parsed_body.get("sha256"))
+        if remote_sha and remote_sha.lower() != file_digest.sha256.lower():
+            raise RuntimeError(
+                f"upload SHA-256 mismatch: expected {file_digest.sha256}, "
+                f"server reported {remote_sha}"
+            )
+    return UploadResult(
+        size_bytes=file_digest.size_bytes,
+        sha256=file_digest.sha256,
+        mode="direct-r2",
+    )
+
+
+def _try_upload_direct_r2(
+    base: str,
+    token: str | None,
+    key: str,
+    tar_path: Path,
+    ttl_secs: int | None,
+    file_digest: FileDigest,
+    *,
+    min_bytes: int | None = None,
+) -> UploadResult | None:
+    threshold = DIRECT_R2_MIN_BYTES if min_bytes is None else min_bytes
+    if threshold <= 0 or file_digest.size_bytes < threshold:
+        return None
+    session = _init_direct_r2_session(base, token, key, file_digest, ttl_secs)
+    if session is None:
+        return None
+    completed_parts = _upload_direct_r2_parts_concurrent(tar_path, session.parts)
+    return _complete_direct_r2_upload(
+        base, token, key, session, completed_parts, file_digest
+    )
+
+
 def upload_direct_streaming(
     cache_url: str,
     token: str | None,
@@ -234,9 +650,23 @@ def upload_direct_streaming(
     tar_path: Path,
     ttl_secs: int | None,
     digest: FileDigest | None = None,
+    *,
+    direct_r2_min_bytes: int | None = None,
 ) -> UploadResult:
     file_digest = digest if digest is not None else sha256_file(tar_path)
     base = cache_url.rstrip("/")
+    direct_r2_res = _try_upload_direct_r2(
+        base,
+        token,
+        key,
+        tar_path,
+        ttl_secs,
+        file_digest,
+        min_bytes=direct_r2_min_bytes,
+    )
+    if direct_r2_res is not None:
+        return direct_r2_res
+
     headers = {
         "Content-Type": "application/octet-stream",
         "Content-Length": str(file_digest.size_bytes),
@@ -264,7 +694,11 @@ def upload_direct_streaming(
                 f"upload SHA-256 mismatch: expected {file_digest.sha256}, "
                 f"server reported {remote_sha}"
             )
-    return UploadResult(size_bytes=file_digest.size_bytes, sha256=file_digest.sha256)
+    return UploadResult(
+        size_bytes=file_digest.size_bytes,
+        sha256=file_digest.sha256,
+        mode="direct",
+    )
 
 
 def _normalize_native_path(base_dir: Path, raw_path: str) -> str:
@@ -310,11 +744,30 @@ def _native_subcommand_supports_flag(native: str, subcmd: str, flag: str) -> boo
     return proc.returncode == 0 and flag in help_text
 
 
+def _maybe_append_native_flag(
+    cmd: list[str],
+    native: str,
+    subcmd: str,
+    flag: str,
+    value: str,
+    supported: bool | None = None,
+) -> None:
+    can_forward = (
+        supported
+        if supported is not None
+        else _native_subcommand_supports_flag(native, subcmd, flag)
+    )
+    if can_forward:
+        cmd += [flag, value]
+
+
 def _build_native_handoff_cmd(
     native: str,
     args: argparse.Namespace,
     *,
     supports_priority: bool | None = None,
+    supports_compress: bool | None = None,
+    token: str | None = None,
 ) -> list[str]:
     cmd = [native, "handoff", "--key", args.key, "--cache-url", args.cache_url]
     base_dir = Path(args.base_dir) if args.base_dir else None
@@ -328,18 +781,21 @@ def _build_native_handoff_cmd(
         cmd += ["--path", norm_p]
     if args.daemon_url:
         cmd += ["--daemon-url", args.daemon_url]
-    if args.token:
-        cmd += ["--token", args.token, "--fallback-direct"]
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
+    if resolved_token:
+        cmd += ["--token", resolved_token, "--fallback-direct"]
     if args.ttl_secs is not None:
         cmd += ["--ttl-secs", str(args.ttl_secs)]
     priority = _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
-    can_forward_priority = (
-        supports_priority
-        if supports_priority is not None
-        else _native_subcommand_supports_flag(native, "handoff", "--priority")
+    _maybe_append_native_flag(
+        cmd, native, "handoff", "--priority", priority, supported=supports_priority
     )
-    if can_forward_priority:
-        cmd += ["--priority", priority]
+    compress = _optional_str(getattr(args, "compress", None)) or DEFAULT_COMPRESS
+    _maybe_append_native_flag(
+        cmd, native, "handoff", "--compress", compress, supported=supports_compress
+    )
     return cmd
 
 
@@ -380,16 +836,24 @@ def _parse_last_json_object(stdout: str) -> object:
     return None
 
 
+def _normalize_handoff_mode(
+    via: str | None, raw_mode: str | None, default_mode: str
+) -> str:
+    if via in ("direct_r2", "direct-r2") or raw_mode in ("direct_r2", "direct-r2"):
+        return "direct-r2"
+    if via == "daemon":
+        return "daemon"
+    if via in ("direct_upload", "direct"):
+        return "direct"
+    return default_mode
+
+
 def _parse_native_handoff_telemetry(stdout: str, default_mode: str) -> NativeTelemetry:
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
         via = _optional_str(parsed.get("via"))
-        if via == "daemon":
-            mode = "daemon"
-        elif via in ("direct_upload", "direct"):
-            mode = "direct"
-        else:
-            mode = default_mode
+        raw_mode = _optional_str(parsed.get("mode"))
+        mode = _normalize_handoff_mode(via, raw_mode, default_mode)
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
         return NativeTelemetry(mode=mode, size_bytes=size_bytes)
     return NativeTelemetry(mode=default_mode, size_bytes=0)
@@ -412,8 +876,10 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
     return NativeTelemetry(mode="redirect-r2", size_bytes=0)
 
 
-def _run_native_handoff(native: str, args: argparse.Namespace) -> int:
-    cmd = _build_native_handoff_cmd(native, args)
+def _run_native_handoff(
+    native: str, args: argparse.Namespace, *, token: str | None = None
+) -> int:
+    cmd = _build_native_handoff_cmd(native, args, token=token)
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         default_mode = "daemon" if args.daemon_url else "direct"
@@ -483,9 +949,10 @@ def _try_daemon_handoff(
 
 
 def cmd_handoff(args: argparse.Namespace) -> int:
+    token = _resolve_auth_token(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
-        return _run_native_handoff(native, args)
+        return _run_native_handoff(native, args, token=token)
 
     start = time.monotonic()
     with tempfile.NamedTemporaryFile(
@@ -521,7 +988,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
                 return 0
         upload_res = upload_direct_streaming(
             args.cache_url,
-            args.token,
+            token,
             args.key,
             tmp_tar,
             args.ttl_secs,
@@ -529,7 +996,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         )
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
-            f"[forge-artifact] action=handoff mode=direct "
+            f"[forge-artifact] action=handoff mode={upload_res.mode} "
             f"key={args.key} handoff_ms={elapsed_ms} "
             f"bytes={upload_res.size_bytes} sha256_ok=true"
         )
@@ -609,7 +1076,11 @@ def _stream_download(
             time.sleep(0.25 * attempts)
 
 
-def _download_plain(url: str, dest_file: Path) -> DownloadResult:
+_RETRYABLE_R2_GET_STATUSES = frozenset({429, 500, 502, 503, 504})
+_DOWNLOAD_PLAIN_MAX_BACKOFF_SECS = 8.0
+
+
+def _download_plain_once(url: str, dest_file: Path) -> DownloadResult:
     hasher = hashlib.sha256()
     total = 0
     with urllib.request.urlopen(url, timeout=600.0) as resp, dest_file.open("wb") as f:
@@ -625,6 +1096,49 @@ def _download_plain(url: str, dest_file: Path) -> DownloadResult:
         sha256=hasher.hexdigest(),
         mode="redirect-r2",
     )
+
+
+def _download_plain(
+    url: str,
+    dest_file: Path,
+    *,
+    max_attempts: int = 5,
+    initial_backoff_s: float = 0.5,
+) -> DownloadResult:
+    attempts = max(1, max_attempts)
+    for attempt in range(attempts):
+        try:
+            return _download_plain_once(url, dest_file)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in _RETRYABLE_R2_GET_STATUSES or attempt + 1 >= attempts:
+                raise
+            delay = min(
+                initial_backoff_s * (2**attempt), _DOWNLOAD_PLAIN_MAX_BACKOFF_SECS
+            )
+            print(
+                f"forge-artifact: presigned GET HTTP {exc.code} "
+                f"(attempt {attempt + 1}/{attempts}); retrying in {delay:.2f}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+        except (
+            urllib.error.URLError,
+            http.client.IncompleteRead,
+            TimeoutError,
+            OSError,
+        ) as exc:
+            if attempt + 1 >= attempts:
+                raise
+            delay = min(
+                initial_backoff_s * (2**attempt), _DOWNLOAD_PLAIN_MAX_BACKOFF_SECS
+            )
+            print(
+                f"forge-artifact: presigned GET transient error ({type(exc).__name__}) "
+                f"(attempt {attempt + 1}/{attempts}); retrying in {delay:.2f}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    raise RuntimeError("presigned GET retry loop exhausted unexpectedly")
 
 
 def _try_local_lan_fetch(
@@ -686,6 +1200,7 @@ def _build_native_fetch_cmd(
     args: argparse.Namespace,
     *,
     supports_daemon_url: bool | None = None,
+    token: str | None = None,
 ) -> list[str]:
     cmd = [
         native,
@@ -701,17 +1216,21 @@ def _build_native_fetch_cmd(
     ]
     if args.extract:
         cmd.append("--extract")
-    if args.token:
-        cmd += ["--token", args.token]
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
+    if resolved_token:
+        cmd += ["--token", resolved_token]
     daemon_url = _optional_str(getattr(args, "daemon_url", None))
     if daemon_url:
-        can_forward = (
-            supports_daemon_url
-            if supports_daemon_url is not None
-            else _native_subcommand_supports_flag(native, "fetch", "--daemon-url")
+        _maybe_append_native_flag(
+            cmd,
+            native,
+            "fetch",
+            "--daemon-url",
+            daemon_url,
+            supported=supports_daemon_url,
         )
-        if can_forward:
-            cmd += ["--daemon-url", daemon_url]
     return cmd
 
 
@@ -720,8 +1239,11 @@ def _run_native_fetch(
     args: argparse.Namespace,
     *,
     supports_daemon_url: bool | None = None,
+    token: str | None = None,
 ) -> int:
-    cmd = _build_native_fetch_cmd(native, args, supports_daemon_url=supports_daemon_url)
+    cmd = _build_native_fetch_cmd(
+        native, args, supports_daemon_url=supports_daemon_url, token=token
+    )
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
@@ -741,15 +1263,52 @@ def _finalize_fetched_tar(tmp_tar: Path, out_path: Path, extract: bool) -> None:
         shutil.move(str(tmp_tar), str(out_path))
 
 
+DIRECT_R2_READY_MIN_WAIT_SECS = 180.0
+
+
+def _is_direct_r2_inflight_conflict(resp: HttpResponse) -> bool:
+    if resp.status != 409:
+        return False
+    body = resp.body_text.lower()
+    return "directly to r2" in body or "retry once ready" in body
+
+
+def _should_retry_lease(
+    resp: HttpResponse,
+    now: float,
+    not_found_deadline: float,
+    direct_r2_deadline: float,
+) -> bool:
+    if resp.status in (404, 429, 500, 502, 503, 504) and now < not_found_deadline:
+        return True
+    return _is_direct_r2_inflight_conflict(resp) and now < direct_r2_deadline
+
+
 def _acquire_lease(
-    base: str, key: str, token: str | None, wait_secs: int
+    base: str,
+    key: str,
+    token: str | None,
+    wait_secs: int,
+    *,
+    direct_r2_min_wait_secs: float = DIRECT_R2_READY_MIN_WAIT_SECS,
+    poll_interval_secs: float = 0.5,
 ) -> LeaseResponse:
     lease_url = f"{base}/v1/lease/{key.lstrip('/')}"
-    deadline = time.monotonic() + float(wait_secs)
+    start = time.monotonic()
+    not_found_deadline = start + float(wait_secs)
+    direct_r2_deadline = start + max(float(wait_secs), direct_r2_min_wait_secs)
+    last_wait_log = 0.0
     while True:
         resp = _http_json_request("POST", lease_url, token=token, timeout=20.0)
-        if resp.status == 404 and time.monotonic() < deadline:
-            time.sleep(0.5)
+        now = time.monotonic()
+        if _should_retry_lease(resp, now, not_found_deadline, direct_r2_deadline):
+            if _is_direct_r2_inflight_conflict(resp) and now - last_wait_log >= 15.0:
+                print(
+                    f"[forge-artifact] waiting for in-flight direct-to-R2 upload "
+                    f"key={key} elapsed_s={int(now - start)}"
+                )
+                last_wait_log = now
+            time.sleep(poll_interval_secs)
             continue
         if not (200 <= resp.status < 300):
             raise RuntimeError(f"lease failed HTTP {resp.status}: {resp.body_text}")
@@ -822,7 +1381,12 @@ def _download_from_lease(
     lease: LeaseResponse,
     args: argparse.Namespace,
     tmp_tar: Path,
+    *,
+    token: str | None = None,
 ) -> DownloadResult:
+    resolved_token = (
+        token if token is not None else _optional_str(getattr(args, "token", None))
+    )
     expected_sha = lease.sha256
     if lease.mode == "redirect_r2":
         if lease.url is None:
@@ -834,9 +1398,9 @@ def _download_from_lease(
         surl = lease.stream_url
         if not surl.startswith(("http://", "https://")):
             surl = f"{base}{surl}"
-        dl = _stream_download(surl, tmp_tar, token=args.token)
+        dl = _stream_download(surl, tmp_tar, token=resolved_token)
         if not expected_sha:
-            expected_sha = _head_sha256(base, args.key, args.token)
+            expected_sha = _head_sha256(base, args.key, resolved_token)
     else:
         raise RuntimeError(f"unknown lease mode: {lease.mode}")
 
@@ -852,13 +1416,17 @@ def _dispatch_native_fetch(
     daemon_url: str | None,
     args: argparse.Namespace,
     start: float,
+    *,
+    token: str | None = None,
 ) -> int:
     if daemon_url:
         if _native_subcommand_supports_flag(native, "fetch", "--daemon-url"):
-            return _run_native_fetch(native, args, supports_daemon_url=True)
+            return _run_native_fetch(
+                native, args, supports_daemon_url=True, token=token
+            )
         if _try_local_lan_fetch_and_extract(daemon_url, args, start):
             return 0
-    return _run_native_fetch(native, args, supports_daemon_url=False)
+    return _run_native_fetch(native, args, supports_daemon_url=False, token=token)
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -866,13 +1434,15 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     daemon_url = _resolve_fetch_daemon_url(args)
     native = shutil.which("forge-artifact")
     if native and not args.force_python:
-        return _dispatch_native_fetch(native, daemon_url, args, start)
+        token = _resolve_auth_token(args)
+        return _dispatch_native_fetch(native, daemon_url, args, start, token=token)
 
     if daemon_url and _try_local_lan_fetch_and_extract(daemon_url, args, start):
         return 0
 
+    token = _resolve_auth_token(args)
     base = args.cache_url.rstrip("/")
-    lease = _acquire_lease(base, args.key, args.token, args.wait_secs)
+    lease = _acquire_lease(base, args.key, token, args.wait_secs)
     out_path = Path(args.out)
 
     with tempfile.NamedTemporaryFile(
@@ -880,7 +1450,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     ) as tf:
         tmp_tar = Path(tf.name)
     try:
-        dl = _download_from_lease(base, lease, args, tmp_tar)
+        dl = _download_from_lease(base, lease, args, tmp_tar, token=token)
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
@@ -893,29 +1463,87 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         tmp_tar.unlink(missing_ok=True)
 
 
-def main() -> int:
+def purge_prefix(
+    cache_url: str,
+    prefix: str,
+    token: str | None,
+    timeout_s: float = 30.0,
+) -> PurgePrefixResult:
+    base = cache_url.rstrip("/")
+    purge_url = f"{base}/v1/artifacts/prefix/{prefix.lstrip('/')}"
+    resp = _http_json_request("DELETE", purge_url, token=token, timeout=timeout_s)
+    if not (200 <= resp.status < 300):
+        raise RuntimeError(f"purge-prefix HTTP {resp.status}: {resp.body_text}")
+    deleted = 0
+    bytes_reclaimed = 0
+    if resp.body_text.strip():
+        try:
+            parsed: object = json.loads(resp.body_text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            deleted = _first_int(
+                parsed,
+                "deleted",
+                "deleted_r2_objects",
+                "deleted_entries",
+                "deleted_count",
+            )
+            bytes_reclaimed = _first_int(
+                parsed, "bytes_reclaimed", "reclaimed_bytes", "freed_bytes"
+            )
+    return PurgePrefixResult(deleted=deleted, bytes_reclaimed=bytes_reclaimed)
+
+
+def cmd_purge_prefix(args: argparse.Namespace) -> int:
+    best_effort = bool(getattr(args, "best_effort", False))
+    try:
+        token = _resolve_auth_token(args)
+        res = purge_prefix(args.cache_url, args.prefix, token)
+    except Exception as exc:
+        if best_effort:
+            print(
+                f"forge-artifact: purge-prefix failed for {args.prefix} "
+                f"({exc}); ignoring (--best-effort)",
+                file=sys.stderr,
+            )
+            return 0
+        raise
+    print(
+        f"[forge-artifact] action=purge-prefix mode=r2 "
+        f"prefix={args.prefix} deleted={res.deleted} "
+        f"bytes_reclaimed={res.bytes_reclaimed}"
+    )
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Forge CI streaming artifact cache client"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+    default_cache_url = os.environ.get(
+        "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
+    )
 
     p_ho = sub.add_parser("handoff")
     p_ho.add_argument("--key", required=True)
     p_ho.add_argument("--path", dest="paths", action="append", required=True)
     p_ho.add_argument("--base-dir")
     p_ho.add_argument("--daemon-url", default=_default_daemon_url())
-    p_ho.add_argument(
-        "--cache-url",
-        default=os.environ.get(
-            "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
-        ),
-    )
+    p_ho.add_argument("--cache-url", default=default_cache_url)
     p_ho.add_argument("--token", default=os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN"))
+    p_ho.add_argument("--oidc", action="store_true")
     p_ho.add_argument("--ttl-secs", type=int, default=86400)
     p_ho.add_argument(
         "--priority",
         choices=VALID_PRIORITIES,
         default=DEFAULT_PRIORITY,
+    )
+    p_ho.add_argument(
+        "--compress",
+        choices=VALID_COMPRESS_MODES,
+        default=DEFAULT_COMPRESS,
     )
     p_ho.add_argument("--force-python", action="store_true")
 
@@ -924,23 +1552,37 @@ def main() -> int:
     p_fe.add_argument("--out", required=True)
     p_fe.add_argument("--extract", action="store_true")
     p_fe.add_argument("--daemon-url", default=_default_daemon_url())
-    p_fe.add_argument(
-        "--cache-url",
-        default=os.environ.get(
-            "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
-        ),
-    )
+    p_fe.add_argument("--cache-url", default=default_cache_url)
     p_fe.add_argument(
         "--token", default=os.environ.get("FORGE_ARTIFACT_DOWNLOAD_TOKEN")
     )
+    p_fe.add_argument("--oidc", action="store_true")
     p_fe.add_argument("--wait-secs", type=int, default=90)
     p_fe.add_argument("--force-python", action="store_true")
 
-    args = parser.parse_args()
+    p_purge = sub.add_parser("purge-prefix")
+    p_purge.add_argument("--cache-url", default=default_cache_url)
+    p_purge.add_argument("--prefix", required=True)
+    p_purge.add_argument(
+        "--token",
+        default=(
+            os.environ.get("FORGE_ARTIFACT_PURGE_TOKEN")
+            or os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN")
+        ),
+    )
+    p_purge.add_argument("--oidc", action="store_true")
+    p_purge.add_argument("--best-effort", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     if args.cmd == "handoff":
         return cmd_handoff(args)
     if args.cmd == "fetch":
         return cmd_fetch(args)
+    if args.cmd == "purge-prefix":
+        return cmd_purge_prefix(args)
     return 2
 
 

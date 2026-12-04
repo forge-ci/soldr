@@ -47,7 +47,11 @@ permissions:
 jobs:
   fleet:
     name: Select runner fleet
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 

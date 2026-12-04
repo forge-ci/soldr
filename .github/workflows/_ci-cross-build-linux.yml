@@ -126,6 +126,9 @@ jobs:
     name: cross-build ${{ inputs.target }} (linux host)
     runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable) != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
     env:
       # zstd-sys' build.rs probes pkg-config; pkg-config-rs refuses
       # cross-compile probes by default. Setting this 1 lets the probe
@@ -1020,6 +1023,9 @@ jobs:
             --key "$key" \
             --base-dir dist \
             --priority "${{ inputs.artifact_priority }}" \
+            --oidc \
+            --compress auto \
+            --ttl-secs 21600 \
             --path dist/package.tar.zst \
             --path "dist/${{ inputs.artifact_name }}-tests.tar.zst"; then
             echo "uploaded=true" >> "$GITHUB_OUTPUT"
