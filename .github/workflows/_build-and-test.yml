@@ -680,11 +680,17 @@ jobs:
             2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
             tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |
             awk -v summary="$GITHUB_STEP_SUMMARY" '
-              { print; fflush() }
-              /^[[:space:]]*(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|Summary|FAILURES|failures:|test result:|error:)([[:space:]]|$)/ && count < 120 {
-                if (count++ == 0) print "### Host validation results\n" >> summary
-                print "    " substr($0, 1, 1000) >> summary
-                fflush(summary)
+              {
+                print
+                fflush()
+                line = $0
+                gsub(/\033\[[0-9;]*[[:alpha:]]/, "", line)
+                sub(/^[[:space:]]*[0-9]+\.[0-9]+[[:space:]]+/, "", line)
+                if (line ~ /^[[:space:]]*(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|Summary|FAILURES|failures:|test result:|error:)([[:space:]]|$)/ && count < 120) {
+                  if (count++ == 0) print "### Host validation results\n" >> summary
+                  print "    " substr(line, 1, 1000) >> summary
+                  fflush(summary)
+                }
               }
             '
 
@@ -697,6 +703,7 @@ jobs:
           name: host-validation-${{ inputs.target }}
           path: ${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log
           if-no-files-found: ignore
+          include-hidden-files: true
 
       # soldr#1838 Phase 4: inspect the complete source-owned validation run,
       # not merely the optional local driver build. `always()` keeps the cache
