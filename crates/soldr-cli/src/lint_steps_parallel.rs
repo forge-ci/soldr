@@ -8,16 +8,17 @@
 //! store.
 
 use crate::cargo_front_door;
-use crate::cargo_front_door::porcelain_lint::StepOutcome;
+use crate::cargo_front_door::porcelain_lint::{self, StepOutcome};
 use crate::core::SoldrError;
 use crate::lint_steps::{
-    cargo_step_command, describe_command, prepare_cargo_step, spawn_guarded, target_arg_value,
-    PlannedStep,
+    cargo_step_command, describe_command, spawn_guarded, target_arg_value, PlannedStep,
 };
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -195,7 +196,6 @@ fn spawn_wave_step(
             "lint: non-cargo step scheduled in parallel wave".into(),
         ));
     };
-    prepare_cargo_step(args)?;
     let mut command = cargo_step_command(
         ctx.soldr,
         args,
@@ -248,8 +248,8 @@ fn spawn_wave_step(
 }
 
 /// Execute a wave of independent `clippy`/`dylint` steps concurrently with
-/// bounded parallelism, file-backed non-interleaved output, and fail-fast
-/// sibling cancellation.
+/// bounded parallelism and file-backed output. SDK preparation runs outside
+/// the check slots, and its result is shared by both lints for the target.
 pub(crate) fn run_parallel_wave(
     wave: &[&PlannedStep],
     soldr: &Path,
@@ -274,19 +274,148 @@ pub(crate) fn run_parallel_wave(
         verbose_progress,
     };
 
-    let mut next_to_launch = 0usize;
+    std::thread::scope(|scope| {
+        let mut preparations = HashMap::new();
+        let mut pending: Vec<_> = wave
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let target = match step {
+                    PlannedStep::Cargo { args, .. } => target_arg_value(args),
+                    PlannedStep::Extra(_) => None,
+                }
+                .filter(|target| target != crate::pyo3_detect::host_triple())
+                .filter(|_| !crate::core::flag("CARGO_NET_OFFLINE"));
+                if let Some(target) = &target {
+                    preparations
+                        .entry(target.clone())
+                        .or_insert_with(|| start_target_prep(scope, soldr, target.clone()));
+                }
+                (index, target)
+            })
+            .collect();
+        pending.sort_by_key(|(_, target)| target.is_some());
+        run_ready_steps(wave, &ctx, pending, &mut preparations, spawn_wave_step)
+    })
+}
+
+enum Preparation<'scope> {
+    Running(ScopedJoinHandle<'scope, Result<(), String>>),
+    Done(Result<(), String>),
+}
+
+impl Preparation<'_> {
+    fn poll(&mut self) -> Option<&Result<(), String>> {
+        if matches!(self, Self::Running(worker) if worker.is_finished()) {
+            let Self::Running(worker) = std::mem::replace(self, Self::Done(Ok(()))) else {
+                unreachable!("the worker just finished");
+            };
+            *self = Self::Done(
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err("SDK preparation worker panicked".into())),
+            );
+        }
+        match self {
+            Self::Running(_) => None,
+            Self::Done(result) => Some(result),
+        }
+    }
+}
+
+fn start_target_prep<'scope, 'env>(
+    scope: &'scope Scope<'scope, 'env>,
+    soldr: &'env Path,
+    target: String,
+) -> Preparation<'scope> {
+    let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
+        // Keep staging under the normal prepare locks. The Cargo child still
+        // resolves its own features and target-scoped compiler environment.
+        let mut command = Command::new(soldr);
+        command.args(["prepare", "--target", &target]);
+        command.env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1");
+        porcelain_lint::scrub_child_env(&mut command);
+        let output =
+            crate::platform::wait::output_for(&mut command, crate::platform::wait::WHOLE_COMMAND);
+        match output {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(format!(
+                "{}\n{}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    });
+    match spawn {
+        Ok(worker) => Preparation::Running(worker),
+        Err(error) => Preparation::Done(Err(error.to_string())),
+    }
+}
+
+fn prep_failure(index: usize, step: &PlannedStep, target: &str, error: &str) -> ParallelStepResult {
+    let PlannedStep::Cargo { label, args } = step else {
+        unreachable!("SDK preparation applies only to Cargo steps");
+    };
+    ParallelStepResult {
+        index,
+        label: label.clone(),
+        command_line: format!("soldr prepare --target {target}"),
+        args: args.clone(),
+        outcome: StepOutcome {
+            name: label.clone(),
+            exit_code: 1,
+            duration_ms: 0,
+        },
+        output: format!("lint: SDK preparation failed for {target}: {error}\n").into_bytes(),
+    }
+}
+
+fn run_ready_steps(
+    wave: &[&PlannedStep],
+    ctx: &WaveLaunchContext<'_>,
+    mut pending: Vec<(usize, Option<String>)>,
+    preparations: &mut HashMap<String, Preparation<'_>>,
+    spawn: impl Fn(usize, &PlannedStep, &WaveLaunchContext<'_>) -> Result<RunningStep, SoldrError>,
+) -> Result<ParallelWaveOutcome, SoldrError> {
+    let concurrency = ctx.concurrency;
     let mut active: Vec<RunningStep> = Vec::with_capacity(concurrency);
     let mut completed: Vec<ParallelStepResult> = Vec::with_capacity(wave.len());
     let mut first_failed_index: Option<usize> = None;
 
-    while next_to_launch < wave.len() || !active.is_empty() {
-        while first_failed_index.is_none()
-            && active.len() < concurrency
-            && next_to_launch < wave.len()
-        {
-            let index = next_to_launch;
-            next_to_launch += 1;
-            active.push(spawn_wave_step(index, wave[index], &ctx)?);
+    while !pending.is_empty() || !active.is_empty() {
+        let mut position = 0;
+        while active.len() < concurrency && position < pending.len() {
+            let (index, target) = &pending[position];
+            let index = *index;
+            if let Some(target) = target {
+                match preparations
+                    .get_mut(target)
+                    .expect("scheduled target")
+                    .poll()
+                {
+                    None => {
+                        position += 1;
+                        continue;
+                    }
+                    Some(Err(error)) => {
+                        first_failed_index.get_or_insert(index);
+                        completed.push(prep_failure(index, wave[index], target, error));
+                        pending.remove(position);
+                        continue;
+                    }
+                    Some(Ok(())) => {}
+                }
+            }
+            pending.remove(position);
+            match spawn(index, wave[index], ctx) {
+                Ok(step) => active.push(step),
+                Err(error) => {
+                    cancel_active_siblings(&mut active);
+                    return Err(error);
+                }
+            }
         }
 
         let mut progressed = false;
@@ -304,7 +433,7 @@ pub(crate) fn run_parallel_wave(
                 let duration_ms =
                     u64::try_from(finished.started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let output = read_output_file(finished.output_file);
-                if verbose_progress {
+                if ctx.verbose_progress {
                     eprintln!(
                         "soldr lint: `{}` finished (exit {exit_code}) in {:.2}s",
                         finished.label,
@@ -324,9 +453,10 @@ pub(crate) fn run_parallel_wave(
                     },
                     output,
                 });
-                if exit_code != 0 && first_failed_index.is_none() {
-                    first_failed_index = Some(step_index);
+                if exit_code != 0 {
+                    first_failed_index.get_or_insert(step_index);
                     cancel_active_siblings(&mut active);
+                    pending.clear();
                     break;
                 }
             } else {
@@ -334,10 +464,7 @@ pub(crate) fn run_parallel_wave(
             }
         }
 
-        if first_failed_index.is_some() {
-            break;
-        }
-        if !progressed && !active.is_empty() {
+        if !progressed && (!active.is_empty() || !pending.is_empty()) {
             std::thread::sleep(POLL_INTERVAL);
         }
     }

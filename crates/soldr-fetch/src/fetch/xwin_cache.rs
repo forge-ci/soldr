@@ -58,11 +58,12 @@ const XWIN_CACHE_AARCH64_SHA256: &str =
 /// The blessed path sets this so anything else in the workflow that
 /// invokes cargo-xwin transparently uses our materialized cache.
 pub const XWIN_CACHE_DIR_ENV_VAR: &str = "XWIN_CACHE_DIR";
+const CASE_ALIASES_STAMP: &str = ".case-aliases-v1";
+const CASE_INSENSITIVE_ALIASES_STAMP: &str = ".case-aliases-insensitive-v1";
 
 /// Resolve the local xwin-cache directory for `target`. Materializes
 /// the bundle on first call; subsequent calls return the cached path
 /// immediately.
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub async fn ensure_xwin_cache(
     paths: &SoldrPaths,
     target_triple: &str,
@@ -86,12 +87,8 @@ pub async fn ensure_xwin_cache(
         .join("xwin")
         .join(MANAGED_XWIN_CACHE_VERSION);
     let stamp = install_dir.join(".complete");
-    if stamp.is_file() {
+    if stamp.is_file() && case_aliases_stamp(&install_dir).is_file() {
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {
-            let aliases = ensure_xwin_case_aliases(&cache_dir)?;
-            if aliases > 0 {
-                eprintln!("soldr: added {aliases} xwin-cache case aliases");
-            }
             return Ok(cache_dir);
         }
     }
@@ -106,12 +103,9 @@ pub async fn ensure_xwin_cache(
 
     if stamp.is_file() {
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {
-            // Repair pass for caches extracted by older soldr versions (or
-            // restored from a CI cache) that predate the case-alias fix —
-            // idempotent and cheap once the aliases exist (cross-run 28574600982 fix).
-            let aliases = ensure_xwin_case_aliases(&cache_dir)?;
-            if aliases > 0 {
-                eprintln!("soldr: added {aliases} xwin-cache case aliases");
+            // Older or restored caches may still need the case-alias pass.
+            if !case_aliases_stamp(&install_dir).is_file() {
+                finish_case_aliases(&install_dir, &cache_dir)?;
             }
             return Ok(cache_dir);
         }
@@ -176,12 +170,8 @@ pub async fn ensure_xwin_cache(
     // file on disk is `driverspecs.h`). On the case-sensitive Linux CI
     // filesystems that include fails fatally. Materialize the aliases
     // both directions before declaring the cache usable.
-    let aliases = ensure_xwin_case_aliases(&staged_cache_dir)?;
-    if aliases > 0 {
-        eprintln!("soldr: added {aliases} xwin-cache case aliases");
-    }
-
     std::fs::write(staging.path().join(".complete"), MANAGED_XWIN_CACHE_VERSION)?;
+    finish_case_aliases(staging.path(), &staged_cache_dir)?;
     super::archive::promote_staged_tool_dir(staging.path(), &install_dir)?;
     let cache_dir = resolve_xwin_cache_dir(&install_dir)
         .ok_or_else(|| SoldrError::Archive("xwin-cache vanished after atomic promotion".into()))?;
@@ -190,6 +180,26 @@ pub async fn ensure_xwin_cache(
         cache_dir.display()
     );
     Ok(cache_dir)
+}
+
+fn finish_case_aliases(install_dir: &Path, cache_dir: &Path) -> Result<(), SoldrError> {
+    let aliases = ensure_xwin_case_aliases(cache_dir)?;
+    if aliases > 0 {
+        eprintln!("soldr: added {aliases} xwin-cache case aliases");
+    }
+    std::fs::File::create(case_aliases_stamp(install_dir))?;
+    Ok(())
+}
+
+fn case_aliases_stamp(install_dir: &Path) -> PathBuf {
+    // An archive made on a case-insensitive filesystem may lack aliases
+    // needed after a restore onto a case-sensitive filesystem.
+    let name = if install_dir.join(".COMPLETE").is_file() {
+        CASE_INSENSITIVE_ALIASES_STAMP
+    } else {
+        CASE_ALIASES_STAMP
+    };
+    install_dir.join(name)
 }
 
 fn resolve_xwin_cache_dir(install_dir: &Path) -> Option<PathBuf> {
@@ -547,6 +557,24 @@ mod tests {
         // Idempotent on re-run.
         let again = ensure_xwin_case_aliases(&xwin).expect("aliases again");
         assert_eq!(again, 0);
+    }
+
+    #[test]
+    fn managed_cache_records_materialized_case_aliases() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let include = root.join("sdk").join("include");
+        std::fs::create_dir_all(&include).expect("sdk include");
+        std::fs::write(include.join("Windows.h"), b"").expect("header");
+        std::fs::write(root.join(".complete"), MANAGED_XWIN_CACHE_VERSION).expect("install stamp");
+
+        finish_case_aliases(root, root).expect("repair legacy cache");
+        assert!(include.join("windows.h").is_file());
+        assert_eq!(
+            root.join(CASE_ALIASES_STAMP).is_file(),
+            !is_case_insensitive_fs(root)
+        );
+        assert!(case_aliases_stamp(root).is_file());
     }
 
     #[test]

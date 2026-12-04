@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn ready_checks_run_while_another_targets_preparation_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let steps = [
+        ("slow", Some("slow")),
+        ("host", None),
+        ("fast", Some("fast")),
+    ]
+    .map(|(label, target)| {
+        let mut args = vec!["clippy".into()];
+        if let Some(target) = target {
+            args.extend(["--target".into(), target.into()]);
+        }
+        PlannedStep::Cargo {
+            label: label.into(),
+            args,
+        }
+    });
+    let wave: Vec<_> = steps.iter().collect();
+    let ctx = WaveLaunchContext {
+        soldr: &executable,
+        base_target_dir: dir.path(),
+        cache_enabled: true,
+        trust_inherited_soldr_env: false,
+        concurrency: 1,
+        inherited_jobs: true,
+        step_jobs: 1,
+        verbose_progress: false,
+    };
+    let (started, launches) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(move || {
+            let timeout = Duration::from_secs(10);
+            assert_eq!(launches.recv_timeout(timeout).ok(), Some(1));
+            assert_eq!(launches.recv_timeout(timeout).ok(), Some(2));
+            Err("fake SDK preparation failed".into())
+        });
+        let mut preparations = HashMap::from([
+            ("slow".into(), Preparation::Running(slow)),
+            ("fast".into(), Preparation::Done(Ok(()))),
+        ]);
+        let outcome = run_ready_steps(
+            &wave,
+            &ctx,
+            vec![
+                (0, Some("slow".into())),
+                (1, None),
+                (2, Some("fast".into())),
+            ],
+            &mut preparations,
+            |index, step, _ctx| {
+                let output_file = tempfile::tempfile().unwrap();
+                let mut command = Command::new(&executable);
+                command
+                    .args(["--list", "ready_checks_run"])
+                    .stdout(output_file.try_clone().unwrap())
+                    .stderr(Stdio::null());
+                let child = spawn_guarded(&mut command).unwrap();
+                started.send(index).unwrap();
+                Ok(RunningStep {
+                    index,
+                    label: step.label().into(),
+                    command_line: describe_command(&command),
+                    args: Vec::new(),
+                    child,
+                    output_file,
+                    started: Instant::now(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.failed_result_index, Some(0));
+        assert_eq!(outcome.results.len(), 3);
+        assert_eq!(
+            outcome.results[0].output,
+            b"lint: SDK preparation failed for slow: fake SDK preparation failed\n"
+        );
+        assert_eq!(outcome.results[1].outcome.exit_code, 0);
+        assert_eq!(outcome.results[2].outcome.exit_code, 0);
+    });
+}
+
+#[test]
 fn only_clippy_and_dylint_cargo_steps_are_parallelizable() {
     let fmt = PlannedStep::Cargo {
         label: "fmt".into(),

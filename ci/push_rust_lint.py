@@ -10,7 +10,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -186,12 +186,83 @@ def _run_one(
     return RustLintResult(check, status, elapsed, text)
 
 
-def _batch_ensure_cross_targets(targets: list[str], host: str) -> None:
-    cross = [target for target in targets if target != host]
-    if not cross:
-        return
-    # Batch-ensure target stdlibs once before parallel workers start (soldr#4519).
-    subprocess.run(["soldr", "rustup", "target", "add", *cross], check=False)
+def _prepare_target(target: str, print_lock: threading.Lock) -> int:
+    try:
+        result = run_captured(["soldr", "prepare", "--target", target])
+        status, output = result.returncode, result.output
+    except OSError as error:
+        status, output = 1, str(error)
+    if status:
+        with print_lock:
+            print(f"SDK preparation failed for {target}:\n{output}", flush=True)
+    return status
+
+
+def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
+    workers = resolve_parallelism(len(checks))
+    base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    base_target_dir = (
+        Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
+    )
+    base_env = dict(os.environ)
+    cancel = threading.Event()
+    print_lock = threading.Lock()
+    offline = base_env.get("CARGO_NET_OFFLINE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    by_target: dict[str, list[RustLintCheck]] = {}
+    for check in checks:
+        by_target.setdefault(check.target, []).append(check)
+    print(
+        f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}",
+        flush=True,
+    )
+    first_failure = 0
+    with (
+        ThreadPoolExecutor(max_workers=max(1, len(by_target))) as prep_pool,
+        ThreadPoolExecutor(max_workers=workers) as check_pool,
+    ):
+
+        def submit(check: RustLintCheck) -> Future[RustLintResult]:
+            return check_pool.submit(
+                _run_one,
+                check,
+                host,
+                base_target_dir,
+                workers,
+                base_env,
+                cancel,
+                print_lock,
+            )
+
+        if offline:
+            running = [submit(check) for check in checks]
+        else:
+            running = [submit(check) for check in by_target.pop(host, [])]
+            preparations = {
+                prep_pool.submit(_prepare_target, target, print_lock): target
+                for target in by_target
+            }
+            for future in as_completed(preparations):
+                target = preparations[future]
+                status = future.result()
+                if status:
+                    first_failure = first_failure or status
+                    with print_lock:
+                        for check in by_target[target]:
+                            print(
+                                f"{check.tool} {target}: SDK preparation failed",
+                                flush=True,
+                            )
+                elif not cancel.is_set():
+                    running.extend(submit(check) for check in by_target[target])
+        for check_future in as_completed(running):
+            result = check_future.result()
+            first_failure = first_failure or result.returncode
+    return first_failure
 
 
 def run_rust_lint() -> int:
@@ -216,53 +287,7 @@ def run_rust_lint() -> int:
             f"{plan.skip_reason} [skipped {plan.skipped_count} cross-target dylint check(s)]",
             flush=True,
         )
-    _batch_ensure_cross_targets(targets, host)
-    checks = plan.checks
-    workers = resolve_parallelism(len(checks))
-    if workers <= 1:
-        for check in checks:
-            print(f"{check.tool} {check.target}: starting", flush=True)
-            start = time.monotonic()
-            status = subprocess.run(check.command, check=False).returncode
-            print(
-                f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
-                flush=True,
-            )
-            if status:
-                return status
-        return 0
-
-    base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
-    base_target_dir = (
-        Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
-    )
-    base_env = dict(os.environ)
-    cancel = threading.Event()
-    print_lock = threading.Lock()
-    print(
-        f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}",
-        flush=True,
-    )
-    first_failure = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(
-                _run_one,
-                check,
-                host,
-                base_target_dir,
-                workers,
-                base_env,
-                cancel,
-                print_lock,
-            )
-            for check in checks
-        ]
-        for future in as_completed(futures):
-            result = future.result()
-            if result.returncode and first_failure == 0:
-                first_failure = result.returncode
-    return first_failure
+    return _run_checks(plan.checks, host)
 
 
 if __name__ == "__main__":
