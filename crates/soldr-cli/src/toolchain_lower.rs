@@ -1,15 +1,52 @@
 //! soldr#4308: `rustup component add` / `target add`, made aware of the
 //! read-only `SOLDR_TOOLCHAIN_LOWER`. A provided toolchain is never mutated.
 
+use std::path::{Path, PathBuf};
+
 use crate::apply_implicit_toolchain_homes;
 use crate::core::{suppress_windows_console_window, SoldrError};
 use crate::rustup_binary;
 use crate::toolchain::run_toolchain_command;
 
 /// soldr#4308: the stamped `channel` toolchain in `SOLDR_TOOLCHAIN_LOWER`.
-pub(crate) fn lower_toolchain_dir(channel: &str) -> Option<std::path::PathBuf> {
+fn lower_toolchain_dir(channel: &str) -> Option<PathBuf> {
     let lower = crate::core::toolchain_lower()?;
     crate::core::scope::lower_toolchain_dir_in(&lower, channel, crate::pyo3_detect::host_triple())
+}
+
+/// Expose a stamped toolchain through the home the Rustup child actually uses.
+/// A runner-provided RUSTUP_HOME can differ from Soldr's scope-local home.
+pub(crate) fn expose_lower_toolchain(channel: &str) -> Result<Option<PathBuf>, SoldrError> {
+    let Some(lower) = lower_toolchain_dir(channel) else {
+        return Ok(None);
+    };
+    let home = crate::toolchain::effective_rustup_home().ok_or_else(|| {
+        SoldrError::Other(format!("could not resolve the Rustup home for {channel}"))
+    })?;
+    link_lower_into_rustup_home(&home, &lower)?;
+    Ok(Some(lower))
+}
+
+fn link_lower_into_rustup_home(home: &Path, lower: &Path) -> std::io::Result<()> {
+    let name = lower.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "lower toolchain has no name",
+        )
+    })?;
+    let toolchains = home.join("toolchains");
+    let destination = toolchains.join(name);
+    if destination.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&toolchains)?;
+    let source = std::fs::canonicalize(lower)?;
+    match crate::platform::fs::links::create(&source.to_string_lossy(), &destination, true) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && destination.is_dir() => {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// A provided toolchain is never mutated: a present component or target is

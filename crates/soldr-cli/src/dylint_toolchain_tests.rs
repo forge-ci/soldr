@@ -855,6 +855,50 @@ fn dylint_readiness_reads_the_home_the_install_writes_to() {
     );
 }
 
+#[test]
+fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _cwd_lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = tempfile::tempdir().expect("temporary toolchain roots");
+    let lower = root.path().join("lower");
+    let home = root.path().join("caller-rustup");
+    let channel = "nightly-2026-01-18";
+    let qualified = format!("{channel}-{}", crate::pyo3_detect::host_triple());
+    let provided = lower.join("toolchains").join(&qualified);
+    write_ready_toolchain(&provided);
+    std::fs::write(
+        provided.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+        b"complete",
+    )
+    .expect("lower completion stamp");
+    let _lower = EnvVarGuard::set(crate::core::scope::SOLDR_TOOLCHAIN_LOWER_ENV_VAR, &lower);
+    let _home = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &home);
+    let _cache = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
+
+    assert_eq!(
+        dylint_toolchain_readiness_at(&home, channel),
+        DylintToolchainReadiness::Missing
+    );
+    let skipped_install = ensure_dylint_toolchain_ready_at(&home, channel, || Ok(0)).unwrap_err();
+    assert!(skipped_install
+        .to_string()
+        .contains("no toolchain directory was created"));
+    ensure_dylint_toolchain_ready_at(&home, channel, || {
+        crate::toolchain::rustup_toolchain_install_with_profile(channel, Some("minimal"))
+    })
+    .expect("the stamped lower satisfies Dylint readiness");
+
+    assert_eq!(
+        std::fs::canonicalize(home.join("toolchains").join(qualified)).unwrap(),
+        std::fs::canonicalize(&provided).unwrap(),
+    );
+}
+
 /// soldr#3991: an inherited DYLINT_LINK_ENABLE_COPY_LIBRARY makes
 /// cargo-dylint skip its post-build `lib<name>@<toolchain>` copy, so a fresh
 /// or cache-replayed lint cdylib (dylint-link never runs) fails with
