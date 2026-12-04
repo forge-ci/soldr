@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use kernal_api::hash::Sha256Hasher;
 use serde::{Deserialize, Serialize};
 
-const CLOSURE_CACHE_NAME: &str = ".soldr-dependency-closure-v1.json";
+/// Closure caches live in the shared store root, one file per fingerprint, so
+/// every target dir (push lint gives each cross target its own) and every
+/// concurrent worker reuses one `cargo metadata` resolution (soldr#4570).
+const CLOSURE_CACHE_DIR: &str = ".closures-v2";
 
 #[derive(Serialize, Deserialize)]
 struct ClosureCache {
@@ -210,18 +213,26 @@ impl StoreInputs {
         Some(Self { libraries, closure })
     }
 
-    fn resolve_cached(workspace_root: &Path, target_dir: &Path) -> Option<Self> {
+    fn resolve_cached(workspace_root: &Path, store_root: &Path) -> Option<Self> {
         let libraries = crate::dylint_libraries::library_directories(workspace_root).ok()?;
         if libraries.is_empty() {
             return None;
         }
         let fingerprint = closure_fingerprint(workspace_root, &libraries);
-        let cache_path = target_dir.join("dylint").join(CLOSURE_CACHE_NAME);
-        let cached = fingerprint.as_ref().and_then(|fingerprint| {
-            let bytes = std::fs::read(&cache_path).ok()?;
-            let cache: ClosureCache = serde_json::from_slice(&bytes).ok()?;
-            (cache.fingerprint == *fingerprint).then_some(cache)
+        let cache_path = fingerprint.as_ref().map(|fingerprint| {
+            store_root
+                .join(CLOSURE_CACHE_DIR)
+                .join(format!("{fingerprint}.json"))
         });
+        let cached =
+            fingerprint
+                .as_ref()
+                .zip(cache_path.as_ref())
+                .and_then(|(fingerprint, cache_path)| {
+                    let bytes = std::fs::read(cache_path).ok()?;
+                    let cache: ClosureCache = serde_json::from_slice(&bytes).ok()?;
+                    (cache.fingerprint == *fingerprint).then_some(cache)
+                });
         if let Some(cache) = cached {
             return Some(Self {
                 libraries,
@@ -236,7 +247,9 @@ impl StoreInputs {
                 fingerprint,
                 closure: closure.clone(),
             };
-            let _ = write_closure_cache(&cache_path, &cache);
+            if let Some(cache_path) = &cache_path {
+                let _ = write_closure_cache(cache_path, &cache);
+            }
         }
         Some(Self { libraries, closure })
     }
@@ -338,7 +351,7 @@ pub(crate) fn share_library_build(
     let store_root = paths.root.join("dylint").join("libraries");
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let targets = invocation_targets(workspace_root, args)?;
-        let Some(inputs) = StoreInputs::resolve_cached(workspace_root, target_dir) else {
+        let Some(inputs) = StoreInputs::resolve_cached(workspace_root, &store_root) else {
             return Ok(());
         };
         // Dylint lint libraries are always host-native rustc compiler plugins

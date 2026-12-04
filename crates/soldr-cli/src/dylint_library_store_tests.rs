@@ -427,3 +427,40 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
     assert_eq!(gc::prune(&root, 0, false).unwrap(), Some(vec![key.clone()]));
     assert!(!key.exists());
 }
+
+#[test]
+fn closure_cache_is_shared_through_the_store_root_not_the_target_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("ws");
+    let library = root.join("dylints/one");
+    std::fs::create_dir_all(library.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"dylints/one\"]\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+    )
+    .unwrap();
+    let manifest = library.join(KEY_FILES[0]);
+    std::fs::write(
+        &manifest,
+        "[package]\nname = \"one\"\nversion = \"0.1.0\"\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        manifest.with_extension("lock"),
+        "version = 3\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let libraries = crate::dylint_libraries::library_directories(&root).unwrap();
+    let fingerprint = closure_fingerprint(&root, &libraries).expect("fingerprint");
+    let store_root = temp.path().join("store");
+    let cache_dir = store_root.join(CLOSURE_CACHE_DIR);
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    // A sentinel closure proves the hit path never ran `cargo metadata`.
+    std::fs::write(
+        cache_dir.join(format!("{fingerprint}.json")),
+        serde_json::json!({"fingerprint": fingerprint, "closure": "sentinel"}).to_string(),
+    )
+    .unwrap();
+    let inputs = StoreInputs::resolve_cached(&root, &store_root).expect("inputs");
+    assert_eq!(inputs.closure, "sentinel");
+}
