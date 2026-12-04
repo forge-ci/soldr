@@ -366,7 +366,7 @@ fn cached_placed_image_survives_in_place_upgrade_of_source_binary() {
 
     let launcher = SoldrBackendLauncher::new();
     let placed_fingerprint = file_fingerprint(&placed).expect("placed fingerprint");
-    launcher.placed_images.lock().expect("lock").insert(
+    launcher.placed_images.lock().insert(
         format!("{}\0{hash}", request.key.service_name),
         PlacedImage {
             path: placed.clone(),
