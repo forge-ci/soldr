@@ -2,7 +2,10 @@
 //! Queueing is healthy while the selected daemon admits or completes work.
 //! A daemon-wide no-progress interval produces bounded evidence and fails
 //! loudly. Host admission alone does not prove compiler execution: zccache's
-//! final shared/exclusive resource gate lies behind that boundary.
+//! final shared/exclusive resource gate lies behind that boundary. CPU time
+//! accumulating anywhere in the daemon's process tree (the daemon and its
+//! compiler children) is progress too: one long compile on a loaded host can
+//! run past the threshold without any admission or completion (soldr#4186).
 
 use std::future::Future;
 use std::time::Duration;
@@ -106,7 +109,14 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message));
             }
         };
-        let elapsed = classifier.observe(&status, &token, threshold);
+        let daemon_pid = status.pid;
+        let cpu_ticks = tokio::task::spawn_blocking(move || {
+            crate::platform::process::cpu_ticks::process_tree_cpu_ticks(daemon_pid)
+        })
+        .await
+        .ok()
+        .flatten();
+        let elapsed = classifier.observe(&status, &token, threshold, cpu_ticks);
         if let Some(wait) = status
             .admission
             .as_ref()
@@ -179,6 +189,7 @@ fn counts_as_disconnect(error: &std::io::Error) -> bool {
 #[derive(Default)]
 struct StallClassifier {
     counters: Option<(u64, u64, u64)>,
+    cpu_ticks: Option<u64>,
     unchanged_since: Option<std::time::Instant>,
 }
 impl StallClassifier {
@@ -187,6 +198,7 @@ impl StallClassifier {
         status: &crate::daemon::protocol::StatusInfo,
         _token: &str,
         threshold: Duration,
+        cpu_ticks: Option<u64>,
     ) -> Option<&'static str> {
         let now = std::time::Instant::now();
         let Some(a) = &status.admission else {
@@ -197,6 +209,14 @@ impl StallClassifier {
             self.counters = Some(counters);
             self.unchanged_since = Some(now);
         }
+        // `None` (tree unreadable, or a host without per-process ticks) is
+        // no information: it never counts as progress.
+        if let Some(ticks) = cpu_ticks {
+            if self.cpu_ticks.is_some_and(|previous| ticks > previous) {
+                self.unchanged_since = Some(now);
+            }
+            self.cpu_ticks = Some(ticks);
+        }
         // A host permit is acquired BEFORE zccache's exclusive resource lock.
         // Without a final-admission/output callback it is unsafe to interpret
         // phase 2 elapsed time as compiler silence. Keep daemon-wide liveness.
@@ -205,7 +225,7 @@ impl StallClassifier {
             .is_some_and(|t| now.duration_since(t) >= threshold)
         {
             return Some(
-                "daemon has made no admissions or completions within the no-progress threshold",
+                "daemon has made no admissions, completions, or compiler CPU progress within the no-progress threshold",
             );
         }
         None
@@ -249,23 +269,52 @@ mod tests {
         let mut classifier = StallClassifier::default();
         let mut status = status();
         let threshold = Duration::from_secs(300);
-        assert_eq!(classifier.observe(&status, "client", threshold), None);
+        assert_eq!(classifier.observe(&status, "client", threshold, None), None);
         classifier.unchanged_since = Some(std::time::Instant::now() - threshold);
         status.admission.as_mut().unwrap().completions += 1;
-        assert_eq!(classifier.observe(&status, "client", threshold), None);
+        assert_eq!(classifier.observe(&status, "client", threshold, None), None);
         classifier.unchanged_since = Some(std::time::Instant::now() - threshold);
         assert!(classifier
-            .observe(&status, "client", threshold)
+            .observe(&status, "client", threshold, None)
             .unwrap()
-            .contains("no admissions or completions"));
+            .contains("no admissions"));
     }
+    #[test]
+    fn long_compile_burning_cpu_is_progress_but_idle_daemon_still_stalls() {
+        // soldr#4186: one soldr-cli compile ran 317 s on a loaded runner with
+        // nothing queued; the counters never moved and the live compile was
+        // killed. Advancing daemon-tree CPU time must keep it alive.
+        let mut classifier = StallClassifier::default();
+        let status = status();
+        let threshold = Duration::from_secs(300);
+        assert_eq!(
+            classifier.observe(&status, "client", threshold, Some(100)),
+            None
+        );
+        classifier.unchanged_since = Some(std::time::Instant::now() - threshold);
+        assert_eq!(
+            classifier.observe(&status, "client", threshold, Some(4_000)),
+            None
+        );
+        // Flat CPU (a wedged daemon) and an unreadable tree both still stall.
+        classifier.unchanged_since = Some(std::time::Instant::now() - threshold);
+        assert!(classifier
+            .observe(&status, "client", threshold, Some(4_000))
+            .unwrap()
+            .contains("no admissions"));
+        classifier.unchanged_since = Some(std::time::Instant::now() - threshold);
+        assert!(classifier
+            .observe(&status, "client", threshold, None)
+            .is_some());
+    }
+
     #[test]
     fn host_admitted_wait_does_not_stall_while_other_work_completes() {
         let mut classifier = StallClassifier::default();
         let mut status = status();
         status.admission.as_mut().unwrap().waits[0].phase = 2;
         assert_eq!(
-            classifier.observe(&status, "client", Duration::from_secs(300)),
+            classifier.observe(&status, "client", Duration::from_secs(300), None),
             None
         );
     }
