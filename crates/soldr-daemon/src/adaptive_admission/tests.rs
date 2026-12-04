@@ -314,6 +314,26 @@ fn startup_memory_cap_throttles_before_first_psi_tick() {
 }
 
 #[test]
+fn configured_budget_caps_startup_and_growth_on_an_unbounded_runner() {
+    let mut target = target();
+    target.memory.limit_bytes = Some(16 * GIB);
+    target.memory.reserve_bytes = 8 * GIB;
+    target.memory.per_slot_bytes = 2 * GIB;
+    let capacity = capacity::Capacity::new(target);
+    assert_eq!(capacity.status().unwrap().limit, 4);
+    assert_eq!(decide(target, None, 4, 5).slots, 4);
+    assert_eq!(decide(target, Some(idle()), 4, 5).slots, 4);
+
+    let constrained = HostPressure {
+        available_bytes: Some(10 * GIB),
+        effective_memory_limit_bytes: Some(12 * GIB),
+        available_is_cgroup: true,
+        ..idle()
+    };
+    assert_eq!(decide(target, Some(constrained), 4, 5).slots, 1);
+}
+
+#[test]
 fn llvm_fanout_and_lto_cost_more_without_charging_metadata() {
     let one = ["-C".into(), "codegen-units=1".into()];
     let many = ["-Ccodegen-units=256".into()];

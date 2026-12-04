@@ -17,6 +17,7 @@ mod tests;
 pub(super) struct MemoryBudget {
     pub reserve_bytes: u64,
     pub per_slot_bytes: u64,
+    pub limit_bytes: Option<u64>,
 }
 
 impl Default for MemoryBudget {
@@ -24,6 +25,7 @@ impl Default for MemoryBudget {
         Self {
             reserve_bytes: 2 * GIB,
             per_slot_bytes: PER_SLOT_BYTES,
+            limit_bytes: None,
         }
     }
 }
@@ -64,6 +66,10 @@ impl Target {
     pub(crate) fn adaptive(self) -> bool {
         self.ceiling > self.floor
     }
+
+    pub(super) fn startup_floor(self) -> usize {
+        self.floor.min(memory_slots_max(self, u64::MAX, 0))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -84,11 +90,14 @@ struct Decision {
 pub(super) fn memory_slots_max(target: Target, available: u64, memory_limit: u64) -> usize {
     let per_slot = target.memory.per_slot_bytes.max(1);
     let avail_slots = available.saturating_sub(target.memory.reserve_bytes) / per_slot;
-    let total_cap = if memory_limit > 0 {
-        memory_limit.saturating_sub(target.memory.reserve_bytes) / per_slot
-    } else {
-        u64::MAX
-    };
+    let memory_limit = (memory_limit > 0).then_some(memory_limit);
+    let total_cap = memory_limit
+        .into_iter()
+        .chain(target.memory.limit_bytes)
+        .min()
+        .map_or(u64::MAX, |bytes| {
+            bytes.saturating_sub(target.memory.reserve_bytes) / per_slot
+        });
     let bounded = usize::try_from(avail_slots.min(total_cap)).unwrap_or(usize::MAX);
     bounded.clamp(1, target.ceiling.max(1))
 }
@@ -109,7 +118,7 @@ pub(super) fn startup_memory_cap(
     } else {
         memory_slots_max(target, available, memory_limit)
     };
-    if slots >= target.floor {
+    if slots >= target.startup_floor() {
         return None;
     }
     Some((
@@ -134,14 +143,20 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         report_constraint: false,
     };
     if !target.adaptive() {
-        return keep(target.floor, "fixed compile budget");
+        return keep(target.startup_floor(), "fixed compile budget");
     }
     let slots = history.slots.clamp(1, target.ceiling);
     let Some(signals) = signals else {
-        return keep(slots.min(target.floor), "host telemetry unavailable");
+        return keep(
+            slots.min(target.startup_floor()),
+            "host telemetry unavailable",
+        );
     };
     let Some(available) = signals.available_bytes else {
-        return keep(slots.min(target.floor), "memory headroom unavailable");
+        return keep(
+            slots.min(target.startup_floor()),
+            "memory headroom unavailable",
+        );
     };
     let memory_limit = signals.effective_memory_limit_bytes.unwrap_or(0);
     let critical = GIB.max(memory_limit / 20);
