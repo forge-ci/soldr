@@ -119,6 +119,15 @@ fn normalization_drops_presentation_flags_only() {
 }
 
 #[test]
+fn clippy_batch_identity_includes_every_explicit_target() {
+    let first = argv("clippy --target aarch64-unknown-linux-gnu");
+    let batch =
+        argv("clippy --target aarch64-unknown-linux-gnu --target=x86_64-unknown-linux-musl");
+    assert_eq!(normalize_args(&batch), batch);
+    assert_ne!(normalize_args(&first), normalize_args(&batch));
+}
+
+#[test]
 fn git_index_and_status_parse() {
     let index = b"100644 aaaa 0\tsrc/lib.rs\x00100644 bbbb 0\tCargo.toml\x00";
     let tracked = parse_ls_files(index);

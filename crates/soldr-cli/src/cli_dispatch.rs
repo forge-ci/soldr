@@ -45,30 +45,40 @@ pub(crate) fn should_self_relocate_for_invocation(raw_args: &[String]) -> bool {
     false
 }
 
-/// soldr#1012 PR 5 — scan `args` for `--target X` (two-arg form) or
-/// `--target=X` (single-arg form). Returns the FIRST occurrence; if
-/// both forms are present the single-arg form wins by virtue of
-/// appearing first in a left-to-right scan (cargo behavior is
-/// "last --target wins", but for prep purposes any match is enough
-/// because the prep is target-keyed and cargo handles the final
-/// dispatch).
+/// Target options in argv order, excluding arguments forwarded after `--`.
+pub(crate) fn cargo_target_options(
+    args: &[String],
+) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    let mut args = args
+        .iter()
+        .enumerate()
+        .take_while(|(_, arg)| *arg != "--")
+        .peekable();
+    std::iter::from_fn(move || {
+        while let Some((index, arg)) = args.next() {
+            if let Some(value) = arg
+                .strip_prefix("--target=")
+                .filter(|value| !value.is_empty())
+            {
+                return Some((index..index + 1, value));
+            }
+            if arg == "--target"
+                && args
+                    .peek()
+                    .is_some_and(|(_, value)| !value.is_empty() && !value.starts_with('-'))
+            {
+                let (_, value) = args.next().expect("peeked target value");
+                return Some((index..index + 2, value.as_str()));
+            }
+        }
+        None
+    })
+}
+
 pub(crate) fn extract_target_from_args(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if let Some(triple) = arg.strip_prefix("--target=") {
-            if !triple.is_empty() {
-                return Some(triple.to_string());
-            }
-        }
-        if arg == "--target" {
-            if let Some(next) = iter.next() {
-                if !next.is_empty() {
-                    return Some(next.clone());
-                }
-            }
-        }
-    }
-    None
+    cargo_target_options(args)
+        .next()
+        .map(|(_, target)| target.to_owned())
 }
 
 // soldr#2519 removed `pick_cross_subcommand` /
