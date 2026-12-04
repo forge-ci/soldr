@@ -1,5 +1,45 @@
 use super::*;
 
+#[tokio::test]
+async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let local_steps = [
+        (PlanStepKind::Guard, "guard"),
+        (PlanStepKind::PythonLint, "python"),
+    ]
+    .into_iter()
+    .map(|(kind, label)| AttestPlanStep {
+        gate: label.into(),
+        kind,
+        label: label.into(),
+        tool: "sh".into(),
+        target: "all".into(),
+        argv: vec!["/bin/sh".into(), "-c".into(), format!(": > {label}")],
+    })
+    .collect();
+    let result = execute_with_local_steps(repo.path().to_owned(), local_steps, async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !["guard", "python"]
+                .iter()
+                .all(|name| repo.path().join(name).exists())
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("local steps must start before the Rust request finishes");
+        remote_step_evidence(1, None)
+    })
+    .await;
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("without publishing step evidence"));
+}
+
 const NINE_TRIPLES: [&str; 9] = [
     "x86_64-pc-windows-msvc",
     "x86_64-pc-windows-gnu",

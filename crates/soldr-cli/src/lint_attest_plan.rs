@@ -481,42 +481,58 @@ async fn execute_plan_steps(
         .iter()
         .filter(|s| s.kind == PlanStepKind::RustCompile)
         .collect();
-    let local_steps: Vec<&AttestPlanStep> = plan
+    let local_steps: Vec<AttestPlanStep> = plan
         .steps
         .iter()
         .filter(|s| s.kind != PlanStepKind::RustCompile)
+        .cloned()
         .collect();
-    if opts.remote_only {
-        let mut all_evidence = run_remote_only_rust_matrix(plan, cache_enabled).await?;
-        all_evidence.extend(run_local_steps(cwd, &local_steps)?);
-        return Ok(all_evidence);
-    }
-    let rust_planned: Vec<PlannedStep> = rust_steps
-        .iter()
-        .map(|step| PlannedStep::Cargo {
-            label: step.label.clone(),
-            args: step.argv.clone(),
-        })
-        .collect();
-    lint_steps::prepare_plan_targets(&rust_planned)?;
-    let soldr = crate::current_soldr_binary()?;
-    let (rust_ev, local_ev) = std::thread::scope(|scope| {
-        let local_handle = scope.spawn(|| run_local_steps(cwd, &local_steps));
-        let rust_res = execute_rust_wave(
+    execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
+        if opts.remote_only {
+            return run_remote_only_rust_matrix(plan, cache_enabled).await;
+        }
+        let rust_planned: Vec<PlannedStep> = rust_steps
+            .into_iter()
+            .map(|step| PlannedStep::Cargo {
+                label: step.label.clone(),
+                args: step.argv.clone(),
+            })
+            .collect();
+        lint_steps::prepare_plan_targets(&rust_planned)?;
+        let soldr = crate::current_soldr_binary()?;
+        execute_rust_wave(
             &rust_planned,
             &soldr,
             cwd,
             host,
             cache_enabled,
             trust_inherited_soldr_env,
-        );
-        let local_res = local_handle
-            .join()
-            .map_err(|_| SoldrError::Other("lint attest-plan: local worker panicked".into()))?;
-        Ok::<_, SoldrError>((rust_res?, local_res?))
-    })?;
-    let mut combined = rust_ev;
-    combined.extend(local_ev);
+        )
+    })
+    .await
+}
+
+async fn execute_with_local_steps(
+    cwd: PathBuf,
+    local_steps: Vec<AttestPlanStep>,
+    rust: impl std::future::Future<Output = Result<Vec<StepEvidence>, SoldrError>>,
+) -> Result<Vec<StepEvidence>, SoldrError> {
+    if local_steps.is_empty() {
+        return rust.await;
+    }
+    let (guards, python): (Vec<_>, Vec<_>) = local_steps
+        .into_iter()
+        .partition(|step| step.kind == PlanStepKind::Guard);
+    let guard_cwd = cwd.clone();
+    let guards = tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));
+    let python = tokio::task::spawn_blocking(move || run_local_steps(&cwd, &python));
+    let (rust_result, guard_result, python_result) = tokio::join!(rust, guards, python);
+    let mut combined = rust_result?;
+    for result in [guard_result, python_result] {
+        combined.extend(result.map_err(|err| {
+            SoldrError::Other(format!("lint attest-plan: local worker failed: {err}"))
+        })??);
+    }
     Ok(combined)
 }
 
@@ -553,16 +569,26 @@ async fn run_remote_only_rust_matrix(
         "--cross-dylint".to_owned(),
         "--remote-only".to_owned(),
     ];
-    let code = crate::remote_build::auto::remote_only::run_remote_only_lint(
-        &args,
-        cache_enabled,
-        &plan.targets,
-        true,
-    )
-    .await?;
-    let cwd = std::env::current_dir()
-        .map_err(|e| SoldrError::Other(format!("lint attest-plan: cwd: {e}")))?;
-    let v2_path = cwd.join("target/attestation-v2.json");
+    let (code, v2_path) =
+        crate::remote_build::auto::remote_only::run_remote_only_lint_with_evidence(
+            &args,
+            cache_enabled,
+            &plan.targets,
+            true,
+        )
+        .await?;
+    remote_step_evidence(code, v2_path)
+}
+
+fn remote_step_evidence(
+    code: i32,
+    v2_path: Option<PathBuf>,
+) -> Result<Vec<StepEvidence>, SoldrError> {
+    let v2_path = v2_path.ok_or_else(|| {
+        SoldrError::Other(format!(
+            "lint attest-plan --remote-only exited {code} without publishing step evidence"
+        ))
+    })?;
     let bytes = fs::read(&v2_path).map_err(|e| {
         SoldrError::Other(format!(
             "lint attest-plan --remote-only: missing {}: {e}",
@@ -576,9 +602,15 @@ async fn run_remote_only_rust_matrix(
                 v2_path.display()
             ))
         })?;
-    if code != 0 && envelope.statement.steps.is_empty() {
+    if code != 0
+        && envelope
+            .statement
+            .steps
+            .iter()
+            .all(|step| step.status == StepStatus::Passed)
+    {
         return Err(SoldrError::Other(format!(
-            "lint attest-plan --remote-only exited {code} with no step evidence"
+            "lint attest-plan --remote-only exited {code} without evidence of a failed or skipped step"
         )));
     }
     Ok(envelope.statement.steps)
@@ -604,7 +636,7 @@ fn execute_rust_wave(
         cache_enabled,
         trust_inherited_soldr_env,
         concurrency,
-        true,
+        lint_steps_parallel::WaveMode::Standard(true),
     )?;
 
     let mut stderr = std::io::stderr().lock();
@@ -654,7 +686,7 @@ fn execute_rust_wave(
     Ok(evidence)
 }
 
-fn run_local_steps(cwd: &Path, steps: &[&AttestPlanStep]) -> Result<Vec<StepEvidence>, SoldrError> {
+fn run_local_steps(cwd: &Path, steps: &[AttestPlanStep]) -> Result<Vec<StepEvidence>, SoldrError> {
     let mut evidence = Vec::with_capacity(steps.len());
     for (idx, step) in steps.iter().enumerate() {
         let Some((program, rest)) = step.argv.split_first() else {
