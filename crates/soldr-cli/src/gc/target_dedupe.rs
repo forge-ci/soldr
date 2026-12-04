@@ -347,6 +347,10 @@ mod imp {
         if age < ctx.opts.min_age_secs {
             return Ok(());
         }
+        if !ctx.opts.dry_run && shared_stamp_matches(&ctx.opts.store, path, &meta) {
+            report.files_already_shared += 1;
+            return Ok(());
+        }
         let hex = hash_file(path).map_err(|_| ())?;
         // Changed while hashing: leave it for a later pass.
         let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
@@ -450,8 +454,18 @@ mod imp {
                     }
                     ctx.verified.insert(blob.to_path_buf());
                 }
-                if swap_in(path, |tmp| reflink(blob, tmp)) {
+                let mtime = meta.modified().map_err(|_| ())?;
+                if swap_in(path, |tmp| {
+                    reflink(blob, tmp)?;
+                    // A fresh inode carries a fresh mtime; keep the artifact's
+                    // so cargo does not see dependents as stale (soldr#3462).
+                    zccache::core::mtime::stamp_mtime(
+                        tmp,
+                        zccache::core::mtime::FileTime::from_system_time(mtime),
+                    )
+                }) {
                     report.files_reflinked += 1;
+                    record_shared(&ctx.opts.store, path);
                 } else {
                     report.skipped_unsupported += 1;
                     return Ok(());
@@ -475,9 +489,59 @@ mod imp {
                 }
                 ctx.verified.insert(blob.to_path_buf());
                 report.files_added_to_store += 1;
+                record_shared(&ctx.opts.store, path);
                 Ok(())
             }
         }
+    }
+
+    /// Reflinked extents are invisible to userspace, so a file that already
+    /// shares a stored blob looks unique to the next pass. Record the file's
+    /// identity when it is linked; any rewrite gives it a new inode or mtime,
+    /// so a stale record never hides changed content.
+    fn shared_marker(store: &Path, path: &Path) -> PathBuf {
+        let mut hasher = kernal_api::hash::Blake3Hasher::new();
+        // Writing to a hasher cannot fail.
+        let _ = std::io::Write::write_all(&mut hasher, path.as_os_str().as_encoded_bytes());
+        let hex = hasher.finalize().to_hex();
+        store.join("seen").join(&hex[..2]).join(hex)
+    }
+
+    fn shared_stamp(meta: &std::fs::Metadata) -> Option<String> {
+        let id = identity(meta)?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(format!(
+            "{} {} {} {}",
+            id.dev,
+            id.index,
+            meta.len(),
+            mtime.as_nanos()
+        ))
+    }
+
+    fn shared_stamp_matches(store: &Path, path: &Path, meta: &std::fs::Metadata) -> bool {
+        shared_stamp(meta).is_some_and(|stamp| {
+            std::fs::read_to_string(shared_marker(store, path)).is_ok_and(|seen| seen == stamp)
+        })
+    }
+
+    /// Best effort: a missing record only costs the next pass a rehash.
+    fn record_shared(store: &Path, path: &Path) {
+        let Some(stamp) = std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| shared_stamp(&m))
+        else {
+            return;
+        };
+        let marker = shared_marker(store, path);
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(marker, stamp);
     }
 
     fn remove_blob(blob: &Path) -> std::io::Result<()> {
@@ -498,16 +562,25 @@ mod imp {
                 pruned += 1;
             }
         }
-        for (path, _) in walk_files(&store.join("cow")) {
-            let stale = std::fs::symlink_metadata(&path)
+        let stale = |path: &Path| {
+            std::fs::symlink_metadata(path)
                 .and_then(|m| m.modified())
                 .map(|t| {
                     now.duration_since(t).unwrap_or_default().as_secs()
                         >= super::COW_BLOB_RETENTION_SECS
                 })
-                .unwrap_or(false);
-            if stale && remove_blob(&path).is_ok() {
+                .unwrap_or(false)
+        };
+        for (path, _) in walk_files(&store.join("cow")) {
+            if stale(&path) && remove_blob(&path).is_ok() {
                 pruned += 1;
+            }
+        }
+        // Identity records age out with the blobs they point at; they are
+        // not blobs, so they are not counted.
+        for (path, _) in walk_files(&store.join("seen")) {
+            if stale(&path) {
+                let _ = std::fs::remove_file(&path);
             }
         }
         pruned
