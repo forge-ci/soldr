@@ -284,7 +284,7 @@ jobs:
 
       # soldr#3039 Phase 0 (soldr#3041): the Tier-2 per-unit object store
       # under this canonical domain is the only compiler cache this lane has,
-      # and `runner.temp` discarded it every run -- 1,447 of 1,567 compiles
+      # and the job-local domain was discarded every run -- 1,447 of 1,567 compiles
       # missed with `context_not_found` in the run-33536940076 baseline. The
       # step above exists for ISOLATION (one domain, one wrapper, one compiler
       # cache), not for ephemerality, so persisting it changes nothing about
@@ -944,7 +944,7 @@ jobs:
             --max-misses 100000 \
             --max-dirty-third-party 100000
 
-      # gh-runner#405: release the slot after the last reader.
+      # Release the node slot or remove the workspace fallback after the last reader.
       - name: Release forge node cache slot (gh-runner#405)
         if: always()
         continue-on-error: true
