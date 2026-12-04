@@ -352,9 +352,24 @@ def test_the_ci_test_run_persists_cargos_fingerprint_stderr() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, CI_TEST_RUN)
     assert 'mkdir -p "$SOLDR_CACHE_DIR/logs"' in body
-    assert f'2> >(tee -a "{FINGERPRINT_LOG}" >&2)' in body
+    assert f'2> >(tee -a "{FINGERPRINT_LOG}") |' in body
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
     assert 'ci-test --target "${{ inputs.target }}"' in body
+
+
+def test_host_validation_publishes_output_before_cache_shutdown() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    validation = _step_body(workflow, CI_TEST_RUN)
+    upload = _step_body(workflow, "Upload prescribed host validation output")
+    stop = _step_body(workflow, FINAL_CACHE_STOP)
+    assert "set -euo pipefail" in validation
+    assert 'tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |' in validation
+    assert "$GITHUB_STEP_SUMMARY" in validation
+    assert "if: always()" in upload
+    assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload
+    assert workflow.index(validation) < workflow.index(upload) < workflow.index(stop)
+    assert "timeout-minutes: 2" in stop
+    assert "cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30" in stop
 
 
 def test_the_journal_report_runs_between_the_index_and_the_upload() -> None:
@@ -550,8 +565,8 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
     assert (
-        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}"
-        in save
+        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' "
+        "&& steps.host_ci_cache_stop.outcome == 'success' }}" in save
     )
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save

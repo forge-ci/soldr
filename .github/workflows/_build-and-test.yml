@@ -662,13 +662,32 @@ jobs:
           export CARGO="$(<"$cargo_guard/allowed-cargo-path")"
           export SOLDR_CI_TEST_CARGO_RUNNER="$(<"$cargo_guard/test-runner-path")"
           export PATH="$cargo_guard/trap:$PATH"
-          # soldr#3040: keep cargo's fingerprint log where the artifact upload
-          # already looks. Only stderr is duplicated; the console stream is
-          # unchanged because tee writes back to fd 2.
+          # Keep Cargo's fingerprint stderr separate for the journal analysis.
+          # Merge both streams for the early artifact and stream test results
+          # into the step summary without copying the full compiler log.
           mkdir -p "$SOLDR_CACHE_DIR/logs"
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
             ci-test --target "${{ inputs.target }}" \
-            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log" >&2)
+            2> >(tee -a "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log") |
+            tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |
+            awk -v summary="$GITHUB_STEP_SUMMARY" '
+              { print; fflush() }
+              /^[[:space:]]*(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|Summary|FAILURES|failures:|test result:|error:)([[:space:]]|$)/ && count < 120 {
+                if (count++ == 0) print "### Host validation results\n" >> summary
+                print "    " substr($0, 1, 1000) >> summary
+                fflush(summary)
+              }
+            '
+
+      - name: Upload prescribed host validation output
+        if: always() && steps.host_ci_cache.outcome == 'success'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: host-validation-${{ inputs.target }}
+          path: ${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log
+          if-no-files-found: ignore
 
       # soldr#1838 Phase 4: inspect the complete source-owned validation run,
       # not merely the optional local driver build. `always()` keeps the cache
@@ -754,15 +773,23 @@ jobs:
           key: ${{ steps.dylint_trees.outputs.cache-primary-key }}
 
       - name: Stop canonical host CI cache
+        id: host_ci_cache_stop
         if: always() && steps.host_ci_cache.outcome == 'success'
+        timeout-minutes: 2
         continue-on-error: true
         shell: bash
         run: |
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           if [[ ! -x "$source_soldr" ]]; then source_soldr=soldr; fi
-          "$source_soldr" cache shutdown --shutdown-timeout-seconds 30 \
-            || "$source_soldr" zccache stop
+          # Graceful shutdown flushes the embedded cache itself. Skip the
+          # separate checkpoint, whose deadline precedes the exit wait.
+          echo "Stopping the host CI Soldr daemon"
+          status=0
+          "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 \
+            || status=$?
+          echo "Removing the host CI broker (daemon shutdown exit: $status)"
           "$source_soldr" broker remove || true
+          exit "$status"
 
       # soldr#3039 Phase 0: the `actions/cache` post-step tars the object store
       # after every main step, and Soldr's OWN archive transport already refuses
@@ -786,7 +813,8 @@ jobs:
       # absence. The daemon is stopped by the step above, and this reports
       # rather than fails so it can never redden the lane.
       - name: Scrub runtime coordination state from the object store (soldr#3039)
-        if: always() && steps.host_ci_cache.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
+        if: always() && steps.host_ci_cache_stop.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
+        timeout-minutes: 2
         continue-on-error: true
         shell: bash
         run: |
@@ -820,7 +848,8 @@ jobs:
       # exceeds the 2 GiB budget the gate checks. It runs `soldr gc maintain` in place (no copy) against the
       # source-built soldr, whose embedded zccache matches the store's version.
       - name: Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)
-        if: always() && steps.host_ci_cache.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
+        if: always() && steps.host_ci_cache_stop.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
+        timeout-minutes: 3
         continue-on-error: true
         shell: bash
         run: |
@@ -848,7 +877,7 @@ jobs:
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state
@@ -947,6 +976,7 @@ jobs:
       # Release the node slot or remove the workspace fallback after the last reader.
       - name: Release forge node cache slot (gh-runner#405)
         if: always()
+        timeout-minutes: 3
         continue-on-error: true
         shell: bash
         env:
