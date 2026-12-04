@@ -184,10 +184,9 @@ async fn upload(
     let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
     let mut file = tokio::fs::File::from_std(temp.reopen()?);
     copy_body(socket, head, MAX_BLOCK, &mut file).await?;
-    file.sync_all().await?;
+    file.flush().await?;
     drop(file);
-    temp.persist(target).map_err(|error| error.error)?;
-    Ok(())
+    store::persist_async(temp, target).await
 }
 
 fn valid_block_id(id: &str) -> bool {
@@ -229,11 +228,9 @@ async fn commit_blocks(store: &Path, path: &Path, body: &[u8]) -> io::Result<()>
         tokio::io::copy(&mut block, &mut output).await?;
         remaining = rest.trim_start();
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
-    temp.persist(path.join("committed"))
-        .map_err(|error| error.error)?;
-    Ok(())
+    store::persist_async(temp, path.join("committed")).await
 }
 
 pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Result<Option<String>> {
@@ -265,19 +262,21 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
     if remaining != 0 {
         return Ok(None);
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    publish_verified(store, temp, &digest)?;
+    publish_verified(store, temp, &digest).await?;
     Ok(Some(digest))
 }
 
-pub(super) fn publish_verified(
+pub(super) async fn publish_verified(
     store: &Path,
     temp: tempfile::NamedTempFile,
     digest: &str,
 ) -> io::Result<()> {
-    store::replace_actions_blob(store, temp, digest)
+    let store = store.to_path_buf();
+    let digest = digest.to_owned();
+    tokio::task::spawn_blocking(move || store::replace_actions_blob(&store, temp, &digest)).await?
 }
 
 async fn download(
@@ -513,17 +512,20 @@ pub(super) async fn mirror(
             etag: etag.to_owned(),
             size,
         };
-        store::write_atomic(store, &index, &serde_json::to_vec(&record).ok()?).ok()?;
+        store::write_atomic_async(store, index, serde_json::to_vec(&record).ok()?)
+            .await
+            .ok()?;
         digest
     };
     let expires_at = seconds() + GRANT_LIFETIME;
     let capability = hash_parts([token, &entry_id, etag, &digest, &expires_at.to_string()]);
     let grant = DownloadGrant { digest, expires_at };
-    store::write_atomic(
+    store::write_atomic_async(
         store,
-        &grant_path(store, token, &capability),
-        &serde_json::to_vec(&grant).ok()?,
+        grant_path(store, token, &capability),
+        serde_json::to_vec(&grant).ok()?,
     )
+    .await
     .ok()?;
     store::touch(&store::actions_blob_path(store, &grant.digest));
     Some((
@@ -574,17 +576,13 @@ async fn save_response(
     if received != size {
         return Err(io::Error::other("incomplete cache blob"));
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
     let digest = hasher.finalize().to_hex();
-    if let Some(expected) = expected {
-        if digest != expected {
-            return Err(io::Error::other("wrong Actions archive SHA-256"));
-        }
-        store::replace_actions_blob(store, temp, &digest)?;
-    } else {
-        publish_verified(store, temp, &digest)?;
+    if expected.is_some_and(|expected| digest != expected) {
+        return Err(io::Error::other("wrong Actions archive SHA-256"));
     }
+    publish_verified(store, temp, &digest).await?;
     Ok(digest)
 }
 
@@ -607,5 +605,5 @@ pub(super) async fn commit_expected(
     if hash.finalize().to_hex() != digest {
         return Err(io::Error::other("wrong Actions archive SHA-256"));
     }
-    store::replace_actions_blob(store, temp, digest)
+    publish_verified(store, temp, digest).await
 }

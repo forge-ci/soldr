@@ -48,6 +48,8 @@ impl Lease {
         check_space: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
         let mut db = Connection::open(root.join("slots.sqlite3")).map_err(io::Error::other)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+            .map_err(io::Error::other)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS slots (
                id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, repository TEXT NOT NULL,

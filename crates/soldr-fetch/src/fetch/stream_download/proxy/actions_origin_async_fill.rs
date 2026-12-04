@@ -65,7 +65,6 @@ impl AsyncArchive {
             remaining -= expected;
         }
         output.flush().await?;
-        output.sync_all().await?;
         Ok(Some(staged))
     }
 

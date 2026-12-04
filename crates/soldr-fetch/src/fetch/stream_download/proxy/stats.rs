@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::io;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -11,16 +13,18 @@ tokio::task_local! {
 }
 use crate::platform::sync::{Condvar, Mutex};
 
+type StatsShutdown = tokio::sync::oneshot::Sender<io::Result<()>>;
+
 const PERSIST_WAIT_SLICE: Duration = Duration::from_secs(1);
 
 /// Background coalescing writer for `<store>/stats.json`.
 ///
 /// Request handlers and background workers notify this persister instead of
-/// running blocking disk I/O (`fsync`) on a `tokio-rt-worker` thread or
+/// running blocking disk I/O on a `tokio-rt-worker` thread or
 /// holding a tracked `Mutex` across `store::write_atomic`.
 #[derive(Clone)]
 pub(super) struct StatsPersister {
-    tx: tokio::sync::mpsc::Sender<()>,
+    tx: tokio::sync::mpsc::Sender<Option<StatsShutdown>>,
 }
 
 impl StatsPersister {
@@ -30,19 +34,26 @@ impl StatsPersister {
 
     fn start_with_writer<F>(stats: Arc<ProxyStats>, write: F) -> Self
     where
-        F: Fn(&ProxyStats) + Send + Sync + 'static,
+        F: Fn(&ProxyStats) -> io::Result<()> + Send + Sync + 'static,
     {
         // Capacity 1 coalesces bursts while a write is in flight: once the
         // worker pops a notification it snapshots the latest counters and runs
         // `write` on Tokio's blocking pool; any updates arriving during that
         // write leave at most one queued follow-up pass.
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<StatsShutdown>>(1);
         let write = Arc::new(write);
         tokio::spawn(async move {
-            while rx.recv().await.is_some() {
+            while let Some(shutdown) = rx.recv().await {
                 let stats = Arc::clone(&stats);
                 let write = Arc::clone(&write);
-                let _ = tokio::task::spawn_blocking(move || write(&stats)).await;
+                let result = tokio::task::spawn_blocking(move || write(&stats))
+                    .await
+                    .map_err(io::Error::other)
+                    .flatten();
+                if let Some(ack) = shutdown {
+                    let _ = ack.send(result);
+                    break;
+                }
             }
         });
         Self { tx }
@@ -50,7 +61,13 @@ impl StatsPersister {
 
     /// Queue a coalesced background write of `stats.json` without blocking.
     pub(super) fn schedule(&self) {
-        let _ = self.tx.try_send(());
+        let _ = self.tx.try_send(None);
+    }
+
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
+        let (ack, done) = tokio::sync::oneshot::channel();
+        self.tx.send(Some(ack)).await.map_err(io::Error::other)?;
+        done.await.map_err(io::Error::other)?
     }
 }
 
@@ -200,13 +217,13 @@ impl ProxyStats {
         self.routes.lock().get(prefix).copied().unwrap_or_default()
     }
 
-    pub(super) fn persist(&self, store_dir: &Path) {
+    pub(super) fn persist(&self, store_dir: &Path) -> io::Result<()> {
         self.persist_with(|bytes| {
-            let _ = store::write_atomic(store_dir, &store_dir.join("stats.json"), bytes);
-        });
+            store::write_atomic(store_dir, &store_dir.join("stats.json"), bytes)
+        })
     }
 
-    fn persist_with(&self, write: impl FnOnce(&[u8])) {
+    fn persist_with<T>(&self, write: impl FnOnce(&[u8]) -> T) -> T {
         let mut writing = self.persist_writing.lock();
         while *writing {
             (writing, _) =
@@ -226,7 +243,7 @@ impl ProxyStats {
         let _release = Release(self);
 
         let json = self.to_json();
-        write(json.as_bytes());
+        write(json.as_bytes())
     }
 
     fn to_json(&self) -> String {

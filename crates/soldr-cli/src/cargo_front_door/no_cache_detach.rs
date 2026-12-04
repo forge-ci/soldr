@@ -534,7 +534,6 @@ fn prepare_file_with_final_rename(
             None,
             Some(filetime::FileTime::from_last_modification_time(&metadata)),
         )?;
-        temp.sync_all()?;
         Ok::<(), std::io::Error>(())
     })();
     if let Err(error) = prepare_result {

@@ -151,6 +151,7 @@ pub fn run_config_command(command: Option<ConfigSubcommand>) -> Result<(), Soldr
             Some(v) => println!("{v}"),
             None => {
                 eprintln!("soldr: config key `{key}` is not set in {}", path.display());
+                drop(soldr_platform::durability::FlushGuard::default());
                 std::process::exit(1);
             }
         },

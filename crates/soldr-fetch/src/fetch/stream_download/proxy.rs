@@ -115,6 +115,7 @@ struct Inner {
 pub struct Proxy {
     listener: TcpListener,
     host_mode: Option<host::HostMode>,
+    flush_guard: soldr_platform::durability::FlushGuard,
     inner: Arc<Inner>,
 }
 
@@ -216,6 +217,7 @@ impl Proxy {
         Ok(Self {
             listener,
             host_mode,
+            flush_guard: soldr_platform::durability::FlushGuard::default(),
             inner: Arc::new(Inner {
                 actions_client: actions_cache::enabled(&store)
                     .then(|| {
@@ -250,19 +252,38 @@ impl Proxy {
 
     /// Serve forever; one request per connection.
     pub async fn serve(self) -> io::Result<()> {
+        self.serve_until(std::future::pending()).await
+    }
+
+    /// Stop accepting connections, finish active requests, then persist stats
+    /// and drain deferred cache writes before returning.
+    pub async fn serve_until(
+        self,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> io::Result<()> {
+        let mut shutdown = std::pin::pin!(shutdown);
+        let mut requests = tokio::task::JoinSet::new();
         let mut gc = tokio::time::interval(std::time::Duration::from_secs(
             self.inner.routes.quotas.interval_secs,
         ));
         gc.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
-        loop {
+        let accept_result = loop {
             let (socket, source, tls) = tokio::select! {
+                _ = &mut shutdown => break Ok(()),
+                _ = requests.join_next(), if !requests.is_empty() => continue,
                 result = self.listener.accept() => {
-                    let (socket, peer) = result?;
+                    let (socket, peer) = match result {
+                        Ok(accepted) => accepted,
+                        Err(error) => break Err(error),
+                    };
                     (socket, peer.ip(), true)
                 },
                 result = accept_apt(self.host_mode.as_ref().and_then(|mode| mode.apt.as_ref())) => {
-                    let (socket, peer) = result?;
+                    let (socket, peer) = match result {
+                        Ok(accepted) => accepted,
+                        Err(error) => break Err(error),
+                    };
                     (socket, peer.ip(), false)
                 },
                 _ = gc.tick(), if !self.inner.routes.quotas.tiers.is_empty() => {
@@ -279,7 +300,7 @@ impl Proxy {
             };
             let inner = Arc::clone(&self.inner);
             let host = self.host_mode.as_ref().map(host::HostMode::context);
-            tokio::spawn(async move {
+            requests.spawn(async move {
                 let private = AtomicBool::new(false);
                 let _ = match host {
                     Some(host) => host.handle(&inner, socket, source, tls, &private).await,
@@ -289,7 +310,26 @@ impl Proxy {
                     inner.stats_persister.schedule();
                 }
             });
+        };
+        drop(self.listener);
+        drop(self.host_mode);
+        let request_drain = tokio::time::timeout(soldr_platform::durability::FLUSH_BUDGET, async {
+            while requests.join_next().await.is_some() {}
+        })
+        .await;
+        if request_drain.is_err() {
+            requests.shutdown().await;
         }
+        let stats_drain = tokio::time::timeout(
+            soldr_platform::durability::FLUSH_BUDGET,
+            self.inner.stats_persister.shutdown(),
+        )
+        .await;
+        let flush = self.flush_guard.shutdown().await;
+        accept_result?;
+        request_drain?;
+        stats_drain??;
+        flush
     }
 }
 
@@ -725,21 +765,27 @@ async fn index_digest(inner: &Inner, req: &Req<'_>) -> Option<Expect> {
             ..RouteBytes::default()
         },
     );
-    let entries = ecosystems::parse_index_at(kind, host, &path, &body);
-    let mut matched = None;
-    for (artifact, expect) in entries {
-        let _ = store::expect_record(&inner.store, &artifact, &expect.encode());
-        if artifact == key {
-            matched = Some(expect);
+    let store_dir = inner.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let entries = ecosystems::parse_index_at(kind, host, &path, &body);
+        let mut matched = None;
+        for (artifact, expect) in entries {
+            let _ = store::expect_record(&store_dir, &artifact, &expect.encode());
+            if artifact == key {
+                matched = Some(expect);
+            }
         }
-    }
-    matched
+        matched
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
-fn record_index(inner: &Inner, kind: IndexKind, host: &str, path: &str, body: &[u8]) -> bool {
+fn record_index(store_dir: &Path, kind: IndexKind, host: &str, path: &str, body: &[u8]) -> bool {
     ecosystems::parse_index_at(kind, host, path, body)
         .into_iter()
-        .all(|(key, expect)| store::expect_record(&inner.store, &key, &expect.encode()).is_ok())
+        .all(|(key, expect)| store::expect_record(store_dir, &key, &expect.encode()).is_ok())
 }
 
 async fn read_body(response: &mut kernal_api::http::Response, limit: usize) -> io::Result<Vec<u8>> {
@@ -760,9 +806,12 @@ fn header_str<'a>(response: &'a kernal_api::http::Response, name: &str) -> Optio
 }
 
 /// Remember a 404/410 so the route's `negative_ttl_secs` answers it.
-fn note_status(req: &Req<'_>, status: u16) {
+async fn note_status(req: &Req<'_>, status: u16) {
     if matches!(status, 404 | 410) && req.route.is_some_and(|r| r.negative_ttl_secs > 0) {
-        let _ = store::negative_record(&req.cache, &req.url, status);
+        let cache = req.cache.to_path_buf();
+        let url = req.url.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || store::negative_record(&cache, &url, status)).await;
     }
 }
 
@@ -829,11 +878,11 @@ async fn serve_mutable(
         (304, Some((entry, body))) => {
             // Keep the cached validators when the 304 omits them.
             let meta = store::MutableMeta {
-                etag: etag.as_deref().or(entry.etag.as_deref()),
-                last_modified: modified.as_deref().or(entry.last_modified.as_deref()),
-                content_type: entry.content_type.as_deref(),
+                etag: etag.or(entry.etag),
+                last_modified: modified.or(entry.last_modified),
+                content_type: entry.content_type,
             };
-            let _ = store::mutable_store(&req.cache, &key, None, &meta);
+            let meta = refresh_index_metadata(req.cache.to_path_buf(), key, meta).await?;
             store::touch(&entry.body);
             inner.stats.mutable_hits.fetch_add(1, Ordering::Relaxed);
             serve_index(
@@ -842,7 +891,7 @@ async fn serve_mutable(
                 req,
                 route.index,
                 body,
-                meta.content_type,
+                meta.content_type.as_deref(),
                 true,
             )
             .await
@@ -859,18 +908,31 @@ async fn serve_mutable(
                 },
             );
             let meta = store::MutableMeta {
-                etag: etag.as_deref(),
-                last_modified: modified.as_deref(),
-                content_type: content_type.as_deref(),
+                etag,
+                last_modified: modified,
+                content_type,
             };
-            serve_new_index(inner, socket, req, route, &key, body, &meta).await
+            serve_new_index(inner, socket, req, route, key, body, meta).await
         }
         (404 | 410, _) => {
-            note_status(req, status);
+            note_status(req, status).await;
             respond_status(socket, status).await
         }
         _ => respond_status(socket, 502).await,
     }
+}
+
+async fn refresh_index_metadata(
+    cache: PathBuf,
+    key: String,
+    meta: store::MutableMeta,
+) -> io::Result<store::MutableMeta> {
+    tokio::task::spawn_blocking(move || {
+        let _ = store::mutable_store(&cache, &key, None, &meta);
+        meta
+    })
+    .await
+    .map_err(io::Error::other)
 }
 
 async fn serve_new_index(
@@ -878,18 +940,35 @@ async fn serve_new_index(
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     route: &Route,
-    key: &str,
+    key: String,
     body: Vec<u8>,
-    meta: &store::MutableMeta<'_>,
+    meta: store::MutableMeta,
 ) -> io::Result<()> {
     if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
         quota::warn_overage(req.tier(), body.len() as u64, max_bytes);
     }
-    let rewrite = route
-        .index
-        .filter(|kind| record_index(inner, *kind, &req.host, &req.path, &body));
-    if req.cache_available && rewrite == route.index {
-        let _ = store::mutable_store(&req.cache, key, Some(&body), meta);
-    }
-    serve_index(inner, socket, req, rewrite, body, meta.content_type, false).await
+    let store_dir = inner.store.clone();
+    let cache = req.cache.to_path_buf();
+    let publish = req.cache_available;
+    let host = req.host.clone();
+    let path = req.path.clone();
+    let index = route.index;
+    let (rewrite, body, meta) = tokio::task::spawn_blocking(move || {
+        let rewrite = index.filter(|kind| record_index(&store_dir, *kind, &host, &path, &body));
+        if publish && rewrite == index {
+            let _ = store::mutable_store(&cache, &key, Some(&body), &meta);
+        }
+        (rewrite, body, meta)
+    })
+    .await?;
+    serve_index(
+        inner,
+        socket,
+        req,
+        rewrite,
+        body,
+        meta.content_type.as_deref(),
+        false,
+    )
+    .await
 }

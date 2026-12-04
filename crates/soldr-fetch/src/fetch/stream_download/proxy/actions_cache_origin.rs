@@ -144,14 +144,16 @@ pub(super) async fn replace_url(
                 let _permit = ACTIVE.try_acquire().ok()?;
                 inner.stats.request(ROUTE, false, "upstream");
                 let digest = fill(inner, client, download_url, etag, size).await.ok()?;
-                store::write_atomic(&inner.store, &index, digest.as_bytes()).ok()?;
+                store::write_atomic_async(&inner.store, index, digest.as_bytes().to_vec())
+                    .await
+                    .ok()?;
                 if let Some(lookup) = &lookup {
                     peer::record(inner, lookup, &digest, size).await;
                 }
                 digest
             }
         };
-        grant_archive(&inner.store, id, &digest).ok()?;
+        grant_archive(&inner.store, id, &digest).await.ok()?;
         Some(job.blob_url(id, "get", &digest))
     };
     let local = tokio::time::timeout(std::time::Duration::from_secs(90), work)
@@ -170,7 +172,7 @@ pub(super) async fn replace_url(
 async fn peer_url(inner: &Inner, job: &Job, id: &str, lookup: peer::Lookup) -> Option<String> {
     let _quota = quota::lease(&inner.store).await.ok()?;
     let record = peer::restore(inner, lookup).await?;
-    grant_archive(&inner.store, id, &record.digest).ok()?;
+    grant_archive(&inner.store, id, &record.digest).await.ok()?;
     Some(job.blob_url(id, "get", &record.digest))
 }
 
@@ -200,7 +202,7 @@ async fn issue_pending(
     let quota = quota::lease(store).await.ok()?;
     if let Ok(digest) = fs::read_to_string(&index) {
         if is_sha256_hex(&digest) && store::actions_blob_path(store, &digest).is_file() {
-            grant_archive(store, id, &digest).ok()?;
+            grant_archive(store, id, &digest).await.ok()?;
             inner.stats.request(ROUTE, true, "blob");
             return Some(job.blob_url(id, "get", &digest));
         }
@@ -333,8 +335,8 @@ async fn publish_completed(
     }
     drop(file);
     let digest = hash.finalize().to_hex();
-    blob::publish_verified(store_dir, staged, &digest)?;
-    store::write_atomic(store_dir, &index, digest.as_bytes())?;
+    blob::publish_verified(store_dir, staged, &digest).await?;
+    store::write_atomic_async(store_dir, index, digest.as_bytes().to_vec()).await?;
     if let Some(lookup) = lookup {
         peer::record(inner, lookup, &digest, archive.size()).await;
     }
@@ -400,10 +402,10 @@ async fn fill(
             "truncated archive",
         ));
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
     let digest = digest.finalize().to_hex();
-    blob::publish_verified(&inner.store, temp, &digest)?;
+    blob::publish_verified(&inner.store, temp, &digest).await?;
     Ok(digest)
 }
 

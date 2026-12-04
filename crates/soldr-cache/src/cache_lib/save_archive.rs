@@ -644,13 +644,15 @@ fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> R
     let tmp = builder.tempfile_in(parent).map_err(|e| io(parent, e))?;
     let handle = tmp.reopen().map_err(|e| io(tmp.path(), e))?;
     write(handle)?;
-    tmp.as_file().sync_all().map_err(|e| io(tmp.path(), e))?;
+    soldr_platform::durability::sync_before_publish(tmp.as_file())
+        .map_err(|e| io(tmp.path(), e))?;
     // Replacing an existing archive keeps that archive's mode.
     if let Some(existing) = soldr_platform::fs::permissions::mode(out) {
         soldr_platform::fs::permissions::restore_mode(tmp.path(), Some(existing & 0o7777))
             .map_err(|e| io(tmp.path(), e))?;
     }
-    tmp.persist(out).map_err(|e| io(out, e.error))?;
+    tmp.into_temp_path().persist(out).map_err(|e| io(out, e.error))?;
+    soldr_platform::durability::record_published(out);
     Ok(())
 }
 

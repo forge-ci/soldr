@@ -119,7 +119,7 @@ fn concurrent_persist_serializes_and_writes_valid_atomic_json() {
                         ..RouteBytes::default()
                     },
                 );
-                stats.persist(&dir);
+                stats.persist(&dir).unwrap();
             }
         }));
     }
@@ -156,10 +156,11 @@ async fn stats_persister_coalesces_bursts_without_blocking_caller() {
             let rx = release_first_rx.lock().take().unwrap();
             let _ = rx.recv_timeout(Duration::from_secs(5));
         }
-        stats.persist(&dir);
+        stats.persist(&dir).unwrap();
         if n == 2 {
             let _ = second_done_tx.send(());
         }
+        Ok(())
     });
 
     stats.hits.store(1, Ordering::Relaxed);

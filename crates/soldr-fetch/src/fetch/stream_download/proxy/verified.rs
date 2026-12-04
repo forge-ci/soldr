@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -46,9 +46,7 @@ pub(super) async fn serve_digest(
         if let Some(file) = req.cache_available.then(|| open_blob(&blob)).flatten() {
             inner.stats.hits.fetch_add(1, Ordering::Relaxed);
             store::touch(&blob);
-            if index {
-                let _ = store::index_record(&req.cache, &req.url, &digest);
-            }
+            record_indexes(req, &digest, index, None).await;
             inner.stats.request(req.label(), true, "blob");
             return serve_file(inner, socket, req, file, true).await;
         }
@@ -91,12 +89,7 @@ pub(super) async fn serve_digest(
         Ok(VerifiedBlob::PrivateRedirect) => unreachable!(),
         Ok(VerifiedBlob::Stored(digest)) => {
             if let Some(file) = open_blob(&blob_path(&req.cache, &digest)) {
-                if index {
-                    let _ = store::index_record(&req.cache, &req.url, &digest);
-                }
-                if let Some(key) = go_key {
-                    let _ = store::index_record(&req.cache, &key, &digest);
-                }
+                record_indexes(req, &digest, index, go_key.as_deref()).await;
                 return serve_file(inner, socket, req, file, false).await;
             }
             // The blob may disappear on a broken store after persistence.
@@ -119,6 +112,15 @@ pub(super) async fn serve_digest(
         }
         Ok(VerifiedBlob::Temporary(temp)) => serve_temporary(inner, socket, req, &temp).await,
         Err(status) => respond_status(socket, status).await,
+    }
+}
+
+async fn record_indexes(req: &Req<'_>, digest: &str, index: bool, go_key: Option<&str>) {
+    if index {
+        let _ = store::index_record_async(&req.cache, &req.url, digest).await;
+    }
+    if let Some(key) = go_key {
+        let _ = store::index_record_async(&req.cache, key, digest).await;
     }
 }
 
@@ -152,7 +154,7 @@ async fn fetch_and_store(
     match response.status() {
         200 => {}
         status @ (404 | 410) => {
-            note_status(req, status);
+            note_status(req, status).await;
             return Err(status);
         }
         _ => return Err(502),
@@ -219,22 +221,41 @@ async fn fetch_and_store(
         return Err(502);
     }
     let blob = blob_path(&req.cache, &digest);
-    if !publish
-        || temp.as_file().sync_all().is_err()
-        || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err()
-    {
+    if !publish || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err() {
         return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
     }
     if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
         quota::warn_overage(req.tier(), upstream, max_bytes);
     }
-    if let Err(error) = temp.persist(&blob) {
-        return Ok(VerifiedBlob::Temporary(Arc::new(error.file)));
+    let fallback = persist_verified(temp, blob).await.map_err(|_| 502_u16)?;
+    if let Some(temp) = fallback {
+        return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
     }
     if let Some(worker) = &inner.trees {
         worker.enqueue(&req.cache, &digest);
     }
     Ok(VerifiedBlob::Stored(digest))
+}
+
+// Keep the spool as a verified response when the store cannot publish it.
+async fn persist_verified(
+    temp: tempfile::NamedTempFile,
+    blob: PathBuf,
+) -> io::Result<Option<tempfile::NamedTempFile>> {
+    tokio::task::spawn_blocking(move || {
+        if soldr_platform::durability::sync_before_publish(temp.as_file()).is_err() {
+            return Some(temp);
+        }
+        match temp.persist(&blob) {
+            Ok(_) => {
+                soldr_platform::durability::record_published(&blob);
+                None
+            }
+            Err(error) => Some(error.file),
+        }
+    })
+    .await
+    .map_err(io::Error::other)
 }
 
 async fn matches_expectation(

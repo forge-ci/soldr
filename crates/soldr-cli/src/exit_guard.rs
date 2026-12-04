@@ -113,6 +113,7 @@ pub(crate) fn guarded_exit(code: i32) -> ! {
     if needs_annotation(code, spoke()) {
         eprintln!("{}", annotation(code));
     }
+    drop(soldr_platform::durability::FlushGuard::default());
     std::process::exit(code)
 }
 
