@@ -59,7 +59,7 @@ pub const CANONICAL_ALIASES: &[(&str, &str)] = &[
 /// target specifications.
 pub fn normalize_target_aliases_in_args(args: &mut [String]) {
     let mut index = 0;
-    while index < args.len() {
+    while index < args.len() && args[index] != "--" {
         if let Some(input) = args[index].strip_prefix("--target=") {
             if let Some(triple) = target_for_known_alias(input) {
                 args[index] = format!("--target={triple}");

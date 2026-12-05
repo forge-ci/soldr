@@ -157,3 +157,54 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     )
     assert cross_env.cargo_build_jobs is not None
     assert int(cross_env.cargo_build_jobs) >= 2
+
+
+def test_push_rust_lint_batches_linux_clippy_and_keeps_dylint_separate(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    linux = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl")
+    darwin = "aarch64-apple-darwin"
+    plan = list(runner.rust_lint_commands([host, *linux, darwin], host))
+    assert [(check.tool, check.target) for check in plan] == [
+        ("clippy", host),
+        ("clippy", "linux-batch"),
+        ("clippy", darwin),
+        *(("dylint", target) for target in (host, *linux, darwin)),
+    ]
+    batch = plan[1]
+    assert batch.batch_targets == linux
+    assert batch.command[5:] == (
+        "--target",
+        linux[0],
+        "--target",
+        linux[1],
+        "--",
+        "-D",
+        "warnings",
+    )
+
+
+def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
+    import subprocess
+    import threading
+
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    targets = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl")
+    batch = next(
+        check
+        for check in runner.rust_lint_commands([host, *targets], host)
+        if check.batch_targets
+    )
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 101),
+    )
+    cancelled = threading.Event()
+    result = runner._run_one(batch, host, ROOT, 2, {}, cancelled, threading.Lock())
+    assert result.returncode == 101
+    assert cancelled.is_set()
+    assert f"Clippy unproven: {', '.join(targets)}" in capsys.readouterr().out

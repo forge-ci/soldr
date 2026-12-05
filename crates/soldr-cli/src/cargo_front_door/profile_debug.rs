@@ -193,9 +193,9 @@ fn cargo_invocation_targets_msvc(
     args: &[String],
     known_target: Option<&str>,
 ) -> Result<bool, SoldrError> {
-    let explicit_targets = cargo_args_target_values(args);
-    if !explicit_targets.is_empty() {
-        return Ok(explicit_targets.iter().any(|target| is_msvc_target(target)));
+    let mut explicit_targets = super::subcommand::cargo_args_targets(args).peekable();
+    if explicit_targets.peek().is_some() {
+        return Ok(explicit_targets.any(is_msvc_target));
     }
     let cwd = std::env::current_dir()?;
     configured_targets_msvc(args, known_target, &cwd)
@@ -221,26 +221,6 @@ fn configured_targets_msvc(
 
 fn is_msvc_target(target: &str) -> bool {
     target.trim().ends_with("-pc-windows-msvc")
-}
-
-fn cargo_args_target_values(args: &[String]) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--target" {
-            if let Some(target) = iter.next() {
-                targets.push(target.clone());
-            }
-            continue;
-        }
-        if let Some(target) = arg.strip_prefix("--target=") {
-            targets.push(target.to_string());
-        }
-    }
-    targets
 }
 
 fn cargo_config_args_build_targets(

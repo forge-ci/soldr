@@ -11,7 +11,7 @@ import time
 import tomllib
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from crate_graph import changed_paths
@@ -26,6 +26,7 @@ class RustLintCheck:
     tool: str
     target: str
     command: tuple[str, ...]
+    batch_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -50,18 +51,42 @@ class RustLintResult:
 
 
 def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]:
-    ordered = (host, *(target for target in targets if target != host))
-    for tool in ("clippy", "dylint"):
-        for target in ordered:
-            scope = ["--workspace", "--all-targets"]
-            if target != host:
-                scope.extend(["--target", target])
-            args = (
-                ["clippy", *scope, "--", "-D", "warnings"]
-                if tool == "clippy"
-                else ["dylint", "--all", "--", *scope]
+    cross = tuple(dict.fromkeys(target for target in targets if target != host))
+    # The other SDKs use per-architecture process globals and PATH shims.
+    linux = tuple(
+        target
+        for target in cross
+        if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
+        and target
+        in {
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+        }
+    )
+    scope = ("--workspace", "--all-targets")
+    clippy = ("soldr", "cargo", "clippy", *scope)
+    deny_warnings = ("--", "-D", "warnings")
+    yield RustLintCheck("clippy", host, (*clippy, *deny_warnings))
+    if len(linux) > 1:
+        # Start the shared DAG alongside the host and scalar checks.
+        batch_flags = tuple(arg for target in linux for arg in ("--target", target))
+        yield RustLintCheck(
+            "clippy", "linux-batch", (*clippy, *batch_flags, *deny_warnings), linux
+        )
+    for target in cross:
+        if len(linux) <= 1 or target not in linux:
+            yield RustLintCheck(
+                "clippy", target, (*clippy, "--target", target, *deny_warnings)
             )
-            yield RustLintCheck(tool, target, ("soldr", "cargo", *args))
+    for target in (host, *cross):
+        target_flags = () if target == host else ("--target", target)
+        yield RustLintCheck(
+            "dylint",
+            target,
+            ("soldr", "cargo", "dylint", "--all", "--", *scope, *target_flags),
+        )
 
 
 def select_checks(
@@ -175,6 +200,8 @@ def _run_one(
     if status:
         cancel.set()
     with print_lock:
+        if status and check.batch_targets:
+            print(f"Clippy unproven: {', '.join(check.batch_targets)}", flush=True)
         if status and text:
             sys.stdout.write(text)
             if not text.endswith("\n"):
@@ -192,6 +219,46 @@ def _batch_ensure_cross_targets(targets: list[str], host: str) -> None:
         return
     # Batch-ensure target stdlibs once before parallel workers start (soldr#4519).
     subprocess.run(["soldr", "rustup", "target", "add", *cross], check=False)
+
+
+def _source_soldr(host: str, target_dir: Path) -> Path:
+    # A published Soldr may predate target-scoped preparation for batches.
+    subprocess.run(
+        [
+            "soldr",
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "soldr-cli",
+            "--bin",
+            "soldr",
+            "--profile",
+            "ci-bootstrap",
+            "--target",
+            host,
+            "--target-dir",
+            str(target_dir),
+        ],
+        check=True,
+    )
+    return target_dir / host / "ci-bootstrap" / "soldr"
+
+
+def _run_serial(checks: tuple[RustLintCheck, ...]) -> int:
+    for check in checks:
+        print(f"{check.tool} {check.target}: starting", flush=True)
+        start = time.monotonic()
+        status = subprocess.run(check.command, check=False).returncode
+        print(
+            f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
+            flush=True,
+        )
+        if status:
+            if check.batch_targets:
+                print(f"Clippy unproven: {', '.join(check.batch_targets)}", flush=True)
+            return status
+    return 0
 
 
 def run_rust_lint() -> int:
@@ -218,24 +285,19 @@ def run_rust_lint() -> int:
         )
     _batch_ensure_cross_targets(targets, host)
     checks = plan.checks
+    base_target_dir = Path(
+        os.environ.get("CARGO_TARGET_DIR", "").strip() or "target"
+    ).resolve()
+    if any(check.batch_targets for check in checks):
+        source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
+        checks = tuple(
+            replace(check, command=(str(source), *check.command[1:]))
+            for check in checks
+        )
     workers = resolve_parallelism(len(checks))
     if workers <= 1:
-        for check in checks:
-            print(f"{check.tool} {check.target}: starting", flush=True)
-            start = time.monotonic()
-            status = subprocess.run(check.command, check=False).returncode
-            print(
-                f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
-                flush=True,
-            )
-            if status:
-                return status
-        return 0
+        return _run_serial(checks)
 
-    base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
-    base_target_dir = (
-        Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
-    )
     base_env = dict(os.environ)
     cancel = threading.Event()
     print_lock = threading.Lock()

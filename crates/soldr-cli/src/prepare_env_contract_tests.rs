@@ -850,3 +850,64 @@ fn assert_caller_pkg_config_path_kept(host: &str, package: &std::path::Path) {
         "PKG_CONFIG_LIBDIR is left alone"
     );
 }
+
+#[test]
+fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
+    let _lock = TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let _global_sysroot = EnvVarGuard::set("CMAKE_SYSROOT", "/caller/sysroot");
+    let _encoded = DynamicEnvVarGuard::remove("CARGO_ENCODED_RUSTFLAGS".into());
+    let _flags = DynamicEnvVarGuard::remove("RUSTFLAGS".into());
+    let targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];
+    let mut guards = Vec::new();
+    let mut preps = Vec::new();
+    for target in targets {
+        let suffix = target.replace('-', "_");
+        let rustflags = format!("CARGO_TARGET_{}_RUSTFLAGS", suffix.to_ascii_uppercase());
+        let mut prep = BlessedPrep {
+            env: vec![
+                ("CMAKE_SYSROOT".into(), format!("/sdk/{target}")),
+                (
+                    "PKG_CONFIG_LIBDIR".into(),
+                    format!("/sdk/{target}/pkgconfig"),
+                ),
+                (rustflags, format!("-C link-arg=--sysroot=/sdk/{target}")),
+            ],
+            cargo_args: vec![
+                "--config".into(),
+                format!("target.{target}.links_fixture.root=\"/sdk/{target}\""),
+            ],
+            ..BlessedPrep::default()
+        };
+        crate::target_lifecycle::clippy_batch::scope_linux_bundle_env(&mut prep.env, target);
+        guards.extend(
+            prep.env
+                .iter()
+                .map(|(key, _)| DynamicEnvVarGuard::remove(key.clone())),
+        );
+        preps.push(prep);
+    }
+    let args = [
+        "clippy",
+        "--target",
+        targets[0],
+        "--target",
+        targets[1],
+        "--",
+        "-Dwarnings",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let prepared =
+        crate::target_lifecycle::clippy_batch::apply_clippy_batch_prep(args.clone(), &preps)
+            .unwrap();
+    assert_eq!(&prepared[5..], &args[1..]);
+    for prep in preps {
+        for (key, value) in prep.env {
+            assert_eq!(std::env::var(key).unwrap(), value);
+        }
+    }
+    assert_eq!(std::env::var("CMAKE_SYSROOT").unwrap(), "/caller/sysroot");
+    assert!(std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_none());
+}
