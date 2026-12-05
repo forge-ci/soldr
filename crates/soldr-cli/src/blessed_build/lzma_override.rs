@@ -74,7 +74,7 @@ fn add_static_links_override(
         "--config".to_string(),
         format!(
             "{table}.rustc-link-search=[{}]",
-            toml_string(&lib_dir.to_string_lossy())
+            toml_string(&format!("native={}", lib_dir.to_string_lossy()))
         ),
         "--config".to_string(),
         format!(
@@ -111,7 +111,7 @@ mod tests {
             "target.aarch64-unknown-linux-gnu.lzma.rustc-link-lib=[\"static=lzma\"]"
         );
         assert!(prep.cargo_args[3]
-            .starts_with("target.aarch64-unknown-linux-gnu.lzma.rustc-link-search=[\""));
+            .starts_with("target.aarch64-unknown-linux-gnu.lzma.rustc-link-search=[\"native="));
         assert!(prep.cargo_args[3].contains("lzma sysroot"));
         assert!(prep.cargo_args[5]
             .starts_with("target.aarch64-unknown-linux-gnu.lzma.metadata_root=\""));

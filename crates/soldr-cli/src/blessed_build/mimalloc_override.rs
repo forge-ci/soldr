@@ -92,7 +92,7 @@ fn add_build_script_override(
         "--config".to_string(),
         format!(
             "{table}.rustc-link-search=[{}]",
-            toml_string(&lib_dir.to_string_lossy())
+            toml_string(&format!("native={}", lib_dir.to_string_lossy()))
         ),
         "--config".to_string(),
         format!(
@@ -122,7 +122,7 @@ mod tests {
         );
         assert_eq!(prep.cargo_args[2], "--config");
         assert!(prep.cargo_args[3]
-            .starts_with("target.x86_64-unknown-linux-gnu.mimalloc.rustc-link-search=[\""));
+            .starts_with("target.x86_64-unknown-linux-gnu.mimalloc.rustc-link-search=[\"native="));
         assert!(prep.cargo_args[3].contains("mimalloc sysroot"));
         assert_eq!(prep.cargo_args[4], "--config");
         assert!(prep.cargo_args[5]
