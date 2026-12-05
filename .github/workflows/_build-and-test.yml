@@ -224,8 +224,7 @@ jobs:
       # 0.9.16 (zccache 1.13.22) against a 1.14.14 store was 0 HIT / 381 MISS
       # on every run, a 139 s step. tests/test_bootstrap_zccache_pin.py fails
       # when Cargo.toml's zccache pin moves without this declaration.
-      # bootstrap-embeds-zccache: 1.15.0
-      # bootstrap-zccache-pending: 1.15.26
+      # bootstrap-embeds-zccache: 1.15.26
       - name: Setup pinned soldr toolchain
         uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:

@@ -149,7 +149,9 @@ pub(crate) fn run_porcelain(
     let mut log = LintLog::create(&SoldrPaths::new()?, &cwd)?;
     let soldr = current_soldr_binary()?;
     prepare_plan_targets(&steps)?;
+    let host_triple = crate::pyo3_detect::host_triple();
     let mut outcomes = Vec::with_capacity(steps.len());
+    let mut evidence = Vec::with_capacity(steps.len());
     let mut failure_output = None;
     let mut autofixed = Vec::new();
     let mut index = 0;
@@ -180,6 +182,16 @@ pub(crate) fn run_porcelain(
                         &result.command_line,
                         &result.output,
                     )?;
+                    record_step_evidence(
+                        &mut evidence,
+                        &PlannedStep::Cargo {
+                            label: result.label,
+                            args: result.args,
+                        },
+                        host_triple,
+                        result.outcome.exit_code,
+                        result.outcome.duration_ms,
+                    );
                     outcomes.push(result.outcome);
                     if wave_outcome.failed_result_index == Some(result_pos) {
                         failed_mark = Some(mark);
@@ -187,6 +199,7 @@ pub(crate) fn run_porcelain(
                 }
                 if let Some(mark) = failed_mark {
                     failure_output = Some(log.step_output(mark));
+                    index = end;
                     break;
                 }
                 index = end;
@@ -195,36 +208,18 @@ pub(crate) fn run_porcelain(
         }
         let step = &steps[index];
         index += 1;
-        let mut command = match step {
-            PlannedStep::Cargo { args, .. } => {
-                prepare_cargo_step(args)?;
-                cargo_step_command(&soldr, args, cache_enabled, trust_inherited_soldr_env)
-            }
-            PlannedStep::Extra(extra) => extra_command(extra),
-        };
-        let sink = log.begin_step(step.label(), &describe_command(&command))?;
-        let mark = sink.mark;
-        command
-            .stdin(Stdio::null())
-            .stdout(sink.stdout)
-            .stderr(sink.stderr);
-        crate::exit_guard::mark_spoke();
-        let started = Instant::now();
-        let status = spawn_guarded(&mut command)
-            .and_then(|mut child| {
-                crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
-            })
-            .map_err(|error| {
-                SoldrError::Other(format!(
-                    "lint: failed to run step `{}`: {error}",
-                    step.label()
-                ))
-            })?;
-        let exit_code = status.code().unwrap_or(1);
+        let (exit_code, duration_ms, mark) = run_porcelain_single_step(
+            &mut log,
+            step,
+            &soldr,
+            cache_enabled,
+            trust_inherited_soldr_env,
+        )?;
+        record_step_evidence(&mut evidence, step, host_triple, exit_code, duration_ms);
         outcomes.push(StepOutcome {
             name: step.label().to_string(),
             exit_code,
-            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms,
         });
         if exit_code != 0 {
             failure_output = Some(log.step_output(mark));
@@ -234,7 +229,46 @@ pub(crate) fn run_porcelain(
             autofixed = fixed_files(&log.step_output(mark));
         }
     }
+    record_missing_tail(&mut evidence, &steps[index..], host_triple);
+    let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
     Ok(log.finish(&outcomes, failure_output.as_deref(), autofixed))
+}
+
+fn run_porcelain_single_step(
+    log: &mut LintLog,
+    step: &PlannedStep,
+    soldr: &Path,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+) -> Result<(i32, u64, porcelain_lint::StepMark), SoldrError> {
+    let mut command = match step {
+        PlannedStep::Cargo { args, .. } => {
+            prepare_cargo_step(args)?;
+            cargo_step_command(soldr, args, cache_enabled, trust_inherited_soldr_env)
+        }
+        PlannedStep::Extra(extra) => extra_command(extra),
+    };
+    let sink = log.begin_step(step.label(), &describe_command(&command))?;
+    let mark = sink.mark;
+    command
+        .stdin(Stdio::null())
+        .stdout(sink.stdout)
+        .stderr(sink.stderr);
+    crate::exit_guard::mark_spoke();
+    let started = Instant::now();
+    let status = spawn_guarded(&mut command)
+        .and_then(|mut child| {
+            crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
+        })
+        .map_err(|error| {
+            SoldrError::Other(format!(
+                "lint: failed to run step `{}`: {error}",
+                step.label()
+            ))
+        })?;
+    let exit_code = status.code().unwrap_or(1);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok((exit_code, duration_ms, mark))
 }
 
 /// A lint cargo step as a `soldr cargo <args>` child (soldr#4016). Going
@@ -298,6 +332,8 @@ pub(crate) async fn run_planned_steps(
     let soldr = current_soldr_binary()?;
     let cwd = std::env::current_dir()
         .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
+    let host_triple = crate::pyo3_detect::host_triple();
+    let mut evidence = Vec::with_capacity(steps.len());
     let mut index = 0;
     while index < steps.len() {
         if crate::lint_steps_parallel::is_parallelizable_step(&steps[index]) {
@@ -328,6 +364,16 @@ pub(crate) async fn run_planned_steps(
                             let _ = stderr.write_all(b"\n");
                         }
                     }
+                    record_step_evidence(
+                        &mut evidence,
+                        &PlannedStep::Cargo {
+                            label: result.label.clone(),
+                            args: result.args.clone(),
+                        },
+                        host_triple,
+                        result.outcome.exit_code,
+                        result.outcome.duration_ms,
+                    );
                 }
                 let _ = std::io::Write::flush(&mut stderr);
                 drop(stderr);
@@ -339,6 +385,10 @@ pub(crate) async fn run_planned_steps(
                         let command = if dylint { "dylint" } else { "clippy" };
                         eprintln!("soldr lint: {command} failed for target {target}");
                     }
+                    record_missing_tail(&mut evidence, &steps[end..], host_triple);
+                    let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(
+                        &evidence,
+                    );
                     return Ok(failed.outcome.exit_code);
                 }
                 index = end;
@@ -347,17 +397,100 @@ pub(crate) async fn run_planned_steps(
         }
         let step = &steps[index];
         index += 1;
+        let started = Instant::now();
         let code = match step {
             PlannedStep::Cargo { args, .. } => {
                 run_cargo_step(args, cache_enabled, trust_inherited_soldr_env).await?
             }
             PlannedStep::Extra(extra) => run_extra_inherited(extra)?,
         };
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        record_step_evidence(&mut evidence, step, host_triple, code, duration_ms);
         if code != 0 {
+            record_missing_tail(&mut evidence, &steps[index..], host_triple);
+            let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
             return Ok(code);
         }
     }
+    let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
     Ok(0)
+}
+
+fn record_step_evidence(
+    out: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+    step: &PlannedStep,
+    host_triple: &str,
+    exit_code: i32,
+    duration_ms: u64,
+) {
+    use crate::remote_build::attestation_v2::{step_evidence_from_cargo, StepEvidence, StepStatus};
+    let status = if exit_code == 0 {
+        StepStatus::Passed
+    } else {
+        StepStatus::Failed
+    };
+    match step {
+        PlannedStep::Cargo { label, args } => out.push(step_evidence_from_cargo(
+            label,
+            args,
+            host_triple,
+            status,
+            Some(exit_code),
+            duration_ms,
+            None,
+        )),
+        PlannedStep::Extra(extra) => out.push(StepEvidence {
+            gate: None,
+            label: extra.label.clone(),
+            tool: extra
+                .program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "extra".into()),
+            target: host_triple.to_owned(),
+            args: extra.args.clone(),
+            status,
+            exit_code: Some(exit_code),
+            duration_ms,
+            reason: None,
+        }),
+    }
+}
+
+fn record_missing_tail(
+    out: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+    remaining: &[PlannedStep],
+    host_triple: &str,
+) {
+    use crate::remote_build::attestation_v2::{step_evidence_from_cargo, StepEvidence, StepStatus};
+    for step in remaining {
+        match step {
+            PlannedStep::Cargo { label, args } => out.push(step_evidence_from_cargo(
+                label,
+                args,
+                host_triple,
+                StepStatus::Missing,
+                None,
+                0,
+                Some("not executed after earlier step failure".into()),
+            )),
+            PlannedStep::Extra(extra) => out.push(StepEvidence {
+                gate: None,
+                label: extra.label.clone(),
+                tool: extra
+                    .program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "extra".into()),
+                target: host_triple.to_owned(),
+                args: extra.args.clone(),
+                status: StepStatus::Missing,
+                exit_code: None,
+                duration_ms: 0,
+                reason: Some("not executed after earlier step failure".into()),
+            }),
+        }
+    }
 }
 
 /// Batch-provision every unique non-Dylint `--target` in `steps` upfront in a

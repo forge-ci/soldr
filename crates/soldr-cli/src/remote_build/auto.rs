@@ -14,6 +14,7 @@ use cap_std::{
 use super::wire::{Action, Blob, Capabilities, Start};
 use super::{artifacts, control, snapshot, Client};
 
+pub(crate) mod remote_only;
 mod test_local;
 mod test_runtime;
 pub(crate) mod unavailable;
@@ -531,6 +532,31 @@ async fn find_worker(
     )
     .await;
     Ok(client.map(|client| (client, root, work_dir)))
+}
+
+/// Fail-closed worker discovery for `--remote-only` (soldr#4490). Never reads
+/// the negative cache and returns explicit errors rather than falling back.
+pub(super) async fn find_worker_strict(
+    args: &[String],
+    mode: BuildMode,
+) -> io::Result<(Client, PathBuf)> {
+    if !can_delegate(args, mode) {
+        return Err(io::Error::other(
+            "arguments or environment prevent remote delegation",
+        ));
+    }
+    let cwd = std::env::current_dir()?;
+    let root = snapshot::worktree_root(&cwd)?;
+    if !root.join("Cargo.toml").is_file() || cwd != root || !uses_default_target_dir(&cwd, &root) {
+        return Err(io::Error::other(
+            "remote-only lint must run from the workspace root with default target dir",
+        ));
+    }
+    let commit = snapshot::worktree_commit(&root)?;
+    let client = worker(mode, false, commit.is_empty())
+        .await?
+        .ok_or_else(|| io::Error::other("no compatible paired Forge CI worker responded"))?;
+    Ok((client, root))
 }
 
 /// Consult the shared negative cache before discovery (soldr#4311). A fresh

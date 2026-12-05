@@ -1,16 +1,26 @@
-"""Run the prooft push lint lane and record its Python decision."""
+"""Run the prooft push lint lane through soldr's single scheduled plan (soldr#4493)."""
 
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
+import sys
+import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 import local_gate
 from push_rust_lint import run_rust_lint
+
+
+@dataclass(frozen=True)
+class PlanReportCheck:
+    ok: bool
+    reason: str
 
 
 def run_python_lint() -> int:
@@ -19,6 +29,10 @@ def run_python_lint() -> int:
         if status:
             return status
     return 0
+
+
+def run_python_tests() -> int:
+    return local_gate.main(["--lane", "python-tests"])
 
 
 def fetch_base(remote: str, branch: str) -> str:
@@ -35,18 +49,184 @@ def fetch_base(remote: str, branch: str) -> str:
     return head.output.strip()
 
 
-def run_lint(base: str, python_changed: bool) -> int:
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        rust = pool.submit(run_rust_lint)
-        policy = pool.submit(local_gate.main, ["--lane", "guards"], base_ref=base)
-        python_status = 0
-        if python_changed:
-            python_status = run_python_lint()
-        else:
-            print("Python lint skipped: no Python inputs changed", flush=True)
-        rust_status = rust.result()
-        policy_status = policy.result()
-    return rust_status or python_status or policy_status
+def declared_targets(root: Path) -> list[str]:
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
+    if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+        raise ValueError(
+            "Cargo.toml workspace.metadata.soldr.targets must be a string list"
+        )
+    return list(targets)
+
+
+def required_rust_gates(targets: list[str]) -> set[str]:
+    return {
+        f"rust/{target}/{tool}" for target in targets for tool in ("clippy", "dylint")
+    }
+
+
+def validate_plan_report(report: object, required: set[str]) -> PlanReportCheck:
+    """Refuse authorization if any required gate failed, skipped, missed, or mismatched scope."""
+    if not isinstance(report, dict) or report.get("schema_version") != 1:
+        return PlanReportCheck(
+            False, "attestation plan report missing schema_version=1"
+        )
+    if report.get("authorized") is not True:
+        return PlanReportCheck(
+            False,
+            f"attestation plan refused authorization: "
+            f"failed={report.get('failed_gates')}, "
+            f"skipped={report.get('skipped_gates')}, "
+            f"missing={report.get('missing_gates')}, "
+            f"scope_mismatched={report.get('scope_mismatched_gates')}",
+        )
+    steps = report.get("steps")
+    if not isinstance(steps, list):
+        return PlanReportCheck(False, "attestation plan report missing steps list")
+    passed: set[str] = set()
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        gate = step.get("gate")
+        if not isinstance(gate, str):
+            continue
+        if step.get("status") == "passed" and step.get("exit_code") == 0:
+            passed.add(gate)
+    missing = required - passed
+    if missing:
+        return PlanReportCheck(
+            False,
+            f"attestation plan report missing passing required gate(s): {sorted(missing)}",
+        )
+    return PlanReportCheck(True, "ok")
+
+
+def build_soldr_plan_command(
+    base: str,
+    python_changed: bool,
+    report_path: Path,
+    *,
+    with_guards: bool = True,
+    with_python_tests: bool = False,
+    remote_only: bool = False,
+) -> list[str]:
+    """Construct the single `soldr lint attest-plan` command for `./push`."""
+    cmd = [
+        "soldr",
+        "lint",
+        "attest-plan",
+        "--report-out",
+        str(report_path),
+    ]
+    if with_guards:
+        cmd.extend(["--with-guards", "--base-ref", base])
+    cmd.append("--python-changed" if python_changed else "--python-unchanged")
+    if with_python_tests:
+        cmd.append("--with-python-tests")
+    if remote_only:
+        cmd.append("--remote-only")
+    return cmd
+
+
+def soldr_supports_attest_plan(_root: Path) -> bool:
+    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`."""
+    probe = local_gate.run_captured(
+        ["soldr", "lint", "attest-plan", "--explain-plan", "--format", "json"]
+    )
+    return probe.returncode == 0
+
+
+def _run_legacy_fanout(
+    base: str,
+    python_changed: bool,
+    run_py_tests: bool,
+) -> int:
+    policy_status = local_gate.main(["--lane", "guards"], base_ref=base)
+    if policy_status:
+        return policy_status
+    py_status = run_python_lint() if python_changed else 0
+    if py_status:
+        return py_status
+    rust_status = run_rust_lint()
+    if rust_status:
+        return rust_status
+    return run_python_tests() if run_py_tests else 0
+
+
+def run_lint(
+    base: str,
+    python_changed: bool,
+    *,
+    root: Path | None = None,
+    with_python_tests: bool | None = None,
+    remote_only: bool | None = None,
+) -> int:
+    repo_root = root if root is not None else Path.cwd()
+    run_py_tests = (
+        with_python_tests
+        if with_python_tests is not None
+        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "").strip()
+        in {"1", "true", "yes"}
+    )
+    use_remote_only = (
+        remote_only
+        if remote_only is not None
+        else os.environ.get("SOLDR_REMOTE_ONLY", "").strip() in {"1", "true", "yes"}
+    )
+    if os.environ.get("SOLDR_PUSH_LEGACY_FANOUT", "").strip() in {"1", "true", "yes"}:
+        return _run_legacy_fanout(base, python_changed, run_py_tests)
+
+    require_plan = use_remote_only or os.environ.get(
+        "SOLDR_PUSH_REQUIRE_ATTEST_PLAN", ""
+    ).strip() in {"1", "true", "yes"}
+    if not require_plan and not soldr_supports_attest_plan(repo_root):
+        print(
+            "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
+            "falling back to legacy fan-out",
+            flush=True,
+        )
+        return _run_legacy_fanout(base, python_changed, run_py_tests)
+
+    targets = declared_targets(repo_root)
+    required = required_rust_gates(targets) | {"general/all/lint-policy"}
+    if python_changed:
+        required.update(
+            {
+                "python/all/ruff-format",
+                "python/all/ruff-check",
+                "python/all/basedpyright",
+            }
+        )
+    if run_py_tests:
+        required.add("python/all/tests")
+
+    with tempfile.TemporaryDirectory(prefix="soldr-attest-plan-") as tmp:
+        report_path = Path(tmp) / "attest-plan-report.json"
+        cmd = build_soldr_plan_command(
+            base,
+            python_changed,
+            report_path,
+            with_guards=True,
+            with_python_tests=run_py_tests,
+            remote_only=use_remote_only,
+        )
+        status = subprocess.run(cmd, cwd=repo_root, check=False).returncode
+        if status:
+            return status
+        if not report_path.is_file():
+            print(
+                "push_lint: soldr lint attest-plan did not write its report",
+                file=sys.stderr,
+            )
+            return 1
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        check = validate_plan_report(report, required)
+        if not check.ok:
+            print(f"push_lint: {check.reason}", file=sys.stderr)
+            return 1
+    if not python_changed:
+        print("Python lint skipped: no Python inputs changed", flush=True)
+    return 0
 
 
 def main() -> int:

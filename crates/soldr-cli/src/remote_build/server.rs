@@ -14,6 +14,7 @@ use crate::attestation_stats::{outbox, WorkerTimer};
 use crate::platform::{fs::permissions, wait};
 
 use super::access::SessionAccess;
+use super::attestation_v2::{self, AttestationSigner};
 use super::slots;
 use super::snapshot::{digest, relative_path};
 use super::wire::{self, Action, Artifact, Artifacts, Blob, Fetch, ResultFrame, Session, Start};
@@ -25,7 +26,7 @@ mod output;
 mod runtime;
 pub(super) use runtime::run_test_program;
 mod test_outputs;
-pub(super) use http::serve;
+pub(super) use http::{serve, serve_with_attestation_key};
 use output::{finished_output, publish_session_failure};
 
 pub(super) fn key(value: &str, len: usize) -> io::Result<&str> {
@@ -221,6 +222,7 @@ fn run_session(
     sink: Option<std::sync::Arc<control::Sink>>,
     archive: &retention::OutputDirectory,
     live: &std::sync::Arc<LiveTracker>,
+    signer: &AttestationSigner,
 ) -> io::Result<ResultFrame> {
     let result = run(
         root,
@@ -230,6 +232,7 @@ fn run_session(
         sink,
         archive,
         live,
+        signer,
     );
     if result.is_err() {
         archive.discard();
@@ -237,6 +240,7 @@ fn run_session(
     result
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run(
     root: &Path,
     session: &Path,
@@ -245,6 +249,7 @@ fn run(
     sink: Option<std::sync::Arc<control::Sink>>,
     archive: &retention::OutputDirectory,
     live: &std::sync::Arc<LiveTracker>,
+    signer: &AttestationSigner,
 ) -> io::Result<ResultFrame> {
     let mut timer = WorkerTimer::start();
     let output = &archive.path().join("output");
@@ -259,15 +264,18 @@ fn run(
     )?;
     let prep_ms = timer.command_started();
     live.set_stage(id, Stage::Command, Some(prep_ms));
-    let (result, action, full_lint) = execution::execute_action(
-        &soldr,
-        &build.cache_root,
-        &build.source,
-        &build.build_output,
-        request,
-        &transcript,
-        &session.join("test-runtime"),
-    )?;
+    let step_report_path = session.join("lint-steps.json");
+    let (result, action, full_lint) =
+        execution::execute_action(&execution::ExecuteActionContext {
+            soldr: &soldr,
+            cache_root: &build.cache_root,
+            source: &build.source,
+            build_output: &build.build_output,
+            request,
+            transcript: &transcript,
+            runtime_requests: &session.join("test-runtime"),
+            step_report_path: &step_report_path,
+        })?;
     let command_ms = timer.command_finished();
     live.set_stage(id, Stage::Postprocess, Some(command_ms));
     let exit_code = result.status.code().unwrap_or(1);
@@ -297,6 +305,24 @@ fn run(
     live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
     let publication_started = Instant::now();
     let runner_name = kernal_api::platform::host::hostname();
+    let tree_id = execution::publish_v2_and_snapshot(
+        signer,
+        &execution::V2PublishRequest {
+            id,
+            root,
+            output,
+            step_report_path: &step_report_path,
+            request,
+            source: &build.source,
+            build_output: &build.build_output,
+            manifest: build.manifest.as_ref(),
+            action,
+            result_code,
+            exit_code,
+            command_ms,
+            full_lint,
+        },
+    )?;
     let attestation = encode_attestation(&AttestationPayload {
         id,
         timing: &timing,
@@ -310,6 +336,7 @@ fn run(
         cook_ready,
         cook_archive_sha256: cook_archive_sha256.as_deref(),
         runner_name: runner_name.as_deref(),
+        tree_id: &tree_id,
     })?;
     let result = ResultFrame {
         exit_code: result_code,
@@ -428,6 +455,7 @@ struct AttestationPayload<'a> {
     cook_ready: Option<bool>,
     cook_archive_sha256: Option<&'a str>,
     runner_name: Option<&'a str>,
+    tree_id: &'a str,
 }
 
 fn encode_attestation(payload: &AttestationPayload<'_>) -> io::Result<Vec<u8>> {
@@ -436,6 +464,8 @@ fn encode_attestation(payload: &AttestationPayload<'_>) -> io::Result<Vec<u8>> {
         "schema_version": 1,
         "session": payload.id,
         "timing": payload.timing,
+        "tree_id": payload.tree_id,
+        "attestation_v2": "attestation-v2.json",
         "commit": (!request.working_tree).then_some(&request.commit),
         "base_commit": (request.working_tree && !request.commit.is_empty()).then_some(&request.commit),
         "manifest": payload.manifest,
@@ -764,6 +794,7 @@ fn bounded_postprocessing(
 fn runner_soldr(executable: &Path, cache_root: &Path) -> Command {
     let mut command = Command::new(executable);
     outbox::remove_service_credentials(&mut command);
+    attestation_v2::scrub_signing_env(&mut command);
     command
         .env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1")
         .env("SOLDR_CACHE_DIR", cache_root)
