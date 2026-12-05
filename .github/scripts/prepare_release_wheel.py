@@ -1,233 +1,156 @@
 #!/usr/bin/env python3
-"""Prepare a release wheel build, then launch the platform's wheel builder.
-
-The release workflow needs a clean wheel output directory, a metadata check
-against the candidate version. GNU/Linux uses ``soldr wheel``; other targets
-retain the setup-soldr hook and ``build_release_wheel.py``. Keeping that policy
-in Python makes its error paths and runner-specific driver selection testable.
-
-Usage (CI):
-    python3 .github/scripts/prepare_release_wheel.py \
-        --target x86_64-unknown-linux-gnu --runner-os Linux \
-        --expected-version v0.9.27
-"""
+"""Package the staged release executable and Python sources into one wheel."""
 
 from __future__ import annotations
 
 import argparse
-import json
+import base64
+import csv
+import hashlib
+import io
 import os
-import shutil
+import stat
 import subprocess
-import sys
+import tomllib
+from collections.abc import Sequence
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from release_artifacts import normalized_release_version, runner_binary_suffix
-
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
-)
-
-DEFAULT_WHEEL_HOOK = "python -m build --wheel"
-BUILD_SCRIPT = Path(__file__).with_name("build_release_wheel.py")
+from release_artifacts import binary_suffix, normalized_release_version
+from release_completeness import PYPI_PROJECT, REPO_ROOT, WHEEL_TAGS, wheel_filename
 
 
-class WheelPreparationError(RuntimeError):
-    """A release-wheel precondition was missing or inconsistent."""
-
-
-def driver_path(runner_os: str, driver_dir: Path) -> Path:
-    """Return the host Soldr binary used by this release runner."""
-    return driver_dir / f"soldr{runner_binary_suffix(runner_os)}"
-
-
-def expected_package_version(version: str) -> str:
-    return normalized_release_version(version)
-
-
-def clean_wheel_outputs(repo_root: Path) -> None:
-    """Discard wheel output that could make the release package stale bytes."""
-    dist_dir = repo_root / "dist"
-    target_dir = repo_root / "target"
-    for wheel in dist_dir.glob("*.whl"):
-        wheel.unlink()
-    for directory in (target_dir / "wheels", target_dir / "maturin"):
-        shutil.rmtree(directory, ignore_errors=True)
-    for wheel in target_dir.rglob("*.whl"):
-        wheel.unlink()
-    dist_dir.mkdir(parents=True, exist_ok=True)
-
-
-def best_effort(command: list[str], *, cwd: Path) -> None:
-    """Run cleanup commands whose historical workflow deliberately tolerated failure."""
-    subprocess.run(command, cwd=cwd, check=False)
-
-
-def installed_package_version(driver: Path, *, cwd: Path) -> str:
-    """Ask the release driver for the workspace facade package version."""
-    completed = run_captured(
-        [
-            str(driver),
-            "cargo",
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--manifest-path",
-            "crates/soldr-cli/Cargo.toml",
-        ],
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        text=True,
+def package_metadata(root: Path, version: str) -> bytes:
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+    headers = [
+        ("Metadata-Version", "2.4"),
+        ("Name", project["name"]),
+        ("Version", version),
+        ("Summary", project["description"]),
+        ("Requires-Python", project["requires-python"]),
+        ("License-Expression", project["license"]),
+        ("License-File", "LICENSE"),
+        ("License-File", "LICENSE-BSD-3-Clause"),
+        ("Author", ", ".join(author["name"] for author in project["authors"])),
+        ("Keywords", ",".join(project["keywords"])),
+        ("Description-Content-Type", "text/markdown; charset=UTF-8"),
+    ]
+    headers.extend(("Classifier", value) for value in project["classifiers"])
+    headers.extend(
+        ("Project-URL", f"{label}, {url}") for label, url in project["urls"].items()
     )
-    if completed.returncode != 0:
-        return ""
-    try:
-        packages = json.loads(completed.stdout).get("packages", [])
-    except json.JSONDecodeError:
-        return ""
-    return next(
-        (
-            str(package.get("version", ""))
-            for package in packages
-            if package.get("name") == "soldr-cli"
-        ),
-        "",
-    )
+    readme = (root / project["readme"]).read_text(encoding="utf-8")
+    return (
+        "".join(f"{key}: {value}\n" for key, value in headers) + "\n" + readme
+    ).encode("utf-8")
 
 
-def validate_workspace_version(
-    driver: Path, expected_version: str, *, cwd: Path
-) -> None:
-    """Refuse to build a wheel from a manifest that disagrees with the release."""
-    observed = installed_package_version(driver, cwd=cwd)
-    if not observed:
-        raise WheelPreparationError("cargo metadata returned no version for soldr-cli")
-    expected = expected_package_version(expected_version)
-    if observed != expected:
-        raise WheelPreparationError(
-            f"soldr-cli version ({observed}) does not match release version ({expected})"
+def checked_workspace_version(root: Path, expected_version: str) -> str:
+    version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
+        "workspace"
+    ]["package"]["version"]
+    expected = normalized_release_version(expected_version)
+    if version != expected:
+        raise ValueError(
+            f"workspace version ({version}) does not match release ({expected})"
         )
+    return version
 
 
-def resolved_hook(configured_hook: str) -> str:
-    return configured_hook.strip() or DEFAULT_WHEEL_HOOK
+def pack_wheel(
+    root: Path, target: str, expected_version: str, package_dir: Path, dist: Path
+) -> Path:
+    """Write a platform wheel using the exact bytes shipped in the release archive."""
+    version = checked_workspace_version(root, expected_version)
+    binary = package_dir / f"soldr{binary_suffix(target)}"
+    executable = binary.read_bytes()
+    if not executable:
+        raise ValueError(f"staged executable is empty: {binary}")
+
+    stem = f"{PYPI_PROJECT}-{version}"
+    info_dir = f"{stem}.dist-info"
+    wheel_headers = ["Wheel-Version: 1.0", "Generator: soldr", "Root-Is-Purelib: false"]
+    wheel_headers.extend(
+        f"Tag: py3-none-{tag}" for tag in WHEEL_TAGS[target].split(".")
+    )
+    members = {
+        f"{stem}.data/scripts/{binary.name}": (executable, 0o755),
+        f"{info_dir}/METADATA": (package_metadata(root, version), 0o644),
+        f"{info_dir}/WHEEL": (("\n".join(wheel_headers) + "\n").encode("ascii"), 0o644),
+    }
+    for name in ("LICENSE", "LICENSE-BSD-3-Clause"):
+        members[f"{info_dir}/licenses/{name}"] = ((root / name).read_bytes(), 0o644)
+    source = root / "src"
+    for path in sorted((source / PYPI_PROJECT).rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+            members[path.relative_to(source).as_posix()] = (path.read_bytes(), 0o644)
+
+    record = io.StringIO(newline="")
+    writer = csv.writer(record, lineterminator="\n")
+    for name, (data, _) in members.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
+        writer.writerow((name, f"sha256={digest.decode('ascii')}", len(data)))
+    record_path = f"{info_dir}/RECORD"
+    writer.writerow((record_path, "", ""))
+    members[record_path] = (record.getvalue().encode("utf-8"), 0o644)
+
+    dist.mkdir(parents=True, exist_ok=True)
+    wheel_path = dist / wheel_filename(version, target)
+    with ZipFile(wheel_path, "w", compression=ZIP_DEFLATED) as wheel:
+        for name, (data, mode) in members.items():
+            entry = ZipInfo(name)
+            entry.create_system = 3  # Unix file type and permissions.
+            entry.external_attr = (stat.S_IFREG | mode) << 16
+            wheel.writestr(entry, data, compress_type=ZIP_DEFLATED)
+    return wheel_path
 
 
-def builder_command(target: str, hook: str) -> list[str]:
-    return [
-        "uv",
-        "run",
-        "--no-project",
-        "--python",
-        "3.13",
-        "--with",
-        "build",
-        "python",
-        str(BUILD_SCRIPT),
-        "--target",
-        target,
-        "--hook",
-        hook,
-    ]
-
-
-def blessed_wheel_command(driver: Path, target: str) -> list[str]:
-    """Use the blessed release surface with the existing packaging policy."""
-    return [
-        str(driver),
-        "wheel",
-        "--release",
-        "--target",
-        target,
-        "--locked",
-        "--strip",
-        "--target-dir",
-        "target",
-        "--out",
-        "dist",
-    ]
-
-
-def prepare_and_build(
-    *,
-    target: str,
-    runner_os: str,
-    expected_version: str,
-    wheel_hook: str,
-    repo_root: Path,
-    driver_dir: Path,
-) -> None:
-    """Clean, validate, and build through the target's release wheel surface."""
-    driver = driver_path(runner_os, driver_dir)
-    clean_wheel_outputs(repo_root)
-    best_effort(
+def build_wheel_canary(driver: Path, target: str, expected_version: str) -> None:
+    """Exercise the public Soldr wheel command in the GNU cross-wheel CI job."""
+    checked_workspace_version(REPO_ROOT, expected_version)
+    subprocess.run(["uv", "python", "install", "3.13"], check=True)
+    subprocess.run(
         [
-            str(driver),
-            "cargo",
-            "clean",
-            "-p",
-            "soldr-cli",
+            str(driver.resolve()),
+            "wheel",
+            "--release",
             "--target",
             target,
-            "--release",
+            "--locked",
+            "--strip",
+            "--target-dir",
+            "target",
+            "--out",
+            "dist",
         ],
-        cwd=repo_root,
+        check=True,
+        env={**os.environ, "SOLDR_RELEASE_CI": "1"},
     )
-    best_effort(
-        [
-            "git",
-            "restore",
-            "--",
-            "Cargo.toml",
-            "Cargo.lock",
-            "crates/soldr-cli/Cargo.toml",
-        ],
-        cwd=repo_root,
-    )
-    validate_workspace_version(driver, expected_version, cwd=repo_root)
-    if target.endswith("-unknown-linux-gnu"):
-        subprocess.run(["uv", "python", "install", "3.13"], cwd=repo_root, check=True)
-        subprocess.run(
-            blessed_wheel_command(driver, target),
-            cwd=repo_root,
-            check=True,
-            env={**os.environ, "SOLDR_RELEASE_CI": "1"},
-        )
-        return
-    hook = resolved_hook(wheel_hook)
-    print(f"setup-soldr wheel hook: {hook}", flush=True)
-    subprocess.run(["uv", "python", "install", "3.13"], cwd=repo_root, check=True)
-    subprocess.run(builder_command(target, hook), cwd=repo_root, check=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True)
-    parser.add_argument(
-        "--runner-os", required=True, choices=["Linux", "macOS", "Windows"]
-    )
+    parser.add_argument("--target", choices=WHEEL_TAGS, required=True)
     parser.add_argument("--expected-version", required=True)
-    parser.add_argument("--wheel-hook", default="")
-    parser.add_argument("--repo-root", type=Path, default=Path("."))
+    parser.add_argument("--package-dir", type=Path, default=Path("dist/package"))
+    parser.add_argument("--dist", type=Path, default=Path("dist"))
+    parser.add_argument("--runner-os", choices=["Linux"], help="Run the GNU CI canary")
     parser.add_argument("--driver-dir", type=Path, default=Path("target/release"))
     args = parser.parse_args(argv)
     try:
-        prepare_and_build(
-            target=args.target,
-            runner_os=args.runner_os,
-            expected_version=args.expected_version,
-            wheel_hook=args.wheel_hook,
-            repo_root=args.repo_root,
-            driver_dir=args.driver_dir,
+        if args.runner_os:
+            build_wheel_canary(
+                args.driver_dir / "soldr", args.target, args.expected_version
+            )
+            return 0
+        wheel_path = pack_wheel(
+            REPO_ROOT, args.target, args.expected_version, args.package_dir, args.dist
         )
-    except (OSError, subprocess.CalledProcessError, WheelPreparationError) as error:
-        print(str(error), file=sys.stderr)
-        return 1
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"could not prepare wheel: {exc}\n")
+    print(f"Packaged {wheel_path}")
     return 0
 
 

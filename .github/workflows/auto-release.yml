@@ -187,8 +187,6 @@ jobs:
     # refs/heads/main, tags, or a GitHub environment. Releases are dispatched
     # with `--ref main` (RELEASE.md), so the Windows signing steps get a
     # trusted subject; id-token: write comes from the workflow permissions.
-    # Windows x64's Linux cross-wheel takes roughly 37 minutes cold in the
-    # Docker reproduction. Ninety minutes leaves room for runner variance.
     timeout-minutes: 90
     # Every release lane is required. Registry publishes are gated on a
     # verified GitHub Release asset set, so a missing target must stop the
@@ -637,75 +635,14 @@ jobs:
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/package_release_archive.py --version "${{ needs.prepare.outputs.version }}" --target "${{ matrix.target }}" --runner-os "$RUNNER_OS" --package-dir dist/symbols --label symbols --allow-empty
 
-      # ── Wheel build (soldr-driven, Linux) ──
-      # GNU wheels use the bootstrap driver's blessed wheel surface (#3436).
-      # Darwin/Windows retain the existing release helper; native ARM64 musl
-      # remains below until the catalogue host support in #3435 is available.
-      - name: Build wheel through Soldr
-        if: ${{ !contains(matrix.target, 'unknown-linux-musl') }}
+      - name: Package wheel from staged release executable
         shell: bash
         env:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
-          SOLDR_RELEASE_CI: "1"
-          # soldr#4014: the manifest no longer pins codegen-units; the
-          # published wheel keeps one unit through this publishing-lane env.
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-          # Release/LTO wheel builds were signal-terminated under concurrent
-          # resource pressure when Cargo and Soldr admitted multiple compiler
-          # processes (run 32823371747).
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
-          CC_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'musl-gcc' || '' }}
-          CXX_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'musl-gcc' || '' }}
-          AR_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'ar' || '' }}
-          RANLIB_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'ranlib' || '' }}
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'musl-gcc' || '' }}
-        run: uv run --no-project --python 3.13 .github/scripts/prepare_release_wheel.py --target "${{ matrix.target }}" --runner-os "$RUNNER_OS" --expected-version "$EXPECTED_VERSION" --wheel-hook '${{ steps.setup_soldr.outputs.target-wheel-hook }}'
-
-      - name: Build musl wheel in an explicit uv venv
-        if: contains(matrix.target, 'unknown-linux-musl')
-        shell: bash
-        env:
-          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
-          SOLDR_RELEASE_CI: "1"
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-          CARGO_BUILD_JOBS: "1"
-          SOLDR_JOBS: "1"
-          CC_aarch64_unknown_linux_musl: musl-gcc
-          CXX_aarch64_unknown_linux_musl: musl-gcc
-          AR_aarch64_unknown_linux_musl: ar
-          RANLIB_aarch64_unknown_linux_musl: ranlib
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: |
-          set -euo pipefail
-          uv run --no-project --python 3.13 .github/scripts/native_release_build.py musl-wheel \
-            --driver target/release/soldr \
-            --target "${{ matrix.target }}" \
-            --expected-version "${EXPECTED_VERSION#v}"
-
-      # maturin links its own soldr.exe into the wheel, so the wheel is signed
-      # separately (members re-signed, RECORD rewritten). The OIDC assertion
-      # from the first login expires long before the ~40-minute wheel build
-      # finishes, hence the second login.
-      - name: Azure login for Authenticode signing (wheel)
-        if: contains(matrix.target, 'pc-windows-msvc')
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
-      - name: Authenticode-sign the Windows wheel
-        if: contains(matrix.target, 'pc-windows-msvc')
-        shell: bash
-        env:
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
-          AZURE_SIGN_PUBLISHER: ${{ secrets.AZURE_SIGN_PUBLISHER }}
-        run: uv run --no-project --python 3.13 .github/scripts/sign_windows_release.py sign --wheel dist/*.whl
+        run: >-
+          uv run --no-project --python 3.13 .github/scripts/prepare_release_wheel.py
+          --target "${{ matrix.target }}" --expected-version "$EXPECTED_VERSION"
+          --package-dir dist/package --dist dist
 
       # soldr#2469 2.2: logic lives in the unit-tested script.
       - name: Lint wheel filenames against workspace version
