@@ -3,10 +3,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use running_process::{DaemonChild, EnvironmentPolicy};
 use serde::{Deserialize, Serialize};
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -137,7 +138,7 @@ fn keyring_file(dir: &Path, name: &str) -> io::Result<tempfile::NamedTempFile> {
     Ok(file)
 }
 
-async fn wait_ready(child: &mut Child, socket: &Path) -> io::Result<()> {
+async fn wait_ready(child: &mut DaemonChild, socket: &Path) -> io::Result<()> {
     tokio::time::timeout(READY_DEADLINE, async {
         loop {
             if let Some(status) = child.try_wait()? {
@@ -202,13 +203,13 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
         .create(true)
         .append(true)
         .open(dir.join("tailscaled.log"))?;
-    let mut daemon = spawn::daemon_command(&bins.daemon, "soldr-tailnet", false);
-    daemon
-        .args(daemon_args(dir, socks5, args.ephemeral_canary))
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    let mut child = spawn::spawn_detached(&mut daemon)?;
+    let mut daemon = Command::new(&bins.daemon);
+    daemon.args(daemon_args(dir, socks5, args.ephemeral_canary));
+    let mut child = running_process::spawn_daemon_with_stdio_and_env_policy(
+        &mut daemon,
+        spawn::daemon_stdio(Some(&log)),
+        EnvironmentPolicy::Inherit,
+    )?;
     let joined = async {
         let pid = child.id();
         let start_token = inspect::process_start_token(pid)

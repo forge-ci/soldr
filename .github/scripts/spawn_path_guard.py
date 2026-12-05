@@ -47,7 +47,7 @@ DETACHED_SWEEP = "crates/soldr-cli/src/gc/auto.rs"
 SYSTEMD_DAEMON_SCOPE = "crates/soldr-platform/src/platform_linux/process/spawn.rs"
 DAEMON_LAUNCHERS = frozenset(
     f"crates/soldr-cli/src/{name}.rs"
-    for name in ("broker_launcher", "broker_spawn", "pair_cmd")
+    for name in ("broker_launcher", "broker_spawn", "pair_cmd", "tailnet_cmd")
 )
 PLATFORM_SPAWN_MODULES = frozenset(
     f"crates/soldr-platform/src/{platform}/process/spawn.rs"
@@ -60,7 +60,7 @@ LIFETIME_RULES = (
         PLATFORM_SPAWN_MODULES | {DETACHED_SWEEP},
         "the coalesced auto-GC sweeper",
     ),
-    (DAEMON_SPAWN, DAEMON_LAUNCHERS, "the broker and desktop launchers"),
+    (DAEMON_SPAWN, DAEMON_LAUNCHERS, "the broker, desktop, and tailnet launchers"),
     (
         DAEMON_COMMAND,
         PLATFORM_SPAWN_MODULES | {BROKER_LAUNCHER},
