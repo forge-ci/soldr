@@ -19,6 +19,7 @@ mod doctor_standalone_zccache;
 mod msvc_host_discovery_windows;
 mod python_compat_sysroot;
 mod rustup_child_exit_guard;
+mod rustup_run_path;
 mod rustup_tree_reuse;
 mod save_auto_defender_exclude;
 mod save_bench;
