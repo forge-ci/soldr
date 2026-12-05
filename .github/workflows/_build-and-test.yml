@@ -829,12 +829,12 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Stage Dylint driver for Actions cache save (soldr#4442)
-        if: env.FORGE_NODE_CACHE_HELD != '1' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 .github/scripts/node_cache_domain.py stage-save --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Dylint driver and prepared-plan marker
-        if: env.FORGE_NODE_CACHE_HELD != '1' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -843,7 +843,7 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Save Dylint libraries and analysis trees (soldr#3047)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_trees.outputs.cache-hit != 'true' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_trees.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -957,12 +957,12 @@ jobs:
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && steps.cache_save_policy.outputs.save == 'true' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' }}
         shell: bash
         run: python3 .github/scripts/node_cache_domain.py stage-save --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && steps.cache_save_policy.outputs.save == 'true' && steps.host_ci_cache_stop.outcome == 'success' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.host_ci_cache_stop.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-actions-cache/zccache-daemon-state
