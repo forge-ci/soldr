@@ -220,7 +220,12 @@ fn cache_flush_checkpoints_embedded_state() {
             "compiler_hash",
             "depgraph",
             "durability_flush",
+            // zccache 1.15.27 reports the writer drains and the publication
+            // barrier as their own checkpoint steps.
+            "index_writer_flush",
             "metadata",
+            "pending_writes",
+            "publication_barrier",
             "system_includes",
         ],
         "flush report must account for every embedded checkpoint: {report}"

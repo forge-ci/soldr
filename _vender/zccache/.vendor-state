@@ -1,11 +1,10 @@
 upstream_repo = "https://github.com/forge-ci/zccache.git"
 upstream_branch = "main"
-upstream_sha = "faa5e5ae855f6273df1dbe830f59c04bc4883b05"
-upstream_tag_at_sync = "1.15.26"
-synced_at = "2026-12-05T02:11:11Z"
+upstream_sha = "1b3a6429cc0a92e039d67c54a1e65c42afc9133d"
+upstream_tag_at_sync = "1.15.27"
+synced_at = "2026-12-05T21:40:00Z"
 deadline = "2026-12-16T22:10:00Z"
 driving_issue = "https://github.com/forge-ci/soldr/issues/4519"
 deltas = [
-    {soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"},
-    {soldr_commit = "pending", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
+    {soldr_commit = "af6b17bafc5046fa1f42d8bd9dedb01a50da3eee", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
 ]
