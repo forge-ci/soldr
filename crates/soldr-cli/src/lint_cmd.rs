@@ -11,6 +11,7 @@ use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
 use crate::lint_ci::model::OutputFormat;
+use crate::lint_python::{self, PythonLintFlags};
 use crate::lint_steps::{self, PlannedStep};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -22,6 +23,7 @@ pub(crate) mod attest_plan;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LintMode {
     Rust,
+    Python,
     Deps,
     /// soldr#2038 — CI/build-surface policy suite (`soldr lint ci`).
     Ci,
@@ -51,6 +53,7 @@ struct LintPlan {
     /// `--remote-only`: require remote worker execution and signed v2
     /// attestation, failing closed without local Rust compilation (soldr#4490).
     remote_only: bool,
+    python: PythonLintFlags,
 }
 
 impl LintPlan {
@@ -70,13 +73,14 @@ impl LintPlan {
 
         let (mode, mut scope) = match args.first().map(String::as_str) {
             None => (LintMode::Rust, Vec::new()),
+            Some("python") => (LintMode::Python, args[1..].to_vec()),
             Some("rust") => (LintMode::Rust, args[1..].to_vec()),
             Some("deps") => (LintMode::Deps, args[1..].to_vec()),
             Some("all") => (LintMode::All, args[1..].to_vec()),
             Some(value) if value.starts_with('-') => (LintMode::Rust, args.to_vec()),
             Some(value) => {
                 return Err(SoldrError::Other(format!(
-                    "lint: unknown suite {value:?}; expected rust, deps, ci, or all"
+                    "lint: unknown suite {value:?}; expected rust, python, deps, ci, or all"
                 )))
             }
         };
@@ -96,6 +100,22 @@ impl LintPlan {
         scope.retain(|arg| arg != "--check");
         let remote_only_flag = scope.iter().any(|arg| arg == "--remote-only");
         scope.retain(|arg| arg != "--remote-only");
+        let python = PythonLintFlags {
+            black: scope.iter().any(|arg| arg == "--black"),
+            isort: scope.iter().any(|arg| arg == "--isort"),
+            fix: scope.iter().any(|arg| arg == "--fix"),
+        };
+        scope.retain(|arg| !matches!(arg.as_str(), "--black" | "--isort" | "--fix"));
+        if python.fix && check_only {
+            return Err(SoldrError::Other(
+                "lint: --fix conflicts with --check".into(),
+            ));
+        }
+        if mode == LintMode::Deps && python != PythonLintFlags::default() {
+            return Err(SoldrError::Other(
+                "lint: Python flags require the rust, all, or python suite".into(),
+            ));
+        }
         let ci_format = extract_ci_format(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Rust | LintMode::All)
@@ -104,6 +124,13 @@ impl LintPlan {
             return Err(SoldrError::Other(
                 "lint: --target, --host-only, --cross-dylint, and --remote-only are only valid for the rust or all suites".into(),
             ));
+        }
+        if mode == LintMode::Python {
+            if let Some(arg) = scope.first() {
+                return Err(SoldrError::Other(format!(
+                    "lint python: unexpected argument {arg:?}"
+                )));
+            }
         }
         if host_only && cross_dylint {
             return Err(SoldrError::Other(
@@ -121,6 +148,7 @@ impl LintPlan {
             fmt_fix: false,
             check_only,
             remote_only: remote_only_flag,
+            python,
         })
     }
 
@@ -177,6 +205,7 @@ impl LintPlan {
             fmt_fix: false,
             check_only: false,
             remote_only: false,
+            python: PythonLintFlags::default(),
         })
     }
 
@@ -357,15 +386,25 @@ impl LintPlan {
         cross_targets: &[String],
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
-        let profile = crate::cargo_metadata_canonical::profile_from(start)?;
-        let built_ins = self.rust_step_args(
-            all_features,
-            cross_targets,
-            profile.as_ref().map(|(profile, _)| profile),
-            config.dylint_targets.as_deref(),
-        )?;
+        let python_root = lint_python::root_from(start, root.as_deref())?;
+        let python_only = self.mode == LintMode::Python;
+        let built_ins =
+            if python_only || (root.is_none() && python_root.join("pyproject.toml").is_file()) {
+                Vec::new()
+            } else {
+                let profile = crate::cargo_metadata_canonical::profile_from(start)?;
+                self.rust_step_args(
+                    all_features,
+                    cross_targets,
+                    profile.as_ref().map(|(profile, _)| profile),
+                    config.dylint_targets.as_deref(),
+                )?
+            };
         let mut plan = Vec::new();
         for kind in &config.steps {
+            if *kind == LintStep::Python {
+                plan.extend(lint_python::plan(&python_root, &config, self.python)?);
+            }
             plan.extend(built_ins.iter().filter(|(step, _, _)| step == kind).map(
                 |(_, label, args)| PlannedStep::Cargo {
                     label: label.clone(),
@@ -373,13 +412,25 @@ impl LintPlan {
                 },
             ));
         }
-        let root = match root {
-            Some(root) => root,
-            None => {
-                std::env::current_dir().map_err(|e| SoldrError::Other(format!("lint: cwd: {e}")))?
+        let extra_root = root.as_deref().unwrap_or(&python_root);
+        if python_only {
+            if config.steps.contains(&LintStep::Python)
+                && lint_python::enabled(&python_root, &config)
+            {
+                let extras = config
+                    .extra
+                    .iter()
+                    .filter(|command| {
+                        lint_python::invokes(command, "ruff")
+                            || lint_python::invokes(command, "basedpyright")
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                plan.extend(lint_steps::plan_extras(&extras, extra_root)?);
             }
-        };
-        plan.extend(lint_steps::plan_extras(&config.extra, &root)?);
+        } else {
+            plan.extend(lint_steps::plan_extras(&config.extra, extra_root)?);
+        }
         Ok(plan)
     }
 
@@ -706,6 +757,13 @@ pub(crate) async fn run_lint(
             }
             lint_steps::run_planned_steps(steps, cache_enabled, trust_inherited_soldr_env).await
         }
+        LintMode::Python => {
+            let steps = plan.rust_plan(false, &[])?;
+            if cargo_front_door::porcelain_lint::requested() {
+                return lint_steps::run_porcelain(steps, cache_enabled, trust_inherited_soldr_env);
+            }
+            lint_steps::run_planned_steps(steps, cache_enabled, trust_inherited_soldr_env).await
+        }
         LintMode::Deps => run_dependency_steps(plan.dependency_steps()?, trust_inherited_soldr_env),
         LintMode::Ci => run_ci_suite(plan.ci_format),
         LintMode::All => {
@@ -746,9 +804,10 @@ async fn try_remote_lint(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<Option<i32>, SoldrError> {
-    if steps
-        .iter()
-        .any(|step| matches!(step, PlannedStep::Extra(_)))
+    if steps.is_empty()
+        || steps
+            .iter()
+            .any(|step| !matches!(step, PlannedStep::Cargo { .. }))
     {
         return Ok(None);
     }

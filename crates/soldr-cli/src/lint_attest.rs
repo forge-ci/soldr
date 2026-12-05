@@ -57,12 +57,21 @@ struct ResultRow {
 }
 
 #[derive(Serialize)]
+struct PythonResult {
+    check: String,
+    exit_code: i32,
+    secs: f64,
+}
+
+#[derive(Serialize)]
 struct Evidence {
     v: u32,
     tree: String,
     host: String,
     soldr: &'static str,
     results: Vec<ResultRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    python: Vec<PythonResult>,
     autofixed: Vec<String>,
 }
 
@@ -446,21 +455,31 @@ fn execute(
     // Reuse the ordinary plan without recursively entering the lint command.
     // Every child uses stderr, leaving stdout for the single evidence object.
     let mut normal_code = 0;
+    let mut python = Vec::new();
     for step in normal_steps {
-        let mut command = match step {
+        let mut command = match &step {
             crate::lint_steps::PlannedStep::Cargo { args, .. } => {
-                crate::lint_steps::cargo_step_command(soldr, &args, cache, trust)
+                let mut command = crate::lint_steps::cargo_step_command(soldr, args, cache, trust);
+                command.current_dir(root);
+                command
             }
-            crate::lint_steps::PlannedStep::Extra(extra) => {
-                crate::lint_steps::extra_command(&extra)
+            crate::lint_steps::PlannedStep::Extra(extra)
+            | crate::lint_steps::PlannedStep::Python(extra) => {
+                crate::lint_steps::extra_command(extra)
             }
         };
-        command
-            .current_dir(root)
-            .env_remove("SOLDR_ATTEST_KEY_FILE");
+        command.env_remove("SOLDR_ATTEST_KEY_FILE");
         crate::cargo_front_door::porcelain_lint::scrub_child_env(&mut command);
         offline_child(&mut command);
+        let start = Instant::now();
         normal_code = wait(&mut command)?;
+        if matches!(step, crate::lint_steps::PlannedStep::Python(_)) {
+            python.push(PythonResult {
+                check: step.label().into(),
+                exit_code: normal_code,
+                secs: start.elapsed().as_secs_f64(),
+            });
+        }
         if normal_code != 0 {
             break;
         }
@@ -516,6 +535,7 @@ fn execute(
         host: host.into(),
         soldr: env!("CARGO_PKG_VERSION"),
         results,
+        python,
         autofixed: Vec::new(),
     };
     let json = serde_json::to_string(&evidence).map_err(error)?;

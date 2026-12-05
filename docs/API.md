@@ -861,17 +861,57 @@ call runs everything:
 
 ```toml
 [workspace.metadata.soldr.lint]
-steps = ["fmt", "clippy", "dylint"]   # built-ins, run in this order
-extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]  # repo commands
+steps = ["fmt", "clippy", "dylint", "python"] # built-ins, run in this order
+extra = [["python", "ci/guard.py"]] # repo commands
 ```
 
-`steps` selects and orders the built-ins (`fmt`, `clippy`, `dylint`); omitting
-it runs all three, and omitting the whole table keeps today's behavior. `extra`
+`steps` selects and orders the built-ins. Omitting it enables all built-ins. `extra`
 entries are `[program, args...]`, run after the built-ins, in the directory of
 the manifest that declares them, with the caller's environment. The table is
 validated before any step starts: an unknown or repeated step name, an unknown
 key, or an `extra` tool that cannot be found (the error names it) is a hard
 error. Applies to the `rust` and `all` suites. The first failing step stops the run.
+
+**Python lint (soldr#4486).** A `pyproject.toml` at the Git worktree root
+enables Python lint by default. Outside Git, Soldr uses the Cargo manifest
+directory or the current directory for a standalone Python project.
+Soldr skips Python lint silently when that file is absent and reports a
+notice when there are no Python sources. Python-only repositories can use
+`soldr lint` without a Cargo manifest. Run just the Python checks with
+`soldr lint python`.
+
+Install `uv` on PATH. Soldr runs pinned versions of Ruff and basedpyright in
+isolated, cached uv tool environments. Ruff checks code and import order
+and verifies Black-compatible formatting. It honors `[tool.ruff]` and
+Git ignore rules. Basedpyright reads the project's `[tool.basedpyright]`
+settings, with `pyrightconfig.json` taking precedence when present.
+`--black` and `--isort` enable the corresponding modes when disabled in
+metadata. `--fix` applies enabled Ruff import sorting and formatting before
+verification. The lint and type checks still report errors.
+
+```toml
+[workspace.metadata.soldr.lint.python]
+paths = ["ci", "scripts", "python"] # default: the repo root
+ruff = { check = true, black = true, isort = true, version = "0.12.12" }
+basedpyright = { mode = "all", version = "1.40.2" }
+```
+
+Paths are relative to the repo root and explicit paths replace basedpyright's
+include scope. Set `basedpyright.mode = "off"` to disable the type check or
+`basedpyright.project` to select another config file. Set `python = false`
+in `[workspace.metadata.soldr.lint]` or omit `python` from an explicit
+`steps` list to disable the lane.
+
+If a configured `extra` directly invokes Ruff or basedpyright, including
+through `uv`, `uvx` or `python -m`, Soldr warns and leaves that tool to the
+extra command. Remove the old extra to use the built-in checks. For scripts
+that invoke a tool indirectly, remove the duplicate call or disable that
+tool in the Python settings.
+
+`soldr lint rust --attest` includes a `python` array of executed built-in
+Python checks with their exit codes and durations. The repository's
+`./push` records successful Python lint through its prooft Ruff and
+basedpyright gates, or records the unchanged-input decision when applicable.
 
 **Porcelain (soldr#3958).** With `SOLDR_PORCELAIN=1` (or `soldr --porcelain
 lint`), `soldr lint rust` prints ONE JSON line on stdout and nothing else when
