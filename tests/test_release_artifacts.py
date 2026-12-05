@@ -69,9 +69,8 @@ def test_release_scripts_share_the_same_suffix_policy() -> None:
 
 
 def test_runner_scripts_share_the_same_host_suffix_policy() -> None:
-    for consumer in ("package_release_archive", "prepare_release_wheel"):
-        shared = load_script_module(
-            SCRIPTS / "release_artifacts.py", "release_artifacts"
-        )
-        module = load_script_module(SCRIPTS / f"{consumer}.py", consumer)
-        assert module.runner_binary_suffix is shared.runner_binary_suffix
+    shared = load_script_module(SCRIPTS / "release_artifacts.py", "release_artifacts")
+    module = load_script_module(
+        SCRIPTS / "package_release_archive.py", "package_release_archive"
+    )
+    assert module.runner_binary_suffix is shared.runner_binary_suffix

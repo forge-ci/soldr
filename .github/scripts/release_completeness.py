@@ -136,10 +136,7 @@ def release_execution_failures(  # noqa: C901
             )
             for artifact in ("archive", "wheel")
         }
-        prefix = (
-            f"{entry['triple']}: release execution required by "
-            f"soldr#{gate.get('issue')}"
-        )
+        prefix = f"{entry['triple']}: release execution required by soldr#{gate.get('issue')}"
         if not isinstance(run_job, str) or not run_job.strip():
             failures.append(f"{prefix} but ci.run_job is missing")
             for artifact, status in statuses.items():
@@ -279,11 +276,8 @@ def build_matrix(contract_path: Path = CONTRACT) -> list[BuildMatrixRow]:
 
 
 def expected_github_assets(tag: str, triples: list[str]) -> list[str]:
-    version = tag.lstrip("v")
     assets = [f"soldr-{tag}-{triple}.tar.zst" for triple in triples]
-    assets += [
-        f"soldr-{version}-py3-none-{WHEEL_TAGS[triple]}.whl" for triple in triples
-    ]
+    assets += expected_pypi_files(tag, triples)
     assets.append(f"soldr-{tag}-SHA256SUMS.txt")
     # soldr#3343: the release-level record of the artifact set.
     assets.append(f"soldr-{tag}-info.json")
@@ -292,7 +286,11 @@ def expected_github_assets(tag: str, triples: list[str]) -> list[str]:
 
 def expected_pypi_files(tag: str, triples: list[str]) -> list[str]:
     version = tag.lstrip("v")
-    return [f"soldr-{version}-py3-none-{WHEEL_TAGS[triple]}.whl" for triple in triples]
+    return [wheel_filename(version, triple) for triple in triples]
+
+
+def wheel_filename(version: str, triple: str) -> str:
+    return f"{PYPI_PROJECT}-{version}-py3-none-{WHEEL_TAGS[triple]}.whl"
 
 
 def verify_surfaces(
