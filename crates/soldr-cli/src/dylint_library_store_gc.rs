@@ -148,6 +148,22 @@ pub(super) fn prune(
     keep: usize,
     dry_run: bool,
 ) -> std::io::Result<Option<Vec<PathBuf>>> {
+    prune_with_decisions(root, keep, dry_run, |_, _| {})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PruneDecision {
+    MissingMarker,
+    Busy,
+    Linked,
+}
+
+pub(super) fn prune_with_decisions(
+    root: &Path,
+    keep: usize,
+    dry_run: bool,
+    mut skipped: impl FnMut(&Path, PruneDecision),
+) -> std::io::Result<Option<Vec<PathBuf>>> {
     let Some(_lock) = try_lock_store(root)? else {
         return Ok(None);
     };
@@ -157,18 +173,23 @@ pub(super) fn prune(
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let marker = entry.path().join(".last-used");
+        let path = entry.path();
+        let marker = path.join(".last-used");
         if marker.is_file() {
-            keys.push((marker.metadata()?.modified()?, entry.path().canonicalize()?));
+            keys.push((marker.metadata()?.modified()?, path.canonicalize()?));
+        } else {
+            skipped(&path, PruneDecision::MissingMarker);
         }
     }
     keys.sort_by(|a, b| b.cmp(a));
     let mut removed = Vec::new();
     for (_, key) in keys.into_iter().skip(keep) {
         let Some(_key_lock) = try_lock_key(&key)? else {
+            skipped(&key, PruneDecision::Busy);
             continue;
         };
         if in_use(&key)? {
+            skipped(&key, PruneDecision::Linked);
             continue;
         }
         if !dry_run {
