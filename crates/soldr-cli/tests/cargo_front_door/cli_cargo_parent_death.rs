@@ -47,6 +47,9 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         // ci-test keeps its stages in one group. This fixture exercises Cargo
         // in a separate group owned by the nested Soldr process.
         .env_remove("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP")
+        // The uncached Cargo child does not use a broker. Keep broker image
+        // staging out of the fake child's readiness deadline.
+        .env("SOLDR_BROKER_AUTOSPAWN", "0")
         .env("SOLDR_TEST_CARGO_BIN", &cargo)
         .env("SOLDR_TEST_RUSTC_BIN", &rustc)
         .env("SOLDR_CACHE_DIR", root.join("cache"))
