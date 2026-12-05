@@ -445,7 +445,7 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
             // second candidate here only creates a guaranteed bind loser.
             return Ok(());
         }
-        lease.check_fence().map_err(|error| error.to_string())?;
+        lease.renew().map_err(|error| error.to_string())?;
         // Publish the desired image identity into the shared hash cache while
         // this process is still the sole resurrection winner. Once the
         // listener appears, every contender can compare against this cache
@@ -461,8 +461,6 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
             )
         })?;
         crate::startup_trace::phase(crate::startup_trace::phase::BROKER_STAGE_IMAGE);
-        lease.renew().map_err(|error| error.to_string())?;
-        lease.check_fence().map_err(|error| error.to_string())?;
 
         let log_file = open_append(
             &endpoint
@@ -480,6 +478,7 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
             broker_instance_id,
         );
         let stdio = daemon_stdio(&log_file);
+        lease.renew().map_err(|error| error.to_string())?;
         let child = running_process::spawn_daemon_with_stdio_and_env_policy(
             &mut command,
             stdio,
@@ -813,9 +812,7 @@ fn stage_broker_image(
 
     let source = std::env::current_exe().map_err(|error| error.to_string())?;
     if source == target {
-        lease.renew().map_err(|error| error.to_string())?;
-        lease.check_fence().map_err(|error| error.to_string())?;
-        return Ok(());
+        return lease.renew().map_err(|error| error.to_string());
     }
     let mut next_renew = Instant::now() + Duration::from_secs(1);
     let mut checkpoint = || -> Result<(), String> {
@@ -826,9 +823,7 @@ fn stage_broker_image(
         Ok(())
     };
     if target.exists() && same_file_contents(&source, target, &mut checkpoint)? {
-        lease.renew().map_err(|error| error.to_string())?;
-        lease.check_fence().map_err(|error| error.to_string())?;
-        return Ok(());
+        return lease.renew().map_err(|error| error.to_string());
     }
     crate::shim_materialize::require_relocatable(&source, "the stable broker image")?;
     let parent = target
@@ -874,11 +869,11 @@ fn stage_broker_image(
     drop(input);
     #[cfg(debug_assertions)]
     staging_test::pause_after_sync();
-    // A blocking flush or sync can outlive the lease. Renew atomically before
-    // publishing: this succeeds only if our generation still owns the row.
-    lease.renew().map_err(|error| error.to_string())?;
-    lease.check_fence().map_err(|error| error.to_string())?;
-    replace_staged_image(&temporary, target).map_err(|error| error.to_string())?;
+    // A blocking flush can outlive the lease. Reacquire only the exact
+    // generation and fence the atomic replacement against a contender.
+    lease
+        .publish_image(|| replace_staged_image(&temporary, target))
+        .map_err(|error| error.to_string())?;
     #[cfg(debug_assertions)]
     staging_test::note_publication();
     Ok(())
