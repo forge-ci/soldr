@@ -116,6 +116,15 @@ fn seeded_store_has_its_own_gc_lifetime() {
     let target = tmp.path().join("target");
     super::super::link_libraries_dir(&target, &new).unwrap();
     super::super::gc::register_link(&target, &new).unwrap();
+    // Older than the recent-use grace (soldr#4400), which would otherwise
+    // keep both keys regardless of their backlinks.
+    for key in [&source, &new] {
+        filetime::set_file_mtime(
+            key.join(".last-used"),
+            filetime::FileTime::from_unix_time(100, 0),
+        )
+        .unwrap();
+    }
     assert_eq!(
         super::super::gc::prune(&root, 0, false).unwrap().unwrap(),
         vec![source]

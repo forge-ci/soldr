@@ -313,6 +313,12 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
         let key = root.join(name);
         link_libraries_dir(&target, &key).unwrap();
         gc::register_link(&target, &key).unwrap();
+        // Older than the recent-use grace, which would otherwise keep it.
+        filetime::set_file_mtime(
+            key.join(".last-used"),
+            filetime::FileTime::from_unix_time(100, 0),
+        )
+        .unwrap();
     }
     std::fs::create_dir(root.join("legacy")).unwrap();
     assert_eq!(
@@ -406,6 +412,11 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
     let key = root.join("key-a");
     link_libraries_dir(&target, &key).unwrap();
     gc::register_link(&target, &key).unwrap();
+    filetime::set_file_mtime(
+        key.join(".last-used"),
+        filetime::FileTime::from_unix_time(100, 0),
+    )
+    .unwrap();
     crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
 
     let store_lock = std::fs::OpenOptions::new()
@@ -426,4 +437,64 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
     drop(key_lock);
     assert_eq!(gc::prune(&root, 0, false).unwrap(), Some(vec![key.clone()]));
     assert!(!key.exists());
+}
+
+#[test]
+fn relinking_never_leaves_the_link_path_missing() {
+    // soldr#4400: remove-then-create left `<target>/dylint/libraries` absent,
+    // and a concurrent cargo-dylint failed with ENOENT.
+    if !crate::platform::fs::links::REPLACE_IS_ATOMIC {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let target = root.join("target");
+    let stores = [root.join("store/a"), root.join("store/b")];
+    link_libraries_dir(&target, &stores[0]).unwrap();
+    let link = target.join("dylint/libraries");
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let (link, done) = (link.clone(), done.clone());
+        std::thread::spawn(move || {
+            let mut missing = 0usize;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if std::fs::symlink_metadata(&link).is_err() {
+                    missing += 1;
+                }
+            }
+            missing
+        })
+    };
+    for round in 0..2000 {
+        link_libraries_dir(&target, &stores[(round + 1) % 2]).unwrap();
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(watcher.join().unwrap(), 0, "link path disappeared");
+    assert_eq!(link.canonicalize().unwrap(), stores[0]);
+}
+
+#[test]
+fn gc_keeps_recently_used_keys_whose_link_moved_away() {
+    // soldr#4400: a run reading key-N keeps reading it after another run
+    // relinks the shared target dir, so no backlink protects it any more.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("store");
+    let now = filetime::FileTime::now().unix_seconds();
+    for (index, used) in [(0, 100), (1, now - 2), (2, now - 1)] {
+        let key = root.join(format!("key-{index}"));
+        let target = tmp.path().join(format!("target-{index}"));
+        link_libraries_dir(&target, &key).unwrap();
+        gc::register_link(&target, &key).unwrap();
+        filetime::set_file_mtime(
+            key.join(".last-used"),
+            filetime::FileTime::from_unix_time(used, 0),
+        )
+        .unwrap();
+        crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
+    }
+    assert_eq!(
+        gc::prune(&root, 0, false).unwrap().unwrap(),
+        [root.join("key-0")]
+    );
+    assert!(root.join("key-1").is_dir() && root.join("key-2").is_dir());
 }
