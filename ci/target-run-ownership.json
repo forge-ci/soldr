@@ -255,6 +255,7 @@
         "cli_toolchain_home_boundary",
         "doctor_standalone_zccache",
         "python_compat_sysroot",
+        "rustup_run_path",
         "rustup_tree_reuse",
         "save_bench",
         "scope_isolation",
