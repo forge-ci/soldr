@@ -136,6 +136,145 @@ fn second_download_is_served_from_the_store() {
 }
 
 #[test]
+fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
+    use super::catalogue_model::{AssetTransport, ManifestEntry};
+    use super::catalogue_transport::materialize_catalogue_entry;
+    use crate::core::SoldrPaths;
+
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    runtime().block_on(async {
+        let _trees = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", "off");
+        let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
+        let (mirror, stats, store) = start_proxy(&upstream).await;
+        let _mirror = MirrorEnv::set(&mirror, true);
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let part = part();
+        let entry = ManifestEntry {
+            asset: "fixture.tar.zst".into(),
+            sha256: part.sha256.clone(),
+            size_bytes: part.size_bytes,
+            transport: AssetTransport::Multipart { parts: vec![part] },
+            owner: "forge-ci".into(),
+            repo: "proxy-fixture".into(),
+            tag: "v1".into(),
+            min_client_version: None,
+            source_path: None,
+        };
+        let first_paths = SoldrPaths::with_root(first.path().to_owned());
+        let second_paths = SoldrPaths::with_root(second.path().to_owned());
+        let _disabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "0");
+        let asset = materialize_catalogue_entry(&first_paths, &entry)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        assert!(first_paths
+            .cache
+            .join("catalogue-v2/assets")
+            .join(&entry.sha256)
+            .is_file());
+
+        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+        let asset = materialize_catalogue_entry(&second_paths, &entry)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        let direct = ManifestEntry {
+            transport: AssetTransport::Direct {
+                urls: vec![ORIGIN_URL.into()],
+            },
+            ..entry.clone()
+        };
+        let asset = materialize_catalogue_entry(&second_paths, &direct)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.hits.load(Ordering::SeqCst), 2);
+        assert_eq!(stored_blobs(store.path()), 1);
+
+        for kind in ["assets", "parts"] {
+            assert!(
+                !second_paths
+                    .cache
+                    .join("catalogue-v2")
+                    .join(kind)
+                    .join(&entry.sha256)
+                    .exists(),
+                "second slot persisted a private {kind} payload"
+            );
+        }
+    });
+}
+
+#[test]
+fn read_through_tree_materialization_leaves_shared_tree_and_metadata_untouched() {
+    use super::catalogue_model::{AssetTransport, ManifestEntry};
+    use crate::core::SoldrPaths;
+    use crate::fetch::extract_cache::{self, Profile};
+
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    runtime().block_on(async {
+        let shared = tempfile::tempdir().unwrap();
+        let slot = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(slot.path().to_owned());
+        let destination = tempfile::tempdir().unwrap();
+        let entry = ManifestEntry {
+            owner: "forge-ci".into(),
+            repo: "proxy-fixture".into(),
+            tag: "v1".into(),
+            asset: "bundle.tar.zst".into(),
+            transport: AssetTransport::Direct { urls: Vec::new() },
+            sha256: sha256_hex(BODY),
+            size_bytes: BODY.len() as u64,
+            min_client_version: None,
+            source_path: None,
+        };
+        let extractor = "syslib-tar-zst/1";
+        let options = extract_cache::tar_options();
+        let profile = Profile::new(&entry.sha256, extractor, options);
+        let published = shared.path().join("v1").join(profile.key());
+        assert!(extract_cache::populate(shared.path(), profile, |tree| {
+            std::fs::write(tree.join("payload"), BODY)?;
+            Ok(())
+        })
+        .unwrap());
+        let stamp = published.join("stamp.json");
+        let before = std::fs::read(&stamp).unwrap();
+        let counters = shared.path().join("stats.json");
+        let before_counters = std::fs::read(&counters).ok();
+        let _mirror = MirrorEnv::set("", false);
+        let _tree = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", shared.path());
+        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+
+        extract_cache::catalogue(
+            &paths,
+            &entry,
+            extractor,
+            options,
+            destination.path(),
+            |_, _| panic!("a warm shared tree needs no download or extraction"),
+        )
+        .await
+        .unwrap();
+        let payload = destination.path().join("payload");
+        assert_eq!(std::fs::read(&payload).unwrap(), BODY);
+        assert!(!crate::platform::fs::identity::same_file(
+            &payload,
+            &published.join("tree/payload"),
+        ));
+        assert_eq!(std::fs::read(stamp).unwrap(), before);
+        assert_eq!(std::fs::read(counters).ok(), before_counters);
+        assert!(!paths.cache.join("catalogue-v2").exists());
+        assert!(!paths.root.join("proxy").exists());
+    });
+}
+
+#[test]
 fn concurrent_misses_share_one_upstream_fetch() {
     runtime().block_on(async {
         let (upstream, count) = spawn_upstream(BODY, Duration::from_millis(300)).await;

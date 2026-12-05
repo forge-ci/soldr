@@ -73,6 +73,20 @@ impl RustupImage {
         })
     }
 
+    /// Materialize a verified lower image while holding its shared lease.
+    pub fn install_from_shared(
+        &self,
+        root: &Path,
+        home: &Path,
+        name: &str,
+    ) -> Result<Option<i32>, SoldrError> {
+        let key = self.profile.key();
+        let Ok(lease) = maintenance::try_lease_tree(root, &key, Some(&self.profile)) else {
+            return Ok(None);
+        };
+        install_private(lease.path(), home, name)
+    }
+
     /// Materialize a complete image, invoking Rustup in a private home on a miss.
     /// The installer retains the authority for component verification and registration.
     pub fn install(
@@ -132,13 +146,13 @@ impl RustupImage {
                 rustup.close()?;
                 let stamp = seal_tree(staging.path(), self.profile)?;
                 if !try_publish(staging.path(), &entry)? {
-                    return install_private(staging.path(), home, name);
+                    return install_private(&staging.path().join("tree"), home, name);
                 }
                 stamp
             }
         };
 
-        let result = install_private(&entry, home, name)?;
+        let result = install_private(&entry.join("tree"), home, name)?;
         if result.is_none() {
             return Ok(None);
         }
@@ -155,12 +169,12 @@ impl RustupImage {
     }
 }
 
-fn install_private(entry: &Path, home: &Path, name: &str) -> Result<Option<i32>, SoldrError> {
+fn install_private(tree: &Path, home: &Path, name: &str) -> Result<Option<i32>, SoldrError> {
     let toolchains = home.join("toolchains");
     fs::create_dir_all(&toolchains)?;
     let destination = toolchains.join(name);
     let staging = tempfile::tempdir_in(home)?;
-    let source = entry.join("tree/toolchains").join(name);
+    let source = tree.join("toolchains").join(name);
     copy_private(&source, staging.path())?;
     match fs::rename(staging.path(), &destination) {
         Ok(()) => Ok(Some(0)),

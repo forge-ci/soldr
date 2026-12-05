@@ -22,6 +22,13 @@ pub(super) enum VerifiedBlob {
     Temporary(Arc<tempfile::NamedTempFile>),
 }
 
+#[derive(Clone, Copy)]
+enum BlobSource {
+    Hit,
+    Stored,
+    Temporary,
+}
+
 pub(super) type Fetch = Arc<OnceCell<Result<VerifiedBlob, u16>>>;
 
 pub(super) async fn serve_digest(
@@ -48,7 +55,7 @@ pub(super) async fn serve_digest(
             store::touch(&blob);
             record_indexes(req, &digest, index, None).await;
             inner.stats.request(req.label(), true, "blob");
-            return serve_file(inner, socket, req, file, true).await;
+            return serve_file(inner, socket, req, file, BlobSource::Hit).await;
         }
     }
     let key = (
@@ -90,7 +97,7 @@ pub(super) async fn serve_digest(
         Ok(VerifiedBlob::Stored(digest)) => {
             if let Some(file) = open_blob(&blob_path(&req.cache, &digest)) {
                 record_indexes(req, &digest, index, go_key.as_deref()).await;
-                return serve_file(inner, socket, req, file, false).await;
+                return serve_file(inner, socket, req, file, BlobSource::Stored).await;
             }
             // The blob may disappear on a broken store after persistence.
             // Re-verify from the origin into a system spool in that case.
@@ -132,7 +139,7 @@ async fn serve_temporary(
 ) -> io::Result<()> {
     let file = temp.reopen()?;
     let length = file.metadata()?.len();
-    serve_file(inner, socket, req, (file, length), false).await
+    serve_file(inner, socket, req, (file, length), BlobSource::Temporary).await
 }
 
 /// One upstream GET into a temp file, renamed to its sha256 blob only when
@@ -291,11 +298,17 @@ async fn serve_file(
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     (file, length): (std::fs::File, u64),
-    from_store: bool,
+    source: BlobSource,
 ) -> io::Result<()> {
-    let result = if from_store { "HIT" } else { "MISS" };
+    let hit = matches!(source, BlobSource::Hit);
+    let result = if hit { "HIT" } else { "MISS" };
+    let stored = if matches!(source, BlobSource::Stored) {
+        "X-Soldr-Blob-Stored: 1\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\nContent-Length: {length}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\n{stored}Content-Length: {length}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
     );
     socket.write_all(head.as_bytes()).await?;
     if !req.head_only {
@@ -304,7 +317,7 @@ async fn serve_file(
             req.label(),
             RouteBytes {
                 served: length,
-                saved: if from_store { length } else { 0 },
+                saved: if hit { length } else { 0 },
                 ..RouteBytes::default()
             },
         );

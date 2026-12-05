@@ -1305,12 +1305,11 @@ fn multipart_part_transport_refuses_redirects() {
                 .await
                 .unwrap();
         });
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        let error = download_catalogue_part_response(
+        let cache = tempfile::tempdir().unwrap();
+        let error = download_catalogue_part(
             &format!("http://{address}/part"),
-            None,
-            None,
-            file.as_file_mut(),
+            &cache.path().join("object"),
+            1,
         )
         .await
         .expect_err("catalogue part transport must not follow redirects");
