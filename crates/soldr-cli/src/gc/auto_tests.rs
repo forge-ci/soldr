@@ -566,6 +566,7 @@ fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_t
         !unlocked_stale_target.exists() && !unlocked_stale_rmeta.exists(),
         "unlocked stale target must be removed even with leftover .cargo-lock"
     );
+}
 
 /// soldr#4209: cross-root target passes serialize on `gc-target-pass.lock`
 /// outside `build-leases/` (so `any_active` never mistakes a target pass for an
