@@ -55,6 +55,26 @@ pub(super) async fn try_binary(
     let Some(asset_name) = asset_name(cache_name, version, target) else {
         return Ok(None);
     };
+    let bare_version = version.trim_start_matches('v');
+    // soldr#4319: check SOLDR_TOOLCHAIN_LOWER before querying the catalogue.
+    let expected_tool_dir = paths.bin.join(format!("{cache_name}-{bare_version}"));
+    let suffix = target.binary_ext();
+    for lower_dir in super::toolchain_lower::bin_candidates(paths, &expected_tool_dir) {
+        if let Some(primary) = binary_names.first() {
+            let primary_path = lower_dir.join(format!("{primary}{suffix}"));
+            if primary_path.is_file()
+                && binary_names
+                    .iter()
+                    .all(|name| lower_dir.join(format!("{name}{suffix}")).is_file())
+            {
+                return Ok(Some(FetchResult {
+                    binary_path: primary_path,
+                    version: bare_version.to_string(),
+                    cached: true,
+                }));
+            }
+        }
+    }
     let manifest = manifest_lookup::get_or_fetch().await;
     let matches = manifest.lookup_asset(&asset_name);
     if matches.is_empty() {

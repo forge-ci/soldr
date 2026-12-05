@@ -84,7 +84,9 @@
       "entries": [
         "build-and-test-dylint-foundation",
         "build-and-test-dylint-trees",
-        "build-and-test-dylint-driver-cache"
+        "build-and-test-dylint-driver-cache",
+        "build-and-test-dylint-trees-freshness",
+        "build-and-test-dylint-driver-freshness"
       ],
       "rationale": "The ci-test Dylint foundation (soldr#3017) plus setup-soldr's ci-tests layer. dylint-foundation-* is main-gated via a restore/save split in soldr#3047 and pruned to its newest generation on main (soldr#3216: the key hashes the lint sources, so each lint change otherwise leaves a ~413 MiB generation behind). dylint-driver-* (soldr#2349) is the cargo-dylint driver plus the prepared-plan marker, version-keyed and under 1 MiB. The dylint-nightly-* toolchain cache soldr#2349 also added here was retired by soldr#3216: at 452 MiB it put this family at ~0.85 GiB against its allocation, no other family had measured headroom to cover it, and it saved about 15 s per host run."
     },
@@ -264,7 +266,23 @@
       "step": "Restore Dylint driver and prepared-plan marker",
       "mechanism": "actions/cache",
       "tier": "dylint-foundation",
-      "rationale": "soldr#2349: the cargo-dylint driver binary (`<SOLDR_CACHE_DIR>/dylint/drivers/<nightly>-<host>/`) and the warm-run prepared-plan TTL marker (`<SOLDR_CACHE_DIR>/dylint/prepared/v1/`), keyed on the resolved nightly identity plus the pinned cargo-dylint version. SOLDR_CACHE_DIR is exported to a `runner.temp`-rooted, per-run-wiped directory (soldr#1241's cache-domain step), so both otherwise go cold and the driver is re-fetched from the soldr-toolchain catalogue every run even though its identity never changed between runs. Same nightly-keyed identity class as build-and-test-dylint-foundation, not a new tier."
+      "rationale": "soldr#2349: the cargo-dylint driver binary (`<SOLDR_CACHE_DIR>/dylint/drivers/<nightly>-<host>/`) and the warm-run prepared-plan TTL marker (`<SOLDR_CACHE_DIR>/dylint/prepared/v1/`), keyed on the resolved nightly identity plus the pinned cargo-dylint version. Restored via workspace-relative `.soldr-actions-cache/dylint/{drivers,prepared}` (soldr#4442) and attached into SOLDR_CACHE_DIR so Dell and hosted runners hash one identical @actions/cache version."
+    },
+    {
+      "id": "build-and-test-dylint-trees-freshness",
+      "workflow": "_build-and-test.yml",
+      "step": "Check Actions cache freshness (dylint-trees, soldr#4442)",
+      "mechanism": "actions/cache",
+      "tier": "dylint-foundation",
+      "rationale": "soldr#4442: lookup-only check on trusted Dell main runs verifying the hosted fallback entry for dylint-foundation-v2 exists without downloading or uploading."
+    },
+    {
+      "id": "build-and-test-dylint-driver-freshness",
+      "workflow": "_build-and-test.yml",
+      "step": "Check Actions cache freshness (dylint-driver, soldr#4442)",
+      "mechanism": "actions/cache",
+      "tier": "dylint-foundation",
+      "rationale": "soldr#4442: lookup-only check on trusted Dell main runs verifying the hosted fallback entry for dylint-driver-v1 exists without downloading or uploading."
     },
     {
       "id": "build-and-test-build-logs",

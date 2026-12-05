@@ -67,3 +67,101 @@ fn native_archive_outside_root_keys_by_name_not_checkout() {
         second.context_key_with_root(root)
     );
 }
+
+#[test]
+fn native_shared_library_does_not_make_plain_rustc_read_cargo_flags() {
+    let context = |root: &str, proc_macro: bool, env_key: &str| {
+        let search = format!("{root}/syslib/xz/lib");
+        let mut args = crate::parse_rustc_args(
+            &[
+                "--crate-type=rlib".into(),
+                "--emit=dep-info,link".into(),
+                "src/lib.rs".into(),
+            ],
+            Path::new("/source"),
+        );
+        args.externs.push(crate::ExternCrate {
+            name: format!("{}search:0:libxz.so", crate::NATIVE_INPUT_PREFIX),
+            path: format!("{search}/libxz.so").as_str().into(),
+        });
+        if proc_macro {
+            args.externs.push(crate::ExternCrate {
+                name: "macros".into(),
+                path: "/source/target/debug/deps/libmacros.so".into(),
+            });
+        }
+        super::super::RustcCompileContext::from_parsed_args(
+            &args,
+            &[(env_key.into(), format!("-Lnative={search}"))],
+            zccache_hash::hash_bytes(b"compiler"),
+        )
+        .context_key_with_root(Some(Path::new("/source")))
+    };
+    // A native shared library does not trigger conservative CARGO_* keying,
+    // while a loaded proc-macro dylib still keys non-volatile CARGO_* vars.
+    assert_eq!(
+        context("/cold", false, "CARGO_PKG_DESCRIPTION"),
+        context("/warm", false, "CARGO_PKG_DESCRIPTION")
+    );
+    assert_ne!(
+        context("/cold", true, "CARGO_PKG_DESCRIPTION"),
+        context("/warm", true, "CARGO_PKG_DESCRIPTION")
+    );
+    // Cargo already translates CARGO_ENCODED_RUSTFLAGS and
+    // CARGO_TARGET_*_RUSTFLAGS into rustc argv, so they stay volatile even
+    // when a proc-macro dylib is loaded (forge-ci/soldr#4519).
+    for volatile in [
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+    ] {
+        assert_eq!(
+            context("/cold", true, volatile),
+            context("/warm", true, volatile),
+            "{volatile} must not bust proc-macro rustc keys across roots"
+        );
+    }
+}
+
+#[test]
+fn cargo_target_root_rebases_native_search_inputs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let key = |checkout: &str, target: &str, archive_dir: &str| {
+        let checkout = fixture.path().join(checkout);
+        let target = checkout.join(target);
+        let mut args = crate::parse_rustc_args(
+            &[
+                "--crate-type=rlib".into(),
+                "--emit=dep-info,link".into(),
+                "--out-dir".into(),
+                target.join("debug/deps").to_string_lossy().into_owned(),
+                "src/lib.rs".into(),
+            ],
+            &checkout,
+        );
+        args.externs.push(crate::ExternCrate {
+            name: format!("{}search:0:libfoo.a", crate::NATIVE_INPUT_PREFIX),
+            path: target
+                .join("debug/build")
+                .join(archive_dir)
+                .join("out/libfoo.a")
+                .into(),
+        });
+        super::super::RustcCompileContext::from_parsed_args(
+            &args,
+            &[(
+                "CARGO_TARGET_DIR".into(),
+                target.to_string_lossy().into_owned(),
+            )],
+            zccache_hash::hash_bytes(b"compiler"),
+        )
+        .context_key_with_root(Some(&checkout))
+    };
+    assert_eq!(
+        key("cold", "target", "foo-sys-1"),
+        key("warm", "target/warm", "foo-sys-1")
+    );
+    assert_ne!(
+        key("cold", "target", "foo-sys-1"),
+        key("warm", "target/warm", "foo-sys-2")
+    );
+}

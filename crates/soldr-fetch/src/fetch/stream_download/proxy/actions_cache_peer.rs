@@ -6,7 +6,7 @@ use std::time::Duration;
 pub(super) const PATH: &str = "/_soldr/actions-peer/v1";
 const INDEX: &str = "actions-peer";
 const TTL: u64 = 24 * 60 * 60;
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_ARCHIVE: u64 = 4 << 30;
 
 #[derive(Deserialize)]
@@ -291,7 +291,7 @@ async fn copy(from: &Path, to: &Path, record: &Record) -> io::Result<()> {
     if count != record.size {
         return Err(io::Error::other("wrong Actions archive size"));
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
     blob::commit_expected(to, temp, &record.digest).await
 }
@@ -310,7 +310,12 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
         })
         .await;
         if let Ok(Some(record)) = hit {
-            let _ = record.write(&inner.store, &lookup);
+            let store = inner.store.clone();
+            let record_to_save = record.clone();
+            let lookup_to_save = lookup.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || record_to_save.write(&store, &lookup_to_save))
+                    .await;
             return Some(record);
         }
     }
@@ -366,7 +371,11 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
         if !record.valid() {
             return None;
         }
-        let _ = record.write(&inner.store, &request.lookup);
+        let store = inner.store.clone();
+        let record_to_save = record.clone();
+        let lookup_to_save = request.lookup.clone();
+        let _ = tokio::task::spawn_blocking(move || record_to_save.write(&store, &lookup_to_save))
+            .await;
         inner.stats.account(
             "actions-cache-peer",
             RouteBytes {

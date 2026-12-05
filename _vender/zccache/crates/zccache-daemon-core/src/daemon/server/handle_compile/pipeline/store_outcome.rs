@@ -31,6 +31,7 @@ pub(super) struct StoreOutcomeRequest<'a> {
     /// Root the context registered under; the stored user depfile names it
     /// logically so sibling worktrees can share the entry.
     pub(super) depfile_key_root: &'a NormalizedPath,
+    pub(super) worktree_bound: bool,
     pub(super) ctx: &'a CompileContext,
     pub(super) compilation: &'a crate::compiler::CacheableCompilation,
     pub(super) dependency_mode: DependencyDiscoveryMode,
@@ -98,21 +99,41 @@ async fn collect_compile_outputs_blocking(
                 ));
             };
             let outputs = if let Some(paths) = staged_output_paths {
-                paths
-                    .into_iter()
-                    .filter_map(|path| {
-                        let metadata = std::fs::metadata(&path).ok()?;
-                        if !metadata.is_file() {
-                            return None;
-                        }
-                        let name = path.file_name()?.to_string_lossy().into_owned();
-                        Some(RustcOutputFile {
+                let mut collected = Vec::with_capacity(paths.len());
+                for path in paths {
+                    let Ok(metadata) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let Some(name) = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                    else {
+                        continue;
+                    };
+                    if metadata.is_file() {
+                        collected.push(RustcOutputFile {
                             name,
                             path,
                             size: metadata.len(),
-                        })
-                    })
-                    .collect()
+                        });
+                    } else if metadata.is_dir() {
+                        let Some(parent) = path.parent() else {
+                            continue;
+                        };
+                        let archive_path: NormalizedPath =
+                            parent.join(format!(".zccache-dir-{name}.bundle")).into();
+                        let archive_size = crate::daemon::server::persist::pack_directory_output(
+                            path.as_path(),
+                            archive_path.as_path(),
+                        )?;
+                        collected.push(RustcOutputFile {
+                            name: crate::daemon::server::persist::directory_output_name(&name),
+                            path: archive_path,
+                            size: archive_size,
+                        });
+                    }
+                }
+                collected
             } else {
                 collect_rustc_output_files(&rustc_args, &output_path, &cwd_path)
             };
@@ -154,6 +175,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         synchronous_persist,
         cwd_path,
         depfile_key_root,
+        worktree_bound,
         ctx,
         compilation,
         dependency_mode,
@@ -423,6 +445,13 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
             (name.clone(), value)
         })
         .collect();
+    let exclusive_repo_root = artifact_exclusive_repo_root(
+        worktree_bound,
+        is_rustc,
+        depfile_key_root,
+        env_dep_key_root.as_ref(),
+        &rustc_env_dep_values,
+    );
     let include_scan_ns = t_scan.elapsed().as_nanos() as u64;
 
     // Register scanned paths for zero-syscall fast path on future hits.
@@ -692,6 +721,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 output_path: &compiler_output_path,
                 scan_result,
                 rustc_env_dep_values,
+                exclusive_repo_root,
                 hash_map: &hash_map,
                 output_data,
                 user_depfile: user_depfile_capture,

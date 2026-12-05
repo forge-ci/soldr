@@ -397,3 +397,44 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
         batcher.shutdown().await.expect("shutdown");
     });
 }
+
+#[tokio::test]
+async fn checkpoints_only_at_explicit_boundaries() {
+    use soldr_platform::durability::DurabilityMode;
+
+    if DurabilityMode::current() == DurabilityMode::Strict {
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let wal = dir.path().join("state.sqlite3-wal");
+    let conn = open_state_db(&path).unwrap();
+    let sync: i64 = conn
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .unwrap();
+    let autocheckpoint: i64 = conn
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((sync, autocheckpoint), (0, 0));
+    drop(conn);
+
+    let batcher = EventBatcher::start(path.clone());
+    let large_name = "crate".repeat(500);
+    for _ in 0..2_000 {
+        batcher
+            .record(sample_event(99, &large_name, Some(10)))
+            .await;
+    }
+    batcher.flush().await.unwrap();
+
+    // Cross the legacy 1,000-page auto-checkpoint threshold.
+    assert!(std::fs::metadata(&wal).unwrap().len() > 4_096 * 1_000);
+    batcher.checkpoint().await.unwrap();
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+
+    batcher.record(sample_event(99, "last", Some(20))).await;
+    batcher.shutdown().await.unwrap();
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
+}

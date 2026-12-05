@@ -85,6 +85,15 @@ impl Fixture {
     }
 
     async fn start_with_hdd(hdd: bool) -> Self {
+        Self::start_with_shutdown(hdd, std::future::pending())
+            .await
+            .0
+    }
+
+    async fn start_with_shutdown(
+        hdd: bool,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (Self, tokio::task::JoinHandle<io::Result<()>>) {
         let store = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = listener.local_addr().unwrap();
@@ -171,14 +180,17 @@ impl Fixture {
         .unwrap();
         let address = proxy.local_addr().unwrap();
         let stats = proxy.stats();
-        tokio::spawn(proxy.serve());
-        Self {
-            store,
-            address,
-            upstream,
-            archive_gets,
-            stats,
-        }
+        let proxy_task = tokio::spawn(proxy.serve_until(shutdown));
+        (
+            Self {
+                store,
+                address,
+                upstream,
+                archive_gets,
+                stats,
+            },
+            proxy_task,
+        )
     }
 
     fn job(&self, token: &str, repository: &str, reference: &str, read_refs: &[&str]) {
@@ -329,6 +341,30 @@ async fn cache_v2_save_restore_uses_zero_upstream_requests() {
         (206, b"chi".to_vec())
     );
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn graceful_shutdown_persists_actions_upload_and_stats() {
+    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    let (fixture, proxy_task) = Fixture::start_with_shutdown(false, async {
+        stop.await.unwrap();
+    })
+    .await;
+    fixture.job("writer", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
+    fixture.save("writer", "cache", b"archive", true).await;
+
+    shutdown.send(()).unwrap();
+    proxy_task.await.unwrap().unwrap();
+
+    let digest = store::sha256_hex(b"archive");
+    let store = fixture.store.path();
+    assert_eq!(
+        fs::read(store::actions_blob_path(store, &digest)).unwrap(),
+        b"archive"
+    );
+    let stats = fs::read(store.join("stats.json")).unwrap();
+    assert!(serde_json::from_slice::<Value>(&stats).unwrap().is_object());
+    assert!(TcpStream::connect(fixture.address).await.is_err());
 }
 
 #[tokio::test]
@@ -540,7 +576,7 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
             .load(Ordering::Relaxed),
         17
     );
-    fixture.stats.persist(fixture.store.path());
+    fixture.stats.persist(fixture.store.path()).unwrap();
     let snapshot: Value =
         serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap())
             .unwrap();
@@ -1164,4 +1200,57 @@ async fn check_peer_origin_generation(source: &Fixture, client: &Fixture) {
         .restore("new-generation", "existing", VERSION, &[])
         .await;
     assert_eq!(client.archive_gets.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn general_zip_artifact_caches_and_shares_across_peers() {
+    let source = Fixture::start().await;
+    let client = Fixture::start().await;
+    configure_peer(&source, client.address, false);
+    configure_peer(&client, source.address, false);
+    peer_job(&source, "shard-a", "forge-ci/soldr", MAIN, "house");
+    peer_job(&client, "shard-b", "forge-ci/soldr", MAIN, "house");
+    peer_job(&client, "other-tenant", "forge-ci/soldr", MAIN, "other");
+
+    async fn lookup(fixture: &Fixture, token: &str, name: &str) -> (u16, Vec<u8>) {
+        let headers =
+            format!("Authorization: Bearer {token}\r\nContent-Type: application/json\r\n");
+        let payload = json!({"name": name}).to_string();
+        fixture
+            .http("POST", ARTIFACT_LOOKUP, &headers, payload.as_bytes())
+            .await
+    }
+
+    // Any house-org .zip artifact (not just soldr-ci-bootstrap-linux-gnu) streams on
+    // first fetch and publishes to the cross-Dell peer index (gh-runner#543).
+    let (status, body) = lookup(&source, "shard-a", "bundle-x86_64-unknown-linux-gnu").await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let cold_url = body["signed_url"].as_str().unwrap();
+    assert!(cold_url.contains("/_soldr/actions/artifact.zip?sig="));
+    let (status, bytes) = source.http("GET", cold_url, "", b"").await;
+    assert_eq!((status, bytes.len()), (200, LARGE_ARCHIVE));
+    drop(bytes);
+    assert!(source.archive_gets.load(Ordering::Relaxed) > 0);
+
+    // Peer Dell serves the exact same artifact over actions-peer/v1 with 0 upstream GETs.
+    let (status, body) = lookup(&client, "shard-b", "bundle-x86_64-unknown-linux-gnu").await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let peer_url = body["signed_url"].as_str().unwrap();
+    assert!(peer_url.contains("/_soldr/actions/artifact.zip?sig="));
+    let (status, bytes) = client.http("GET", peer_url, "", b"").await;
+    assert_eq!((status, bytes.len()), (200, LARGE_ARCHIVE));
+    assert!(bytes.iter().all(|byte| *byte == 7));
+    drop(bytes);
+    assert_eq!(client.archive_gets.load(Ordering::Relaxed), 0);
+
+    // Empty artifact names fail open without rewriting the upstream signed URL.
+    let (status, body) = lookup(&client, "shard-b", "").await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert!(body["signed_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://fixture.blob.core.windows.net/"));
 }

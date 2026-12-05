@@ -444,7 +444,10 @@ async fn resolve_driver_clang(
         .as_deref()
         .and_then(|search| crate::exec_cmd::find_on_path("clang", search));
     let usable_system_clang = usable_system_clang(system_clang.as_ref(), need, search.as_deref());
-    if managed_complete.is_file() || std::env::var_os(LLVM_DIR_ENV_VAR).is_some() {
+    if managed_complete.is_file()
+        || crate::fetch::managed_llvm_lower_dir(paths).is_some()
+        || std::env::var_os(LLVM_DIR_ENV_VAR).is_some()
+    {
         if let Ok(bin) = crate::fetch::ensure_llvm_toolchain(paths).await {
             if let Some(clang) = clang_in(&bin) {
                 return Ok(ResolvedClang::ready(prefer_host_wrapper_clang(

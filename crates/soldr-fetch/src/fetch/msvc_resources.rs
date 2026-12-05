@@ -46,6 +46,14 @@ pub async fn ensure(
     if target != "x86_64-pc-windows-msvc" {
         return Ok(resource);
     }
+    // soldr#4319: reuse a verified resource tree from SOLDR_TOOLCHAIN_LOWER
+    // before consulting the catalogue.
+    let parent = paths.root.join("sdk/windows-msvc/clang-resources");
+    for lower_parent in super::toolchain_lower::root_candidates(paths, &parent) {
+        if let Some(tree) = recorded_tree(&lower_parent, &resource, "package/lib/clang/21") {
+            return Ok(tree);
+        }
+    }
     let index = manifest_lookup::get_or_fetch().await;
     ensure_from_index(paths, &resource, &index).await
 }

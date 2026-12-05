@@ -67,6 +67,19 @@ on:
           workspace's test binaries for the target is real coverage that
           catches target-incompatible test code, and it is the only such
           coverage on a lane with no replay.
+      artifact_priority:
+        type: string
+        default: normal
+        description: |
+          Upload queue priority forwarded to `forge-artifact handoff`
+          (`X-Artifact-Priority`: `high`, `normal`, or `low`; soldr#4544).
+          Critical-path lanes with heavy hosted macOS/Windows replays use
+          `high` so they take the shared Dell WAN uplink first.
+
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN:
+        required: false
+        description: Optional Bearer upload token for artifacts.forge-ci.com (gh-runner#568).
 
     outputs:
       pool-unavailable:
@@ -113,6 +126,9 @@ jobs:
     name: cross-build ${{ inputs.target }} (linux host)
     runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable) != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
     env:
       # zstd-sys' build.rs probes pkg-config; pkg-config-rs refuses
       # cross-compile probes by default. Setting this 1 lets the probe
@@ -201,6 +217,13 @@ jobs:
         shell: bash
         run: |
           echo "CARGO_PROFILE_CI_NEXTEST_DEBUG=false" >> "$GITHUB_ENV"
+          # soldr#4544: even with debug=false, MinGW GNU ld appends a 44-117 MiB
+          # COFF symbol + string table to every PE executable when strip=none
+          # (671k symbols in soldr.exe; ~2.51 GiB across the 27 archived .exes).
+          # Stripping COFF symbols matches windows-msvc (whose .pdb is never
+          # archived), preserves PE SEH (.pdata/.xdata) unwinding, and halves
+          # on-disk binary size (soldr.exe 246.6 MB -> 119.9 MB).
+          echo "CARGO_PROFILE_CI_NEXTEST_STRIP=symbols" >> "$GITHUB_ENV"
 
       # soldr#1698: use an empty job-local cache so Stage B/C's first Windows
       # invocation is provably cold and the forced repeat is provably warm.
@@ -233,7 +256,7 @@ jobs:
       # lane's target-specific compiler/SDK setup and passes the real
       # target/profile shape.
       - name: Setup soldr build cache (Rust toolchain only)
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -274,12 +297,16 @@ jobs:
       #
       # Cache key embeds MANAGED_XWIN_CACHE_VERSION (2026-06-22 today —
       # bump when crates/soldr-cli/src/fetch/xwin_cache.rs changes).
+      # soldr#4548: resolve under SOLDR_CACHE_DIR (which points at the persistent
+      # node cache on Dell runners, not $RUNNER_TEMP/setup-soldr-soldr) and skip
+      # redundant Actions cache restore/save when FORGE_NODE_CACHE=1 already
+      # persists the SDK across jobs on the node.
       - name: Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)
         id: xwin_cache
-        if: contains(inputs.target, 'pc-windows-msvc')
+        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc')
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/sdk/${{ inputs.target }}/xwin/2026-06-22
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       # soldr#1425 - cache the target-shaped Apple SDK v14.5 fetched by
@@ -288,18 +315,18 @@ jobs:
       # lanes never reuse the wrong SDK slice.
       - name: Restore Apple SDK (x86_64)
         id: apple_sdk_x86_64_cache
-        if: inputs.target == 'x86_64-apple-darwin'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-x86_64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Restore Apple SDK (aarch64)
         id: apple_sdk_aarch64_cache
-        if: inputs.target == 'aarch64-apple-darwin'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-aarch64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
           key: soldr-apple-sdk-14.5-darwin-aarch64-v1
 
       # soldr#3047 — removed the Swatinem/rust-cache step that used to live
@@ -342,6 +369,17 @@ jobs:
         with:
           name: ${{ inputs.bootstrap_artifact_name }}
           path: ${{ runner.temp }}/soldr-bin
+
+      - name: Unpack shared bootstrap soldr artifact
+        if: inputs.bootstrap_artifact_name != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_artifact_archive.py unpack \
+            --archive "$RUNNER_TEMP/soldr-bin/${{ inputs.bootstrap_artifact_name }}.tar.zst" \
+            --dest "$RUNNER_TEMP/soldr-bin" \
+            --if-exists \
+            --remove-archive
 
       - name: Restore cached bootstrap soldr binaries
         id: bootstrap_cache
@@ -509,7 +547,7 @@ jobs:
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
-        uses: zackees/setup-soldr/cook@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr/cook@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           cache: ${{ (inputs.target == 'x86_64-pc-windows-gnu' || inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-pc-windows-msvc' || inputs.target == 'x86_64-pc-windows-msvc' || inputs.target == 'aarch64-unknown-linux-gnu') && 'true' || 'false' }}
           # soldr#3019: fatal on `main`, a warning on pull requests.
@@ -796,16 +834,9 @@ jobs:
           python3 .github/scripts/verify_static_link.py \
             "target/${{ inputs.target }}/ci-nextest/soldr"
 
-      - name: Target clippy uses the blessed lifecycle
-        shell: bash
-        run: |
-          soldr cargo clippy \
-            --target '${{ inputs.target }}' \
-            --package soldr-cli \
-            --lib \
-            --no-deps \
-            \
-            -- -D warnings
+      # forge-ci/ci.yml#626: per-platform `soldr cargo clippy` is retired here.
+      # Unified cross-target Clippy + Dylint already runs once in the `Lint`
+      # job (`ci/push_rust_lint.py` / client `soldr lint` attestation).
 
       - name: Validate warm Windows cache restoration (ci-nextest binary)
         if: contains(inputs.target, 'pc-windows-msvc')
@@ -909,24 +940,24 @@ jobs:
       # zackees/ci.yml#6: the SDKs are immutable downloads shared with main;
       # a PR restores main's entries above but never saves its own copies.
       - name: Save MSVC CRT+SDK (via XWIN_CACHE_DIR)
-        if: contains(inputs.target, 'pc-windows-msvc') && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc') && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/sdk/${{ inputs.target }}/xwin/2026-06-22
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       - name: Save Apple SDK (x86_64)
-        if: inputs.target == 'x86_64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-x86_64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Save Apple SDK (aarch64)
-        if: inputs.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ runner.temp }}/setup-soldr-soldr/bin/apple-sdk/14.5/darwin-aarch64
+          path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
           key: soldr-apple-sdk-14.5-darwin-aarch64-v1
 
       - name: Stage artifact bundle
@@ -949,17 +980,71 @@ jobs:
           fi
           ls -la dist/
 
-      - name: Upload artifact
+      # forge-ci/gh-runner#558: pre-compress dist/package/ (80-235 MiB raw
+      # binary + tools + fixtures) and recompress the nextest archive from
+      # nextest's single-threaded default level 3 to multi-threaded zstd -9
+      # before handoff or wrapping in a compression-level: 0 zip. Keeps
+      # Node.js zlib off the hot path while slashing ~3x wire bytes over the
+      # ~30-35 Mbps Dell WAN uplink.
+      - name: Compress artifact bundle (zstd -9)
         if: inputs.upload_test_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          soldr_args=()
+          if [ -n "${SOLDR_BINARY:-}" ] && [ -x "${SOLDR_BINARY}" ]; then
+            soldr_args=(--soldr-bin "$SOLDR_BINARY")
+          fi
+          python3 .github/scripts/ci_artifact_archive.py pack \
+            --stage-dir dist/package \
+            --output dist/package.tar.zst \
+            --zstd-level 9 \
+            "${soldr_args[@]}"
+          python3 .github/scripts/ci_artifact_archive.py recompress \
+            --archive "dist/${{ inputs.artifact_name }}-tests.tar.zst" \
+            --zstd-level 9
+          ls -la dist/
+
+      # gh-runner#568: opt-in fast-path handoff to per-runner async uploader /
+      # artifacts.forge-ci.com (Render.com + R2). Exits in <2s on self-hosted
+      # runners with `forge-artifact daemon` running; falls back transparently
+      # to standard `actions/upload-artifact` whenever unset or unreachable.
+      - name: Handoff cross-build artifact to Forge artifact cache
+        id: forge_artifact_handoff
+        if: inputs.upload_test_archive && vars.FORGE_ARTIFACT_CACHE_URL != ''
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${{ inputs.artifact_name }}.tar"
+          if python3 .github/scripts/forge_artifact_transfer.py handoff \
+            --key "$key" \
+            --base-dir dist \
+            --priority "${{ inputs.artifact_priority }}" \
+            --oidc \
+            --compress auto \
+            --ttl-secs 21600 \
+            --path dist/package.tar.zst \
+            --path "dist/${{ inputs.artifact_name }}-tests.tar.zst"; then
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Forge artifact cache handoff failed for $key; falling back to actions/upload-artifact"
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload artifact
+        if: inputs.upload_test_archive && steps.forge_artifact_handoff.outputs.uploaded != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ inputs.artifact_name }}
           path: |
-            dist/package/
+            dist/package.tar.zst
             dist/${{ inputs.artifact_name }}-tests.tar.zst
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+          compression-level: 0 # already zstd -9 compressed above
 
       # soldr#1799 — surface build XML logs + JSONL compile journals so
       # toolchain-home leakage and warm-run recompile storms are
@@ -977,8 +1062,10 @@ jobs:
             --root "$RUNNER_TEMP" \
             --artifact-name "build-logs-cross-${{ inputs.artifact_name }}"
 
+      # soldr#4548: upload diagnostic build logs only when the lane fails or is
+      # cancelled; green runs no longer push unread log zips over Dell WAN.
       - name: Upload build log artifacts
-        if: always()
+        if: failure() || cancelled()
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

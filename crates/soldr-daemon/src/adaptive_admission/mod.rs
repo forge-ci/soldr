@@ -1,12 +1,12 @@
-//! Linux pressure and memory headroom policy for the daemon's weighted compiler budget.
+//! Cross-platform pressure and memory headroom policy for the daemon's weighted compiler budget.
 
-use crate::platform::host::pressure::HostPressure;
+use crate::platform::host::pressure::{HostPressure, MemoryHeadroom};
 use soldr_core::core::jobs::{JobsSource, ResolvedJobs};
 use std::borrow::Cow;
 use std::time::Duration;
 
 const GIB: u64 = 1024 * 1024 * 1024;
-// Extra codegen-equivalent slots each need about 1 GiB above the reserve.
+// Total codegen-equivalent slots each need about 1 GiB above the reserve.
 const PER_SLOT_BYTES: u64 = GIB;
 
 pub(crate) mod capacity;
@@ -17,6 +17,7 @@ mod tests;
 pub(super) struct MemoryBudget {
     pub reserve_bytes: u64,
     pub per_slot_bytes: u64,
+    pub limit_bytes: Option<u64>,
 }
 
 impl Default for MemoryBudget {
@@ -24,6 +25,7 @@ impl Default for MemoryBudget {
         Self {
             reserve_bytes: 2 * GIB,
             per_slot_bytes: PER_SLOT_BYTES,
+            limit_bytes: None,
         }
     }
 }
@@ -64,6 +66,10 @@ impl Target {
     pub(crate) fn adaptive(self) -> bool {
         self.ceiling > self.floor
     }
+
+    pub(super) fn startup_floor(self) -> usize {
+        self.floor.min(memory_slots_max(self, u64::MAX, 0))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +84,57 @@ struct Decision {
     report_constraint: bool,
 }
 
+/// Maximum total codegen-equivalent slots supported by current memory headroom
+/// and the governing memory limit. Always at least 1 so forward progress cannot
+/// deadlock, and allowed to drop below `target.floor` when memory is tight.
+pub(super) fn memory_slots_max(target: Target, available: u64, memory_limit: u64) -> usize {
+    let per_slot = target.memory.per_slot_bytes.max(1);
+    let avail_slots = available.saturating_sub(target.memory.reserve_bytes) / per_slot;
+    let memory_limit = (memory_limit > 0).then_some(memory_limit);
+    let total_cap = memory_limit
+        .into_iter()
+        .chain(target.memory.limit_bytes)
+        .min()
+        .map_or(u64::MAX, |bytes| {
+            bytes.saturating_sub(target.memory.reserve_bytes) / per_slot
+        });
+    let bounded = usize::try_from(avail_slots.min(total_cap)).unwrap_or(usize::MAX);
+    bounded.clamp(1, target.ceiling.max(1))
+}
+
+/// Immediate memory cap for startup (before the first CPU/PSI tick arrives).
+pub(super) fn startup_memory_cap(
+    target: Target,
+    headroom: MemoryHeadroom,
+) -> Option<(usize, Cow<'static, str>)> {
+    if !target.adaptive() {
+        return None;
+    }
+    let available = headroom.available_bytes?;
+    let memory_limit = headroom.effective_memory_limit_bytes.unwrap_or(0);
+    let critical = GIB.max(memory_limit / 20);
+    let slots = if available < critical {
+        1
+    } else {
+        memory_slots_max(target, available, memory_limit)
+    };
+    if slots >= target.startup_floor() {
+        return None;
+    }
+    Some((
+        slots,
+        memory_headroom_reason(available, headroom.available_is_cgroup),
+    ))
+}
+
+fn memory_headroom_reason(available: u64, is_cgroup: bool) -> Cow<'static, str> {
+    Cow::Owned(format!(
+        "{} memory headroom {:.1} GiB",
+        if is_cgroup { "cgroup" } else { "host" },
+        available as f64 / GIB as f64,
+    ))
+}
+
 /// Pure policy. Limits are in codegen-equivalent slots.
 fn admission(target: Target, signals: Option<HostPressure>, history: History) -> Decision {
     let keep = |slots, reason| Decision {
@@ -86,41 +143,33 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         report_constraint: false,
     };
     if !target.adaptive() {
-        return keep(target.floor, "fixed compile budget");
+        return keep(target.startup_floor(), "fixed compile budget");
     }
-    let slots = history.slots.clamp(target.floor, target.ceiling);
+    let slots = history.slots.clamp(1, target.ceiling);
     let Some(signals) = signals else {
-        return keep(target.floor, "host telemetry unavailable");
+        return keep(
+            slots.min(target.startup_floor()),
+            "host telemetry unavailable",
+        );
     };
     let Some(available) = signals.available_bytes else {
-        return keep(target.floor, "memory headroom unavailable");
+        return keep(
+            slots.min(target.startup_floor()),
+            "memory headroom unavailable",
+        );
     };
     let memory_limit = signals.effective_memory_limit_bytes.unwrap_or(0);
     let critical = GIB.max(memory_limit / 20);
     let growth_min = (2 * GIB).max(memory_limit.saturating_mul(15) / 100);
-    let extra_slots =
-        available.saturating_sub(target.memory.reserve_bytes) / target.memory.per_slot_bytes;
-    let slots_max = target.ceiling.min(
-        target
-            .floor
-            .saturating_add(usize::try_from(extra_slots).unwrap_or(usize::MAX)),
-    );
+    let slots_max = memory_slots_max(target, available, memory_limit);
     let memory_constrained = |slots| Decision {
         slots,
-        reason: Cow::Owned(format!(
-            "{} memory headroom {:.1} GiB",
-            if signals.available_is_cgroup {
-                "cgroup"
-            } else {
-                "host"
-            },
-            available as f64 / GIB as f64,
-        )),
+        reason: memory_headroom_reason(available, signals.available_is_cgroup),
         report_constraint: true,
     };
 
     if available < critical {
-        return memory_constrained(target.floor);
+        return memory_constrained(1);
     }
     if slots > slots_max {
         return memory_constrained(slots_max);
@@ -132,6 +181,7 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     let cgroup_memory_pressure = signals
         .cgroup_memory
         .is_some_and(|psi| psi.at_least(4.0, 1.0));
+    let memory_pressure = cgroup_memory_pressure || signals.memory.at_least(4.0, 1.0);
     let saturation = if cgroup_memory_pressure {
         Some("cgroup memory PSI")
     } else if signals.memory.at_least(4.0, 1.0) {
@@ -144,11 +194,16 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        let mut decision = keep(
-            slots.saturating_sub((slots / 4).max(1)).max(target.floor),
-            reason,
-        );
-        decision.report_constraint = signals.memory.at_least(4.0, 1.0);
+        // Memory pressure can throttle below the CPU topology floor down to 1
+        // slot; CPU/I/O saturation floors at the topology default (or keeps the
+        // current memory-throttled slot count if already below floor).
+        let floor = if memory_pressure {
+            1
+        } else {
+            target.floor.min(slots)
+        };
+        let mut decision = keep(slots.saturating_sub((slots / 4).max(1)).max(floor), reason);
+        decision.report_constraint = memory_pressure;
         return decision;
     }
 
@@ -174,10 +229,17 @@ pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool 
 }
 
 pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
-    let workers = crate::memory_estimate::codegen_options(args).units().max(1) as usize;
-    // One extra half-slot per eight additional LLVM workers. The existing
-    // memory weight can still charge more for unusually large crates.
-    2 + workers.min(cores.max(1)).saturating_sub(1).div_ceil(8)
+    let options = crate::memory_estimate::codegen_options(args);
+    let workers = options.units().max(1) as usize;
+    let lto_extra = match options.lto() {
+        crate::memory_estimate::LtoMode::Off => 0,
+        crate::memory_estimate::LtoMode::Thin => 1,
+        crate::memory_estimate::LtoMode::Fat => 2,
+    };
+    // One extra half-slot per eight additional LLVM workers, plus an LTO
+    // surcharge for cross-CGU bitcode memory. The existing memory weight can
+    // still charge more for unusually large crates.
+    2 + workers.min(cores.max(1)).saturating_sub(1).div_ceil(8) + lto_extra
 }
 
 pub(super) fn compile_cost(

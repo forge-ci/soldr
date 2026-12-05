@@ -21,14 +21,16 @@ pub(super) async fn acquire_after_store_pass(
     paths: &SoldrPaths,
     store: impl Future<Output = ()>,
 ) -> io::Result<Option<MaintenanceLease>> {
-    let Some(probe) = MaintenanceLease::try_acquire(paths)? else {
+    let Some(probe) =
+        MaintenanceLease::try_acquire_with_reason(paths, "daemon cache maintenance probe")?
+    else {
         return Ok(None);
     };
     // The embedded store serializes its own writes and evictions. Recheck
     // the lease after that pass, before touching the build's local files.
     drop(probe);
     store.await;
-    MaintenanceLease::try_acquire(paths)
+    MaintenanceLease::try_acquire_with_reason(paths, "daemon cache maintenance")
 }
 
 /// Keep the full store scan on its own schedule if a build defers local cleanup.

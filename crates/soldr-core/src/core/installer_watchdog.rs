@@ -443,20 +443,50 @@ impl ProcessTreeCpuProbe {
             previous_ticks: crate::platform::process::cpu_ticks::process_tree_cpu_ticks(root_pid),
         }
     }
+
+    fn observe_ticks(&mut self, current_ticks: Option<u64>) -> bool {
+        let Some(current_ticks) = current_ticks else {
+            return false;
+        };
+        self.previous_ticks
+            .replace(current_ticks)
+            .is_some_and(|previous_ticks| current_ticks > previous_ticks)
+    }
 }
 
 impl ProgressProbe for ProcessTreeCpuProbe {
     fn made_progress(&mut self) -> bool {
-        let Some(current_ticks) =
-            crate::platform::process::cpu_ticks::process_tree_cpu_ticks(self.root_pid)
-        else {
-            return false;
-        };
-        let progressed = self
-            .previous_ticks
-            .is_some_and(|previous_ticks| current_ticks > previous_ticks);
-        self.previous_ticks = Some(current_ticks);
-        progressed
+        self.observe_ticks(crate::platform::process::cpu_ticks::process_tree_cpu_ticks(
+            self.root_pid,
+        ))
+    }
+}
+
+struct InstallerActivity {
+    last_progress: Instant,
+    last_output: Instant,
+}
+
+impl InstallerActivity {
+    fn new(started: Instant) -> Self {
+        Self {
+            last_progress: started,
+            last_output: started,
+        }
+    }
+
+    fn observe(&mut self, now: Instant, output: bool, cpu_progress: bool) {
+        if output || cpu_progress {
+            self.last_progress = now;
+        }
+        // A busy but silent child still needs the output-silence heartbeat.
+        if output {
+            self.last_output = now;
+        }
+    }
+
+    fn stalled(&self, now: Instant, timeout: Duration) -> bool {
+        now.duration_since(self.last_progress) >= timeout
     }
 }
 
@@ -469,11 +499,7 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
     mut probe: P,
 ) -> Result<ExitStatus, SoldrError> {
     let started = Instant::now();
-    let mut last_progress = started;
-    // Output-only timeline for the soldr#2359 heartbeat: CPU activity resets
-    // the stall watchdog but not this, because a busy-but-silent child is
-    // what looks like a hang from the caller's side.
-    let mut last_output = started;
+    let mut activity = InstallerActivity::new(started);
     let mut last_heartbeat = started;
     loop {
         if let Some(status) = child
@@ -483,12 +509,11 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
             return Ok(status);
         }
 
-        while progress_rx.try_recv().is_ok() {
-            last_progress = Instant::now();
-            last_output = last_progress;
+        for () in progress_rx.try_iter() {
+            activity.observe(Instant::now(), true, false);
         }
         if probe.made_progress() {
-            last_progress = Instant::now();
+            activity.observe(Instant::now(), false, true);
         }
 
         let now = Instant::now();
@@ -500,7 +525,7 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
             super::quiet::diagnostics_suppressed(),
         ) {
             if heartbeat_due(
-                now.duration_since(last_output),
+                now.duration_since(activity.last_output),
                 now.duration_since(last_heartbeat),
                 interval,
             ) {
@@ -509,7 +534,7 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
                     heartbeat_line(
                         context,
                         now.duration_since(started),
-                        now.duration_since(last_output)
+                        now.duration_since(activity.last_output)
                     )
                 );
                 last_heartbeat = now;
@@ -522,18 +547,18 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
                 phase,
                 "safety-ceiling",
                 now.duration_since(started),
-                now.duration_since(last_progress),
+                now.duration_since(activity.last_progress),
                 config,
             ));
         }
-        if now.duration_since(last_progress) >= config.stall_timeout {
+        if activity.stalled(now, config.stall_timeout) {
             return Err(kill_for_watchdog(
                 child,
                 context,
                 phase,
                 "stall",
                 now.duration_since(started),
-                now.duration_since(last_progress),
+                now.duration_since(activity.last_progress),
                 config,
             ));
         }

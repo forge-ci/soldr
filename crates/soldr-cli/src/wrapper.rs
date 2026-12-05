@@ -533,7 +533,6 @@ fn try_publish_stdin_source(path: &std::path::Path, bytes: &[u8]) -> Result<bool
             "failed to write stdin temp file: {e}"
         )))
     })?;
-    let _ = tmp.as_file().sync_all();
 
     match tmp.persist_noclobber(path) {
         Ok(_) => Ok(true),

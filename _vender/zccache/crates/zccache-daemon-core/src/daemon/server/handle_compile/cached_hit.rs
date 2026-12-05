@@ -45,9 +45,10 @@ pub(super) struct CachedHitMaterializeRequest<'a> {
     /// from compiles without depfile flags. For C/C++, `Some` makes a usable
     /// depfile mandatory: an artifact that cannot supply one is a miss (#1992).
     pub(super) current_depfile_dest: Option<NormalizedPath>,
-    /// Physical OUT_DIR of the current rustc request; used only to rebase
-    /// dep-info after a cross-worktree hit, never to choose artifact bytes.
-    pub(super) current_rustc_out_dir: Option<CertifiedOutDir>,
+    /// Physical env-dep paths (`OUT_DIR`, `CARGO_MANIFEST_DIR`,
+    /// `CARGO_MANIFEST_PATH`) of the current rustc request; used only to
+    /// rebase dep-info after a cross-worktree hit, never to choose artifact bytes.
+    pub(super) current_rustc_dep_info: Option<CertifiedRustcDepInfo>,
     /// The requesting compile's key root, which replaces the logical root
     /// in a delivered C/C++ user depfile. `None` for rustc.
     pub(super) depfile_key_root: Option<NormalizedPath>,
@@ -80,7 +81,7 @@ pub(super) struct OwnedCachedHitMaterializeRequest {
     pub(super) output_path: NormalizedPath,
     pub(super) secondary_output_dir: NormalizedPath,
     pub(super) current_depfile_dest: Option<NormalizedPath>,
-    pub(super) current_rustc_out_dir: Option<CertifiedOutDir>,
+    pub(super) current_rustc_dep_info: Option<CertifiedRustcDepInfo>,
     pub(super) depfile_key_root: Option<NormalizedPath>,
     pub(super) compile_start: Instant,
     pub(super) hit_label: &'static str,
@@ -124,7 +125,7 @@ pub(super) async fn materialize_cached_compile_hit_offloaded(
                 output_path: &request.output_path,
                 secondary_output_dir: request.secondary_output_dir,
                 current_depfile_dest: request.current_depfile_dest,
-                current_rustc_out_dir: request.current_rustc_out_dir,
+                current_rustc_dep_info: request.current_rustc_dep_info,
                 depfile_key_root: request.depfile_key_root,
                 compile_start: request.compile_start,
                 hit_label: request.hit_label,
@@ -212,7 +213,7 @@ pub(super) fn materialize_cached_compile_hit(
         output_path,
         secondary_output_dir,
         current_depfile_dest,
-        current_rustc_out_dir,
+        current_rustc_dep_info,
         depfile_key_root,
         compile_start,
         hit_label,
@@ -400,75 +401,104 @@ pub(super) fn materialize_cached_compile_hit(
     // and reproducing the exact stale-incremental-build bug this fix
     // closes.
     let provisional_staged = payloads.is_provisional_staged();
-    let (targets, payloads_to_write): (Vec<NormalizedPath>, Vec<CachedPayload>) =
-        if let Some(requested_outputs) = rustc_metadata_compat_outputs {
-            let mut targets = Vec::with_capacity(requested_outputs.len());
-            let mut selected_payloads = Vec::with_capacity(requested_outputs.len());
-            for requested in requested_outputs {
-                let Some(i) = rustc_compat_payload_index_for(&names, &requested) else {
-                    write_session_log(
-                        &state.sessions,
-                        sid,
-                        &format!(
-                            "[DIAG] rustc_emit_compat_missing_output: {}",
-                            requested.display()
-                        ),
-                    );
-                    return Err(missing_entry(artifact_key_hex));
-                };
-                // The cached name identifies the matching payload, while a
-                // metadata-compatible request owns its current Cargo output
-                // destination.  That is safe when the requested destination
-                // has the payload's extension (the Dylint `.rmeta` case), but
-                // Rustc's Wasm plan declares an extensionless primary path
-                // and physically emits `<crate>.wasm`.  Preserve that observed
-                // suffix beneath the current request's directory instead of
-                // turning a Wasm artifact back into an extensionless file.
-                targets.push(rustc_compat_materialization_target(&requested, &names[i]));
-                selected_payloads.push(payloads[i].clone());
-            }
-            (targets, selected_payloads)
-        } else {
-            let targets = (0..payloads.len())
-                .map(|i| {
-                    let out: NormalizedPath = if i == 0 {
-                        // Rustc may have materialized a physical name
-                        // different from its declared primary path (for
-                        // example by appending a suffix). The cold staged
-                        // plan records that observed filename in `names`; use
-                        // it on a fresh-root hit rather than replaying the
-                        // extensionless declaration (#1522). A C/C++ compiler
-                        // writes exactly its `-o` path, and the cache key
-                        // excludes that path, so `names[0]` is only the cold
-                        // miss's name: always honour the current request
-                        // (#1648). `Some` here identifies a rustc request.
-                        let is_rustc = rustc_archive_hardlink_eligible.is_some();
-                        if !is_rustc
-                            || output_path
-                                .file_name()
-                                .is_some_and(|name| name == std::ffi::OsStr::new(names[i].as_str()))
-                        {
-                            output_path.clone()
-                        } else {
-                            secondary_output_dir.join(&names[i])
-                        }
-                    } else if super::pch_gate::is_pch_output(output_path)
-                        && names[i].ends_with(super::pch_provenance::SIDECAR_SUFFIX)
+    let (targets, payloads_to_write, selected_names): (
+        Vec<NormalizedPath>,
+        Vec<CachedPayload>,
+        Vec<String>,
+    ) = if let Some(requested_outputs) = rustc_metadata_compat_outputs {
+        let mut targets = Vec::with_capacity(requested_outputs.len());
+        let mut selected_payloads = Vec::with_capacity(requested_outputs.len());
+        let mut selected_names = Vec::with_capacity(requested_outputs.len());
+        for requested in requested_outputs {
+            let Some(i) = rustc_compat_payload_index_for(&names, &requested) else {
+                if is_optional_rustc_sidecar_path(&requested) {
+                    continue;
+                }
+                write_session_log(
+                    &state.sessions,
+                    sid,
+                    &format!(
+                        "[DIAG] rustc_emit_compat_missing_output: {}",
+                        requested.display()
+                    ),
+                );
+                return Err(missing_entry(artifact_key_hex));
+            };
+            // The cached name identifies the matching payload, while a
+            // metadata-compatible request owns its current Cargo output
+            // destination.  That is safe when the requested destination
+            // has the payload's extension (the Dylint `.rmeta` case), but
+            // Rustc's Wasm plan declares an extensionless primary path
+            // and physically emits `<crate>.wasm`.  Preserve that observed
+            // suffix beneath the current request's directory instead of
+            // turning a Wasm artifact back into an extensionless file.
+            targets.push(rustc_compat_materialization_target(&requested, &names[i]));
+            selected_payloads.push(payloads[i].clone());
+            selected_names.push(names[i].clone());
+        }
+        (targets, selected_payloads, selected_names)
+    } else {
+        let targets = (0..payloads.len())
+            .map(|i| {
+                let bare_name = strip_directory_output_prefix(&names[i]).unwrap_or(&names[i]);
+                let out: NormalizedPath = if i == 0 {
+                    // Rustc may have materialized a physical name
+                    // different from its declared primary path (for
+                    // example by appending a suffix). The cold staged
+                    // plan records that observed filename in `names`; use
+                    // it on a fresh-root hit rather than replaying the
+                    // extensionless declaration (#1522). A C/C++ compiler
+                    // writes exactly its `-o` path, and the cache key
+                    // excludes that path, so `names[0]` is only the cold
+                    // miss's name: always honour the current request
+                    // (#1648). `Some` here identifies a rustc request.
+                    let is_rustc = rustc_archive_hardlink_eligible.is_some();
+                    if !is_rustc
+                        || output_path
+                            .file_name()
+                            .is_some_and(|name| name == std::ffi::OsStr::new(bare_name))
                     {
-                        NormalizedPath::new(super::pch_provenance::sidecar_path(output_path))
-                    } else if i == 1 && current_depfile_dest.is_some() {
-                        current_depfile_dest
-                            .clone()
-                            .unwrap_or_else(|| secondary_output_dir.join(&names[i]))
+                        output_path.clone()
                     } else {
-                        secondary_output_dir.join(&names[i])
-                    };
-                    out
-                })
-                .collect();
-            (targets, payloads.iter().cloned().collect())
-        };
-    let delivery_policies = targets
+                        secondary_output_dir.join(bare_name)
+                    }
+                } else if super::pch_gate::is_pch_output(output_path)
+                    && names[i].ends_with(super::pch_provenance::SIDECAR_SUFFIX)
+                {
+                    NormalizedPath::new(super::pch_provenance::sidecar_path(output_path))
+                } else if i == 1 && current_depfile_dest.is_some() {
+                    current_depfile_dest
+                        .clone()
+                        .unwrap_or_else(|| secondary_output_dir.join(bare_name))
+                } else {
+                    secondary_output_dir.join(bare_name)
+                };
+                out
+            })
+            .collect();
+        (
+            targets,
+            payloads.iter().cloned().collect(),
+            names.iter().cloned().collect(),
+        )
+    };
+    let mut file_targets = Vec::with_capacity(targets.len());
+    let mut file_payloads = Vec::with_capacity(payloads_to_write.len());
+    let mut dir_outputs: Vec<(NormalizedPath, CachedPayload)> = Vec::new();
+    for ((target, payload), name) in targets
+        .iter()
+        .cloned()
+        .zip(payloads_to_write)
+        .zip(selected_names.iter())
+    {
+        if is_directory_output_name(name) {
+            dir_outputs.push((target, payload));
+        } else {
+            file_targets.push(target);
+            file_payloads.push(payload);
+        }
+    }
+    let delivery_policies = file_targets
         .iter()
         .map(|target| {
             rustc_archive_hardlink_eligible.map_or_else(
@@ -482,8 +512,11 @@ pub(super) fn materialize_cached_compile_hit(
         })
         .collect::<Vec<_>>();
     let has_staged_payload = provisional_staged
-        || payloads_to_write.iter().any(
+        || file_payloads.iter().any(
             |payload| matches!(payload, CachedPayload::File(path) if is_staged_artifact_path(path)),
+        )
+        || dir_outputs.iter().any(
+            |(_, payload)| matches!(payload, CachedPayload::File(path) if is_staged_artifact_path(path)),
         );
     // The batch floor is seeded with now(), which already puts a C/C++
     // object at least as new as every source and header, as a bare compiler
@@ -498,11 +531,13 @@ pub(super) fn materialize_cached_compile_hit(
         &[]
     };
     payloads.record_staged_pre_materialization(&state.profiler.staged);
-    let observed_result = if provisional_staged {
+    let mut observed_result = if file_targets.is_empty() {
+        Ok(StagedMaterializationStats::default())
+    } else if provisional_staged {
         write_provisional_payloads_par_with_mtime_floor_observed_for_state(
             state,
-            &targets,
-            &payloads_to_write,
+            &file_targets,
+            &file_payloads,
             floor_paths,
             &delivery_policies,
             materialization_mode,
@@ -510,16 +545,36 @@ pub(super) fn materialize_cached_compile_hit(
     } else {
         write_payloads_par_with_mtime_floor_and_policies_observed_for_state(
             state,
-            &targets,
-            &payloads_to_write,
+            &file_targets,
+            &file_payloads,
             floor_paths,
             &delivery_policies,
             materialization_mode,
         )
     };
+    let mut dir_unpack_failure: Option<(NormalizedPath, DirectoryUnpackFailure)> = None;
+    if let Ok(observed) = &mut observed_result {
+        for (dir_target, dir_payload) in &dir_outputs {
+            match materialize_directory_payload(dir_payload, dir_target.as_path()) {
+                Ok(copy_bytes) => {
+                    observed.copy_count = observed.copy_count.saturating_add(1);
+                    observed.copy_bytes = observed.copy_bytes.saturating_add(copy_bytes);
+                }
+                Err(failure) => {
+                    dir_unpack_failure = Some((dir_target.clone(), failure));
+                    break;
+                }
+            }
+        }
+    }
     payloads.record_staged_lock_timings(&state.profiler.staged);
     drop(payloads);
     drop(cached);
+    if let Some((dir_target, failure)) = dir_unpack_failure {
+        // Remove a failed unpack's temp tree only after the payload lease is gone (#1964).
+        let error = failure.cleanup();
+        observed_result = Err(destination_write_failure(dir_target.as_path(), error));
+    }
     let observed = match observed_result {
         Ok(observed) => observed,
         Err(error) => {
@@ -595,21 +650,62 @@ pub(super) fn materialize_cached_compile_hit(
                 );
                 return Err(CachedHitFailure::DepfileInvalid);
             }
-            if let Some(current_out_dir) = current_rustc_out_dir.as_ref() {
-                if let Err(error) = rehydrate_rustc_out_dir_depfile(
-                    target.as_path(),
-                    Path::new(&current_out_dir.path),
-                    current_out_dir.generated_name,
-                ) {
-                    write_session_log(
-                        &state.sessions,
-                        sid,
-                        &format!(
-                            "[DIAG] rustc_out_dir_depinfo_rehydrate_failed: {}: {error}",
-                            target.display()
-                        ),
-                    );
-                    return Err(CachedHitFailure::DestinationWrite);
+            if let Some(dep_info) = current_rustc_dep_info.as_ref() {
+                // Rebase OUT_DIR before CARGO_MANIFEST_DIR so a target/build/out
+                // directory nested inside the manifest dir is rewritten by its
+                // own stricter rule first.
+                if let Some(current_out_dir) = dep_info.out_dir.as_ref() {
+                    if let Err(error) = rehydrate_rustc_out_dir_depfile(
+                        target.as_path(),
+                        Path::new(&current_out_dir.path),
+                        current_out_dir.generated_name,
+                    ) {
+                        write_session_log(
+                            &state.sessions,
+                            sid,
+                            &format!(
+                                "[DIAG] rustc_out_dir_depinfo_rehydrate_failed: {}: {error}",
+                                target.display()
+                            ),
+                        );
+                        return Err(CachedHitFailure::DestinationWrite);
+                    }
+                }
+                if let Some(current_manifest_dir) = dep_info.manifest_dir.as_deref() {
+                    if let Err(error) = rehydrate_rustc_env_dep_depfile(
+                        target.as_path(),
+                        "CARGO_MANIFEST_DIR",
+                        Path::new(current_manifest_dir),
+                        true,
+                    ) {
+                        write_session_log(
+                            &state.sessions,
+                            sid,
+                            &format!(
+                                "[DIAG] rustc_manifest_dir_depinfo_rehydrate_failed: {}: {error}",
+                                target.display()
+                            ),
+                        );
+                        return Err(CachedHitFailure::DestinationWrite);
+                    }
+                }
+                if let Some(current_manifest_path) = dep_info.manifest_path.as_deref() {
+                    if let Err(error) = rehydrate_rustc_env_dep_depfile(
+                        target.as_path(),
+                        "CARGO_MANIFEST_PATH",
+                        Path::new(current_manifest_path),
+                        false,
+                    ) {
+                        write_session_log(
+                            &state.sessions,
+                            sid,
+                            &format!(
+                                "[DIAG] rustc_manifest_path_depinfo_rehydrate_failed: {}: {error}",
+                                target.display()
+                            ),
+                        );
+                        return Err(CachedHitFailure::DestinationWrite);
+                    }
                 }
             }
         }
@@ -716,27 +812,32 @@ pub(super) fn rustc_compat_payload_index_for(
     requested: &NormalizedPath,
 ) -> Option<usize> {
     let requested_name = requested.file_name()?.to_str()?;
-    if let Some(index) = names.iter().position(|name| name == requested_name) {
+    if let Some(index) = names.iter().position(|name| {
+        name == requested_name || strip_directory_output_prefix(name) == Some(requested_name)
+    }) {
         return Some(index);
     }
     let prefixed_observed = format!("{requested_name}.");
     let mut observed = names.iter().enumerate().filter(|(_, name)| {
-        name.starts_with(&prefixed_observed)
-            && rustc_output_kind(std::path::Path::new(name)).is_none()
+        let bare = strip_directory_output_prefix(name).unwrap_or(name);
+        bare.starts_with(&prefixed_observed)
+            && rustc_output_kind(std::path::Path::new(bare)).is_none()
     });
     if let (Some((index, _)), None) = (observed.next(), observed.next()) {
         return Some(index);
     }
     let wanted = rustc_output_kind(requested)?;
-    names
-        .iter()
-        .position(|name| rustc_output_kind(std::path::Path::new(name)) == Some(wanted))
+    names.iter().position(|name| {
+        let bare = strip_directory_output_prefix(name).unwrap_or(name);
+        rustc_output_kind(std::path::Path::new(bare)) == Some(wanted)
+    })
 }
 
 fn rustc_compat_materialization_target(
     requested: &NormalizedPath,
     observed_name: &str,
 ) -> NormalizedPath {
+    let observed_name = strip_directory_output_prefix(observed_name).unwrap_or(observed_name);
     let observed = std::path::Path::new(observed_name);
     if requested.extension() == observed.extension() {
         return requested.clone();
@@ -745,6 +846,11 @@ fn rustc_compat_materialization_target(
         || requested.clone(),
         |parent| parent.join(observed_name).into(),
     )
+}
+
+fn is_optional_rustc_sidecar_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdb"))
 }
 
 fn rustc_output_kind(path: &std::path::Path) -> Option<&'static str> {
@@ -757,6 +863,8 @@ fn rustc_output_kind(path: &std::path::Path) -> Option<&'static str> {
         Some("bc") => Some("llvm-bc"),
         Some("mir") => Some("mir"),
         Some("rlib" | "a" | "exe" | "dll" | "so" | "dylib") | None => Some("link"),
+        Some("dSYM") => Some("dsym"),
+        Some("dwp") => Some("dwp"),
         _ => None,
     }
 }

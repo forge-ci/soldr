@@ -88,6 +88,7 @@ pub struct SoldrMetadata {
 /// ```toml
 /// [workspace.metadata.soldr.lint]
 /// steps = ["fmt", "clippy", "dylint"]   # built-ins, in order
+/// dylint_targets = ["lib", "bins"]       # optional Cargo target scope for Dylint only
 /// extra = [["ruff", "check", "."]]       # repo commands, run in the workspace root
 /// ```
 #[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
@@ -99,6 +100,58 @@ pub struct LintMetadata {
     /// Repo commands (`[program, args...]`) run after the built-ins.
     #[serde(default)]
     pub extra: Vec<Vec<String>>,
+    /// Optional Cargo target selectors for Dylint (`lib`, `bins`, `tests`,
+    /// `examples`, `benches`, `all-targets`; soldr#4537).
+    #[serde(default)]
+    pub dylint_targets: Option<Vec<String>>,
+}
+
+/// A Cargo target-selection flag for the Dylint lint step (soldr#4537).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DylintTarget {
+    Lib,
+    Bins,
+    Tests,
+    Examples,
+    Benches,
+    AllTargets,
+}
+
+impl DylintTarget {
+    pub const ALL: [DylintTarget; 6] = [
+        DylintTarget::Lib,
+        DylintTarget::Bins,
+        DylintTarget::Tests,
+        DylintTarget::Examples,
+        DylintTarget::Benches,
+        DylintTarget::AllTargets,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DylintTarget::Lib => "lib",
+            DylintTarget::Bins => "bins",
+            DylintTarget::Tests => "tests",
+            DylintTarget::Examples => "examples",
+            DylintTarget::Benches => "benches",
+            DylintTarget::AllTargets => "all-targets",
+        }
+    }
+
+    pub fn cargo_flag(self) -> &'static str {
+        match self {
+            DylintTarget::Lib => "--lib",
+            DylintTarget::Bins => "--bins",
+            DylintTarget::Tests => "--tests",
+            DylintTarget::Examples => "--examples",
+            DylintTarget::Benches => "--benches",
+            DylintTarget::AllTargets => "--all-targets",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.name() == name)
+    }
 }
 
 /// A built-in `soldr lint rust` step.
@@ -131,6 +184,7 @@ impl LintStep {
 pub struct LintConfig {
     pub steps: Vec<LintStep>,
     pub extra: Vec<Vec<String>>,
+    pub dylint_targets: Option<Vec<DylintTarget>>,
 }
 
 impl Default for LintConfig {
@@ -139,6 +193,7 @@ impl Default for LintConfig {
         Self {
             steps: LintStep::ALL.to_vec(),
             extra: Vec::new(),
+            dylint_targets: None,
         }
     }
 }
@@ -149,6 +204,9 @@ pub enum LintConfigError {
     UnknownStep { name: String },
     DuplicateStep { name: String },
     EmptyExtraCommand { index: usize },
+    EmptyDylintTargets,
+    UnknownDylintTarget { name: String },
+    DuplicateDylintTarget { name: String },
 }
 
 impl std::fmt::Display for LintConfigError {
@@ -168,6 +226,20 @@ impl std::fmt::Display for LintConfigError {
                 "lint: [workspace.metadata.soldr.lint].extra[{index}] names no program; \
                  each entry is [program, args...]"
             ),
+            Self::EmptyDylintTargets => write!(
+                f,
+                "lint: [workspace.metadata.soldr.lint].dylint_targets must not be empty; \
+                 omit the key or specify at least one of lib, bins, tests, examples, benches, all-targets"
+            ),
+            Self::UnknownDylintTarget { name } => write!(
+                f,
+                "lint: unknown target {name:?} in [workspace.metadata.soldr.lint].dylint_targets; \
+                 expected lib, bins, tests, examples, benches, or all-targets"
+            ),
+            Self::DuplicateDylintTarget { name } => write!(
+                f,
+                "lint: target {name:?} is listed twice in [workspace.metadata.soldr.lint].dylint_targets"
+            ),
         }
     }
 }
@@ -181,8 +253,9 @@ impl From<LintConfigError> for SoldrError {
 }
 
 impl LintMetadata {
-    /// Validate at the boundary: unknown or repeated step names and empty
-    /// `extra` commands are typed errors, never silently dropped.
+    /// Validate at the boundary: unknown or repeated step/target names, empty
+    /// `dylint_targets`, and empty `extra` commands are typed errors, never
+    /// silently dropped.
     pub fn resolve(&self) -> Result<LintConfig, LintConfigError> {
         let steps = match &self.steps {
             None => LintStep::ALL.to_vec(),
@@ -207,9 +280,29 @@ impl LintMetadata {
                 return Err(LintConfigError::EmptyExtraCommand { index });
             }
         }
+        let dylint_targets = match &self.dylint_targets {
+            None => None,
+            Some(names) => {
+                if names.is_empty() {
+                    return Err(LintConfigError::EmptyDylintTargets);
+                }
+                let mut targets = Vec::with_capacity(names.len());
+                for name in names {
+                    let target = DylintTarget::parse(name).ok_or_else(|| {
+                        LintConfigError::UnknownDylintTarget { name: name.clone() }
+                    })?;
+                    if targets.contains(&target) {
+                        return Err(LintConfigError::DuplicateDylintTarget { name: name.clone() });
+                    }
+                    targets.push(target);
+                }
+                Some(targets)
+            }
+        };
         Ok(LintConfig {
             steps,
             extra: self.extra.clone(),
+            dylint_targets,
         })
     }
 }
@@ -692,6 +785,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let table = LintMetadata {
             steps: Some(vec!["fmt".into(), "ruff".into()]),
             extra: Vec::new(),
+            dylint_targets: None,
         };
         assert_eq!(
             table.resolve(),
@@ -713,6 +807,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let dup = LintMetadata {
             steps: Some(vec!["fmt".into(), "fmt".into()]),
             extra: Vec::new(),
+            dylint_targets: None,
         };
         assert_eq!(
             dup.resolve(),
@@ -721,10 +816,77 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let empty = LintMetadata {
             steps: None,
             extra: vec![vec![]],
+            dylint_targets: None,
         };
         assert_eq!(
             empty.resolve(),
             Err(LintConfigError::EmptyExtraCommand { index: 0 })
+        );
+    }
+
+    #[test]
+    fn lint_table_parses_and_validates_dylint_targets() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let p = write_fixture(
+            tmp.path(),
+            r#"
+[workspace]
+
+[workspace.metadata.soldr.lint]
+dylint_targets = ["lib", "bins"]
+"#,
+        );
+        let (config, _) = lint_config_from(&p).expect("config");
+        assert_eq!(config.steps, LintStep::ALL.to_vec());
+        assert_eq!(
+            config.dylint_targets,
+            Some(vec![DylintTarget::Lib, DylintTarget::Bins])
+        );
+
+        let all = LintMetadata {
+            steps: None,
+            extra: Vec::new(),
+            dylint_targets: Some(vec![
+                "lib".into(),
+                "bins".into(),
+                "tests".into(),
+                "examples".into(),
+                "benches".into(),
+                "all-targets".into(),
+            ]),
+        }
+        .resolve()
+        .expect("all supported dylint targets");
+        assert_eq!(
+            all.dylint_targets.as_deref(),
+            Some(DylintTarget::ALL.as_slice())
+        );
+
+        assert_eq!(
+            LintMetadata {
+                dylint_targets: Some(vec![]),
+                ..Default::default()
+            }
+            .resolve(),
+            Err(LintConfigError::EmptyDylintTargets)
+        );
+        assert_eq!(
+            LintMetadata {
+                dylint_targets: Some(vec!["lib".into(), "bogus".into()]),
+                ..Default::default()
+            }
+            .resolve(),
+            Err(LintConfigError::UnknownDylintTarget {
+                name: "bogus".into()
+            })
+        );
+        assert_eq!(
+            LintMetadata {
+                dylint_targets: Some(vec!["lib".into(), "lib".into()]),
+                ..Default::default()
+            }
+            .resolve(),
+            Err(LintConfigError::DuplicateDylintTarget { name: "lib".into() })
         );
     }
 

@@ -517,6 +517,37 @@ fn probe_daemon_load(
     }
 }
 
+/// How long the reaper waits for an idle daemon that acknowledged graceful
+/// shutdown to finish flushing before escalating to SIGTERM.
+///
+/// The daemon aborts its accept loops as soon as it acknowledges `Shutdown`,
+/// so leaving it in `BackendRegistry` while a slow zccache drain drags on
+/// causes the next client to negotiate a dead socket (`Broken pipe`).
+const REAP_GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the reaper waits for a daemon to exit after `SIGTERM` (which takes
+/// the fast-exit path) before continuing with `BackendRegistry::prune_stale`.
+const REAP_TERMINATE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wait for a reaped daemon to exit before `BackendRegistry::prune_stale` runs,
+/// escalating to `terminate` if graceful drain outlives `drain_timeout`.
+pub(crate) fn wait_for_reaped_daemon_exit(
+    pid: u32,
+    graceful: bool,
+    drain_timeout: Duration,
+    terminate_timeout: Duration,
+    mut wait_exit: impl FnMut(u32, Duration) -> bool,
+    mut terminate: impl FnMut(u32),
+) -> bool {
+    if graceful {
+        if wait_exit(pid, drain_timeout) {
+            return true;
+        }
+        terminate(pid);
+    }
+    wait_exit(pid, terminate_timeout)
+}
+
 /// Stop one idle daemon so it keeps its compile cache (soldr#4153).
 ///
 /// A graceful `Shutdown` request lets the daemon flush the zccache depgraph
@@ -600,9 +631,24 @@ pub(crate) fn reap_orphaned_routes(
             found
         };
         if let Some((pid, endpoint)) = daemon {
-            stop_idle_daemon(pid, &endpoint, |pid| {
+            let graceful = stop_idle_daemon(pid, &endpoint, |pid| {
                 let _ = signal_terminate(pid);
             });
+            // Wait for the stopped daemon to exit before pruning the registry:
+            // `prune_stale` only drops entries whose PID is dead, so pruning
+            // while a graceful drain is still in flight leaves a daemon with
+            // closed listeners registered and causes `Broken pipe` on the next
+            // compile.
+            wait_for_reaped_daemon_exit(
+                pid,
+                graceful,
+                REAP_GRACEFUL_DRAIN_TIMEOUT,
+                REAP_TERMINATE_WAIT_TIMEOUT,
+                crate::daemon::lifecycle::wait_for_daemon_exit,
+                |pid| {
+                    let _ = signal_terminate(pid);
+                },
+            );
         }
         // Forget the route either way. With no live requester and no
         // registry entry there is nothing left to tear down, and keeping

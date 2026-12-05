@@ -18,6 +18,7 @@ use crate::fetch::manifest_lookup::{
 use crate::platform::wait::{block_on_handle_for, LONG_CHILD};
 
 use super::super::DIRECT_ONLY;
+use super::stats::StatsPersister;
 use super::{quota, store, ProxyStats};
 
 const QUEUE_DEPTH: usize = 64;
@@ -28,7 +29,11 @@ pub(super) struct TreeWorker {
 }
 
 impl TreeWorker {
-    pub(super) fn start(root: PathBuf, store: PathBuf, stats: Arc<ProxyStats>) -> io::Result<Self> {
+    pub(super) fn start(
+        root: PathBuf,
+        stats: Arc<ProxyStats>,
+        stats_persister: StatsPersister,
+    ) -> io::Result<Self> {
         let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
         let runtime = Handle::current();
         let counters = Arc::clone(&stats);
@@ -49,11 +54,15 @@ impl TreeWorker {
                         .unwrap_or_default()
                     });
                     if let Some(entries) = archives.get(&digest) {
-                        let Ok(_lease) = quota::lease_blocking(&cache) else {
-                            continue;
-                        };
                         for entry in entries {
-                            populate(&root, &store, &cache, entry, &counters, &mut attempted);
+                            populate(
+                                &root,
+                                &cache,
+                                entry,
+                                &counters,
+                                &stats_persister,
+                                &mut attempted,
+                            );
                         }
                     }
                 }
@@ -105,39 +114,48 @@ fn index_archives(index: &ManifestIndex) -> ArchiveIndex {
 
 fn populate(
     root: &Path,
-    stats_dir: &Path,
     store_dir: &Path,
     entry: &ManifestEntry,
     stats: &ProxyStats,
+    stats_persister: &StatsPersister,
     attempted: &mut HashSet<String>,
 ) {
+    with_ready_blobs(store_dir, entry, || {
+        for (profile, extractor) in extract_cache::profiles(entry) {
+            let key = profile.key();
+            if !attempted.insert(key.clone()) {
+                continue;
+            }
+            match extract_cache::populate(root, profile, |tree| {
+                with_archive(store_dir, entry, |archive| extractor.extract(archive, tree))
+            }) {
+                Ok(true) => {
+                    stats.tree_extracted.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("soldr proxy: background extraction {key} failed: {error}");
+                    stats.tree_extract_failed.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            stats_persister.schedule();
+        }
+    });
+}
+
+fn with_ready_blobs(store_dir: &Path, entry: &ManifestEntry, read: impl FnOnce()) {
+    // Keep quota GC out from the existence check through archive extraction.
+    let Ok(_lease) = quota::lease_blocking(store_dir) else {
+        return;
+    };
     let ready = match &entry.transport {
         AssetTransport::Direct { .. } => store::blob_path(store_dir, &entry.sha256).is_file(),
         AssetTransport::Multipart { parts } => parts
             .iter()
             .all(|part| store::blob_path(store_dir, &part.sha256).is_file()),
     };
-    if !ready {
-        return;
-    }
-    for (profile, extractor) in extract_cache::profiles(entry) {
-        let key = profile.key();
-        if !attempted.insert(key.clone()) {
-            continue;
-        }
-        match extract_cache::populate(root, profile, |tree| {
-            with_archive(store_dir, entry, |archive| extractor.extract(archive, tree))
-        }) {
-            Ok(true) => {
-                stats.tree_extracted.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(false) => continue,
-            Err(error) => {
-                eprintln!("soldr proxy: background extraction {key} failed: {error}");
-                stats.tree_extract_failed.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        stats.persist(stats_dir);
+    if ready {
+        read();
     }
 }
 
@@ -163,5 +181,51 @@ fn with_archive(
             }
             extract(archive.path())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn quota_gc_skips_in_flight_tree_worker_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path();
+        let contents = b"tree worker archive";
+        let entry = ManifestEntry {
+            owner: "forge-ci".into(),
+            repo: "zccache".into(),
+            tag: "v1".into(),
+            asset: "zccache.tar.gz".into(),
+            transport: AssetTransport::Direct { urls: Vec::new() },
+            sha256: store::sha256_hex(contents),
+            size_bytes: contents.len() as u64,
+            min_client_version: None,
+            source_path: None,
+        };
+        let blob = store::blob_path(store_dir, &entry.sha256);
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, contents).unwrap();
+
+        let mut read = false;
+        with_ready_blobs(store_dir, &entry, || {
+            with_archive(store_dir, &entry, |archive| {
+                let report = store::gc(store_dir, 0).unwrap();
+                assert!(report.busy);
+                assert!(report.evicted.is_empty());
+                assert_eq!(fs::read(archive).unwrap(), contents);
+                read = true;
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert!(read);
+
+        let report = store::gc(store_dir, 0).unwrap();
+        assert!(!report.busy);
+        assert_eq!(report.evicted, [entry.sha256]);
+        assert!(!blob.exists());
     }
 }

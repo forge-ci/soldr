@@ -149,6 +149,50 @@ pub fn commit_charge_mb() -> Option<(u64, u64)> {
 /// `GlobalMemoryStatusEx`) -- Windows' counterpart of Linux's `MemAvailable`
 /// (soldr#2885). `None` if the call failed.
 pub fn available_physical_memory_bytes() -> Option<u64> {
+    memory_status().map(|status| status.ullAvailPhys)
+}
+
+/// Immediate Windows memory headroom for adaptive admission: the tighter of
+/// available physical memory (`ullAvailPhys`) and remaining commit charge
+/// (`ullAvailPageFile`), bounded by the tighter of `ullTotalPhys` and
+/// `ullTotalPageFile`.
+pub(crate) fn memory_headroom() -> crate::host::pressure::MemoryHeadroom {
+    let Some(status) = memory_status() else {
+        return crate::host::pressure::MemoryHeadroom::default();
+    };
+    headroom_from_status(
+        status.ullAvailPhys,
+        status.ullTotalPhys,
+        status.ullAvailPageFile,
+        status.ullTotalPageFile,
+    )
+}
+
+pub(crate) fn headroom_from_status(
+    avail_phys: u64,
+    total_phys: u64,
+    avail_pagefile: u64,
+    total_pagefile: u64,
+) -> crate::host::pressure::MemoryHeadroom {
+    let available = if total_pagefile > 0 {
+        avail_phys.min(avail_pagefile)
+    } else {
+        avail_phys
+    };
+    let effective_limit = match (total_phys > 0, total_pagefile > 0) {
+        (true, true) => Some(total_phys.min(total_pagefile)),
+        (true, false) => Some(total_phys),
+        (false, true) => Some(total_pagefile),
+        (false, false) => None,
+    };
+    crate::host::pressure::MemoryHeadroom {
+        available_bytes: Some(available),
+        effective_memory_limit_bytes: effective_limit,
+        available_is_cgroup: false,
+    }
+}
+
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
@@ -156,7 +200,7 @@ pub fn available_physical_memory_bytes() -> Option<u64> {
     // SAFETY: `status` is a correctly-sized, dwLength-initialized MEMORYSTATUSEX
     // that the API fills in-place; no handles or allocations are involved.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-    (ok != 0).then_some(status.ullAvailPhys)
+    (ok != 0).then_some(status)
 }
 
 /// Resident set size for `pid`, in bytes (`WorkingSetSize` from

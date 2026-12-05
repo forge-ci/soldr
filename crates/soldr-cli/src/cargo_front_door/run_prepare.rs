@@ -24,6 +24,9 @@ struct PreparedCargo {
     // Declared rustfmt-first so they drop in the original order.
     _rustfmt_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
     _dylint_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
+    /// Per-key lock on the shared Dylint library store (soldr#4488), held
+    /// across the entire `cargo-dylint` run (build, post-build copy, and load).
+    _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
 /// The Dylint scope of this invocation.
@@ -35,6 +38,8 @@ struct DylintScope {
     plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     /// The subcommand-tool bootstrap already resolved for an entrypoint.
     early_bootstrap: Option<SubcommandToolBootstrap>,
+    /// Per-key lease on the shared Dylint library store (soldr#4488).
+    library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
 /// The toolchain the child cargo runs under.
@@ -54,7 +59,6 @@ async fn prepare_child_cargo(
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<PreparedCargo, SoldrError> {
     let explicit = normalized.explicit_toolchain.as_deref();
-    let toolchain = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let ResolvedCargoToolchain {
         build_like_cargo,
         paths,
@@ -62,7 +66,7 @@ async fn prepare_child_cargo(
         cargo,
         rustc,
         cargo_bin_dir,
-    } = toolchain;
+    } = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let existing_path = std::env::var_os("PATH");
     // Build the embedded-cache session plan on a background Tokio task while
     // the rest of the front-door pipeline performs known-subcommand fetch,
@@ -98,6 +102,7 @@ async fn prepare_child_cargo(
     };
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
+        paths: &paths,
         cargo: &cargo,
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
@@ -170,12 +175,10 @@ async fn prepare_child_cargo(
         profile,
     )?;
 
-    // Capture build diagnostics and non-TTY #422/`-Zthreads` output.
-    use std::io::IsTerminal;
-    // `-Zthreads` also requires a diagnostic capture under a TTY.
+    // Capture build diagnostics and non-TTY #422/`-Zthreads` output (also TTY under `-Zthreads`).
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
-        std::io::stderr().is_terminal(),
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
         zthreads_fallback::environment_mentions_zthreads(),
     );
     Ok(PreparedCargo {
@@ -196,6 +199,7 @@ async fn prepare_child_cargo(
         unrecorded_debug_warning: child_path.unrecorded_debug_warning,
         _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
         _dylint_shim_guard: child_path.dylint_shim_guard,
+        _dylint_library_key_lease: dylint.library_key_lease,
     })
 }
 
@@ -315,8 +319,7 @@ async fn prepare_dylint_scope(
 ) -> Result<DylintScope, SoldrError> {
     let dylint_requested = first_cargo_subcommand(args) == Some("dylint");
     let dylint_targets = crate::dylint_target::requested_targets_for_cargo(args)?;
-    let dylint_scope_already_active =
-        std::env::var_os(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR).is_some();
+    let dylint_scope_already_active = crate::dylint_toolchain::active_scope_channel().is_some();
     // Only the process that introduces the Dylint scope owns the setup-soldr
     // success signal. Recursive cargo-dylint invocations inherit the scope but
     // must never publish completion for their parent.
@@ -340,18 +343,18 @@ async fn prepare_dylint_scope(
                 args,
             ),
         );
-        crate::dylint_library_store::share_library_build(
+        let library_key_lease = crate::dylint_library_store::share_library_build(
             paths,
             &workspace_root,
             target_dir.as_deref(),
             &plan.channel,
             args,
         );
-        Some((bootstrap, plan))
+        Some((bootstrap, plan, library_key_lease))
     } else {
         None
     };
-    let dylint_plan = if let Some((_, plan)) = early_dylint.as_ref() {
+    let dylint_plan = if let Some((_, plan, _)) = early_dylint.as_ref() {
         Some(crate::dylint_toolchain::prepare_resolved(plan.clone())?)
     } else if dylint_scoped {
         Some(crate::dylint_toolchain::prepare(explicit_toolchain, &workspace_root).await?)
@@ -361,17 +364,23 @@ async fn prepare_dylint_scope(
     if let Some(plan) = dylint_plan.as_ref() {
         crate::dylint_target::ensure_targets(&plan.channel, &dylint_targets)?;
     }
+    let (early_bootstrap, library_key_lease) = match early_dylint {
+        Some((bootstrap, _, lease)) => (Some(bootstrap), lease),
+        None => (None, None),
+    };
     Ok(DylintScope {
         requested: dylint_requested,
         entrypoint: dylint_entrypoint,
         plan: dylint_plan,
-        early_bootstrap: early_dylint.map(|(bootstrap, _)| bootstrap),
+        early_bootstrap,
+        library_key_lease,
     })
 }
 
 /// The inputs that shape the child cargo command and its environment.
 struct ChildCargoSpec<'a> {
     args: &'a [String],
+    paths: &'a SoldrPaths,
     cargo: &'a Path,
     rustc: &'a Path,
     trust_inherited_soldr_env: bool,
@@ -391,7 +400,9 @@ fn build_child_cargo_command(
     ),
     SoldrError,
 > {
-    let args = spec.args;
+    let library_args = env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
+        .then(|| crate::dylint_library_cache::canonical_target_args(spec.args));
+    let args = library_args.as_deref().unwrap_or(spec.args);
     // Compute env-var overrides keyed off the subcommand + its
     // --target argument. Today this fixes ring's build.rs on
     // `cargo xwin build --target *-pc-windows-msvc` by routing cc-rs
@@ -400,7 +411,23 @@ fn build_child_cargo_command(
     let subcommand_env_overrides = compute_subcommand_env_overrides(args);
 
     let mut command = std::process::Command::new(spec.cargo);
-    command.args(crate::target_alias::args_without_glibc_floor(args).iter());
+    let cleaned_args = crate::target_alias::args_without_glibc_floor(args);
+    let bypass_active = zccache_disable_requested();
+    let final_args = if bypass_active && spec.build_like_cargo {
+        let budget = crate::cache_bypass::resolve_bypass_slot_budget(spec.paths);
+        crate::cache_bypass::cap_cargo_jobs_args(&cleaned_args, budget.jobs)
+    } else {
+        cleaned_args.into_owned()
+    };
+    command.args(final_args.iter());
+    if bypass_active {
+        crate::cache_bypass::enforce_and_record_zccache_disable(
+            &mut command,
+            spec.paths,
+            subcommand::first_cargo_subcommand(args),
+            spec.build_like_cargo,
+        );
+    }
     crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
     if subcommand::first_cargo_subcommand(args) == Some("install")
         && crate::binaries::home_origin_for_binary_opt(spec.cargo)
@@ -434,12 +461,23 @@ fn build_child_cargo_command(
         .build_like_cargo
         .then(|| job_budget::apply(args, &mut command));
 
+    // Automatically bound `soldr cargo nextest run` when neither the caller's
+    // environment nor argv pins test concurrency, preventing OOM on hosted
+    // runners and runaway fan-out on high-CPU soft-quota hosts.
+    let _ = nextest_admission::apply(args, &mut command);
+
     // soldr#4014: codegen units are selected per build intent rather than
     // pinned in the manifest. Shipping builds get one unit; everything else
     // keeps Cargo's default unless `SOLDR_CODEGEN_UNITS` opts in.
     let _ = codegen_units::apply(&mut command, args);
 
     apply_child_cargo_toolchain_env(&mut command, spec);
+    if spec.dylint_plan.is_some() {
+        if let Ok(paths) = SoldrPaths::new() {
+            let caller_home = std::env::var_os(crate::core::CARGO_HOME_ENV_VAR);
+            crate::dylint_library_cache::apply_homes(&mut command, spec.cargo, &paths, caller_home.as_deref());
+        }
+    }
 
     // Apply subcommand-derived env overrides (e.g. CC_<triple>=clang-cl
     // for `cargo xwin build --target *-pc-windows-msvc`). Honor a
@@ -724,6 +762,12 @@ async fn finalize_child_cache_plan(
             crate::binaries::dylint_wrapper_shim_binary(paths)?.as_os_str(),
             crate::wrapper_identity::WrapperOrigin::SoldrManaged,
         );
+    }
+    if cache_plan.uses_managed_zccache()
+        && env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
+    {
+        let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        crate::dylint_library_cache::apply_target_remap(command, &args);
     }
     Ok(cache_plan)
 }

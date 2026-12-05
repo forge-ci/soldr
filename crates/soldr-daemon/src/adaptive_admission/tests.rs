@@ -47,7 +47,7 @@ fn idle_grows_with_dwell_and_stops_at_the_ceiling() {
 }
 
 #[test]
-fn every_pressure_signal_can_shrink_without_crossing_the_floor() {
+fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_throttle_below() {
     for signals in [
         HostPressure {
             cpu_busy: 95.0,
@@ -64,20 +64,6 @@ fn every_pressure_signal_can_shrink_without_crossing_the_floor() {
             cpu: Pressure {
                 some: 2.0,
                 full: 5.0,
-            },
-            ..idle()
-        },
-        HostPressure {
-            memory: Pressure {
-                some: 5.0,
-                full: 0.0,
-            },
-            ..idle()
-        },
-        HostPressure {
-            memory: Pressure {
-                some: 2.0,
-                full: 2.0,
             },
             ..idle()
         },
@@ -104,6 +90,30 @@ fn every_pressure_signal_can_shrink_without_crossing_the_floor() {
         );
         assert_eq!(decide(target(), Some(signals), 11, 5).slots, 10);
         assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+    }
+
+    // Memory PSI must be able to throttle below the CPU topology floor down to 1.
+    for signals in [
+        HostPressure {
+            memory: Pressure {
+                some: 5.0,
+                full: 0.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            memory: Pressure {
+                some: 2.0,
+                full: 2.0,
+            },
+            ..idle()
+        },
+    ] {
+        assert_eq!(decide(target(), Some(signals), 20, 2).slots, 20);
+        assert_eq!(decide(target(), Some(signals), 20, 5).slots, 15);
+        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 8);
+        assert_eq!(decide(target(), Some(signals), 2, 5).slots, 1);
+        assert_eq!(decide(target(), Some(signals), 1, 5).slots, 1);
     }
 }
 
@@ -216,40 +226,70 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
 }
 
 #[test]
-fn cgroup_headroom_blocks_growth_with_idle_host() {
+fn cgroup_headroom_throttles_below_floor_with_idle_host() {
+    // 16-thread host (floor=10) inside a tight cgroup with only 3 GiB free:
+    // (3 GiB - 2 GiB reserve) / 1 GiB = 1 slot, not 10 slots.
     let mut signals = idle();
     signals.available_bytes = Some(3 * GIB);
-    signals.effective_memory_limit_bytes = Some(32 * GIB);
+    signals.effective_memory_limit_bytes = Some(8 * GIB);
     signals.available_is_cgroup = true;
-    let blocked = decide(target(), Some(signals), 10, 5);
+    let throttled = decide(target(), Some(signals), 10, 0);
+    assert_eq!(throttled.slots, 1);
+    assert!(throttled.reason.contains("cgroup memory headroom 3.0 GiB"));
+
+    // Growth is also blocked when available < 15% of effective limit even when
+    // slots_max would allow more slots (e.g. 12 GiB free of 100 GiB limit).
+    let mut pct_blocked = idle();
+    pct_blocked.available_bytes = Some(12 * GIB);
+    pct_blocked.effective_memory_limit_bytes = Some(100 * GIB);
+    pct_blocked.available_is_cgroup = true;
+    let blocked = decide(target(), Some(pct_blocked), 10, 5);
     assert_eq!(blocked.slots, 10);
-    assert!(blocked.reason.contains("cgroup memory headroom 3.0 GiB"));
+    assert!(blocked.reason.contains("cgroup memory headroom 12.0 GiB"));
 }
 
 #[test]
-fn critical_cgroup_headroom_bypasses_dwell() {
+fn critical_cgroup_headroom_bypasses_dwell_and_drops_to_one_slot() {
     let signals = HostPressure {
         available_bytes: Some(GIB),
         effective_memory_limit_bytes: Some(32 * GIB),
         available_is_cgroup: true,
         ..idle()
     };
-    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 10);
+    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 1);
+    assert_eq!(decide(target(), Some(signals), 10, 0).slots, 1);
 }
 
 #[test]
-fn headroom_caps_growth_and_existing_capacity() {
-    let mut signals = idle();
-    signals.available_bytes = Some(5 * GIB);
-    assert_eq!(decide(target(), Some(signals), 11, 5).slots, 13);
-    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 13);
+fn headroom_bounds_total_slots_without_double_counting_floor() {
+    // 5 GiB available with 2 GiB reserve and 1 GiB/slot fits 3 total slots,
+    // never floor (10) + 3 = 13.
+    let mut tight = idle();
+    tight.available_bytes = Some(5 * GIB);
+    assert_eq!(decide(target(), Some(tight), 11, 5).slots, 3);
+    assert_eq!(decide(target(), Some(tight), 20, 0).slots, 3);
+
+    // 15 GiB available fits 13 total slots: grows from 11 to 13, shrinks 20 -> 13.
+    let mut roomy = idle();
+    roomy.available_bytes = Some(15 * GIB);
+    assert_eq!(decide(target(), Some(roomy), 11, 5).slots, 13);
+    assert_eq!(decide(target(), Some(roomy), 20, 0).slots, 13);
+
+    // Total memory limit also caps total slots (16 GiB limit -> max 14 slots).
+    let mut limited = idle();
+    limited.available_bytes = Some(16 * GIB);
+    limited.effective_memory_limit_bytes = Some(16 * GIB);
+    assert_eq!(decide(target(), Some(limited), 13, 5).slots, 14);
+    limited.available_bytes = Some(20 * GIB);
+    assert_eq!(decide(target(), Some(limited), 13, 5).slots, 14);
 }
 
 #[test]
 fn host_memory_limit_also_sets_the_growth_threshold() {
+    // 12 GiB available of 100 GiB total: slots_max = 10, available < 15% (15 GiB).
     let signals = HostPressure {
-        available_bytes: Some(4 * GIB),
-        effective_memory_limit_bytes: Some(32 * GIB),
+        available_bytes: Some(12 * GIB),
+        effective_memory_limit_bytes: Some(100 * GIB),
         ..idle()
     };
     let decision = decide(target(), Some(signals), 10, 5);
@@ -258,10 +298,52 @@ fn host_memory_limit_also_sets_the_growth_threshold() {
 }
 
 #[test]
-fn llvm_fanout_costs_more_without_charging_metadata() {
+fn startup_memory_cap_throttles_before_first_psi_tick() {
+    use crate::platform::host::pressure::MemoryHeadroom;
+
+    let capacity = std::sync::Arc::new(capacity::Capacity::new(target()));
+    assert_eq!(capacity.status().unwrap().limit, 10);
+    capacity.apply_initial_memory_cap(MemoryHeadroom {
+        available_bytes: Some(5 * GIB),
+        effective_memory_limit_bytes: Some(8 * GIB),
+        available_is_cgroup: true,
+    });
+    let status = capacity.status().unwrap();
+    assert_eq!(status.limit, 3);
+    assert!(status.reason.contains("cgroup memory headroom 5.0 GiB"));
+}
+
+#[test]
+fn configured_budget_caps_startup_and_growth_on_an_unbounded_runner() {
+    let mut target = target();
+    target.memory.limit_bytes = Some(16 * GIB);
+    target.memory.reserve_bytes = 8 * GIB;
+    target.memory.per_slot_bytes = 2 * GIB;
+    let capacity = capacity::Capacity::new(target);
+    assert_eq!(capacity.status().unwrap().limit, 4);
+    assert_eq!(decide(target, None, 4, 5).slots, 4);
+    assert_eq!(decide(target, Some(idle()), 4, 5).slots, 4);
+
+    let constrained = HostPressure {
+        available_bytes: Some(10 * GIB),
+        effective_memory_limit_bytes: Some(12 * GIB),
+        available_is_cgroup: true,
+        ..idle()
+    };
+    assert_eq!(decide(target, Some(constrained), 4, 5).slots, 1);
+}
+
+#[test]
+fn llvm_fanout_and_lto_cost_more_without_charging_metadata() {
     let one = ["-C".into(), "codegen-units=1".into()];
     let many = ["-Ccodegen-units=256".into()];
+    let long_many = ["--codegen=codegen-units=256".into()];
+    let thin_lto = ["-Ccodegen-units=256".into(), "-Clto=thin".into()];
+    let fat_lto = ["-C".into(), "codegen-units=1".into(), "-Clto".into()];
     assert!(codegen_cost(&many, 16) > codegen_cost(&one, 16));
+    assert_eq!(codegen_cost(&many, 16), codegen_cost(&long_many, 16));
+    assert!(codegen_cost(&thin_lto, 16) > codegen_cost(&many, 16));
+    assert!(codegen_cost(&fat_lto, 16) > codegen_cost(&one, 16));
     assert_eq!(codegen_cost(&many, 1), codegen_cost(&one, 1));
     let release = ["-Copt-level=3".into()];
     let incremental = ["-C".into(), "incremental=/tmp/incremental".into()];

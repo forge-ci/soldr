@@ -17,8 +17,13 @@ async fn run_cli(
 ) -> Result<(), SoldrError> {
     // #1364: a truthy `ZCCACHE_DISABLE` acts like `--no-cache` so the
     // standard zccache kill-switch actually bypasses the wrapper/daemon.
+    // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
+    // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
+    // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
     let flags = DispatchFlags {
-        cache_enabled: !cli.no_cache && !cargo_front_door::zccache_disable_requested(),
+        cache_enabled: !cli.no_cache
+            && !cargo_front_door::zccache_disable_requested()
+            && crate::cache_lib::cache_enabled_in_current_process(),
         trust_inherited_soldr_env: cli.trust_inherited_soldr_env,
     };
     // soldr#1766 / soldr#1761: global flags with an env-var spelling are
@@ -110,7 +115,8 @@ async fn dispatch_build_command(
             input,
             extract_dir,
             output,
-        } => archive_cmd::run(target, output, stage_dir, input, extract_dir),
+            zstd_level,
+        } => archive_cmd::run(target, output, stage_dir, input, extract_dir, zstd_level),
         Commands::Prepare {
             target,
             github_env,

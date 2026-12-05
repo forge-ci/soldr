@@ -13,6 +13,10 @@ use url::Url;
 
 use super::catalogue_lookup::MANIFEST_FETCH_TIMEOUT;
 use super::catalogue_model::{AssetTransport, ManifestEntry, Part};
+use super::stream_download::{
+    send_asset_request_with_source, stream_catalogue_part_to_temp_file, DownloadedAsset,
+    ASSET_IDLE_TIMEOUT,
+};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::platform::sync::AsyncMutex as Mutex;
 /// Materialize either catalogue transport through the one blessed asset
@@ -50,19 +54,31 @@ pub(crate) async fn materialize_catalogue_entry(
                     asset.bytes()
                 )));
             }
+            if asset.shared {
+                return Ok(asset);
+            }
             promote_cached_asset(&cache.join("assets"), &entry.sha256, asset.path())?;
             cached_asset(&object, &entry.sha256, entry.size_bytes)?.ok_or_else(|| {
                 SoldrError::Other("catalogue asset vanished after cache promotion".into())
             })
         }
         AssetTransport::Multipart { parts } => {
-            materialize_catalogue_parts(&cache, parts).await?;
-            let mut output = tempfile::NamedTempFile::new_in(cache.join("assets"))?;
+            let shared_parts = materialize_catalogue_parts(&cache, parts).await?;
+            let all_shared = !parts.is_empty() && shared_parts.iter().all(Option::is_some);
+            let output_dir = if all_shared {
+                crate::core::ensure_temp_root_for(paths)
+            } else {
+                cache.join("assets")
+            };
+            let mut output = tempfile::NamedTempFile::new_in(output_dir)?;
             let mut hasher = Sha256Hasher::new();
             let mut bytes = 0u64;
-            for part in parts {
+            for (part, shared) in parts.iter().zip(shared_parts) {
                 let object = cache.join("parts").join(&part.sha256);
-                let mut body = std::fs::File::open(&object)?;
+                let source = shared
+                    .as_ref()
+                    .map_or(object.as_path(), DownloadedAsset::path);
+                let mut body = std::fs::File::open(source)?;
                 let copied = copy_and_hash(&mut body, &mut output, &mut hasher)?;
                 bytes = bytes.saturating_add(copied);
             }
@@ -73,6 +89,14 @@ pub(crate) async fn materialize_catalogue_entry(
                     "catalogue multipart asset {} failed final size/hash verification",
                     entry.asset
                 )));
+            }
+            if all_shared {
+                return Ok(DownloadedAsset {
+                    file: output,
+                    sha256,
+                    bytes,
+                    shared: true,
+                });
             }
             promote_named_temp(&cache.join("assets"), &entry.sha256, output)?;
             cached_asset(&object, &entry.sha256, entry.size_bytes)?.ok_or_else(|| {
@@ -381,13 +405,14 @@ pub(crate) fn congestion_error(error: &SoldrError) -> bool {
 pub(crate) async fn materialize_catalogue_parts(
     cache: &Path,
     parts: &[Part],
-) -> Result<(), SoldrError> {
+) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
     let origin = multipart_origin(parts);
     let coordinator = part_coordinator();
     let mut window = coordinator.origin_window(&origin).await;
     let job = Arc::new(coordinator.register().await);
     let mut ready = (0..parts.len()).collect::<VecDeque<_>>();
     let mut attempts = vec![0u32; parts.len()];
+    let mut shared_parts: Vec<_> = (0..parts.len()).map(|_| None).collect();
     let mut inflight = JoinSet::new();
     while !ready.is_empty() || !inflight.is_empty() {
         while inflight.len() < window.current {
@@ -409,7 +434,10 @@ pub(crate) async fn materialize_catalogue_parts(
             .await
             .expect("non-empty multipart join set");
         match result {
-            Ok((_, Ok(_))) => {
+            Ok((index, Ok(asset))) => {
+                if asset.shared {
+                    shared_parts[index] = Some(asset);
+                }
                 window = coordinator.healthy_origin(&origin).await;
             }
             Ok((index, Err(error))) => {
@@ -442,7 +470,7 @@ pub(crate) async fn materialize_catalogue_parts(
             }
         }
     }
-    Ok(())
+    Ok(shared_parts)
 }
 
 pub(crate) fn retry_after(error: &SoldrError) -> Option<Duration> {
@@ -486,11 +514,15 @@ pub(crate) async fn materialize_catalogue_part(
             part.number
         )));
     }
-    promote_cached_asset(&cache.join("parts"), &part.sha256, downloaded.path())?;
-    // The verified content-addressed object is now durable.  Any old resume
-    // state is strictly unverified and must not survive as an alternative.
+    if !downloaded.shared {
+        promote_cached_asset(&cache.join("parts"), &part.sha256, downloaded.path())?;
+    }
+    // A complete verified download supersedes unverified resume state.
     let _ = std::fs::remove_file(object.with_extension("partial"));
     let _ = std::fs::remove_file(object.with_extension("partial.range"));
+    if downloaded.shared {
+        return Ok(downloaded);
+    }
     cached_asset(&object, &part.sha256, part.size_bytes)?
         .ok_or_else(|| SoldrError::Other("catalogue part vanished after cache promotion".into()))
 }
@@ -534,6 +566,7 @@ pub(crate) fn cached_asset(
         file: temp,
         sha256,
         bytes,
+        shared: false,
     }))
 }
 
@@ -659,7 +692,7 @@ async fn download_catalogue_asset_once(
     digest: &str,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let client = super::stream_download::asset_http_client("catalogue asset download")?;
-    let response = super::stream_download::send_asset_request(
+    let (response, shared) = send_asset_request_with_source(
         super::stream_download::get_request(&client, url)
             .header("accept-encoding", "identity")
             .mirror_sha256(digest),
@@ -667,7 +700,9 @@ async fn download_catalogue_asset_once(
         MANIFEST_FETCH_TIMEOUT,
     )
     .await?;
-    stream_catalogue_asset_body(response, url, MANIFEST_FETCH_TIMEOUT).await
+    let mut asset = stream_catalogue_asset_body(response, url, MANIFEST_FETCH_TIMEOUT).await?;
+    asset.shared = shared;
+    Ok(asset)
 }
 
 pub(super) async fn download_catalogue_part(
@@ -694,21 +729,32 @@ pub(super) async fn download_catalogue_part(
         }
     }
 
-    // A partial whole GET is never a completed artefact.  Its prefix remains
-    // unverified; `Accept-Ranges` is deliberately not saved as capability.
+    // Parts are keyed by sha256, so a soldr proxy can verify and keep them.
+    let sha256 = object.file_name().and_then(|name| name.to_str());
+    // Open the legacy scratch destination before requesting the body. A
+    // stored mirror response uses a scoped temporary file instead.
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(&partial)?;
-    // Parts are keyed by sha256, so a `soldr proxy` mirror can verify and keep them.
-    let sha256 = object.file_name().and_then(|name| name.to_str());
-    match download_catalogue_part_response(url, None, sha256, &mut file).await {
-        Ok((bytes, _range_advertised)) if bytes == expected_bytes => {
+    let (response, shared) = request_catalogue_part(url, sha256).await?;
+    if shared {
+        drop(file);
+        let _ = std::fs::remove_file(&partial);
+        let mut asset =
+            stream_catalogue_part_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
+        asset.shared = true;
+        return Ok(asset);
+    }
+
+    // Accept-Ranges alone cannot establish resume capability.
+    match super::stream_download::stream_catalogue_part_into_file(response, url, &mut file).await {
+        Ok(bytes) if bytes == expected_bytes => {
             let _ = std::fs::remove_file(&capability);
             downloaded_from_partial(&partial)
         }
-        Ok((bytes, _range_advertised)) => Err(SoldrError::Network(format!(
+        Ok(bytes) => Err(SoldrError::Network(format!(
             "catalogue part {safe_url} ended short: {bytes}/{expected_bytes} bytes"
         ))),
         // A transport/stall error does not leave us trustworthy header
@@ -719,30 +765,17 @@ pub(super) async fn download_catalogue_part(
     }
 }
 
-pub(crate) async fn download_catalogue_part_response(
+async fn request_catalogue_part(
     url: &str,
-    range: Option<(u64, u64)>,
     sha256: Option<&str>,
-    file: &mut std::fs::File,
-) -> Result<(u64, bool), SoldrError> {
+) -> Result<(kernal_api::http::Response, bool), SoldrError> {
     let client = super::stream_download::asset_http_client_no_redirect("catalogue part download")?;
     let mut request =
         super::stream_download::get_request(&client, url).header("accept-encoding", "identity");
-    if let Some((start, end)) = range {
-        request = request.header("range", format!("bytes={start}-{end}"));
-    }
     if let Some(sha256) = sha256 {
         request = request.mirror_sha256(sha256);
     }
-    let response =
-        super::stream_download::send_asset_request(request, url, MANIFEST_FETCH_TIMEOUT).await?;
-    let range_advertised = response
-        .header("accept-ranges")
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
-    let bytes =
-        super::stream_download::stream_catalogue_part_into_file(response, url, file).await?;
-    Ok((bytes, range_advertised))
+    send_asset_request_with_source(request, url, MANIFEST_FETCH_TIMEOUT).await
 }
 
 pub(crate) enum TailFailure {
@@ -832,6 +865,7 @@ fn downloaded_from_partial(
         file: temp,
         sha256,
         bytes,
+        shared: false,
     })
 }
 

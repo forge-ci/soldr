@@ -46,29 +46,17 @@ pub(crate) const CONFIGURED_COMPILER_RELEASE_ENV_VAR: &str =
 pub(crate) const CONFIGURED_COMPILER_COMMIT_ENV_VAR: &str =
     "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH";
 
-/// Overrides the freshness window (seconds) for the warm-run prepared-plan
-/// marker consulted by [`prepare`]. `0` means "never trust the marker" —
-/// every run pays the full catalogue-fetch + rustup-probe path. Unset
-/// falls back to [`DEFAULT_PREPARE_TTL`].
+/// Freshness window override (seconds) for the prepared-plan marker; `0` disables caching.
 pub(crate) const PREPARE_TTL_ENV_VAR: &str = "SOLDR_DYLINT_PREPARE_TTL_SECS";
-/// When truthy (`1` / `true`, case-insensitive), skips the prepared-plan
-/// marker entirely and always re-runs the full catalogue-fetch + rustup
-/// verification path, even if a fresh marker exists on disk.
+/// When truthy, skips the prepared-plan marker and re-runs full verification.
 pub(crate) const REVERIFY_ENV_VAR: &str = "SOLDR_DYLINT_REVERIFY";
 
 const MAP_ASSET: &str = "rust-nightly-versions.v1.json";
 pub(crate) const REQUIRED_COMPONENTS: &[&str] = &["rustc-dev", "rust-src", "llvm-tools-preview"];
 
-/// Default freshness window for the warm-run prepared-plan marker: 24
-/// hours. Long enough that a normal dev inner loop (many `soldr cargo
-/// dylint` invocations across a day) skips the network + subprocess
-/// probes entirely, short enough that a stale marker is naturally
-/// reclaimed without operator intervention.
+/// Default freshness window for the warm-run prepared-plan marker (24 hours).
 const DEFAULT_PREPARE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Schema tag for the on-disk marker layout
-/// (`<soldr_root>/dylint/prepared/<PREPARE_MARKER_SCHEMA>/<version>.identity`).
-/// Bump this if the marker file format ever changes shape so stale
-/// markers from an older soldr build are never misread.
+/// Schema tag for `<soldr_root>/dylint/prepared/<schema>/<version>.identity`.
 const PREPARE_MARKER_SCHEMA: &str = "v1";
 
 /// Which tier of the precedence chain chose the Dylint channel (soldr#2945).
@@ -348,7 +336,7 @@ fn plan_from_environment_identity(
                 == crate::dylint_libraries::canonical_channel(channel)
         })
     };
-    if let Some(channel) = non_empty_env(TOOLCHAIN_ENV_VAR) {
+    if let Some(channel) = active_scope_channel() {
         if !names_selected(&channel) {
             return Ok(None);
         }
@@ -399,8 +387,7 @@ fn plan_from_installed_explicit_nightly(
 
 fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchainPlan, SoldrError> {
     if resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(channel)).is_err() {
-        let code =
-            crate::toolchain::rustup_toolchain_install_with_profile(channel, Some("minimal"))?;
+        let code = crate::toolchain_lower::install_dylint_toolchain(channel)?;
         if code != 0 {
             return Err(SoldrError::Other(format!(
                 "rustup failed to install {channel} (exit {code})"
@@ -414,9 +401,20 @@ fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchain
     })
 }
 
+/// Active nested Dylint scope stamped by a parent `soldr cargo dylint` (soldr#4537).
+///
+/// Setting `SOLDR_DYLINT_TOOLCHAIN` alone configures which nightly Dylint uses
+/// without hijacking unrelated commands (`cargo clippy`, `cargo fmt`, `rustup`);
+/// an active scope also carries `SOLDR_DYLINT_PREPARED_IDENTITY` from `apply_to_command`.
+pub(crate) fn active_scope_channel() -> Option<String> {
+    let channel = non_empty_env(TOOLCHAIN_ENV_VAR)?;
+    non_empty_env(PREPARED_IDENTITY_ENV_VAR)?;
+    Some(channel)
+}
+
 /// Whether a nested Cargo shim can reuse the parent's prepared nightly.
 pub(crate) fn prepared_scope_is_inherited() -> bool {
-    let Some(channel) = non_empty_env(TOOLCHAIN_ENV_VAR) else {
+    let Some(channel) = active_scope_channel() else {
         return false;
     };
     let Some(prepared) = non_empty_env(PREPARED_IDENTITY_ENV_VAR) else {
@@ -431,15 +429,22 @@ pub(crate) fn prepare_resolved(
     let prepared_identity = plan.cache_identity();
     let inherited =
         non_empty_env(PREPARED_IDENTITY_ENV_VAR).as_deref() == Some(prepared_identity.as_str());
+    let mut observed_host = None;
     if !inherited {
         ensure_installed(&plan)?;
-        verify_installed_identity(&plan)?;
+        observed_host = Some(verify_installed_identity_and_host(&plan)?);
     }
     // An inherited identity covers the toolchain but does not guarantee that
     // the marker exists in this invocation's cache root.
     let preserve_marker = inherited && is_fully_qualified_nightly(&plan.channel);
     if !preserve_marker {
-        plan.channel = qualify_toolchain_name(&plan.channel)?;
+        plan.channel = if is_fully_qualified_nightly(&plan.channel) {
+            plan.channel
+        } else if let Some(host) = observed_host {
+            format!("{}-{host}", plan.channel)
+        } else {
+            qualify_toolchain_name(&plan.channel)?
+        };
     }
     if let Some(version) = major_minor(&plan.compiler_release) {
         if let Err(error) = write_prepared_marker(&version, &plan, preserve_marker) {
@@ -678,25 +683,16 @@ struct RequestedChannel {
     provenance: ChannelProvenance,
 }
 
-/// The Dylint channel precedence chain (soldr#2945):
+/// Dylint channel precedence (soldr#2945, #4136, #4537):
+/// 1. Explicit `+toolchain` / `--toolchain` argument.
+/// 2. Dylint-specific env (`SOLDR_DYLINT_TOOLCHAIN`, `SOLDR_DYLINT_CONFIGURED_TOOLCHAIN`),
+///    or an explicit dated-nightly `RUSTUP_TOOLCHAIN`.
+/// 3. Workspace Dylint lint libraries (shared pin, or dated-nightly root inheritance).
+/// 4. Non-dated `RUSTUP_TOOLCHAIN` (when no lint libraries exist).
+/// 5. Workspace root `rust-toolchain.toml`, then the version -> nightly map.
 ///
-/// 1. an explicit `+toolchain` / `--toolchain` argument,
-/// 2. the environment (`SOLDR_DYLINT_TOOLCHAIN`, the
-///    `SOLDR_DYLINT_CONFIGURED_*` identity triple, `RUSTUP_TOOLCHAIN`),
-/// 3. **the workspace's Dylint lint libraries** (their shared pin, or a dated
-///    nightly deliberately inherited from the root),
-/// 4. the workspace root `rust-toolchain.toml` when no lint libraries exist,
-/// 5. the version -> nightly map.
-///
-/// Tier 3 is the fix. Dylint builds one driver per *library* toolchain, so
-/// when a workspace has lint libraries they are the authority — deriving a
-/// nightly from the root's stable channel (tiers 4 + 5) produced a channel for
-/// which no driver had ever been published, and the run died at the driver
-/// gate. Libraries that all inherit may use a dated-nightly root, but a stable,
-/// undated, or missing root is rejected before map/catalogue access because no
-/// driver can be published for it. Tiers 4 and 5 otherwise survive only for a
-/// workspace with no lint libraries to read, where derivation remains the best
-/// available guess.
+/// A stable or undated `RUSTUP_TOOLCHAIN` (e.g. `1.98.1` exported by `setup-soldr`)
+/// must never displace lint-library nightly pins.
 fn requested_toolchain_channel(
     requested_channel: Option<&str>,
     workspace_root: &Path,
@@ -710,17 +706,20 @@ fn requested_toolchain_channel(
             provenance: ChannelProvenance::Explicit,
         });
     }
-    for key in [
-        TOOLCHAIN_ENV_VAR,
-        CONFIGURED_TOOLCHAIN_ENV_VAR,
-        "RUSTUP_TOOLCHAIN",
-    ] {
+    for key in [TOOLCHAIN_ENV_VAR, CONFIGURED_TOOLCHAIN_ENV_VAR] {
         if let Some(channel) = non_empty_env(key) {
             return Ok(RequestedChannel {
                 channel: Some(channel),
                 provenance: ChannelProvenance::Environment,
             });
         }
+    }
+    let rustup_toolchain = non_empty_env("RUSTUP_TOOLCHAIN");
+    if let Some(channel) = rustup_toolchain.as_ref().filter(|c| is_dated_nightly(c)) {
+        return Ok(RequestedChannel {
+            channel: Some(channel.clone()),
+            provenance: ChannelProvenance::Environment,
+        });
     }
     match crate::dylint_libraries::toolchain_state(workspace_root)? {
         crate::dylint_libraries::LibraryToolchainState::Pinned { channel, .. } => {
@@ -739,6 +738,12 @@ fn requested_toolchain_channel(
             });
         }
         crate::dylint_libraries::LibraryToolchainState::NoLibraries => {}
+    }
+    if let Some(channel) = rustup_toolchain {
+        return Ok(RequestedChannel {
+            channel: Some(channel),
+            provenance: ChannelProvenance::Environment,
+        });
     }
     let manifest = crate::core::read_rust_toolchain_manifest(workspace_root)?;
     Ok(match manifest.channel {
@@ -845,8 +850,15 @@ fn validate_identity(channel: &str, identity: &NightlyIdentity) -> Result<(), So
 fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
     ensure_dylint_toolchain_ready_at(&manager_home, &plan.channel, || {
-        crate::toolchain::rustup_toolchain_install_with_profile(&plan.channel, Some("minimal"))
+        crate::toolchain_lower::install_dylint_toolchain(&plan.channel)
     })?;
+    if crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+        &manager_home,
+        &plan.channel,
+        REQUIRED_COMPONENTS,
+    ) {
+        return Ok(());
+    }
     let installed = installed_components(&plan.channel).unwrap_or_default();
     for component in REQUIRED_COMPONENTS {
         if !installed.iter().any(|line| line.starts_with(component)) {
@@ -880,14 +892,20 @@ fn installed_components(channel: &str) -> Result<Vec<String>, SoldrError> {
 }
 
 fn verify_installed_identity(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
-    let observed = observe_compiler(&plan.channel)?;
+    verify_installed_identity_and_host(plan).map(|_| ())
+}
+
+fn verify_installed_identity_and_host(plan: &DylintToolchainPlan) -> Result<String, SoldrError> {
+    let binary = resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(&plan.channel))?;
+    let verbose = observe_compiler_verbose_output(&binary, &plan.channel)?;
+    let observed = parse_compiler_verbose(&verbose)?;
     if observed.0 != plan.compiler_release || observed.1 != plan.compiler_commit {
         return Err(SoldrError::Other(format!(
             "installed {} differs from catalogue: expected {} {}, got {} {}",
             plan.channel, plan.compiler_release, plan.compiler_commit, observed.0, observed.1
         )));
     }
-    Ok(())
+    parse_compiler_host(&verbose)
 }
 
 fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
@@ -895,10 +913,7 @@ fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
     observe_compiler_binary(&binary, channel)
 }
 
-fn observe_compiler_binary(
-    binary: &Path,
-    description: &str,
-) -> Result<(String, String), SoldrError> {
+fn observe_compiler_verbose_output(binary: &Path, description: &str) -> Result<String, SoldrError> {
     let mut command = std::process::Command::new(binary);
     command.arg("-vV");
     apply_implicit_toolchain_homes(&mut command);
@@ -910,22 +925,18 @@ fn observe_compiler_binary(
             output.status
         )));
     }
-    parse_compiler_verbose(&String::from_utf8_lossy(&output.stdout))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn observe_compiler_binary(
+    binary: &Path,
+    description: &str,
+) -> Result<(String, String), SoldrError> {
+    parse_compiler_verbose(&observe_compiler_verbose_output(binary, description)?)
 }
 
 fn observe_compiler_host(binary: &Path, description: &str) -> Result<String, SoldrError> {
-    let mut command = std::process::Command::new(binary);
-    command.arg("-vV");
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let output = command_output_with_timeout(&mut command, "Dylint compiler host identity")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "{description} host identity probe failed with {}",
-            output.status
-        )));
-    }
-    parse_compiler_host(&String::from_utf8_lossy(&output.stdout))
+    parse_compiler_host(&observe_compiler_verbose_output(binary, description)?)
 }
 
 fn parse_compiler_verbose(output: &str) -> Result<(String, String), SoldrError> {

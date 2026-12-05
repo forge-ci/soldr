@@ -252,6 +252,7 @@ pub mod build_from_source_cmd;
 pub mod build_log;
 pub mod builtin_verbs;
 pub mod cache;
+pub(crate) mod cache_bypass;
 pub(crate) mod cache_health;
 pub mod cargo_diagnostics;
 pub mod cargo_front_door;
@@ -316,6 +317,7 @@ pub(crate) mod dylint_driver;
 /// `dylint_cook`, and `ci_test::plan` all resolve the Dylint channel through
 /// it instead of each deriving or hard-coding its own answer.
 pub(crate) mod dylint_libraries;
+pub(crate) mod dylint_library_cache;
 pub(crate) mod dylint_library_store;
 pub(crate) mod dylint_library_uplift;
 pub(crate) mod dylint_prepare;
@@ -360,6 +362,7 @@ pub mod lint_cmd;
 pub mod lint_gate;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
 pub(crate) mod lint_steps;
+pub(crate) mod lint_steps_parallel;
 pub(crate) mod llvm_fetch_wait;
 pub mod logs_cmd;
 /// soldr#3698 — `soldr logs view` / `soldr logs prune`.
@@ -424,6 +427,7 @@ mod toolchain_lower_cache;
 pub(crate) mod toolchain_plugins;
 pub(crate) mod toolchain_prepare;
 pub mod toolchain_readiness;
+mod toolchain_run;
 pub(crate) mod toolchain_std_libs;
 pub(crate) mod toolchain_store;
 pub mod trampoline;
@@ -470,9 +474,9 @@ mod tailnet_cmd;
 /// CLI entry logic — formerly the `main.rs` crate root (#1490 Phase 1).
 mod soldr_main;
 
-/// The full soldr CLI entry point, called by the `src/main.rs` shim.
-pub use soldr_main::run;
 /// Historical `crate::<item>` paths (consts, dispatch helpers) resolve
 /// through this glob just as they did when `main.rs` was the crate
 /// root.
 pub(crate) use soldr_main::*;
+/// The full soldr CLI entry point, called by the `src/main.rs` shim.
+pub use soldr_main::{is_fast_wrapper_entry, run};

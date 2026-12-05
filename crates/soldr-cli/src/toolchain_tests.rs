@@ -739,3 +739,126 @@ fn scope_rustup_args_to_pin_defers_to_rustup_toolchain_env() {
         ])
     );
 }
+
+#[test]
+fn cargo_prepare_memo_reuses_a_short_channel_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let key = test_memo_key(root.path());
+    let host = crate::pyo3_detect::host_triple();
+    let toolchain = key
+        .rustup_home
+        .join("toolchains")
+        .join(format!("1.94.1-{host}"));
+    std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+    std::fs::create_dir_all(toolchain.join("lib/rustlib")).unwrap();
+    std::fs::write(&key.rustup_binary, b"rustup").unwrap();
+    std::fs::write(toolchain.join("bin/rustc"), b"rustc").unwrap();
+    std::fs::write(
+        toolchain.join(crate::toolchain_readiness::TOOLCHAIN_CHANNEL_MANIFEST),
+        b"manifest-version = '2'\n",
+    )
+    .unwrap();
+    std::fs::write(toolchain.join("lib/rustlib/components"), b"rustc-test\n").unwrap();
+    write_fake_std(&toolchain, host, true);
+    write_fake_std(&toolchain, "wasm32-unknown-unknown", false);
+    let alias = key.rustup_home.join("toolchains/1.94.1");
+    if crate::platform::fs::links::create(&toolchain.to_string_lossy(), &alias, true).is_err() {
+        return; // Link creation can require privilege on some hosts.
+    }
+    let discovered = discover_toolchain_dirs(&key, None);
+    assert_eq!(discovered, vec![toolchain.canonicalize().unwrap()]);
+    let paths = SoldrPaths::with_root(root.path().join("soldr"));
+    write_cargo_prepare_memo(&paths, key.clone(), &discovered[0]);
+    assert_eq!(
+        memoized_toolchain_dir(&paths, &key),
+        Some(toolchain.canonicalize().unwrap())
+    );
+    std::fs::create_dir_all(key.rustup_home.join("toolchains/1.94.1-other")).unwrap();
+    assert!(
+        memoized_toolchain_dir(&paths, &key).is_none(),
+        "distinct installations must remain ambiguous"
+    );
+}
+
+#[test]
+fn should_link_toolchain_triggers_for_fresh_components_targets_and_repairs() {
+    use crate::core::RustToolchainManifest;
+
+    let bare = RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        ..Default::default()
+    };
+    let empty_lists = RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        components: Some(Vec::new()),
+        targets: Some(Vec::new()),
+        ..Default::default()
+    };
+    let with_component = RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        components: Some(vec!["clippy".to_string()]),
+        ..Default::default()
+    };
+    let with_target = RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        targets: Some(vec!["wasm32-unknown-unknown".to_string()]),
+        ..Default::default()
+    };
+
+    // Existing channel with no components/targets and no std-lib repair: skip linking.
+    assert!(!should_link_toolchain(false, &bare, false));
+    assert!(!should_link_toolchain(false, &empty_lists, false));
+
+    // (a) Fresh channel install.
+    assert!(should_link_toolchain(true, &bare, false));
+    // (b) Non-empty components requested on an existing channel.
+    assert!(should_link_toolchain(false, &with_component, false));
+    // (c) Non-empty targets requested on an existing channel.
+    assert!(should_link_toolchain(false, &with_target, false));
+    // (d) Missing std libs repaired on an existing channel.
+    assert!(should_link_toolchain(false, &bare, true));
+}
+
+#[test]
+fn link_fresh_with_target_addition_links_newly_added_files_into_store() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let paths = SoldrPaths::with_root(root.path().join("soldr"));
+    let store = crate::toolchain_store::note_use(&paths, "1.95.0");
+    let toolchain_dir = root.path().join("rustup/toolchains/1.95.0-test");
+    std::fs::create_dir_all(toolchain_dir.join("bin")).expect("create bin");
+    std::fs::write(toolchain_dir.join("bin/rustc"), b"rustc-v1").expect("write rustc");
+
+    // Initial fresh install links rustc into the store.
+    let bare = crate::core::RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        ..Default::default()
+    };
+    crate::toolchain_store::link_fresh(
+        &store,
+        should_link_toolchain(true, &bare, false),
+        &toolchain_dir,
+    );
+
+    // Later run adds a new target on the already-installed channel.
+    let target_lib = toolchain_dir.join("lib/rustlib/wasm32-unknown-unknown/lib/libcore-1.rlib");
+    std::fs::create_dir_all(target_lib.parent().expect("lib parent")).expect("create lib dir");
+    std::fs::write(&target_lib, b"wasm-core-rlib").expect("write libcore");
+
+    let with_target = crate::core::RustToolchainManifest {
+        channel: Some("1.95.0".to_string()),
+        targets: Some(vec!["wasm32-unknown-unknown".to_string()]),
+        ..Default::default()
+    };
+    crate::toolchain_store::link_fresh(
+        &store,
+        should_link_toolchain(false, &with_target, false),
+        &toolchain_dir,
+    );
+
+    let file = std::fs::File::open(&target_lib).expect("open target lib");
+    assert_eq!(
+        crate::platform::fs::links::hard_link_count(&file).expect("link count"),
+        2,
+        "newly added target files must be hardlinked into the store"
+    );
+}

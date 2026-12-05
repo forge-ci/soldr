@@ -81,6 +81,12 @@ done
 wrapper="$profile_dir/$NAME"
 [ -x "$wrapper" ] && exec "$wrapper" "$@"
 
+# soldr#4211: when the front door already ran the prebuild step outside test
+# budgets, fail fast instead of compiling inside a test's slow-timeout window.
+if [ "${SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD:-}" = "1" ]; then
+    refuse "not at $wrapper, and lazy in-test build is disabled (SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD=1, soldr#4211)" "$@"
+fi
+
 # Step 3: build it once into $profile_dir.
 [ -n "${CARGO:-}" ] || refuse "not at $wrapper, and no \$CARGO to build it with" "$@"
 profile="${profile_dir##*/}"

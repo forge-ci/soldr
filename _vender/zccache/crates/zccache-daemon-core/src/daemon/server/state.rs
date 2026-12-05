@@ -134,6 +134,7 @@ pub(super) struct SharedState {
     /// Exclusive writer claim on this cache root, so a second writer cannot
     /// clobber our flushes (#1162). Released explicitly once the shutdown
     /// drain has persisted everything; see [`CacheRootWriterLock::release`].
+    pub(super) checkpoint_flush: crate::core::durability::FlushGuard,
     pub(super) cache_root_lock: CacheRootWriterLock,
     /// On-disk path for the persisted [`MetadataCache`] snapshot.
     ///
@@ -171,12 +172,14 @@ pub(super) struct SharedState {
     /// Each entry carries the transitive response-file hashes required to
     /// validate freshness before reusing the cached expansion.
     pub(super) rsp_cache: DashMap<NormalizedPath, RspCacheEntry>,
-    /// Request-level fast path cache: hash(compiler, args, cwd) → pre-computed context.
+    /// Request-level fast path cache: `(repo_namespace, request_fp)` → pre-computed
+    /// context, with a lightweight shared cross-root fallback pointer for
+    /// `cross_root_shareable` entries (forge-ci/soldr#4536).
     /// When the same compile request is seen again and the fast-hit cache still
     /// holds a valid entry, this allows skipping ALL heavy work: system include
     /// discovery, watch_directories, response file expansion, arg parsing,
     /// context building, and dep_graph registration.
-    pub(super) request_cache: DashMap<ContentHash, RequestCacheEntry>,
+    pub(super) request_cache: RequestCache,
     /// Session-level worktree-root cache resolved once at SessionStart.
     pub(super) session_worktree_roots: DashMap<SessionId, SessionWorktreeRoot>,
     /// Session IDs that were explicitly ended in this daemon process, stamped
@@ -408,9 +411,31 @@ pub(super) struct SharedState {
     /// environment at start or its setting; always unset for a standalone
     /// daemon. A request's forwarded `ZCCACHE_MODE` overrides it.
     pub(super) materialization_mode_default: MaterializationModeDefault,
+    /// Maximum in-memory cache budget in bytes for periodic memory eviction.
+    ///
+    /// Defaults to [`crate::core::config::Config::max_memory_bytes`] (1 GiB);
+    /// embedded hosts may lower it via
+    /// [`crate::embedded::ZccacheService::set_max_memory_bytes`]
+    /// (forge-ci/soldr#4519).
+    pub(super) max_memory_bytes: AtomicU64,
 }
 
 impl SharedState {
+    pub(super) fn record_checkpoint_files(&self) -> std::io::Result<()> {
+        let index = crate::core::config::index_path_from_cache_dir(&self.cache_dir);
+        let depgraph = super::depgraph_file_path_for_cache_dir(&self.cache_dir);
+        for path in [
+            &index,
+            &self.metadata_path,
+            &self.compiler_hash_cache_path,
+            &self.system_includes_cache_path,
+            &depgraph,
+        ] {
+            self.checkpoint_flush.handle().record_file(path.as_path())?;
+        }
+        Ok(())
+    }
+
     /// Keep native root ownership through the tracked activity's final state
     /// destruction, including cleanup that happens after the operation returns.
     pub(super) fn launch_blocking_with_root<F, R>(

@@ -172,6 +172,21 @@ fn collect_utf8_args(
     Ok(collected)
 }
 
+/// True when this invocation is a direct Cargo compiler wrapper callback
+/// (`soldr /path/to/rustc ...`), which bypasses clap and can execute on the
+/// OS main thread without a 16 MiB stack thread (soldr#4519).
+pub fn is_fast_wrapper_entry() -> bool {
+    let mut args = std::env::args_os();
+    let _argv0 = args.next();
+    let Some(first) = args.next() else {
+        return false;
+    };
+    let Some(first) = first.to_str() else {
+        return false;
+    };
+    crate::wrapper_role::explicit_callback(first)
+}
+
 /// Full soldr CLI entry — the `src/main.rs` shim calls this and never
 /// returns control flow decisions of its own (#1490 Phase 1).
 pub fn run() -> std::process::ExitCode {

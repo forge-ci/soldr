@@ -132,3 +132,26 @@ pub(crate) fn partial_dylint_toolchain_error(
         directory.display(),
     ))
 }
+
+/// Fast-path check against rustup's on-disk `lib/rustlib/components` manifest,
+/// skipping a `rustup component list` subprocess when every required Dylint
+/// component is already installed (soldr#4519 P0.0 S3).
+pub(crate) fn required_components_ready_on_disk(
+    manager_home: &Path,
+    channel: &str,
+    required: &[&str],
+) -> bool {
+    let DylintToolchainReadiness::Ready { directory, .. } =
+        dylint_toolchain_readiness_at(manager_home, channel)
+    else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(directory.join("lib/rustlib/components")) else {
+        return false;
+    };
+    required.iter().all(|component| {
+        content
+            .lines()
+            .any(|line| line.trim().starts_with(component))
+    })
+}

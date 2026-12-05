@@ -23,6 +23,19 @@ pub use crate::platform_imp::host::resources::{
 const PROC_MEMINFO: &str = "/proc/meminfo";
 pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
 
+/// Optional memory ceiling for Soldr's admission estimates, in MiB.
+pub const MEMORY_BUDGET_MIB_ENV: &str = "SOLDR_MEMORY_BUDGET_MIB";
+
+/// Return the configured positive memory budget in bytes, if present.
+pub fn configured_memory_budget_bytes() -> Option<u64> {
+    let mib: u64 = std::env::var(MEMORY_BUDGET_MIB_ENV)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    mib.checked_mul(1024 * 1024).filter(|bytes| *bytes > 0)
+}
+
 /// Available memory for this process, accounting for nested cgroup v2 limits
 /// and host availability. On other platforms, use the native memory probe.
 pub fn effective_available_memory_bytes() -> Option<u64> {
@@ -123,19 +136,20 @@ impl HostResourceSnapshot {
     }
 
     /// Available memory constrained by both the host and the cgroup.
-    /// An unbounded or unavailable cgroup boundary falls back to the host.
+    /// Reclaimable inactive page cache (`memory.stat` `inactive_file`,
+    /// soldr#4012) is excluded from cgroup usage so build I/O does not starve
+    /// admission. An unbounded or unavailable cgroup boundary falls back to
+    /// the host.
     pub fn effective_available_memory_bytes(&self) -> Option<u64> {
-        match (
-            self.system_available_bytes,
-            self.cgroup_memory_remaining_bytes(),
-        ) {
+        match (self.system_available_bytes, self.cgroup_headroom()) {
             (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
             (host, cgroup) => host.or(cgroup),
         }
     }
 
     /// Sample only the memory fields used by adaptive admission. A parent
-    /// cgroup may run out of memory even when the leaf has no limit of its own.
+    /// cgroup may run out of memory even when the leaf has no limit of its own,
+    /// and a finite `memory.high` throttles before `memory.max` OOM-kills.
     pub(crate) fn read_admission_memory_at(
         cgroup_dir: Option<&Path>,
         cgroup_root: &Path,
@@ -150,14 +164,17 @@ impl HostResourceSnapshot {
                 .ancestors()
                 .take_while(|path| path.starts_with(cgroup_root))
             {
-                let memory = CgroupMemory::read_at(ancestor);
+                let memory = CgroupMemory::read_admission_at(ancestor);
                 if let Some((limit, current)) = memory.limit.zip(memory.current) {
+                    let used = current.saturating_sub(memory.inactive_file.unwrap_or(0));
+                    let headroom = limit.saturating_sub(used);
                     if snapshot
-                        .cgroup_memory_remaining_bytes()
-                        .is_none_or(|remaining| limit.saturating_sub(current) < remaining)
+                        .cgroup_headroom()
+                        .is_none_or(|existing| headroom < existing)
                     {
                         snapshot.cgroup_limit_bytes = Some(limit);
                         snapshot.cgroup_current_bytes = Some(current);
+                        snapshot.cgroup_inactive_file_bytes = memory.inactive_file;
                     }
                 }
             }
@@ -179,10 +196,50 @@ impl HostResourceSnapshot {
         let used = current.saturating_sub(self.cgroup_inactive_file_bytes.unwrap_or(0));
         Some(self.cgroup_limit_bytes?.saturating_sub(used))
     }
+
+    /// Tightest reclaim-aware headroom across this cgroup and its ancestors,
+    /// considering both finite `memory.max` and finite `memory.high` ceilings.
+    ///
+    /// A runner lane slice (e.g. `gh-lane-forge_ci.slice`) often sets a finite
+    /// `MemoryHigh` while leaving `memory.max=max`; walking ancestors ensures
+    /// child test admission respects that ceiling whenever it is visible in
+    /// the current cgroup namespace.
+    pub fn capture_ancestor_headroom() -> Option<u64> {
+        let dir = cgroup_v2_dir()?;
+        Self::ancestor_headroom_at(&dir, Path::new(CGROUP_V2_ROOT))
+    }
+
+    /// Walk `cgroup_dir` up to `cgroup_root` and return the tightest
+    /// reclaim-aware headroom across finite `memory.max` and `memory.high`.
+    pub fn ancestor_headroom_at(cgroup_dir: &Path, cgroup_root: &Path) -> Option<u64> {
+        let mut tightest: Option<u64> = None;
+        for ancestor in cgroup_dir
+            .ancestors()
+            .take_while(|path| path.starts_with(cgroup_root))
+        {
+            let memory = CgroupMemory::read_at(ancestor);
+            let (high, _) = read_limit(ancestor.join("memory.high"));
+            let ceiling = match (memory.limit, high) {
+                (Some(max), Some(high)) => Some(max.min(high)),
+                (limit, high) => limit.or(high),
+            };
+            let Some((ceiling, current)) = ceiling.zip(memory.current) else {
+                continue;
+            };
+            let inactive = read_text(ancestor.join("memory.stat"))
+                .as_deref()
+                .and_then(inactive_file)
+                .unwrap_or(0);
+            let headroom = ceiling.saturating_sub(current.saturating_sub(inactive));
+            tightest = Some(tightest.map_or(headroom, |prev| prev.min(headroom)));
+        }
+        tightest
+    }
 }
 
 struct CgroupMemory {
     current: Option<u64>,
+    inactive_file: Option<u64>,
     limit: Option<u64>,
     unbounded: bool,
 }
@@ -192,6 +249,24 @@ impl CgroupMemory {
         let (limit, unbounded) = read_limit(dir.join("memory.max"));
         Self {
             current: read_u64(dir.join("memory.current")),
+            inactive_file: None,
+            limit,
+            unbounded,
+        }
+    }
+
+    fn read_admission_at(dir: &Path) -> Self {
+        let (max_limit, unbounded) = read_limit(dir.join("memory.max"));
+        let (high_limit, _) = read_limit(dir.join("memory.high"));
+        let limit = match (max_limit, high_limit) {
+            (Some(max), Some(high)) => Some(max.min(high)),
+            (max, high) => max.or(high),
+        };
+        Self {
+            current: read_u64(dir.join("memory.current")),
+            inactive_file: read_text(dir.join("memory.stat"))
+                .as_deref()
+                .and_then(inactive_file),
             limit,
             unbounded,
         }
@@ -318,5 +393,26 @@ mod snapshot_tests {
             snapshot.cgroup_headroom(),
             Some(17_179_869_184 - (15_580_610_560 - 11_589_472_256))
         );
+    }
+
+    #[test]
+    fn ancestor_headroom_respects_parent_memory_high_and_subtracts_inactive_file() {
+        let root = tempfile::tempdir().expect("cgroup root");
+        let slice = root.path().join("gh-lane-forge_ci.slice");
+        let leaf = slice.join("job-1.scope");
+        std::fs::create_dir_all(&leaf).unwrap();
+        // Parent slice sets finite memory.high (12 GiB) with memory.max=max.
+        std::fs::write(slice.join("memory.max"), "max\n").unwrap();
+        std::fs::write(slice.join("memory.high"), "12884901888\n").unwrap();
+        std::fs::write(slice.join("memory.current"), "9663676416\n").unwrap();
+        std::fs::write(slice.join("memory.stat"), "inactive_file 1073741824\n").unwrap();
+        // Leaf has no limit of its own.
+        std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        std::fs::write(leaf.join("memory.high"), "max\n").unwrap();
+        std::fs::write(leaf.join("memory.current"), "1073741824\n").unwrap();
+
+        let headroom = HostResourceSnapshot::ancestor_headroom_at(&leaf, root.path());
+        // 12 GiB - (9 GiB - 1 GiB) = 4 GiB.
+        assert_eq!(headroom, Some(4 * 1024 * 1024 * 1024));
     }
 }

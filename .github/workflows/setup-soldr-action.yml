@@ -33,6 +33,9 @@ jobs:
   fleet:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
@@ -128,7 +131,7 @@ jobs:
       - id: setup
         # This is zackees/setup-soldr@v0 pinned to a full SHA
         # because this repository's ruleset requires SHA-pinned actions.
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -211,7 +214,7 @@ jobs:
         run: date +%s > "${{ runner.temp }}/dogfood-zccache-restored-at"
 
       - name: Stop setup-soldr builder cache before dogfood build
-        uses: zackees/setup-soldr/cleanup@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr/cleanup@df6d448b989fcf2af574eb936e902c085b47c093
 
       - name: Build through soldr
         shell: pwsh

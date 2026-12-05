@@ -5,6 +5,7 @@
 use crate::core::{
     suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
+use crate::toolchain_prepare::should_link_toolchain;
 use crate::{
     apply_implicit_toolchain_homes, resolve_toolchain_binary, resolve_toolchain_binary_for_channel,
     rustup_binary,
@@ -305,6 +306,7 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
     }
     command.args(&final_args);
     apply_implicit_toolchain_homes(&mut command);
+    crate::toolchain_run::prepare_path(&mut command, &final_args)?;
     suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(&mut command, "rustup passthrough")?;
     Ok(status.code().unwrap_or(1))
@@ -361,10 +363,7 @@ fn resolve_dylint_scoped_binary(tool: &str) -> Result<std::path::PathBuf, SoldrE
 }
 
 fn dylint_scoped_channel() -> Option<String> {
-    std::env::var(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    crate::dylint_toolchain::active_scope_channel()
 }
 
 fn scope_rustup_args_to_pin(args: &[String]) -> Result<Vec<String>, SoldrError> {
@@ -674,7 +673,7 @@ fn discover_toolchain_dirs(
     if let Some(name) = installed_name {
         let exact = toolchains.join(name);
         if exact.is_dir() {
-            return vec![exact];
+            return vec![normalize_existing_path(&exact)];
         }
     }
     let Ok(entries) = std::fs::read_dir(toolchains) else {
@@ -691,9 +690,10 @@ fn discover_toolchain_dirs(
                     .strip_prefix(&key.channel)
                     .is_some_and(|suffix| suffix.starts_with('-'))
         })
-        .map(|entry| entry.path())
+        .map(|entry| normalize_existing_path(&entry.path()))
         .collect::<Vec<_>>();
     matches.sort();
+    matches.dedup();
     matches
 }
 
@@ -861,6 +861,7 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
         let toolchain_dirs = discover_toolchain_dirs(&key, None);
         if toolchain_dirs.len() == 1 {
             // soldr#3376: rustup's component list is a claim; check the files.
+            let mut repaired = false;
             crate::toolchain_std_libs::repair_missing_std_libs(
                 channel,
                 &toolchain_dirs[0],
@@ -868,10 +869,13 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
                 &key.targets,
                 std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
                     .is_some_and(|home| !home.is_empty()),
-                &mut |triple| crate::toolchain_std_libs::reinstall_rust_std(channel, triple),
+                &mut |triple| {
+                    repaired = true;
+                    crate::toolchain_std_libs::reinstall_rust_std(channel, triple)
+                },
             )?;
-            let fresh = installed_name.is_none();
-            crate::toolchain_store::link_fresh(&store, fresh, &toolchain_dirs[0]);
+            let link = should_link_toolchain(installed_name.is_none(), &manifest, repaired);
+            crate::toolchain_store::link_fresh(&store, link, &toolchain_dirs[0]);
             write_cargo_prepare_memo(&paths, key, &toolchain_dirs[0]);
         }
     }
@@ -948,7 +952,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
-    if let Some(dir) = lower_toolchain_dir(channel) {
+    if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
         eprintln!(
             "soldr: toolchain {channel} is provided by the read-only lower {}",
             dir.display()
@@ -972,9 +976,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     Ok(status.code().unwrap_or(1))
 }
 
-pub(crate) use crate::toolchain_lower::{
-    lower_toolchain_dir, rustup_component_add, rustup_target_add,
-};
+pub(crate) use crate::toolchain_lower::{rustup_component_add, rustup_target_add};
 
 pub(crate) fn run_toolchain_command(
     command: &mut std::process::Command,

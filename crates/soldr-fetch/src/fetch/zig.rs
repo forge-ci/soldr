@@ -58,9 +58,19 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
         return Ok(dir);
     }
 
+    let install_dir = paths.bin.join(format!("zig-{MANAGED_ZIG_VERSION}"));
+    // soldr#4319: serve a stamped zig bundle from SOLDR_TOOLCHAIN_LOWER
+    // before touching writable dirs or the network.
+    for lower_dir in super::toolchain_lower::bin_candidates(paths, &install_dir) {
+        let lower_bin = managed_zig_binary_path(&lower_dir);
+        if lower_dir.join(".complete").is_file() && lower_bin.is_file() {
+            if let Some(parent) = lower_bin.parent() {
+                return Ok(parent.to_path_buf());
+            }
+        }
+    }
     paths.ensure_dirs()?;
 
-    let install_dir = paths.bin.join(format!("zig-{MANAGED_ZIG_VERSION}"));
     let stamp = install_dir.join(".complete");
     let cached_bin = managed_zig_binary_path(&install_dir);
     if stamp.is_file() && cached_bin.is_file() {

@@ -39,7 +39,7 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
 CACHE_ACTION = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809"
 UPLOAD_ACTION = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
-COOK_ACTION = "zackees/setup-soldr/cook@6f06b46af2bde00d0790dc230422de909079ba48"
+COOK_ACTION = "zackees/setup-soldr/cook@df6d448b989fcf2af574eb936e902c085b47c093"
 
 
 FIXTURE_FAMILY_ID = "fixture-family"
@@ -619,9 +619,8 @@ def test_stale_ratchet_entry_fails_r8(tmp_path: Path) -> None:
 
 
 def test_retired_stable_cook_block_fails_r8(tmp_path: Path) -> None:
-    # The soldr#3043 block as it stood on main before soldr#3396: a full
-    # actions/cache step over the cook directory with a prefix restore-key
-    # and no prune step anywhere in the job.
+    # Reproduce the retired soldr#3043 cache with the current host CI path:
+    # a prefix restore-key and no prune step anywhere in the job.
     body = """
 name: seeded
 on: push
@@ -633,8 +632,8 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: |
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/cache/cook
-            ${{ runner.temp }}/soldr-host-ci/${{ inputs.target }}/state.sqlite3
+            ${{ env.SOLDR_CACHE_DIR }}/cache/cook
+            ${{ env.SOLDR_CACHE_DIR }}/state.sqlite3
           key: stable-cook-v2-${{ inputs.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             stable-cook-v2-${{ inputs.target }}-

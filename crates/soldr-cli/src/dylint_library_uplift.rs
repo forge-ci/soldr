@@ -15,6 +15,9 @@
 //! what `dylint-link`'s own `strip_build` would have done.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PUBLISH_TMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Copies every `lib<crate>@*<dll suffix>` in rustc's build-dir-layout
 /// `--out-dir` up to the profile directory. Best effort: the build already
@@ -39,6 +42,134 @@ pub(crate) fn uplift_suffixed_library(rustc_args: &[String]) {
             );
         }
     }
+}
+
+/// Atomically pre-place `lib<name>@<toolchain><ext>` beside every built plain
+/// lint library in a `DYLINT_BUILDING_LIBRARIES=1` cargo build's profile
+/// directory (soldr#4488).
+///
+/// Upstream `cargo-dylint` 6.2.0 calls `dylint_internal::link::copy_library`
+/// right after Cargo exits when `DYLINT_LINK_ENABLE_COPY_LIBRARY` is unset. If
+/// the suffixed destination differs from the plain library, upstream calls
+/// `std::fs::copy`, truncating the shared `.so` inode in place and crashing
+/// concurrent `dylint-driver` readers with `SIGBUS`/`SIGSEGV`. Pre-placing the
+/// exact bytes through a same-directory temp file and atomic rename ensures
+/// existing readers keep their old inode intact and upstream's equality check
+/// skips the in-place copy.
+pub(crate) fn preplace_suffixed_libraries_for_library_build(
+    cargo_args: &[String],
+    fallback_toolchain: Option<&str>,
+) {
+    let Some(plan) = LibraryBuildPreplacePlan::from_cargo_args(cargo_args, fallback_toolchain)
+    else {
+        return;
+    };
+    publish_plain_libraries_as_suffixed(&plan.profile_dir, &plan.toolchain);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LibraryBuildPreplacePlan {
+    pub(crate) profile_dir: PathBuf,
+    pub(crate) toolchain: String,
+}
+
+impl LibraryBuildPreplacePlan {
+    pub(crate) fn from_cargo_args(
+        cargo_args: &[String],
+        fallback_toolchain: Option<&str>,
+    ) -> Option<Self> {
+        let cargo_only = cargo_args_before_separator(cargo_args);
+        let target_dir = PathBuf::from(flag_value(cargo_only, "--target-dir")?);
+        let toolchain = target_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| looks_like_dylint_toolchain_dir(name))
+            .or(fallback_toolchain)
+            .filter(|name| !name.is_empty())?
+            .to_string();
+        let profile = cargo_profile_dir_name(cargo_only);
+        Some(Self {
+            profile_dir: target_dir.join(profile),
+            toolchain,
+        })
+    }
+}
+
+fn looks_like_dylint_toolchain_dir(name: &str) -> bool {
+    name.starts_with("nightly-") || crate::dylint_libraries::is_dated_nightly(name)
+}
+
+fn cargo_args_before_separator(args: &[String]) -> &[String] {
+    match args.iter().position(|arg| arg == "--") {
+        Some(pos) => &args[..pos],
+        None => args,
+    }
+}
+
+fn cargo_profile_dir_name(args: &[String]) -> &str {
+    if let Some(profile) = flag_value(args, "--profile") {
+        return match profile {
+            "dev" => "debug",
+            other => other,
+        };
+    }
+    if args.iter().any(|arg| arg == "--release" || arg == "-r") {
+        "release"
+    } else {
+        "debug"
+    }
+}
+
+pub(crate) fn publish_plain_libraries_as_suffixed(profile_dir: &Path, toolchain: &str) {
+    let Ok(entries) = std::fs::read_dir(profile_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let source = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(name) = source.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(lib_name) = plain_library_stem(name) else {
+            continue;
+        };
+        let dest = profile_dir.join(suffixed_library_filename(lib_name, toolchain));
+        if files_equal(&source, &dest) {
+            continue;
+        }
+        if let Err(err) = publish_copy(&source, &dest) {
+            eprintln!(
+                "soldr-dylint: could not atomically publish {} to {}: {err}",
+                source.display(),
+                dest.display()
+            );
+        }
+    }
+}
+
+pub(crate) fn plain_library_stem(file_name: &str) -> Option<&str> {
+    if file_name.starts_with('.') {
+        return None;
+    }
+    let without_prefix = file_name.strip_prefix(std::env::consts::DLL_PREFIX)?;
+    let stem = without_prefix.strip_suffix(std::env::consts::DLL_SUFFIX)?;
+    if stem.is_empty() || stem.contains('@') {
+        return None;
+    }
+    Some(stem)
+}
+
+pub(crate) fn suffixed_library_filename(lib_name: &str, toolchain: &str) -> String {
+    format!(
+        "{}{lib_name}@{toolchain}{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,14 +234,16 @@ pub(crate) fn profile_dir_of_build_out(out_dir: &Path) -> Option<PathBuf> {
     build_dir.parent().map(Path::to_path_buf)
 }
 
-/// soldr#4400: copy to a temporary file beside `dest`, then rename it over
-/// `dest`. Checkouts with the same lints share one library store, so another
-/// run's cargo-dylint may be loading `dest` right now; `fs::copy` would
-/// truncate it in place under that reader.
-fn publish_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
+/// soldr#4400 / soldr#4488: copy to a unique temporary file beside `dest`, then
+/// atomically replace `dest`. Checkouts with the same lints share one library
+/// store, so another run's cargo-dylint may have `dest` mapped right now;
+/// `fs::copy` would truncate that inode in place and trigger `SIGBUS`.
+pub(crate) fn publish_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let result = std::fs::copy(source, &temporary).and_then(|_| std::fs::rename(&temporary, dest));
+    let nonce = PUBLISH_TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = dest.with_file_name(format!(".{name}.{}.{nonce}.tmp", std::process::id()));
+    let result = std::fs::copy(source, &temporary)
+        .and_then(|_| crate::platform::fs::replace::atomic_replace(&temporary, dest));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
@@ -119,7 +252,7 @@ fn publish_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
 
 /// Equal content means no copy, so the uplifted file's mtime does not change
 /// and Cargo does not rebuild the crates rustc recorded it as a dependency of.
-fn files_equal(lhs: &Path, rhs: &Path) -> bool {
+pub(crate) fn files_equal(lhs: &Path, rhs: &Path) -> bool {
     match (std::fs::read(lhs), std::fs::read(rhs)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

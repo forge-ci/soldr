@@ -345,7 +345,19 @@ pub(crate) fn run_gc_purge_target_subtree_command(
     let mut reclaimed_bytes: u64 = 0;
     for entry in &selected {
         let path = std::path::PathBuf::from(&entry.path);
-        match delete_path(&path) {
+        // soldr#4487: re-probe and hold the enclosing target's `.cargo-lock`
+        // (not just the selected subtree like `target/debug/incremental`)
+        // across deletion so a build started after the initial scan is safe.
+        let owning_target = live_rows
+            .iter()
+            .map(|row| row.path.as_path())
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        let outcome = match owning_target {
+            Some(target_root) => delete_path_within_target(&path, target_root),
+            None => delete_path(&path),
+        };
+        match outcome {
             Ok(()) => {
                 reclaimed_bytes = reclaimed_bytes.saturating_add(entry.size_bytes);
                 deleted_paths.push(entry.path.clone());
@@ -699,6 +711,39 @@ fn find_active_cargo_lock(target_dir: &std::path::Path) -> Option<std::path::Pat
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(path)) => Some(path),
         Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_)) => None,
         Err(_) => Some(target_dir.join(".cargo-lock")),
+    }
+}
+
+fn delete_path_within_target(
+    path: &std::path::Path,
+    target_root: &std::path::Path,
+) -> Result<(), std::io::Error> {
+    let _guard = match crate::cache_lib::cargo_lock::probe(target_root) {
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(lock)) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                format!(
+                    "active cargo lock at {}; refusing to delete",
+                    lock.display()
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(std::io::Error::other(format!(
+                "cargo lock probe failed closed: {error}"
+            )));
+        }
+    };
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if metadata.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
     }
 }
 

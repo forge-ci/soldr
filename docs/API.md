@@ -889,23 +889,30 @@ the output of steps that passed is folded into the log. The `deps`, `ci` and
 
 ### Compile admission
 
-With no explicit cap, a Linux Soldr daemon starts at the existing
+With no explicit cap, the Soldr daemon starts from the existing
 topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
-on SMT hosts. It can grow the budget when compiles are waiting and CPU,
-memory, and I/O telemetry show headroom. For each pressure stall average
-(`avg10`), it prefers the daemon's cgroup v2 PSI and falls back to host
-PSI for any unavailable metric. Available memory is the smaller of host `MemAvailable`
-and the remaining bytes under the tightest finite cgroup memory limit.
-Other operating systems use the floor as a fixed budget.
+on SMT hosts, clamped immediately at startup by available memory headroom.
+It adjusts the budget across Linux, macOS, and Windows using CPU
+utilization and effective memory headroom (plus Linux PSI). On Linux, each
+pressure stall average (`avg10`) takes the worst reading across the
+daemon's cgroup v2 hierarchy and host `/proc/pressure/*`, and available
+memory is the smaller of host `MemAvailable` and the tightest ancestor
+cgroup headroom (`min(memory.max, memory.high) - (memory.current - inactive_file)`).
+On macOS, CPU utilization and memory headroom come from Mach
+`host_statistics`/`host_statistics64` and `hw.memsize`. On Windows, they
+come from `GetSystemTimes` and `GlobalMemoryStatusEx` (the tighter of
+available physical memory and remaining commit charge).
 
-Growth requires at least 2 GiB available and at least 15% of the effective
-memory limit, the smaller of host `MemTotal` and the governing cgroup cap.
-Every extra slot requires available
-memory beyond the reserve. Ordinary PSI-driven changes wait at least five
-seconds. Headroom caps take effect immediately, and a drop below 1 GiB
-or 5% of the effective memory limit returns the budget to the floor.
-Shrinking lets current compiles finish and delays new grants until the
-budget has room.
+Total adaptive slots are bounded by
+`max(1, (min(available, effective_limit) - reserve) / per_slot)`, so tight
+containers and memory-constrained hosts throttle below the CPU topology
+floor down to 1 slot instead of OOM-killing. Growth requires at least
+2 GiB available and at least 15% of the effective memory limit. Ordinary
+PSI-driven and CPU-driven changes wait at least five seconds. Memory
+headroom caps take effect immediately, and a drop below 1 GiB or 5% of the
+effective memory limit throttles immediately to 1 slot (preserving one
+compiler slot beside any active resident lease). Shrinking lets current
+compiles finish and delays new grants until the budget has room.
 
 ```toml
 [jobs]
@@ -925,10 +932,10 @@ The daemon reads these settings at startup.
 
 Metadata-only Rust requests such as check, Clippy, and Dylint start at
 half a slot. Codegen starts at one slot, plus half a slot per group of
-eight additional LLVM workers. The configured codegen units and CPU
-count bound the estimated worker count. The existing memory weight can
-increase either cost. The ceiling also bounds concurrent compiler
-processes.
+eight additional LLVM workers and an LTO surcharge (`+0.5` slots for thin
+LTO, `+1` slot for fat LTO). The configured codegen units and CPU count
+bound the estimated worker count. The existing memory weight can increase
+either cost. The ceiling also bounds concurrent compiler processes.
 
 `soldr status` shows the live adaptive budget and its decision reason,
 including cgroup memory headroom or pressure when it constrains admission.
@@ -1572,6 +1579,18 @@ all reported steps complete; `--json` exposes the detailed flush report.
 soldr cache flush
 soldr cache flush --json
 ```
+
+#### Cache durability
+
+`SOLDR_DURABILITY=async` (also `async-on-exit`, the default) publishes
+Soldr-native cache files atomically and batches disk synchronization for
+background drains, explicit flushes and graceful shutdown. If the deferred
+queue is full, the publishing operation synchronizes the new file inline.
+`SOLDR_DURABILITY=none` relies on the OS page
+cache for disk writeback. Both modes allow data loss if power fails before
+writeback. `SOLDR_DURABILITY=strict` synchronizes cache files before publication
+and restores SQLite's normal WAL checkpoint policy. These modes apply to
+Soldr-native writes. The embedded compiler cache controls its own durability.
 
 #### `soldr cache shutdown`
 
@@ -3035,6 +3054,7 @@ Commands:
 | `SOLDR_TOOLCHAIN_CATALOGUE_V2_URL` | Full URL of the v2 catalogue document. Its v1 fallback uses `SOLDR_TOOLCHAIN_ORIGIN` or the built-in origins; the redirect manifest is not fetched. | unset |
 | `SOLDR_DOWNLOAD_MIRROR` | Node-local download cache (forge-ci/soldr#4315, same scheme as setup-soldr): a credential-free GET/HEAD of `https://<host>/<path>` on github.com, `*.githubusercontent.com` asset hosts, `*.github.io`, static.rust-lang.org or static.crates.io is fetched as `<mirror>/<host>/<path>`. Plain `http://` only for loopback, RFC1918, link-local, `*.internal`, `*.local` hosts. sha256 verification is unchanged. A transport error, 404 or 5xx falls back to the origin once. Reported by `soldr toolchain catalogue`. | unset |
 | `SOLDR_DOWNLOAD_MIRROR_STRICT` | With `1`/`true`, a mirror failure is an error and never falls back to the origin. | unset |
+| `SOLDR_STORE_READ_THROUGH` | With `1`/`true`, use temporary files for verified catalogue blobs served from the mirror's store and archives assembled entirely from those blobs. Origin fallback retains the private catalogue cache. An explicit `SOLDR_EXTRACT_CACHE_DIR` becomes a leased read-only source for catalogue trees and Rustup lower images. Materialization prefers copy-on-write clones and copies when cloning is unavailable. | unset |
 
 `soldr proxy serve --store <dir> [--listen 127.0.0.1:3128] [--upstream <base>]` (forge-ci/soldr#4316) is a mirror for these clients. soldr sends a part's expected sha256 to the mirror only, as `x-soldr-sha256`. The proxy stores an object under `<dir>/blobs/<aa>/<sha256>` only when the upstream bytes match that hash, writing to a temp file and renaming it into place. It answers a mismatch with 502 and stores nothing. Concurrent misses for one digest share a single upstream fetch, and hits are served with `sendfile(2)` on Linux. Requests without a digest, or with a `Range`, are streamed without storing. Non-GET/HEAD requests, credentialed requests and hosts outside the mirrored list are refused. **Routes** (`--routes <file>`, else `<dir>/routes.toml`, else built-ins covering rustup's `static.rust-lang.org` layout) are `[[route]]` tables with `prefix = "<host>/<path prefix>"` (first match wins), `mode = "immutable" | "mutable"`, `verifier = "none" | "sha256-sidecar" | "digest-in-path"` and `ttl_secs` (default 300). A YAML policy can also configure routes and tier quotas, as described below. On an immutable route a verified fetch records URL -> digest under `<dir>/index/`, so a later request with no digest is served from the store; a route verifier lets the proxy verify and store an object no client named (`<url>.sha256` fetched from upstream, or a 64-hex digest in the path). Mutable routes cache the last body under `<dir>/mutable/`, serve it within `ttl_secs` and then revalidate with `If-None-Match`/`If-Modified-Since`. `soldr proxy stats --store <dir>` prints blob, index and mutable counts plus the server's last counters (`<dir>/stats.json`); `soldr proxy verify --store <dir>` re-hashes every blob and deletes corrupt ones; `soldr proxy gc --store <dir> --max-size <N[K|M|G|T]>` evicts least recently used blobs (a hit refreshes the blob's mtime) until the store fits. **Package ecosystems:** named endpoints match gh-runner's `fallback-cache.nix`, so tools need no soldr: `/pypi/simple/` (pypi.org), `/pypi-files/` (files.pythonhosted.org), `/npm/` (registry.npmjs.org), `/go/` and `/goproxy/` (proxy.golang.org), `/rustup/` (static.rust-lang.org), `/crates/index/` (index.crates.io, use `sparse+http://<proxy>/crates/index/`), `/crates/dl/` (static.crates.io/crates), `/gh/api/` (api.github.com) and `/gh/` (github.com). The client's `Accept` is relayed upstream and is part of the mutable cache key, the upstream `Content-Type` is returned, and on named endpoints index bodies have origin links rewritten to the proxy (PyPI file links, npm tarballs, the crates `config.json` `dl`, GitHub asset URLs). Mutable routes may set `index = "pypi-simple" | "npm-packument" | "crates-index" | "github-release"`: the digests the index lists (PyPI `#sha256=`/`hashes.sha256`, npm `dist.integrity` sha512, crates `cksum`, GitHub asset `digest`) are recorded under `<dir>/expect/`, and `verifier = "index-digest"` routes verify artifacts against them before storing (on a miss the proxy fetches the crates, npm or GitHub index itself). Go verifies modules using `go.sum` or its checksum database, honoring the client’s `GONOSUMDB`. An operator can install a trusted `<store>/go.sum` before starting the proxy. The proxy verifies pinned `.mod` and `.zip` responses against their Go h1 checksums before caching, returns 502 on a mismatch, and streams unpinned artifacts. Set `GOPROXY="http://<proxy>/go|https://proxy.golang.org"` to retry upstream on any proxy error. The proxy forwards Go checksum database requests through the upstream Go proxy too. Routes also take `contains = "<s>"`, `negative_ttl_secs` (default 60; 404/410 answers are cached that long under `<dir>/negative/`) and `max_stale_secs` (default 86400; a mutable body is served that long past its TTL while the upstream fails). `stats.json` adds `negative_hits`, `stale_served` and per-download-route `hits`, `misses`, `bytes_served`, `bytes_upstream` and `bytes_saved`. A hit serves a cached response, including after revalidation. A miss needs an origin response. Peer sharing is tracked in #4323.
 

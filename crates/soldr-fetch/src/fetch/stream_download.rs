@@ -244,6 +244,8 @@
 //! for the same terminal reasons it always did.
 
 pub mod download_mirror;
+pub(crate) use download_mirror::send_asset_request;
+pub(super) use download_mirror::send_asset_request_with_source;
 pub(crate) mod forge_http;
 mod forge_pairing;
 pub use forge_pairing::ForgePairingClient;
@@ -538,6 +540,7 @@ pub(crate) struct DownloadedAsset {
     pub(crate) file: tempfile::NamedTempFile,
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
+    pub(crate) shared: bool,
 }
 
 impl DownloadedAsset {
@@ -824,23 +827,8 @@ async fn stream_response_to_temp_file_inner_direct(
         file,
         sha256: hasher.finalize().to_hex(),
         bytes,
+        shared: false,
     })
-}
-
-pub(crate) async fn send_asset_request(
-    request: PendingRequest,
-    url: &str,
-    header_timeout: Duration,
-) -> Result<Response, SoldrError> {
-    let safe_url = safe_asset_url(url);
-    tokio::time::timeout(header_timeout, request.send())
-        .await
-        .map_err(|_| {
-            SoldrError::Network(format!(
-                "asset request timed out waiting for headers: {safe_url}"
-            ))
-        })?
-        .map_err(|error| request_failure("asset", &safe_url, &error))
 }
 
 /// Send a small metadata/API request with the control-plane header deadline.

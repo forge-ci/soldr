@@ -50,13 +50,13 @@ pub struct JobsConfig {
     /// `None` falls through to the next precedence tier.
     #[serde(default)]
     pub max_parallel_compiles: Option<usize>,
-    /// Resize the default compile budget using host pressure. Defaults to true on Linux.
+    /// Resize the default compile budget using host pressure and memory headroom. Defaults to true.
     pub adaptive: Option<bool>,
     /// Maximum adaptive budget in codegen-equivalent slots. Defaults to four times logical CPUs.
     pub adaptive_ceiling: Option<usize>,
-    /// Bytes reserved before adaptive admission can add slots.
+    /// Bytes reserved before assigning adaptive slots.
     pub adaptive_memory_reserve_bytes: Option<u64>,
-    /// Available bytes required per extra adaptive slot.
+    /// Available bytes required per adaptive slot.
     pub adaptive_memory_per_slot_bytes: Option<u64>,
 }
 
@@ -310,5 +310,96 @@ mod tests {
                 "default {jobs} must not exceed logical parallelism {logical:?}",
             );
         }
+    }
+
+    #[test]
+    fn default_compile_jobs_follows_linux_affinity_mask() {
+        // soldr#4210: default_compile_jobs() must follow the process's CPU
+        // affinity mask / cpuset, not the machine's total CPU count.
+        assert_eq!(default_compile_jobs_from(2, Some(16)), 1);
+        assert_eq!(default_compile_jobs_from(4, Some(16)), 3);
+
+        if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
+            return;
+        }
+        const CHILD_ENV: &str = "SOLDR_TEST_AFFINITY_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let logical = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(0);
+            let jobs = default_compile_jobs();
+            assert_eq!(
+                logical, 2,
+                "taskset-pinned child must observe 2 logical CPUs"
+            );
+            assert_eq!(
+                jobs, 1,
+                "default_compile_jobs() under a 2-CPU affinity mask must be 1"
+            );
+            return;
+        }
+        let Ok(logical) = std::thread::available_parallelism() else {
+            return;
+        };
+        if logical.get() <= 2 {
+            return;
+        }
+        // Pick two CPUs from the current process's allowed affinity list so
+        // this works inside containers / cpusets where CPU 0 or 1 may not be
+        // in the parent mask.
+        let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+            return;
+        };
+        let Some(allowed_line) = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        else {
+            return;
+        };
+        let mut cpus = Vec::new();
+        for part in allowed_line.trim().split(',') {
+            if let Some((start, end)) = part.split_once('-') {
+                if let (Ok(s), Ok(e)) = (start.parse::<usize>(), end.parse::<usize>()) {
+                    for cpu in s..=e {
+                        cpus.push(cpu);
+                        if cpus.len() == 2 {
+                            break;
+                        }
+                    }
+                }
+            } else if let Ok(cpu) = part.parse::<usize>() {
+                cpus.push(cpu);
+            }
+            if cpus.len() == 2 {
+                break;
+            }
+        }
+        if cpus.len() < 2 {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut cmd = std::process::Command::new("taskset");
+        cmd.arg("-c")
+            .arg(format!("{},{}", cpus[0], cpus[1]))
+            .arg(&exe)
+            .args([
+                "--exact",
+                "core::jobs::tests::default_compile_jobs_follows_linux_affinity_mask",
+            ])
+            .env(CHILD_ENV, "1");
+        let output = match crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
+        {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => panic!("taskset invocation failed: {err}"),
+        };
+        assert!(
+            output.status.success(),
+            "affinity child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

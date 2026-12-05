@@ -27,6 +27,10 @@ ACTIONS_CACHE_STEPS = (
     "Save Dylint libraries and analysis trees (soldr#3047)",
     "Save Tier-2 zccache object store (soldr#3102)",
 )
+FRESHNESS_LOOKUP_STEPS = (
+    "Check Actions cache freshness (dylint-trees, soldr#4442)",
+    "Check Actions cache freshness (dylint-driver, soldr#4442)",
+)
 
 
 def _step_body(workflow: str, step_name: str) -> str:
@@ -49,7 +53,9 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
         for line in github_env.read_text(encoding="utf-8").splitlines()
     )
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert workflow.count("uses: actions/cache/") == len(ACTIONS_CACHE_STEPS)
+    assert workflow.count("uses: actions/cache/") == len(ACTIONS_CACHE_STEPS) + len(
+        FRESHNESS_LOOKUP_STEPS
+    )
     for name in ACTIONS_CACHE_STEPS:
         body = _step_body(workflow, name)
         is_restore = name.startswith("Restore")
@@ -59,13 +65,30 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
         )
         assert f"env.{gate} != '1'" in if_line, name
         assert (env.get(gate) != "1") == (restores if is_restore else saves), name
+    for name in FRESHNESS_LOOKUP_STEPS:
+        body = _step_body(workflow, name)
+        assert "lookup-only: true" in body, name
+        assert "env.FORGE_NODE_CACHE_HELD == '1'" in body, name
+        assert "github.ref == 'refs/heads/main'" in body, name
 
 
 def test_hosted_paths_and_keys_are_unchanged() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert f"path: {HOST_CI}/cache/zccache/daemon-state" in _step_body(
-        workflow, ACTIONS_CACHE_STEPS[0]
-    )
+    # soldr#4442: workspace-relative staging paths guarantee identical
+    # @actions/cache entry versions across Dell and GitHub-hosted fleets.
+    tier2_restore = _step_body(workflow, ACTIONS_CACHE_STEPS[0])
+    tier2_save = _step_body(workflow, ACTIONS_CACHE_STEPS[5])
+    assert "path: .soldr-actions-cache/zccache-daemon-state" in tier2_restore
+    assert "path: .soldr-actions-cache/zccache-daemon-state" in tier2_save
+    assert HOST_CI not in tier2_restore and HOST_CI not in tier2_save
+
+    driver_restore = _step_body(workflow, ACTIONS_CACHE_STEPS[2])
+    driver_save = _step_body(workflow, ACTIONS_CACHE_STEPS[3])
+    for body in (driver_restore, driver_save):
+        assert ".soldr-actions-cache/dylint/drivers" in body
+        assert ".soldr-actions-cache/dylint/prepared" in body
+        assert HOST_CI not in body
+
     trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
     assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
     domain = _step_body(workflow, "Select canonical host CI cache domain")
@@ -145,13 +168,56 @@ def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     github_env.touch()
     assert mod.acquire(env, "x", tmp_path / "late", tmp_path / "wsl") is None
     assert not (tmp_path / "late" / "soldr-host-ci").exists()
+    env["RUNNER_WORKSPACE"] = str(tmp_path / "runner-workspace")
     mod.select(env, "x", tmp_path / "late")
-    root = tmp_path / "late" / "soldr-host-ci" / "x"
+    root = tmp_path / "runner-workspace" / ".soldr-host-ci" / "x"
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
     _assert_cache_gates(github_env, restores=True, saves=True)
+    (root / "cache-object").touch()
+    mod.release(tmp_path / "late")
+    assert not root.exists()
+    assert not (tmp_path / "late" / mod.FALLBACK_STATE_FILE).exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_workspace_fallback_uses_deepest_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_script()
+    runner_workspace = tmp_path / "runner work"
+    workspace_parent = tmp_path / "workspace"
+    runner_temp = tmp_path / "temp"
+    github_env = tmp_path / "github-env"
+    mounts = [
+        "1 0 0:1 / / rw - overlay overlay rw",
+        rf"2 1 0:2 / {tmp_path}/runner\040work rw - tmpfs tmpfs rw",
+    ]
+    read_text = Path.read_text
+
+    def read_mountinfo(path: Path, *args, **kwargs) -> str:
+        if path == Path("/proc/self/mountinfo"):
+            return "\n".join(mounts)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_mountinfo)
+    env = {
+        "RUNNER_WORKSPACE": str(runner_workspace),
+        "GITHUB_WORKSPACE": str(workspace_parent / "repo"),
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.select(env, "x", runner_temp)
+    root = workspace_parent / ".soldr-host-ci" / "x"
+    assert f"SOLDR_CACHE_DIR={root}\n" in github_env.read_text(encoding="utf-8")
+    mod.release(runner_temp)
+    assert not root.exists()
+
+    mounts.append(f"3 1 0:3 / {workspace_parent} rw - tmpfs tmpfs rw")
+    mod.select(env, "x", runner_temp)
+    root = runner_temp / "soldr-host-ci" / "x"
+    assert f"SOLDR_CACHE_DIR={root}\n" in github_env.read_text(encoding="utf-8")
 
 
 def test_runner_provided_slot_skips_leasing_and_persists_cache(tmp_path: Path) -> None:
@@ -440,3 +506,75 @@ def test_runner_temp_cannot_claim_a_persistent_slot(tmp_path: Path) -> None:
     }
     assert mod.acquire(env, "x", rt, tmp_path / "ws") is None
     assert not (rt / mod.STATE_FILE).exists()
+
+
+def test_relative_actions_cache_stage_and_attach_roundtrip(tmp_path: Path) -> None:
+    """soldr#4442: workspace-relative stage/attach round-trips both Tier-2 and
+    Dylint driver into a real non-symlink SOLDR_CACHE_DIR and leaves the
+    workspace clean."""
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    ws.mkdir()
+    cache_dir.mkdir()
+
+    # Seed restored Tier-2 payload under workspace-relative path.
+    tier2_stage = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state" / "v1"
+    tier2_stage.mkdir(parents=True)
+    (tier2_stage / "obj.zst").write_text("cached-bytes", encoding="utf-8")
+
+    assert mod.attach_restored(ws, cache_dir, "tier-2") is True
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+    assert not cache_dir.is_symlink()
+    assert (
+        cache_dir / "cache" / "zccache" / "daemon-state" / "v1" / "obj.zst"
+    ).read_text(encoding="utf-8") == "cached-bytes"
+
+    # Stage back for hosted main save and clean up.
+    assert mod.stage_save(ws, cache_dir, "tier-2") is True
+    assert (
+        ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state" / "v1" / "obj.zst"
+    ).read_text(encoding="utf-8") == "cached-bytes"
+    mod.cleanup_stage(ws)
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+
+    # Refuse a symlinked SOLDR_CACHE_DIR (soldr#4420).
+    link_cache = tmp_path / "linked-cache"
+    link_cache.symlink_to(cache_dir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        mod.attach_restored(ws, link_cache, "tier-2")
+
+
+def test_dell_main_freshness_probe_reports_missing_exact_entries(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#4442: a trusted Dell main job reports any missing exact Actions
+    cache entry visibly without uploading from the Dell."""
+    probe_spec = importlib.util.spec_from_file_location(
+        "node_cache_probe_4442",
+        REPO_ROOT / ".github" / "scripts" / "node_cache_probe.py",
+    )
+    assert probe_spec is not None and probe_spec.loader is not None
+    sys.path.insert(0, str(REPO_ROOT / ".github" / "scripts"))
+    probe_mod = importlib.util.module_from_spec(probe_spec)
+    sys.modules["node_cache_probe_4442"] = probe_mod
+    probe_spec.loader.exec_module(probe_mod)
+
+    records = probe_mod.check_freshness(
+        {
+            "RUNNER_NAME": "dell-e640-1",
+            "FRESHNESS_DYLINT_TREES_KEY": "dylint-foundation-v2-linux-abc",
+            "FRESHNESS_DYLINT_TREES_HIT": "false",
+            "FRESHNESS_DYLINT_DRIVER_KEY": "dylint-driver-v1-linux-nightly",
+            "FRESHNESS_DYLINT_DRIVER_HIT": "true",
+        }
+    )
+    captured = capsys.readouterr().out
+    assert records[0].layer == "dylint-trees"
+    assert records[0].actions_cache_present is False
+    assert records[1].layer == "dylint-driver"
+    assert records[1].actions_cache_present is True
+    assert (
+        "::warning::actions cache fallback missing on main for dylint-trees" in captured
+    )
+    assert "missing on main for dylint-driver" not in captured

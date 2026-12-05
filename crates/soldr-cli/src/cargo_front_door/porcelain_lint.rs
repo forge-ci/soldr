@@ -111,6 +111,25 @@ impl LintLog {
         })
     }
 
+    /// Append a completed step's captured output under its header, preserving
+    /// deterministic step ordering when steps ran concurrently (soldr#4519).
+    pub(crate) fn append_completed_step(
+        &mut self,
+        name: &str,
+        command: &str,
+        output: &[u8],
+    ) -> Result<StepMark, SoldrError> {
+        writeln!(self.file, "# --- step {name}: {command} ---")?;
+        self.file.flush()?;
+        let offset = self.file.metadata()?.len();
+        self.file.write_all(output)?;
+        if !output.is_empty() && !output.ends_with(b"\n") {
+            self.file.write_all(b"\n")?;
+        }
+        self.file.flush()?;
+        Ok(StepMark(offset))
+    }
+
     /// Everything the step wrote, for printing in full on failure.
     pub(crate) fn step_output(&self, mark: StepMark) -> String {
         let bytes = std::fs::read(&self.path).unwrap_or_default();

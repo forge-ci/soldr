@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -20,6 +20,13 @@ pub(super) enum VerifiedBlob {
     Stored(String),
     PrivateRedirect,
     Temporary(Arc<tempfile::NamedTempFile>),
+}
+
+#[derive(Clone, Copy)]
+enum BlobSource {
+    Hit,
+    Stored,
+    Temporary,
 }
 
 pub(super) type Fetch = Arc<OnceCell<Result<VerifiedBlob, u16>>>;
@@ -47,11 +54,9 @@ pub(super) async fn serve_digest(
         if let Some(file) = req.cache_available.then(|| open_blob(&blob)).flatten() {
             inner.stats.hits.fetch_add(1, Ordering::Relaxed);
             store::touch(&blob);
-            if index {
-                let _ = store::index_record(&req.cache, &req.url, &digest);
-            }
+            record_indexes(req, &digest, index, None).await;
             inner.stats.request(req.label(), true, "blob");
-            return serve_file(inner, socket, req, file, true).await;
+            return serve_file(inner, socket, req, file, BlobSource::Hit).await;
         }
     }
     let key = (
@@ -94,13 +99,8 @@ pub(super) async fn serve_digest(
         Ok(VerifiedBlob::PrivateRedirect) => unreachable!(),
         Ok(VerifiedBlob::Stored(digest)) => {
             if let Some(file) = open_blob(&blob_path(&req.cache, &digest)) {
-                if index {
-                    let _ = store::index_record(&req.cache, &req.url, &digest);
-                }
-                if let Some(key) = go_key {
-                    let _ = store::index_record(&req.cache, &key, &digest);
-                }
-                return serve_file(inner, socket, req, file, false).await;
+                record_indexes(req, &digest, index, go_key.as_deref()).await;
+                return serve_file(inner, socket, req, file, BlobSource::Stored).await;
             }
             // The blob may disappear on a broken store after persistence.
             // Re-verify from the origin into a system spool in that case.
@@ -125,6 +125,15 @@ pub(super) async fn serve_digest(
     }
 }
 
+async fn record_indexes(req: &Req<'_>, digest: &str, index: bool, go_key: Option<&str>) {
+    if index {
+        let _ = store::index_record_async(&req.cache, &req.url, digest).await;
+    }
+    if let Some(key) = go_key {
+        let _ = store::index_record_async(&req.cache, key, digest).await;
+    }
+}
+
 async fn serve_temporary(
     inner: &Inner,
     socket: &mut impl DownloadSocket,
@@ -133,7 +142,7 @@ async fn serve_temporary(
 ) -> io::Result<()> {
     let file = temp.reopen()?;
     let length = file.metadata()?.len();
-    serve_file(inner, socket, req, (file, length), false).await
+    serve_file(inner, socket, req, (file, length), BlobSource::Temporary).await
 }
 
 async fn fetch_verified(
@@ -185,14 +194,7 @@ async fn fetch_verified(
     if let Some((temp, length, publish)) = peer_result {
         inner.stats.peer_hits.fetch_add(1, Ordering::Relaxed);
         inner.stats.peer_bytes.fetch_add(length, Ordering::Relaxed);
-        return Ok(publish_verified(
-            inner,
-            req,
-            temp,
-            digest.to_owned(),
-            length,
-            publish,
-        ));
+        return publish_verified(inner, req, temp, digest.to_owned(), length, publish).await;
     }
     fetch_and_store(inner, req, expect, private_response).await
 }
@@ -216,7 +218,7 @@ async fn fetch_and_store(
     match response.status() {
         200 => {}
         status @ (404 | 410) => {
-            note_status(req, status);
+            note_status(req, status).await;
             return Err(status);
         }
         _ => return Err(502),
@@ -282,36 +284,53 @@ async fn fetch_and_store(
         );
         return Err(502);
     }
-    Ok(publish_verified(
-        inner, req, temp, digest, upstream, publish,
-    ))
+    publish_verified(inner, req, temp, digest, upstream, publish).await
 }
 
-fn publish_verified(
+async fn publish_verified(
     inner: &Inner,
     req: &Req<'_>,
     temp: tempfile::NamedTempFile,
     digest: String,
     length: u64,
     publish: bool,
-) -> VerifiedBlob {
+) -> Result<VerifiedBlob, u16> {
     let blob = blob_path(&req.cache, &digest);
-    if !publish
-        || temp.as_file().sync_all().is_err()
-        || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err()
-    {
-        return VerifiedBlob::Temporary(Arc::new(temp));
+    if !publish || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err() {
+        return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
     }
     if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
         quota::warn_overage(req.tier(), length, max_bytes);
     }
-    if let Err(error) = temp.persist(&blob) {
-        return VerifiedBlob::Temporary(Arc::new(error.file));
+    let fallback = persist_verified(temp, blob).await.map_err(|_| 502_u16)?;
+    if let Some(temp) = fallback {
+        return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
     }
     if let Some(worker) = &inner.trees {
         worker.enqueue(&req.cache, &digest);
     }
-    VerifiedBlob::Stored(digest)
+    Ok(VerifiedBlob::Stored(digest))
+}
+
+// Keep the spool as a verified response when the store cannot publish it.
+async fn persist_verified(
+    temp: tempfile::NamedTempFile,
+    blob: PathBuf,
+) -> io::Result<Option<tempfile::NamedTempFile>> {
+    tokio::task::spawn_blocking(move || {
+        if soldr_platform::durability::sync_before_publish(temp.as_file()).is_err() {
+            return Some(temp);
+        }
+        match temp.persist(&blob) {
+            Ok(_) => {
+                soldr_platform::durability::record_published(&blob);
+                None
+            }
+            Err(error) => Some(error.file),
+        }
+    })
+    .await
+    .map_err(io::Error::other)
 }
 
 async fn matches_expectation(
@@ -347,11 +366,17 @@ async fn serve_file(
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,
     (file, length): (std::fs::File, u64),
-    from_store: bool,
+    source: BlobSource,
 ) -> io::Result<()> {
-    let result = if from_store { "HIT" } else { "MISS" };
+    let hit = matches!(source, BlobSource::Hit);
+    let result = if hit { "HIT" } else { "MISS" };
+    let stored = if matches!(source, BlobSource::Stored) {
+        "X-Soldr-Blob-Stored: 1\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\nContent-Length: {length}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nX-Soldr-Cache: {result}\r\n{stored}Content-Length: {length}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
     );
     socket.write_all(head.as_bytes()).await?;
     if !req.head_only {
@@ -360,7 +385,7 @@ async fn serve_file(
             req.label(),
             RouteBytes {
                 served: length,
-                saved: if from_store { length } else { 0 },
+                saved: if hit { length } else { 0 },
                 ..RouteBytes::default()
             },
         );

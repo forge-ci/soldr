@@ -1,13 +1,75 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io;
+
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::store;
 
 tokio::task_local! {
     pub(super) static JOB: (String, String);
 }
-use crate::platform::sync::Mutex;
+use crate::platform::sync::{Condvar, Mutex};
+
+type StatsShutdown = tokio::sync::oneshot::Sender<io::Result<()>>;
+
+const PERSIST_WAIT_SLICE: Duration = Duration::from_secs(1);
+
+/// Background coalescing writer for `<store>/stats.json`.
+///
+/// Request handlers and background workers notify this persister instead of
+/// running blocking disk I/O on a `tokio-rt-worker` thread or
+/// holding a tracked `Mutex` across `store::write_atomic`.
+#[derive(Clone)]
+pub(super) struct StatsPersister {
+    tx: tokio::sync::mpsc::Sender<Option<StatsShutdown>>,
+}
+
+impl StatsPersister {
+    pub(super) fn start(store_dir: PathBuf, stats: Arc<ProxyStats>) -> Self {
+        Self::start_with_writer(stats, move |stats| stats.persist(&store_dir))
+    }
+
+    fn start_with_writer<F>(stats: Arc<ProxyStats>, write: F) -> Self
+    where
+        F: Fn(&ProxyStats) -> io::Result<()> + Send + Sync + 'static,
+    {
+        // Capacity 1 coalesces bursts while a write is in flight: once the
+        // worker pops a notification it snapshots the latest counters and runs
+        // `write` on Tokio's blocking pool; any updates arriving during that
+        // write leave at most one queued follow-up pass.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<StatsShutdown>>(1);
+        let write = Arc::new(write);
+        tokio::spawn(async move {
+            while let Some(shutdown) = rx.recv().await {
+                let stats = Arc::clone(&stats);
+                let write = Arc::clone(&write);
+                let result = tokio::task::spawn_blocking(move || write(&stats))
+                    .await
+                    .map_err(io::Error::other)
+                    .flatten();
+                if let Some(ack) = shutdown {
+                    let _ = ack.send(result);
+                    break;
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    /// Queue a coalesced background write of `stats.json` without blocking.
+    pub(super) fn schedule(&self) {
+        let _ = self.tx.try_send(None);
+    }
+
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
+        let (ack, done) = tokio::sync::oneshot::channel();
+        self.tx.send(Some(ack)).await.map_err(io::Error::other)?;
+        done.await.map_err(io::Error::other)?
+    }
+}
 
 /// Counters for one running proxy.
 #[derive(Debug, Default)]
@@ -45,13 +107,16 @@ pub struct ProxyStats {
     pub tree_extract_dropped: AtomicU64,
     /// Read-only tree hits reported by consumers.
     pub tree_hits: AtomicU64,
-    persist_lock: Mutex<()>,
+    /// Held only briefly to claim/release the active persist slot; never held
+    /// across `to_json` or blocking disk I/O (`soldr#3836`).
+    persist_writing: Mutex<bool>,
+    persist_done: Condvar,
     jobs: Mutex<BTreeMap<String, JobCounters>>,
     /// Bytes per route prefix (`-` for unrouted requests).
     pub routes: Mutex<BTreeMap<String, RouteBytes>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct JobCounters {
     routes: BTreeMap<String, RouteBytes>,
     requests: BTreeMap<(String, String, bool, &'static str), u64>,
@@ -156,27 +221,47 @@ impl ProxyStats {
         self.routes.lock().get(prefix).copied().unwrap_or_default()
     }
 
-    pub(super) fn persist(&self, store_dir: &Path) {
-        let _guard = self.persist_lock.lock();
-        let _ = store::write_atomic(
-            store_dir,
-            &store_dir.join("stats.json"),
-            self.to_json().as_bytes(),
-        );
+    pub(super) fn persist(&self, store_dir: &Path) -> io::Result<()> {
+        self.persist_with(|bytes| {
+            store::write_atomic(store_dir, &store_dir.join("stats.json"), bytes)
+        })
+    }
+
+    fn persist_with<T>(&self, write: impl FnOnce(&[u8]) -> T) -> T {
+        let mut writing = self.persist_writing.lock();
+        while *writing {
+            (writing, _) =
+                self.persist_done
+                    .wait_timeout_while(writing, PERSIST_WAIT_SLICE, |active| *active);
+        }
+        *writing = true;
+        drop(writing);
+
+        struct Release<'a>(&'a ProxyStats);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                *self.0.persist_writing.lock() = false;
+                self.0.persist_done.notify_all();
+            }
+        }
+        let _release = Release(self);
+
+        let json = self.to_json();
+        write(json.as_bytes())
     }
 
     fn to_json(&self) -> String {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let jobs: serde_json::Map<_, _> = self
-            .jobs
-            .lock()
-            .iter()
-            .map(|(job, counters)| (job.clone(), counters.json()))
+        let jobs_snapshot = self.jobs.lock().clone();
+        let routes_snapshot = self.routes.lock().clone();
+        let jobs: serde_json::Map<_, _> = jobs_snapshot
+            .into_iter()
+            .map(|(job, counters)| (job, counters.json()))
             .collect();
         serde_json::json!({
             "negative_hits": load(&self.negative_hits),
             "stale_served": load(&self.stale_served),
-            "routes": &*self.routes.lock(),
+            "routes": routes_snapshot,
             "jobs": jobs,
             "hits": load(&self.hits),
             "peer_hits": load(&self.peer_hits),
@@ -208,3 +293,7 @@ impl RouteBytes {
         self.saved += bytes.saved;
     }
 }
+
+#[cfg(test)]
+#[path = "stats_tests.rs"]
+mod tests;

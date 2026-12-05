@@ -215,13 +215,11 @@ impl<W: Write> SilenceDetectingWriter<W> {
                         self.inner,
                         concat!(
                             "soldr: that error names a file inside soldr's own compile cache, ",
-                            "not your project.
-",
+                            "not your project.\n",
                             "soldr: an intermediate can be reclaimed while a slow link is still ",
-                            "reading it -- see soldr#1969.
-",
-                            "soldr: retrying usually succeeds; `ZCCACHE_DISABLE=1 soldr cargo ...` ",
-                            "bypasses the cache entirely."
+                            "reading it -- see soldr#1969.\n",
+                            "soldr: retry once; if it persists, run `soldr daemon status` or ",
+                            "`soldr daemon restart` and report the issue."
                         )
                     );
                 }
@@ -234,8 +232,8 @@ impl<W: Write> SilenceDetectingWriter<W> {
             "soldr: rustc exited {exit_code} without emitting any diagnostics.\n\
              soldr: the compile was dispatched to soldr-daemon and failed before it \
              could report a reason — see soldr#1857.\n\
-             soldr: retrying usually succeeds; `ZCCACHE_DISABLE=1 soldr cargo ...` \
-             bypasses the daemon entirely."
+             soldr: retry once; if it persists, run `soldr daemon status` or \
+             `soldr daemon restart` and report the issue."
         );
         let _ = self.inner.flush();
     }
@@ -292,18 +290,22 @@ mod tests {
             "expected a pointer to the tracking issue; got:
 {text}"
         );
+        // soldr#4203: daemon-failure guidance must never tell callers or agents
+        // to set `ZCCACHE_DISABLE=1`, which bypasses the admission cap and
+        // overloads shared hosts.
         assert!(
-            text.contains("ZCCACHE_DISABLE=1"),
-            "expected the documented bypass; got:
-{text}"
+            !text.contains("ZCCACHE_DISABLE=1"),
+            "daemon failure must not recommend ZCCACHE_DISABLE=1; got:\n{text}"
+        );
+        assert!(
+            text.contains("soldr daemon status") && text.contains("soldr daemon restart"),
+            "expected daemon diagnostics guidance; got:\n{text}"
         );
         // soldr#2424: `--no-cache` is deprecated and hidden, so a reader
-        // cannot find it in `soldr --help`. Advice names the supported
-        // kill-switch only.
+        // cannot find it in `soldr --help`.
         assert!(
             !text.contains("--no-cache"),
-            "advice must not name the deprecated flag; got:
-{text}"
+            "advice must not name the deprecated flag; got:\n{text}"
         );
     }
 
@@ -367,6 +369,14 @@ mod tests {
         assert!(
             text.contains("soldr's own compile cache"),
             "must attribute the file to soldr, got: {text}"
+        );
+        assert!(
+            !text.contains("ZCCACHE_DISABLE=1"),
+            "transient reclaimed-intermediate advice must not suggest ZCCACHE_DISABLE=1, got: {text}"
+        );
+        assert!(
+            text.contains("soldr daemon status") && text.contains("soldr daemon restart"),
+            "expected daemon diagnostics guidance, got: {text}"
         );
         assert!(text.contains("1969"), "must cite the issue, got: {text}");
     }
@@ -448,8 +458,12 @@ mod tests {
         }
         let text = String::from_utf8(sink).expect("utf8");
         assert!(
-            text.contains("retrying usually succeeds"),
+            text.contains("retry once"),
             "a short cache path is the reclaim race, got: {text}"
+        );
+        assert!(
+            !text.contains("ZCCACHE_DISABLE=1"),
+            "a short cache path must not suggest ZCCACHE_DISABLE=1 (soldr#4203), got: {text}"
         );
         assert!(
             !text.contains("MAX_PATH"),

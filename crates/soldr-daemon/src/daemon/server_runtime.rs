@@ -123,10 +123,20 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     let available = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    let workers = available.max(2);
-    tracing::info!("soldr-daemon Tokio runtime: {workers} workers (host parallelism: {available})");
+    // soldr#4519 (P1.1): cap worker and blocking pools so permanent
+    // keep-alive threads (soldr#3210) never accumulate up to Tokio's 512
+    // blocking-thread default on 64-CPU hosts.
+    let workers = available.clamp(2, 16);
+    let max_blocking = available.clamp(16, 64);
+    tracing::info!(
+        "soldr-daemon Tokio runtime: {workers} workers, {max_blocking} max blocking \
+         (host parallelism: {available})"
+    );
     let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.worker_threads(workers).enable_all();
+    builder
+        .worker_threads(workers)
+        .max_blocking_threads(max_blocking)
+        .enable_all();
     // soldr#3210: a retiring pool thread SIGTERMs the compilers it spawned.
     crate::daemon::runtime_threads::keep_threads_for_daemon_lifetime(&mut builder);
     let runtime = builder.build()?;
@@ -164,31 +174,7 @@ async fn run_async_recording(
     bringup.attach_log(&paths.root);
     bringup.phase(crate::daemon::bringup::phase::RESOLVE_PATHS);
 
-    // Bounded grace for the stop→relaunch race: the previous daemon's lock
-    // is released only when its process exits, which lags the stop
-    // acknowledgment. Retry while nobody serves the root; back off
-    // immediately when a live daemon does (issue #1814 semantics).
-    let _root_ownership = {
-        use crate::daemon::lifecycle::RootAcquireOutcome;
-        let outcome = crate::daemon::lifecycle::RootOwnershipGuard::acquire_with_grace(
-            &paths,
-            ROOT_OWNERSHIP_ACQUIRE_BUDGET,
-            ROOT_OWNERSHIP_ACQUIRE_POLL,
-            || existing_daemon_pid(&paths),
-        )?;
-        match outcome {
-            RootAcquireOutcome::Acquired(guard) => guard,
-            RootAcquireOutcome::AlreadyServing(pid) => {
-                return Err(ServerError::AlreadyRunning(pid));
-            }
-            RootAcquireOutcome::TimedOut => {
-                return Err(ServerError::Io(std::io::Error::new(
-                    std::io::ErrorKind::AddrInUse,
-                    crate::daemon::lifecycle::describe_root_ownership_conflict(&paths),
-                )));
-            }
-        }
-    };
+    let _root_ownership = acquire_root_for_startup(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::ROOT_OWNERSHIP);
 
     if let Some(existing) = existing_daemon_pid(&paths) {
@@ -341,20 +327,14 @@ async fn run_async_recording(
         touched
     })
     .await;
-    let db_result = match db_result {
-        Ok(result) => result,
-        Err(error) => {
-            compile_handle.abort();
-            session_handle.abort();
-            handoff_handle.abort();
-            return Err(ServerError::Io(std::io::Error::other(error.to_string())));
-        }
-    };
+    let db_result = db_result
+        .map_err(|error| ServerError::Io(std::io::Error::other(error.to_string())))
+        .and_then(|result| result.map_err(ServerError::Registry));
     if let Err(error) = db_result {
         compile_handle.abort();
         session_handle.abort();
         handoff_handle.abort();
-        return Err(ServerError::Registry(error));
+        return Err(error);
     }
     // soldr#4354: index legacy `daemon_events` rows once, after startup init
     // owns the schema (racing it on a fresh store returned SQLITE_BUSY), so
@@ -515,15 +495,53 @@ async fn run_async_recording(
     accept_handle.abort();
     session_handle.abort();
     handoff_handle.abort();
-    if let Some(handle) = idle_handle {
-        handle.abort();
+    finish_graceful_shutdown(
+        &paths,
+        &state,
+        [idle_handle, owner_handle],
+        maintenance_handle,
+        rss_ceiling_handle,
+    )
+    .await;
+    Ok(())
+}
+
+fn acquire_root_for_startup(
+    paths: &SoldrPaths,
+) -> Result<crate::daemon::lifecycle::RootOwnershipGuard, ServerError> {
+    use crate::daemon::lifecycle::{RootAcquireOutcome, RootOwnershipGuard};
+
+    // The previous daemon releases the lock after acknowledging stop.
+    // Retry until it exits, unless a live daemon is still serving the root.
+    let outcome = RootOwnershipGuard::acquire_with_grace(
+        paths,
+        ROOT_OWNERSHIP_ACQUIRE_BUDGET,
+        ROOT_OWNERSHIP_ACQUIRE_POLL,
+        || existing_daemon_pid(paths),
+    )?;
+    match outcome {
+        RootAcquireOutcome::Acquired(guard) => Ok(guard),
+        RootAcquireOutcome::AlreadyServing(pid) => Err(ServerError::AlreadyRunning(pid)),
+        RootAcquireOutcome::TimedOut => Err(ServerError::Io(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            crate::daemon::lifecycle::describe_root_ownership_conflict(paths),
+        ))),
     }
-    if let Some(handle) = owner_handle {
+}
+
+async fn finish_graceful_shutdown(
+    paths: &SoldrPaths,
+    state: &Arc<State>,
+    watchdogs: [Option<tokio::task::JoinHandle<()>>; 2],
+    maintenance_handle: tokio::task::JoinHandle<()>,
+    rss_ceiling_handle: Option<tokio::task::JoinHandle<()>>,
+) {
+    for handle in watchdogs.into_iter().flatten() {
         handle.abort();
     }
     let shutdown_phase = |name| {
         crate::daemon::lifecycle::append_lifecycle_event_with(
-            &paths,
+            paths,
             name,
             crate::daemon::lifecycle::LifecycleDetails::default().for_target_route(
                 std::process::id(),
@@ -534,17 +552,14 @@ async fn run_async_recording(
     };
     // soldr#3377: let running compiles finish before the process goes away,
     // so their wrappers get an `Exit` frame instead of a closed stream.
-    drain_inflight_compiles(&paths, "graceful-shutdown").await;
+    drain_inflight_compiles(paths, "graceful-shutdown").await;
     shutdown_phase("shutdown-phase-maintenance");
-    // A destructive pass that already acquired the root maintenance lease is
-    // allowed to finish. In particular, await its spawn_blocking deletion
-    // worker before releasing root ownership.
-    let _ = maintenance_handle.await;
-    // Same shutdown-aware loop shape as maintenance_handle (it selects on
-    // `shutdown.wait()` internally and returns promptly), so it is awaited
-    // rather than aborted -- an abort mid-write could leave a torn
-    // `rss-ceiling-v1.json` behind.
-    if let Some(handle) = rss_ceiling_handle {
+    // The maintenance pass and RSS watchdog observe shutdown and may
+    // still be writing. Wait for both before releasing root ownership.
+    for handle in [Some(maintenance_handle), rss_ceiling_handle]
+        .into_iter()
+        .flatten()
+    {
         let _ = handle.await;
     }
 
@@ -553,12 +568,17 @@ async fn run_async_recording(
     // BEFORE the redb file lock is released so the final write txn
     // succeeds; `shutdown()` awaits the drain task's ack.
     shutdown_phase("shutdown-phase-event-batcher");
-    let _ = state.event_batcher.shutdown().await;
+    if let Err(error) = state.event_batcher.shutdown().await {
+        tracing::warn!("state database shutdown checkpoint failed: {error}");
+    }
 
     // Issue #977 / #980 L1: drain the embedded zccache service before
     // any other shutdown work so pending writes flush through.
     shutdown_phase("shutdown-phase-compile-service");
-    shutdown_compile_service(&state).await;
+    shutdown_compile_service(state).await;
+    if let Err(error) = soldr_platform::durability::flush_process().await {
+        tracing::warn!("daemon durability drain failed: {error}");
+    }
 
     // Deliberately retain the protobuf route claim and Unix socket nodes.
     // A check-then-unlink fence is not atomic: an older Soldr release that
@@ -572,8 +592,7 @@ async fn run_async_recording(
     } else {
         "died-shutdown"
     };
-    append_lifecycle_event(&paths, event);
-    Ok(())
+    append_lifecycle_event(paths, event);
 }
 
 /// Longest a graceful shutdown waits for running compiles. Kept well under

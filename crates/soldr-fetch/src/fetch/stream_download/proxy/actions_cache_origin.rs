@@ -66,11 +66,12 @@ pub(super) async fn replace_url(
     job: &Job,
     id: &str,
     body: &[u8],
-    bootstrap_artifact: bool,
+    artifact_name: Option<&str>,
     request: Option<&CacheRequest>,
 ) -> Option<Value> {
+    let is_artifact = artifact_name.is_some();
     let mut message: Value = serde_json::from_slice(body).ok()?;
-    let field = if bootstrap_artifact {
+    let field = if is_artifact {
         if message.get("signed_url").is_some() {
             "signed_url"
         } else {
@@ -88,7 +89,7 @@ pub(super) async fn replace_url(
     };
     let grant = message.get(field)?.as_str()?;
     let resource = archive_resource(grant)?;
-    if bootstrap_artifact && !resource.path().ends_with(".zip") {
+    if is_artifact && !resource.path().ends_with(".zip") {
         return None;
     }
     let fixture_url;
@@ -115,10 +116,9 @@ pub(super) async fn replace_url(
             Some(tenant) => hash_parts([tenant, &generation]),
             None => generation,
         };
-        let lookup = if bootstrap_artifact {
-            None
-        } else {
-            delegated_scope(job, request, &message, &key)
+        let lookup = match artifact_name {
+            Some(name) => peer::Lookup::delegated(job, "artifact-v2", name, &key),
+            None => delegated_scope(job, request, &message, &key),
         };
         if let Some(lookup) = &lookup {
             if let Some(url) = peer_url(inner, job, id, lookup.clone()).await {
@@ -144,20 +144,22 @@ pub(super) async fn replace_url(
                 let _permit = ACTIVE.try_acquire().ok()?;
                 inner.stats.request(ROUTE, false, "upstream");
                 let digest = fill(inner, client, download_url, etag, size).await.ok()?;
-                store::write_atomic(&inner.store, &index, digest.as_bytes()).ok()?;
+                store::write_atomic_async(&inner.store, index, digest.as_bytes().to_vec())
+                    .await
+                    .ok()?;
                 if let Some(lookup) = &lookup {
                     peer::record(inner, lookup, &digest, size).await;
                 }
                 digest
             }
         };
-        grant_archive(&inner.store, id, &digest).ok()?;
+        grant_archive(&inner.store, id, &digest).await.ok()?;
         Some(job.blob_url(id, "get", &digest))
     };
     let local = tokio::time::timeout(std::time::Duration::from_secs(90), work)
         .await
         .ok()??;
-    if bootstrap_artifact {
+    if is_artifact {
         let local = blob::artifact_url(&inner.store, job, &local)?;
         message.as_object_mut()?.remove("signedUrl");
         message["signed_url"] = Value::String(local);
@@ -170,7 +172,7 @@ pub(super) async fn replace_url(
 async fn peer_url(inner: &Inner, job: &Job, id: &str, lookup: peer::Lookup) -> Option<String> {
     let _quota = quota::lease(&inner.store).await.ok()?;
     let record = peer::restore(inner, lookup).await?;
-    grant_archive(&inner.store, id, &record.digest).ok()?;
+    grant_archive(&inner.store, id, &record.digest).await.ok()?;
     Some(job.blob_url(id, "get", &record.digest))
 }
 
@@ -200,7 +202,7 @@ async fn issue_pending(
     let quota = quota::lease(store).await.ok()?;
     if let Ok(digest) = fs::read_to_string(&index) {
         if is_sha256_hex(&digest) && store::actions_blob_path(store, &digest).is_file() {
-            grant_archive(store, id, &digest).ok()?;
+            grant_archive(store, id, &digest).await.ok()?;
             inner.stats.request(ROUTE, true, "blob");
             return Some(job.blob_url(id, "get", &digest));
         }
@@ -210,7 +212,9 @@ async fn issue_pending(
     let generation = hash_parts([&store.to_string_lossy(), key]);
     let expires = std::time::Instant::now()
         + std::time::Duration::from_secs(job.expires_at.saturating_sub(seconds()).min(600));
-    PENDING
+    let expired = PENDING.lock().drain_expired(std::time::Instant::now());
+    drop_grants_blocking(expired).await;
+    let replaced = PENDING
         .lock()
         .register(
             &owner,
@@ -221,13 +225,23 @@ async fn issue_pending(
             lookup,
         )
         .ok()?;
+    if let Some(replaced) = replaced {
+        drop_grants_blocking(vec![replaced]).await;
+    }
     inner.stats.request(ROUTE, false, "upstream");
     Some(job.blob_url(id, "origin", key))
 }
 
-pub(super) fn revoke_pending(store_dir: &Path, id: &str) {
+async fn drop_grants_blocking(grants: Vec<grants::Grant>) {
+    if !grants.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || drop(grants)).await;
+    }
+}
+
+pub(super) async fn revoke_pending(store_dir: &Path, id: &str) {
     let owner = hash_parts([&store_dir.to_string_lossy(), id]);
-    PENDING.lock().revoke(&owner);
+    let evicted = PENDING.lock().revoke(&owner);
+    drop_grants_blocking(evicted).await;
 }
 
 pub(super) async fn serve_pending(
@@ -321,8 +335,8 @@ async fn publish_completed(
     }
     drop(file);
     let digest = hash.finalize().to_hex();
-    blob::publish_verified(store_dir, staged, &digest)?;
-    store::write_atomic(store_dir, &index, digest.as_bytes())?;
+    blob::publish_verified(store_dir, staged, &digest).await?;
+    store::write_atomic_async(store_dir, index, digest.as_bytes().to_vec()).await?;
     if let Some(lookup) = lookup {
         peer::record(inner, lookup, &digest, archive.size()).await;
     }
@@ -388,10 +402,10 @@ async fn fill(
             "truncated archive",
         ));
     }
-    output.sync_all().await?;
+    output.flush().await?;
     drop(output);
     let digest = digest.finalize().to_hex();
-    blob::publish_verified(&inner.store, temp, &digest)?;
+    blob::publish_verified(&inner.store, temp, &digest).await?;
     Ok(digest)
 }
 

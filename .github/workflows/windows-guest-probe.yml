@@ -33,20 +33,28 @@ jobs:
   fleet:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
   cross-build:
+    needs: fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
+      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc
       artifact_name: windows-guest-probe-msvc
       source_ref: ${{ github.sha }}
 
   guest:
     name: Windows ${{ inputs.guest_edition }} cold guest on ubuntu-24.04
-    needs: cross-build
-    runs-on: ubuntu-24.04
+    needs: [fleet, cross-build]
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 150
     outputs:
       disk_exported: ${{ steps.probe.outputs.disk_exported }}
@@ -61,6 +69,15 @@ jobs:
         with:
           name: windows-guest-probe-msvc
           path: artifact
+      - name: Extract packaged target tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.13 python .github/scripts/ci_artifact_archive.py unpack \
+            --archive artifact/package.tar.zst \
+            --dest artifact/package \
+            --if-exists \
+            --remove-archive
       - name: Boot guest, replay native archive, and measure feasibility
         id: probe
         run: >-
@@ -105,9 +122,9 @@ jobs:
 
   restore:
     name: Windows ${{ inputs.guest_edition }} restored-image boot on ubuntu-24.04
-    needs: [cross-build, guest]
+    needs: [fleet, cross-build, guest]
     if: inputs.measure_restore && needs.guest.outputs.disk_exported == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
@@ -119,6 +136,15 @@ jobs:
         with:
           name: windows-guest-probe-msvc
           path: artifact
+      - name: Extract packaged target tools for the restored guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.13 python .github/scripts/ci_artifact_archive.py unpack \
+            --archive artifact/package.tar.zst \
+            --dest artifact/package \
+            --if-exists \
+            --remove-archive
       - name: Restore installed disk, boot it, and replay native archive
         run: >-
           uv run --no-project --python 3.13 python ci/windows_guest_probe.py

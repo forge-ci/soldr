@@ -1,3 +1,9 @@
+# #1954 restart warmth
+
+- [x] Check the field report against current persistence and Rust key rules.
+- [x] Reproduce the gap between context and index commits in the embedded crash test.
+- [x] Align the default commit windows and verify that the same compile hits on restart.
+
 # PyPI source distribution (1.15.17 recovery)
 
 - [x] Inspect setuptools backend and native release artifact build commands.
@@ -1981,3 +1987,21 @@ Review: private snapshots now retire through the existing staging sweeper on eve
 - [x] Reproduce reference scaling with a loaded synthetic graph.
 - [x] Index artifact references and bound writer-side eviction revalidation.
 - [ ] Validate lifecycle, publication races, and the attested push.
+
+## Cross-checkout Rust native search paths
+
+- [x] Reproduce the miss with a native build-script dependency in two roots.
+- [x] Normalize relocated search inputs while preserving archive content verification.
+- [ ] Run focused Rust tests and land the attested change.
+
+# gh-runner#403 Dell Dylint
+
+- [x] Reproduce the missing setup-soldr pin and attested checkout wiring.
+- [x] Validate the pin and workflow wiring locally.
+- [ ] Measure both Dylint lanes on a Dell before restoring routine Dell routing.
+
+## #2340 cache publication writeback
+
+- [ ] Remove disk barriers from artifact and WAL publication; preserve atomic visibility.
+- [ ] Drain coalesced checkpoint barriers before save, snapshot publication, and shutdown.
+- [ ] Validate hot-path behavior, checkpoint recovery, and the local performance gate.

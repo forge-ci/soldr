@@ -77,7 +77,7 @@ impl ResidentCompileAdmission {
         &self,
         permits: u32,
     ) -> Result<ResidentPermit, ResidentCapacityError> {
-        let max = self.capacity.target.floor;
+        let max = self.capacity.target.startup_floor();
         if permits == 0 {
             return Err(ResidentCapacityError::Zero);
         }
@@ -118,19 +118,15 @@ impl ResidentCompileAdmission {
         };
         if crate::history_admission::is_trusted(remembered) {
             if crate::history_admission::worth_probing(remembered) {
-                let snapshot = soldr_platform::host::resources::HostResourceSnapshot::capture();
-                let available = crate::history_admission::available_bytes(&snapshot);
+                let available = soldr_platform::host::resources::effective_available_memory_bytes();
                 crate::history_admission::history_weight(remembered, available, memory_units)
                     .unwrap_or(memory_units)
             } else {
                 1
             }
         } else if crate::amalgamation::cold_start_requires_full_width(args) {
-            let snapshot = soldr_platform::host::resources::HostResourceSnapshot::capture();
-            crate::history_admission::cold_start_weight(
-                crate::history_admission::available_bytes(&snapshot),
-                memory_units,
-            )
+            let available = soldr_platform::host::resources::effective_available_memory_bytes();
+            crate::history_admission::cold_start_weight(available, memory_units)
         } else {
             1
         }

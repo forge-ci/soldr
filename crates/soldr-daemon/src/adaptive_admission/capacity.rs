@@ -1,7 +1,7 @@
 //! FIFO admission for compiler and resident leases sharing a resizable budget.
 
 use super::Target;
-use crate::platform::host::pressure::{HostPressure, PressureSampler};
+use crate::platform::host::pressure::{HostPressure, MemoryHeadroom, PressureSampler};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ impl Capacity {
         Self {
             target,
             state: Mutex::new(State {
-                limit: target.floor,
+                limit: target.startup_floor(),
                 held: 0,
                 running: 0,
                 resident: 0,
@@ -49,15 +49,27 @@ impl Capacity {
         }
     }
 
+    pub(crate) fn apply_initial_memory_cap(&self, headroom: MemoryHeadroom) {
+        if let Some((slots, reason)) = super::startup_memory_cap(self.target, headroom) {
+            let mut state = self.state.lock();
+            if slots < state.limit {
+                state.limit = slots;
+                state.reason = reason;
+                state.changed = Instant::now();
+            }
+        }
+    }
+
     pub(crate) fn start_sampling(capacity: &Arc<Self>) {
         if !capacity.target.adaptive() {
             return;
         }
+        capacity.apply_initial_memory_cap(PressureSampler::sample_memory_headroom());
         let capacity = Arc::downgrade(capacity);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut sampler = PressureSampler::default();
+            let mut sampler = PressureSampler::primed();
             loop {
                 tick.tick().await;
                 let Some(capacity) = capacity.upgrade() else {
@@ -100,14 +112,23 @@ impl Capacity {
         let per_slot = self.units_per_slot();
         let total = state.limit * per_slot;
         // Evaluate after taking our turn: a resident lease or shrink may have
-        // changed what fits since this request was classified.
+        // changed what fits since this request was classified. When memory
+        // throttling drops the budget below the nominal floor (even to 1 slot),
+        // clamp the first resident lease so resident callers such as rustfmt
+        // or nextest never deadlock while still leaving room for one compiler.
+        let resident_cap = (self.target.floor.min(state.limit) * per_slot)
+            .saturating_sub(per_slot)
+            .max(1);
         let units = if resident {
-            if requested >= self.target.floor * per_slot - state.resident {
+            if state.resident == 0 {
+                requested.min(resident_cap)
+            } else if requested > resident_cap.saturating_sub(state.resident) {
                 return None;
+            } else {
+                requested
             }
-            requested
         } else {
-            requested.min(total.saturating_sub(state.resident).max(per_slot))
+            requested.min(total.saturating_sub(state.resident).max(1))
         };
         if units > total.saturating_sub(state.held)
             || (!resident && state.running == self.target.ceiling)
@@ -123,7 +144,9 @@ impl Capacity {
         Some(Permit {
             capacity: self.clone(),
             units,
-            full_width: !resident && units > per_slot && units == total - state.resident,
+            full_width: !resident
+                && units > per_slot
+                && units == total.saturating_sub(state.resident),
             resident,
             request: None,
         })
@@ -166,17 +189,33 @@ impl Capacity {
                 dwell: state.changed.elapsed(),
             },
         );
-        // Grow only when requests are contending for admission. Do not
-        // raise an idle daemon to its ceiling before the first compile.
-        if (decision.slots > state.limit && state.held > 0 && self.turn.available_permits() == 0)
-            || decision.slots < state.limit
-        {
-            state.limit = decision.slots;
+        // Never shrink below what active resident leases need plus one compiler
+        // slot, so a live resident workload cannot deadlock its own compilers.
+        let min_slots = if state.resident > 0 {
+            (state.resident.div_ceil(self.units_per_slot()) + 1).min(self.target.floor)
+        } else {
+            1
+        };
+        let desired = decision.slots.max(min_slots);
+        let contended = state.held > 0 && self.turn.available_permits() == 0;
+        // Grow above the floor only when requests are contending for admission
+        // so an idle daemon does not climb to its ceiling before the first
+        // compile. Recovery from memory throttling back toward the floor is
+        // allowed even while idle.
+        let next_limit = if desired < state.limit || (desired > state.limit && contended) {
+            Some(desired)
+        } else if desired > state.limit && state.limit < self.target.floor {
+            Some(desired.min(self.target.floor))
+        } else {
+            None
+        };
+        if let Some(limit) = next_limit {
+            state.limit = limit;
             state.changed = Instant::now();
             state.reason = decision.reason;
             self.released.notify_one();
             self.resident_released.notify_one();
-        } else if decision.report_constraint && decision.slots == state.limit {
+        } else if decision.report_constraint && desired == state.limit {
             state.reason = decision.reason;
         }
     }
@@ -235,5 +274,104 @@ mod tests {
         assert!(capacity.try_acquire(1, false).is_some());
         drop(third);
         assert_eq!(capacity.status().unwrap().held_units, 0);
+    }
+
+    #[tokio::test]
+    async fn memory_throttle_below_floor_preserves_resident_compiler_slot_and_recovers_when_idle() {
+        use crate::platform::host::pressure::Pressure;
+
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 4,
+            ceiling: 8,
+            memory: Default::default(),
+            logical_cpus: 16,
+        }));
+        let resident = capacity.acquire(4, true).await;
+        // Critical memory headroom wants 1 slot, but resident holds 2 slots
+        // (4 units), so the budget stops at 3 slots to keep 1 compiler slot.
+        let critical = HostPressure {
+            cpu_busy: 10.0,
+            cpu: Pressure::default(),
+            memory: Pressure::default(),
+            io: Pressure::default(),
+            cgroup_memory: None,
+            available_bytes: Some(512 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(8 * 1024 * 1024 * 1024),
+            available_is_cgroup: true,
+        };
+        capacity.update(Some(critical));
+        assert_eq!(capacity.status().unwrap().limit, 3);
+        let compiler = capacity.acquire(2, false).await;
+        drop((compiler, resident));
+
+        // Now with no resident leases, critical headroom drops all the way to 1.
+        capacity.update(Some(critical));
+        assert_eq!(capacity.status().unwrap().limit, 1);
+
+        // Once memory recovers, an idle daemon recovers back toward floor (4)
+        // without climbing above floor.
+        capacity.state.lock().changed = Instant::now() - Duration::from_secs(10);
+        let roomy = HostPressure {
+            available_bytes: Some(64 * 1024 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(64 * 1024 * 1024 * 1024),
+            available_is_cgroup: false,
+            ..critical
+        };
+        capacity.update(Some(roomy));
+        assert_eq!(capacity.status().unwrap().limit, 2);
+
+        // At floor while idle, roomy telemetry must not climb above floor.
+        {
+            let mut state = capacity.state.lock();
+            state.limit = 4;
+            state.changed = Instant::now() - Duration::from_secs(10);
+        }
+        capacity.update(Some(roomy));
+        assert_eq!(capacity.status().unwrap().limit, 4);
+    }
+
+    #[tokio::test]
+    async fn resident_lease_and_compiler_make_progress_when_memory_throttled_to_one_slot() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 2,
+            ceiling: 12,
+            memory: Default::default(),
+            logical_cpus: 3,
+        }));
+        capacity.apply_initial_memory_cap(MemoryHeadroom {
+            available_bytes: Some(2 * 1024 * 1024 * 1024),
+            effective_memory_limit_bytes: Some(7 * 1024 * 1024 * 1024),
+            available_is_cgroup: false,
+        });
+        assert_eq!(capacity.status().unwrap().limit, 1);
+
+        // First resident lease (e.g., rustfmt or nextest requesting 1 slot = 2 units)
+        // clamps to 1 unit rather than deadlocking, leaving 1 unit for a compiler.
+        let resident = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, true))
+            .await
+            .expect("resident lease must not deadlock at 1-slot memory throttle");
+        assert_eq!(resident.units, 1);
+
+        // A second resident lease waits while the first holds the 1-slot budget.
+        let mut second_resident = std::pin::pin!(capacity.acquire(2, true));
+        assert!(
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                std::task::Poll::Ready(second_resident.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+
+        // A compiler spawned alongside the resident lease still makes progress.
+        let compiler = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, false))
+            .await
+            .expect("compiler must still fit beside the resident lease at 1-slot throttle");
+        assert_eq!(compiler.units, 1);
+
+        drop((compiler, resident));
+        let second = tokio::time::timeout(Duration::from_secs(2), second_resident)
+            .await
+            .expect("queued resident lease proceeds after the first drops");
+        assert_eq!(second.units, 1);
     }
 }

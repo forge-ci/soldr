@@ -90,12 +90,12 @@ const META_NEXT_EVENT_ID: &str = "next_event_id";
 /// Flush whenever the staged batch reaches this many rows. Picked to
 /// keep one write txn small enough to commit in a single fsync without
 /// stalling the daemon's IPC accept loop.
-const MAX_BATCH_ROWS: usize = 64;
+const MAX_BATCH_ROWS: usize = 256;
 
 /// Flush at least this often, even when fewer than [`MAX_BATCH_ROWS`]
 /// rows have accumulated. Keeps `soldr daemon status` snapshots fresh
 /// during slow builds.
-const MAX_BATCH_LATENCY: Duration = Duration::from_millis(100);
+const MAX_BATCH_LATENCY: Duration = Duration::from_secs(1);
 
 /// Bounded backpressure on the producer side. 4096 in-flight events is
 /// far more than any realistic build session generates between flushes;
@@ -204,6 +204,10 @@ trait BatchSink: Send {
     /// Release any held connection. Called when the writer goes idle and on
     /// shutdown.
     fn close(&mut self) {}
+
+    fn checkpoint(&mut self, _db_path: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 type BatchWriter = Box<dyn BatchSink>;
@@ -249,6 +253,26 @@ impl BatchSink for PersistentWriter {
     fn close(&mut self) {
         self.conn = None;
     }
+
+    fn checkpoint(&mut self, db_path: &Path) -> std::io::Result<()> {
+        if self.conn.is_none() {
+            if !db_path.try_exists()? {
+                return Ok(());
+            }
+            self.conn = Some(open_state_db(db_path)?);
+        }
+        let conn = self.conn.as_ref().expect("checkpoint connection open");
+        let busy: i32 = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(std::io::Error::other)?;
+        if busy != 0 {
+            return Err(std::io::Error::other(
+                "state database WAL checkpoint was blocked",
+            ));
+        }
+        soldr_platform::durability::record_published(db_path);
+        Ok(())
+    }
 }
 
 /// Work for the writer thread.
@@ -260,6 +284,7 @@ enum WriteJob {
         reply: oneshot::Sender<WriteReply>,
     },
     /// Close the connection, then acknowledge.
+    Checkpoint(oneshot::Sender<Result<(), String>>),
     Close(oneshot::Sender<()>),
 }
 
@@ -303,6 +328,10 @@ impl WriterThread {
                         });
                         let _ = reply.send((result, batch));
                     }
+                    WriteJob::Checkpoint(ack) => {
+                        let _ =
+                            ack.send(sink.checkpoint(&db_path).map_err(|error| error.to_string()));
+                    }
                     WriteJob::Close(ack) => {
                         sink.close();
                         let _ = ack.send(());
@@ -322,6 +351,15 @@ impl WriterThread {
             .map_err(|_| "event writer thread dropped its reply".to_string())
     }
 
+    async fn checkpoint(&self) -> Result<(), String> {
+        let (ack, rx) = oneshot::channel();
+        self.tx
+            .send(WriteJob::Checkpoint(ack))
+            .map_err(|_| "event writer thread stopped".to_string())?;
+        rx.await
+            .map_err(|_| "event writer thread dropped its checkpoint reply".to_string())?
+    }
+
     async fn close(&self) {
         let (ack, rx) = oneshot::channel();
         if self.tx.send(WriteJob::Close(ack)).is_ok() {
@@ -337,6 +375,7 @@ enum BatcherCmd {
     /// Flush whatever is buffered NOW; reply via the oneshot after the
     /// commit succeeds (or after the failed write is logged).
     Flush(oneshot::Sender<Result<(), String>>),
+    Checkpoint(oneshot::Sender<Result<(), String>>),
     /// Drain and exit. Reply via the oneshot to acknowledge.
     Shutdown(oneshot::Sender<Result<(), String>>),
 }
@@ -494,6 +533,20 @@ impl EventBatcher {
             .map_err(EventBatcherError)
     }
 
+    /// Flush event rows and checkpoint the WAL at a persistence boundary.
+    pub async fn checkpoint(&self) -> Result<(), EventBatcherError> {
+        let (ack, rx) = oneshot::channel();
+        self.tx
+            .send(BatcherCmd::Checkpoint(ack))
+            .await
+            .map_err(|_| EventBatcherError("event batcher drain task stopped".into()))?;
+        rx.await
+            .map_err(|_| {
+                EventBatcherError("event batcher dropped checkpoint acknowledgement".into())
+            })?
+            .map_err(EventBatcherError)
+    }
+
     /// Final flush + drain task exit. Called from the daemon shutdown
     /// path before the state DB is released.
     pub async fn shutdown(&self) -> Result<(), EventBatcherError> {
@@ -556,7 +609,7 @@ fn enforce_retention_cap(buf: &mut Vec<Event>, stats: &BatcherStats) {
 }
 
 /// Drain-loop entry point. Owns the in-memory staging buffer and the
-/// 100 ms heartbeat that flushes a partial batch.
+/// One-second heartbeat that flushes a partial batch.
 async fn drain_loop(
     mut rx: mpsc::Receiver<BatcherCmd>,
     writer: WriterThread,
@@ -588,18 +641,38 @@ async fn drain_loop(
                     // soldr#4344: fold every flush already queued behind this
                     // one into a single write.
                     let mut acks = vec![ack];
-                    let shutdown = absorb_queued(&mut rx, &mut buf, &mut acks, &stats);
+                    let boundary = absorb_queued(&mut rx, &mut buf, &mut acks, &stats);
                     let result = flush_batch(&mut buf, &writer, &stats).await;
                     backoff.record(&result);
                     stats.retained.store(buf.len(), Ordering::Relaxed);
                     for ack in acks {
                         let _ = ack.send(result.clone());
                     }
-                    if let Some(ack) = shutdown {
-                        if finish_shutdown(ack, &mut buf, &writer, &stats, &mut backoff).await {
-                            return;
+                    match boundary {
+                        Some(BatcherCmd::Shutdown(ack)) => {
+                            if finish_shutdown(ack, &mut buf, &writer, &stats, &mut backoff).await {
+                                return;
+                            }
                         }
+                        Some(BatcherCmd::Checkpoint(ack)) => {
+                            let result = match result {
+                                Ok(()) => writer.checkpoint().await,
+                                Err(error) => Err(error),
+                            };
+                            let _ = ack.send(result);
+                        }
+                        _ => {}
                     }
+                }
+                Some(BatcherCmd::Checkpoint(ack)) => {
+                    let result = flush_batch(&mut buf, &writer, &stats).await;
+                    backoff.record(&result);
+                    stats.retained.store(buf.len(), Ordering::Relaxed);
+                    let result = match result {
+                        Ok(()) => writer.checkpoint().await,
+                        Err(error) => Err(error),
+                    };
+                    let _ = ack.send(result);
                 }
                 Some(BatcherCmd::Shutdown(ack)) => {
                     if finish_shutdown(ack, &mut buf, &writer, &stats, &mut backoff).await {
@@ -634,7 +707,7 @@ fn absorb_queued(
     buf: &mut Vec<Event>,
     acks: &mut Vec<oneshot::Sender<Result<(), String>>>,
     stats: &BatcherStats,
-) -> Option<oneshot::Sender<Result<(), String>>> {
+) -> Option<BatcherCmd> {
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
             BatcherCmd::Insert(event) => {
@@ -642,7 +715,7 @@ fn absorb_queued(
                 enforce_retention_cap(buf, stats);
             }
             BatcherCmd::Flush(ack) => acks.push(ack),
-            BatcherCmd::Shutdown(ack) => return Some(ack),
+            cmd @ (BatcherCmd::Shutdown(_) | BatcherCmd::Checkpoint(_)) => return Some(cmd),
         }
     }
     None
@@ -662,9 +735,12 @@ async fn finish_shutdown(
     let done = result.is_ok();
     backoff.record(&result);
     if done {
+        let checkpoint = writer.checkpoint().await;
         writer.close().await;
+        let _ = ack.send(checkpoint);
+    } else {
+        let _ = ack.send(result);
     }
-    let _ = ack.send(result);
     done
 }
 

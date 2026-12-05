@@ -136,6 +136,145 @@ fn second_download_is_served_from_the_store() {
 }
 
 #[test]
+fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
+    use super::catalogue_model::{AssetTransport, ManifestEntry};
+    use super::catalogue_transport::materialize_catalogue_entry;
+    use crate::core::SoldrPaths;
+
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    runtime().block_on(async {
+        let _trees = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", "off");
+        let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
+        let (mirror, stats, store) = start_proxy(&upstream).await;
+        let _mirror = MirrorEnv::set(&mirror, true);
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let part = part();
+        let entry = ManifestEntry {
+            asset: "fixture.tar.zst".into(),
+            sha256: part.sha256.clone(),
+            size_bytes: part.size_bytes,
+            transport: AssetTransport::Multipart { parts: vec![part] },
+            owner: "forge-ci".into(),
+            repo: "proxy-fixture".into(),
+            tag: "v1".into(),
+            min_client_version: None,
+            source_path: None,
+        };
+        let first_paths = SoldrPaths::with_root(first.path().to_owned());
+        let second_paths = SoldrPaths::with_root(second.path().to_owned());
+        let _disabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "0");
+        let asset = materialize_catalogue_entry(&first_paths, &entry)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        assert!(first_paths
+            .cache
+            .join("catalogue-v2/assets")
+            .join(&entry.sha256)
+            .is_file());
+
+        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+        let asset = materialize_catalogue_entry(&second_paths, &entry)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        let direct = ManifestEntry {
+            transport: AssetTransport::Direct {
+                urls: vec![ORIGIN_URL.into()],
+            },
+            ..entry.clone()
+        };
+        let asset = materialize_catalogue_entry(&second_paths, &direct)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(asset.path()).unwrap(), BODY);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.hits.load(Ordering::SeqCst), 2);
+        assert_eq!(stored_blobs(store.path()), 1);
+
+        for kind in ["assets", "parts"] {
+            assert!(
+                !second_paths
+                    .cache
+                    .join("catalogue-v2")
+                    .join(kind)
+                    .join(&entry.sha256)
+                    .exists(),
+                "second slot persisted a private {kind} payload"
+            );
+        }
+    });
+}
+
+#[test]
+fn read_through_tree_materialization_leaves_shared_tree_and_metadata_untouched() {
+    use super::catalogue_model::{AssetTransport, ManifestEntry};
+    use crate::core::SoldrPaths;
+    use crate::fetch::extract_cache::{self, Profile};
+
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    runtime().block_on(async {
+        let shared = tempfile::tempdir().unwrap();
+        let slot = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(slot.path().to_owned());
+        let destination = tempfile::tempdir().unwrap();
+        let entry = ManifestEntry {
+            owner: "forge-ci".into(),
+            repo: "proxy-fixture".into(),
+            tag: "v1".into(),
+            asset: "bundle.tar.zst".into(),
+            transport: AssetTransport::Direct { urls: Vec::new() },
+            sha256: sha256_hex(BODY),
+            size_bytes: BODY.len() as u64,
+            min_client_version: None,
+            source_path: None,
+        };
+        let extractor = "syslib-tar-zst/1";
+        let options = extract_cache::tar_options();
+        let profile = Profile::new(&entry.sha256, extractor, options);
+        let published = shared.path().join("v1").join(profile.key());
+        assert!(extract_cache::populate(shared.path(), profile, |tree| {
+            std::fs::write(tree.join("payload"), BODY)?;
+            Ok(())
+        })
+        .unwrap());
+        let stamp = published.join("stamp.json");
+        let before = std::fs::read(&stamp).unwrap();
+        let counters = shared.path().join("stats.json");
+        let before_counters = std::fs::read(&counters).ok();
+        let _mirror = MirrorEnv::set("", false);
+        let _tree = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", shared.path());
+        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+
+        extract_cache::catalogue(
+            &paths,
+            &entry,
+            extractor,
+            options,
+            destination.path(),
+            |_, _| panic!("a warm shared tree needs no download or extraction"),
+        )
+        .await
+        .unwrap();
+        let payload = destination.path().join("payload");
+        assert_eq!(std::fs::read(&payload).unwrap(), BODY);
+        assert!(!crate::platform::fs::identity::same_file(
+            &payload,
+            &published.join("tree/payload"),
+        ));
+        assert_eq!(std::fs::read(stamp).unwrap(), before);
+        assert_eq!(std::fs::read(counters).ok(), before_counters);
+        assert!(!paths.cache.join("catalogue-v2").exists());
+        assert!(!paths.root.join("proxy").exists());
+    });
+}
+
+#[test]
 fn concurrent_misses_share_one_upstream_fetch() {
     runtime().block_on(async {
         let (upstream, count) = spawn_upstream(BODY, Duration::from_millis(300)).await;
@@ -339,11 +478,11 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
         Some(64),
         "published tree must carry its canonical digest"
     );
-    let _root = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", &root);
     let _mirror = MirrorEnv::set(mirror, true);
     let index = super::get_or_fetch().await;
     let dest = tempfile::tempdir().unwrap();
-    crate::fetch::extract_cache::catalogue(
+    crate::fetch::extract_cache::catalogue_at(
+        Some(&root),
         &crate::core::SoldrPaths::new().unwrap(),
         &index.entries[0],
         "syslib-tar-zst/1",
@@ -359,23 +498,46 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     assert_eq!(tree_hit_status(mirror, "bogus", 0).await, 400);
     assert_eq!(tree_hit_status(mirror, key, 1024 * 1024).await, 400);
     assert_eq!(stats.tree_hits.load(Ordering::Relaxed), 1);
-    let counters = std::fs::read(store.join("stats.json")).unwrap();
-    let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap();
-    assert_eq!(counters["tree_hits"], 1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let counters = std::fs::read(store.join("stats.json")).unwrap_or_default();
+            let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap_or_default();
+            if counters["tree_hits"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("tree_hits persisted to stats.json");
 }
+
+/// Serializes tests that temporarily override process-global
+/// `SOLDR_TOOLCHAIN_CATALOGUE_URL` under plain multi-threaded `cargo test`
+/// (soldr#4550).
+static TREE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn background_tree_from_one_verified_fetch() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(tree_archive(), 1, true));
 }
 
 #[test]
 fn background_tree_coalesces_concurrent_fetches() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(tree_archive(), 8, true));
 }
 
 #[test]
 fn background_tree_failure_preserves_blob() {
+    let _guard = TREE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(background_tree_case(BODY, 1, false));
 }
 

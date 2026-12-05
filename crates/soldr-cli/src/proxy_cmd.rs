@@ -226,7 +226,13 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
                 "soldr proxy listening at {scheme}://{}",
                 proxy.local_addr()?
             );
-            proxy.serve().await?;
+            let terminate = soldr_platform::process::signal::wait_for_terminate_signal();
+            proxy.serve_until(async {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = async { if !terminate.await { std::future::pending::<()>().await } } => {}
+                }
+            }).await?;
             Ok(0)
         }
         ProxyCommand::PeerProbe {

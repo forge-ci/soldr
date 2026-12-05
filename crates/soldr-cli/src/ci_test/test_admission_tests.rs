@@ -6,6 +6,7 @@ fn inputs(explicit: Option<&str>, cpus: u64, available: Option<u64>) -> Admissio
     AdmissionInputs {
         explicit: explicit.map(str::to_owned),
         logical_cpus: cpus,
+        auto_max_threads: Some(DEFAULT_AUTO_MAX_THREADS),
         memory: MemoryReading {
             available_bytes: available,
             source: if available.is_some() {
@@ -165,4 +166,70 @@ fn the_live_probe_reports_a_source_consistent_with_its_value() {
     let pinned = read_memory(Some(123));
     assert_eq!(pinned.available_bytes, Some(123 * MIB));
     assert_eq!(pinned.source, MemorySource::Override);
+}
+
+#[test]
+fn high_cpu_soft_quota_host_is_capped_by_auto_max_threads_and_scales_down_under_pressure() {
+    // 64-CPU Dell soft-mode container with ~90 GiB available: cap at 12 rather than 64.
+    let quiet_dell = resolve(&inputs(None, 64, Some(90 * GIB)));
+    assert_eq!(quiet_dell.effective_test_threads, "12");
+    assert_eq!(quiet_dell.source, "measured");
+    assert_eq!(quiet_dell.memory_capacity_tests, Some(88));
+
+    // Under multi-job memory pressure (8 GiB free), memory capacity (6) wins over cap (12).
+    let busy_dell = resolve(&inputs(None, 64, Some(8 * GIB)));
+    assert_eq!(busy_dell.effective_test_threads, "6");
+
+    // Host cap can be raised (e.g. SOLDR_NEXTEST_MAX_THREADS=16) or uncapped (None).
+    let mut raised = inputs(None, 64, Some(90 * GIB));
+    raised.auto_max_threads = Some(16);
+    assert_eq!(resolve(&raised).effective_test_threads, "16");
+
+    let mut uncapped = inputs(None, 64, Some(90 * GIB));
+    uncapped.auto_max_threads = None;
+    assert_eq!(resolve(&uncapped).effective_test_threads, "64");
+}
+
+#[test]
+fn hosted_runner_scales_to_cpus_when_roomy_and_throttles_when_tight() {
+    // 4-vCPU / 16 GiB GitHub-hosted runner (~13 GiB available) -> 4 threads.
+    assert_eq!(
+        resolve(&inputs(None, 4, Some(13 * GIB))).effective_test_threads,
+        "4"
+    );
+    // 4-vCPU / 7 GiB GitHub-hosted runner (~5.5 GiB available) -> 3 threads (no OOM).
+    assert_eq!(
+        resolve(&inputs(None, 4, Some(5_632 * MIB))).effective_test_threads,
+        "3"
+    );
+    // Ancestor cgroup headroom tighter than host MemAvailable wins.
+    let unbounded = HostResourceSnapshot {
+        cgroup_limit_unbounded: true,
+        system_available_bytes: Some(90 * GIB),
+        ..Default::default()
+    };
+    assert_eq!(
+        tightest_available_with_ancestor(&unbounded, Some(5 * GIB), None),
+        (Some(5 * GIB), MemorySource::CgroupHeadroom)
+    );
+}
+
+#[test]
+fn persistent_descriptor_supplies_optional_runner_cpus_and_nextest_max_threads() {
+    let dir = tempfile::tempdir().expect("descriptor dir");
+    let path = dir.path().join("setup-soldr.json");
+    std::fs::write(
+        &path,
+        r#"{"root":"/opt/forge/soldr","schema":1,"runner_cpus":8,"nextest_max_threads":10}"#,
+    )
+    .unwrap();
+    let hints = read_descriptor_hints_from_path(&path);
+    assert_eq!(hints.runner_cpus, Some(8));
+    assert_eq!(hints.nextest_max_threads, Some(10));
+
+    // Existing descriptors without those keys parse cleanly with None.
+    std::fs::write(&path, r#"{"root":"/opt/forge/soldr","schema":1}"#).unwrap();
+    let empty = read_descriptor_hints_from_path(&path);
+    assert_eq!(empty.runner_cpus, None);
+    assert_eq!(empty.nextest_max_threads, None);
 }

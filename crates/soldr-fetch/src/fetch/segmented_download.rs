@@ -612,7 +612,7 @@ pub(crate) async fn try_segmented_download(
     };
 
     let bytes = outcome.map_err(SegmentedFailure::fallback)?;
-    file.sync_all()
+    soldr_platform::durability::sync_before_publish(&file)
         .map_err(|e| SegmentedFailure::fallback(format!("sync failed: {e}")))?;
     let sha256 = sha256_of_file(&file)
         .map_err(|e| SegmentedFailure::fallback(format!("hash failed: {e}")))?;
@@ -620,6 +620,7 @@ pub(crate) async fn try_segmented_download(
         file: named,
         sha256,
         bytes,
+        shared: false,
     })
 }
 

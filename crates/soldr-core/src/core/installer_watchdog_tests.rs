@@ -61,15 +61,6 @@ fn unix_shell(script: &str) -> Command {
     command.args(["-c", script]);
     command
 }
-fn steady_progress_command() -> Command {
-    if is_windows_test_host() {
-        let mut command = Command::new("powershell.exe");
-        command.args(["-NoProfile", "-NonInteractive", "-Command", "1..8 | ForEach-Object { Write-Output stdout-progress; [Console]::Error.WriteLine('stderr-progress'); Start-Sleep -Milliseconds 250 }"]);
-        command
-    } else {
-        unix_shell("i=0; while [ $i -lt 24 ]; do printf '%s\\n' stdout-progress; printf '%s\\n' stderr-progress >&2; sleep 0.25; i=$((i + 1)); done")
-    }
-}
 fn chatty_capture_command() -> Command {
     if is_windows_test_host() {
         let mut command = Command::new("powershell.exe");
@@ -144,33 +135,7 @@ fn test_stall_timeout() -> Duration {
         Duration::from_millis(500)
     }
 }
-/// The safety ceiling for tests whose contract is the *stall* timeout.
-///
-/// Five of the six callers pass this as the ceiling that must **not** fire --
-/// they assert that steady or quiet-but-active work survives
-/// [`test_stall_timeout`]. The ceiling's exact value is therefore not the
-/// thing under test; it only has to sit far enough above the fixture's real
-/// runtime that host speed cannot decide the outcome.
-///
-/// It used to be 5s off Windows, against a `steady_progress_command` fixture
-/// that spawns `sh` and runs 16 sleep-and-print cycles -- about 2.4s of
-/// nominal work, so barely 2x of headroom. soldr#2968 moved the x86_64 macOS
-/// replay onto `macos-15` under Rosetta, where every one of those ~48
-/// emulated process operations costs several times more: the fixture took
-/// 5.895s and tripped the ceiling
-/// (`category=safety-ceiling total_elapsed=5s safety_ceiling=5s`), failing
-/// `steady_progress_can_outlast_the_old_deadline` for a reason that has
-/// nothing to do with the watchdog's behaviour.
-///
-/// The host branch is gone rather than given a third arm: emulation is only
-/// the slowest case we happen to have measured, and a ceiling picked to be
-/// unreachable does not need to know which host it is on. A genuinely hung
-/// installer is still caught -- by this ceiling at 30s, and long before that
-/// by the 500ms stall timeout that these tests actually exercise.
-///
-/// The sixth caller, `safety_ceiling_wins_even_when_work_keeps_progressing`,
-/// passes this as the *stall* timeout behind a 45ms ceiling; a larger value
-/// there only sharpens its assertion that the ceiling wins.
+/// Backstop for subprocess tests that exercise a shorter stall deadline.
 fn test_safety_timeout() -> Duration {
     Duration::from_secs(30)
 }
@@ -207,25 +172,16 @@ fn wait_for_test_child<P: ProgressProbe>(
 
 #[test]
 fn steady_progress_can_outlast_the_old_deadline() {
-    // The fixture writes every 250 ms for 6 s, so it outlasts this stall
-    // budget three times over and passes only if each write resets it. The
-    // budget is 8x the write interval: under a loaded gate host a 500 ms
-    // budget (3x a 150 ms interval) let one scheduling hiccup between two
-    // writes kill a healthy installer.
-    let stall = if is_windows_test_host() {
-        test_stall_timeout()
-    } else {
-        Duration::from_secs(2)
-    };
-    let mut command = steady_progress_command();
-    assert!(run_installer_command(
-        &mut command,
-        "test installer",
-        "test",
-        InstallerWatchdogConfig::for_test(stall, test_safety_timeout())
-    )
-    .unwrap()
-    .success());
+    let started = Instant::now();
+    let stall = Duration::from_secs(2);
+    let mut activity = InstallerActivity::new(started);
+    for second in 1..=6 {
+        let now = started + Duration::from_secs(second);
+        assert!(!activity.stalled(now, stall));
+        activity.observe(now, true, false);
+        assert_eq!(activity.last_output, now);
+    }
+    assert!(activity.stalled(started + Duration::from_secs(8), stall));
 }
 #[test]
 fn captured_manager_lookup_can_wait_past_the_short_command_silence_budget() {
@@ -327,28 +283,22 @@ fn quiet_active_work_does_not_false_stall() {
 }
 #[test]
 fn quiet_cpu_active_work_resets_the_watchdog() {
-    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
-        return;
+    let started = Instant::now();
+    let stall = Duration::from_secs(1);
+    let mut activity = InstallerActivity::new(started);
+    let mut probe = ProcessTreeCpuProbe {
+        root_pid: 0,
+        previous_ticks: Some(10),
+    };
+    for tick in 1..=6 {
+        let now = started + Duration::from_millis(500 * tick);
+        assert!(!activity.stalled(now, stall));
+        activity.observe(now, false, probe.observe_ticks(Some(10 + tick)));
     }
-    // Silent CPU work that outlasts the stall timeout several times over, so
-    // the test passes only if CPU progress resets the watchdog. It used to run
-    // `yes` for 0.2s against a 0.5s stall timeout: the child exited before a
-    // stall could fire, so the assertion held with the CPU probe disabled,
-    // and the work was killed mid-run, leaving a tail in which the tree's
-    // ticks dropped and the shell, descheduled on a loaded host, sat idle past
-    // 500ms and was reported as a stall. `exec awk` makes the busy loop the
-    // whole tree and lets it end on its own: no idle tail. The 1s stall
-    // timeout absorbs scheduling gaps; the loop spins for 2-3s (`systime`
-    // has 1s resolution).
-    let mut command =
-        unix_shell("exec awk 'BEGIN { end = systime() + 3; while (systime() < end) {} }'");
-    let result = run_installer_command(
-        &mut command,
-        "quiet compiler simulation",
-        "compile",
-        InstallerWatchdogConfig::for_test(Duration::from_secs(1), test_safety_timeout()),
-    );
-    assert!(result.unwrap().success());
+    assert_eq!(activity.last_output, started);
+    let deadline = started + Duration::from_secs(4);
+    activity.observe(deadline, false, probe.observe_ticks(Some(16)));
+    assert!(activity.stalled(deadline, stall));
 }
 #[test]
 fn watchdog_terminates_the_installer_process_group() {

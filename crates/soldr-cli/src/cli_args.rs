@@ -195,7 +195,7 @@ same embedded service. To use an external cache wrapper, set\n\
         help = "Cap concurrent daemon compiles (soldr#1761)",
         long_help = "Cap the number of compiles the daemon runs concurrently.
 
-Equivalent to SOLDR_JOBS=N, with precedence over `[jobs].max_parallel_compiles` in config.toml and the legacy ZCCACHE_MAX_PARALLEL_COMPILES. These settings select a fixed cap. With none set, Linux adjusts the compile budget using CPU utilization, host and cgroup pressure, and available memory. The floor is the topology-based default (10 on an 8-core/16-thread host). Set SOLDR_ADAPTIVE_ADMISSION=0 or `[jobs].adaptive = false` to use the floor as a fixed cap, or `[jobs].adaptive_ceiling` to override the default ceiling of four times the logical CPU count. Other operating systems use the fixed floor.
+Equivalent to SOLDR_JOBS=N, with precedence over `[jobs].max_parallel_compiles` in config.toml and the legacy ZCCACHE_MAX_PARALLEL_COMPILES. These settings select a fixed cap. With none set, the daemon adjusts the compile budget using CPU utilization, available memory headroom (including Linux cgroup v2 limits), and Linux PSI. The topology-based default (10 on an 8-core/16-thread host) is the nominal floor, and memory pressure can throttle further down to 1 slot. Set SOLDR_ADAPTIVE_ADMISSION=0 or `[jobs].adaptive = false` to use the topology default as a fixed cap, or `[jobs].adaptive_ceiling` to override the default ceiling of four times the logical CPU count.
 
 This governs the daemon, not cargo. `--jobs` is soldr's own flag at every position, so `soldr build --jobs 1` caps the daemon and leaves cargo's parallelism at its default (soldr#2786).
 
@@ -235,6 +235,15 @@ impl Cli {
     /// Lives here rather than in `run_cli` so the flag and its effect stay in
     /// one file; the dispatch path just calls this once.
     pub(crate) fn export_global_env(&self) {
+        // soldr#4447: publish `--no-cache` as `SOLDR_CACHE_ENABLED=0` so any
+        // nested soldr invocation (for example cargo-dylint re-entering via
+        // the child cargo shim) preserves the caller's explicit no-cache choice.
+        if self.no_cache {
+            std::env::set_var(
+                crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+                crate::cache_lib::CACHE_DISABLED_VALUE,
+            );
+        }
         // soldr#1766.
         if self.allow_unpinned {
             std::env::set_var(crate::toolchain::ALLOW_UNPINNED_ENV_VAR, "1");
@@ -553,7 +562,7 @@ pub(crate) enum Commands {
     /// `component` and `rust-toolchain.toml` declares a `channel`,
     /// soldr automatically inserts `--toolchain <channel>` after the
     /// subcommand (unless the user already passed `--toolchain`).
-    /// Every other invocation is forwarded verbatim.
+    /// Explicit `run <toolchain>` puts that toolchain's bin directory first on PATH.
     Rustup {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -736,6 +745,15 @@ pub(crate) enum Commands {
         /// Destination archive path. Suggest the `.tar.zst` suffix.
         #[arg(long, value_name = "FILE")]
         output: Option<std::path::PathBuf>,
+        /// zstd compression level: 1..=22, a negative "fast" level, or `none`
+        /// (= 1). Defaults to 19 (release packaging default).
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = crate::cache_lib::zstd_level::parse_zstd_level,
+            allow_negative_numbers = true
+        )]
+        zstd_level: Option<i32>,
     },
 
     /// Prepare the cross-compile toolchain for a target triple

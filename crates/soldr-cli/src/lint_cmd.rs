@@ -6,7 +6,7 @@
 //! resolution without compiler-cache startup for deny, audit, or machete.
 
 use crate::cargo_front_door;
-use crate::cargo_metadata_soldr::LintStep;
+use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
 use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
@@ -15,6 +15,9 @@ use crate::lint_steps::{self, PlannedStep};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::Duration;
+
+#[path = "lint_attest_plan.rs"]
+pub(crate) mod attest_plan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LintMode {
@@ -45,6 +48,9 @@ struct LintPlan {
     fmt_fix: bool,
     /// `--check`: verify formatting only, never rewrite.
     check_only: bool,
+    /// `--remote-only`: require remote worker execution and signed v2
+    /// attestation, failing closed without local Rust compilation (soldr#4490).
+    remote_only: bool,
 }
 
 impl LintPlan {
@@ -88,13 +94,15 @@ impl LintPlan {
         scope.retain(|arg| arg != "--cross-dylint");
         let check_only = scope.iter().any(|arg| arg == "--check");
         scope.retain(|arg| arg != "--check");
+        let remote_only_flag = scope.iter().any(|arg| arg == "--remote-only");
+        scope.retain(|arg| arg != "--remote-only");
         let ci_format = extract_ci_format(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Rust | LintMode::All)
-            && (host_only || cross_dylint || !explicit_targets.is_empty())
+            && (host_only || cross_dylint || remote_only_flag || !explicit_targets.is_empty())
         {
             return Err(SoldrError::Other(
-                "lint: --target, --host-only, and --cross-dylint are only valid for the rust or all suites".into(),
+                "lint: --target, --host-only, --cross-dylint, and --remote-only are only valid for the rust or all suites".into(),
             ));
         }
         if host_only && cross_dylint {
@@ -112,6 +120,7 @@ impl LintPlan {
             cross_dylint,
             fmt_fix: false,
             check_only,
+            remote_only: remote_only_flag,
         })
     }
 
@@ -167,6 +176,7 @@ impl LintPlan {
             cross_dylint: false,
             fmt_fix: false,
             check_only: false,
+            remote_only: false,
         })
     }
 
@@ -220,6 +230,7 @@ impl LintPlan {
         all_features: bool,
         cross_targets: &[String],
         profile: Option<&crate::cargo_metadata_canonical::CanonicalProfile>,
+        dylint_targets: Option<&[DylintTarget]>,
     ) -> Result<Vec<(LintStep, String, Vec<String>)>, SoldrError> {
         let mut compiler_scope = self.scope.clone();
         if all_features && profile.is_none() {
@@ -256,25 +267,36 @@ impl LintPlan {
             ));
         }
 
-        // soldr#3930: a workspace whose Dylint is pre-expansion (it forbids
-        // `#[cfg]` outside the platform boundary) cannot be linted with
-        // `--all-targets`, because test and bench targets are full of it.
-        // When the caller named a target scope, pass exactly that scope; only
-        // an unscoped call keeps today's `--all-targets`.
+        // soldr#3930 / soldr#4537: a workspace whose Dylint is pre-expansion
+        // (it forbids `#[cfg]` outside the platform boundary) cannot be linted
+        // with `--all-targets`, because test and bench targets are full of it.
+        // Precedence: explicit CLI target selectors > declarative
+        // `[workspace.metadata.soldr.lint].dylint_targets` > `--all-targets`.
         let mut dylint = vec!["dylint".into(), "--all".into(), "--".into()];
         dylint.push("--workspace".into());
         if !has_target_selector(&compiler_scope) {
-            dylint.push("--all-targets".into());
+            if let Some(targets) = dylint_targets {
+                dylint.extend(targets.iter().map(|target| target.cargo_flag().to_string()));
+            } else {
+                dylint.push("--all-targets".into());
+            }
         }
         dylint.extend(compiler_scope);
         if let Some(profile) = profile {
+            let mut dylint_scope = self.scope.clone();
+            if !has_target_selector(&dylint_scope) {
+                if let Some(targets) = dylint_targets {
+                    dylint_scope
+                        .extend(targets.iter().map(|target| target.cargo_flag().to_string()));
+                }
+            }
             dylint = vec!["dylint".into(), "--all".into(), "--".into()];
             dylint.extend(
                 cargo_front_door::canonical::scoped_args(
                     profile,
                     cargo_front_door::canonical::CompilingVerb::Check,
                     &crate::core::TargetTriple::host()?.triple(),
-                    &self.scope,
+                    &dylint_scope,
                 )
                 .into_iter()
                 .skip(1),
@@ -310,7 +332,7 @@ impl LintPlan {
         cross_targets: &[String],
     ) -> Result<Vec<Vec<String>>, SoldrError> {
         Ok(self
-            .rust_step_args(all_features, cross_targets, None)?
+            .rust_step_args(all_features, cross_targets, None, None)?
             .into_iter()
             .map(|(_, _, args)| args)
             .collect())
@@ -340,6 +362,7 @@ impl LintPlan {
             all_features,
             cross_targets,
             profile.as_ref().map(|(profile, _)| profile),
+            config.dylint_targets.as_deref(),
         )?;
         let mut plan = Vec::new();
         for kind in &config.steps {
@@ -630,6 +653,9 @@ pub(crate) async fn run_lint(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
+    if args.first().is_some_and(|arg| arg == "attest-plan") {
+        return attest_plan::run(&args[1..], cache_enabled, trust_inherited_soldr_env).await;
+    }
     if args.first().is_some_and(|arg| arg == "plan") {
         return crate::lint_attest::print_plan(&args[1..]);
     }
@@ -656,6 +682,18 @@ pub(crate) async fn run_lint(
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
+            if crate::remote_build::auto::remote_only::remote_only_requested(plan.remote_only) {
+                let host = crate::pyo3_detect::host_triple().to_owned();
+                let mut all_targets = vec![host];
+                all_targets.extend(cross_targets.iter().cloned());
+                return crate::remote_build::auto::remote_only::run_remote_only_lint(
+                    args,
+                    cache_enabled,
+                    &all_targets,
+                    plan.cross_dylint,
+                )
+                .await;
+            }
             let mut steps = plan.rust_plan(false, &cross_targets)?;
             if cargo_front_door::porcelain_lint::requested() {
                 // soldr#3958: one folded summary for the whole plan.

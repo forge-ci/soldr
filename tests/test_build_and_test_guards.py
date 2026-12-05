@@ -62,7 +62,9 @@ BUILD_LOGS_UPLOAD = "Upload build log artifacts"
 ZCCACHE_STORE = "Restore Tier-2 zccache object store (soldr#3039)"
 ZCCACHE_SAVE = "Save Tier-2 zccache object store (soldr#3102)"
 ZCCACHE_SCRUB = "Scrub runtime coordination state from the object store (soldr#3039)"
-ZCCACHE_STORE_PATH = "${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state"
+# soldr#4442: workspace-relative path so Dell and hosted runners hash one
+# identical @actions/cache version; attached into SOLDR_CACHE_DIR/cache/zccache/daemon-state.
+ZCCACHE_STORE_PATH = ".soldr-actions-cache/zccache-daemon-state"
 CACHE_ENV_VARS = ("SOLDR_CACHE_DIR", "ZCCACHE_CACHE_DIR")
 CACHE_SHELL_ASSIGNMENT = re.compile(
     r"^(?:(?:export|env)\s+)?(?:SOLDR_CACHE_DIR|ZCCACHE_CACHE_DIR)\s*="
@@ -248,11 +250,10 @@ def test_ci_test_is_the_only_host_test_orchestration_entrypoint() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, CI_TEST_RUN)
     assert workflow.count(f"- name: {CI_TEST_RUN}") == 1
-    # soldr#2996 Phase 8: 2 after measurement (3 runs vs 6 baseline runs,
-    # 4.0 min median saving, zero TIMEOUT lines). Pinned exactly rather
-    # than as a range -- the resource contract is a deliberate number, so
-    # the next change to it should be visible in review.
-    assert 'NEXTEST_TEST_THREADS: "4"' in workflow
+    # soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML so
+    # `soldr ci-test` auto-sizes concurrency from CPUs, cgroup/host memory,
+    # and runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells).
+    assert "NEXTEST_TEST_THREADS:" not in workflow
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
     assert "bootstrap_wrapper" not in body
     assert workflow.count("- name: Hand off bootstrap broker to source revision") == 1
@@ -353,9 +354,24 @@ def test_the_ci_test_run_persists_cargos_fingerprint_stderr() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     body = _step_body(workflow, CI_TEST_RUN)
     assert 'mkdir -p "$SOLDR_CACHE_DIR/logs"' in body
-    assert f'2> >(tee -a "{FINGERPRINT_LOG}" >&2)' in body
+    assert f'2> >(tee -a "{FINGERPRINT_LOG}") |' in body
     assert 'SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr"' in body
     assert 'ci-test --target "${{ inputs.target }}"' in body
+
+
+def test_host_validation_publishes_output_before_cache_shutdown() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    validation = _step_body(workflow, CI_TEST_RUN)
+    upload = _step_body(workflow, "Upload prescribed host validation output")
+    stop = _step_body(workflow, FINAL_CACHE_STOP)
+    assert "set -euo pipefail" in validation
+    assert 'tee "$SOLDR_CACHE_DIR/logs/ci-test.log" |' in validation
+    assert "$GITHUB_STEP_SUMMARY" in validation
+    assert "if: always()" in upload
+    assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload
+    assert workflow.index(validation) < workflow.index(upload) < workflow.index(stop)
+    assert "timeout-minutes: 2" in stop
+    assert "cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30" in stop
 
 
 def test_the_journal_report_runs_between_the_index_and_the_upload() -> None:
@@ -551,8 +567,8 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
     assert (
-        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}"
-        in save
+        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' "
+        "&& steps.host_ci_cache_stop.outcome == 'success' }}" in save
     )
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save
@@ -582,3 +598,16 @@ def test_the_object_store_is_registered_in_the_ownership_manifest() -> None:
     assert entry["workflow"] == "_build-and-test.yml"
     assert entry["mechanism"] == "actions/cache"
     assert entry["step"] == ZCCACHE_STORE
+
+
+def test_build_log_upload_uses_v7_and_skips_green_runs() -> None:
+    """soldr#4548: upload diagnostic build logs only on failure/cancellation."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    body = _step_body(workflow, UPLOAD_BUILD_LOGS)
+    assert (
+        "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7" in body
+    )
+    assert (
+        "if: (failure() || cancelled()) && steps.host_ci_cache.outcome == 'success'"
+        in body
+    )

@@ -1,7 +1,7 @@
 //! Pull-only OCI distribution endpoints backed by the download proxy's CAS.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
@@ -284,28 +284,37 @@ async fn fill_blob(
     digest: &str,
     key: &str,
 ) -> io::Result<(File, u64, bool)> {
-    let mut temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp"))
+    let temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp"))
         .or_else(|_| tempfile::NamedTempFile::new())?;
+    let mut output = tokio::fs::File::from_std(temp.reopen()?);
     let mut hash = Sha256Hasher::new();
     let mut size = 0;
     while let Some(chunk) = next_asset_chunk(response).await? {
         hash.update(chunk.as_ref());
-        temp.write_all(chunk.as_ref())?;
+        output.write_all(chunk.as_ref()).await?;
         size += chunk.as_ref().len() as u64;
     }
+    output.flush().await?;
+    drop(output);
     let file = temp.reopen()?;
     let verified = hash.finalize().to_hex() == digest;
-    if verified
-        && temp.as_file().sync_all().is_ok()
-        && fs::create_dir_all(path.parent().unwrap_or(&inner.store)).is_ok()
-        && temp.persist(path).is_ok()
-    {
-        let _ = store::index_record(&inner.store, key, digest);
+    if verified {
+        let store_dir = inner.store.clone();
+        let path = path.to_path_buf();
+        let key = key.to_owned();
+        let digest = digest.to_owned();
+        tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(path.parent().unwrap_or(&store_dir))?;
+            store::persist(temp, &path)?;
+            store::index_record(&store_dir, &key, &digest)
+        })
+        .await
+        .ok();
     }
     Ok((file, size, verified))
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Manifest {
     digest: String,
     content_type: Option<String>,
@@ -418,13 +427,20 @@ async fn fill_manifest(
         etag: header_str(&response, "etag").map(str::to_owned),
     };
     let path = blob_path(&inner.store, &stored.digest);
-    if path.is_file() || store::write_atomic(&inner.store, &path, &body).is_ok() {
-        let digest_url = origin_url(inner, pull.host, &pull.path(&digest_header));
-        save_metadata(&inner.store, &format!("oci:{digest_url}"), &stored);
-        if pull.digest().is_none() {
-            save_metadata(&inner.store, key, &stored);
+    let store_dir = inner.store.clone();
+    let digest_url = origin_url(inner, pull.host, &pull.path(&digest_header));
+    let tag_key = pull.digest().is_none().then(|| key.to_owned());
+    let metadata = stored.clone();
+    let body = tokio::task::spawn_blocking(move || {
+        if path.is_file() || store::write_atomic(&store_dir, &path, &body).is_ok() {
+            save_metadata(&store_dir, &format!("oci:{digest_url}"), &metadata);
+            if let Some(key) = tag_key {
+                save_metadata(&store_dir, &key, &metadata);
+            }
         }
-    }
+        body
+    })
+    .await?;
     let size = body.len() as u64;
     send_head(
         socket,

@@ -111,8 +111,31 @@ fn newest_catalogue_version_for_slug(index: &ManifestIndex, slug: &str) -> Optio
         .map(|(_, version)| version.to_string())
 }
 
-async fn resolve_python_version_for_slug(slug: &str) -> Result<String, SoldrError> {
+async fn resolve_python_version_for_slug(
+    paths: &SoldrPaths,
+    slug: &str,
+) -> Result<String, SoldrError> {
     if let Some(version) = requested_python_version() {
+        return Ok(version);
+    }
+    // soldr#4319: if SOLDR_TOOLCHAIN_LOWER already holds a stamped Python
+    // sysroot for `slug`, pick its newest version without fetching the catalogue.
+    let python_root = paths.bin.join("syslib").join("python");
+    let mut lower_versions = Vec::new();
+    for candidate_root in super::toolchain_lower::bin_candidates(paths, &python_root) {
+        if let Ok(entries) = std::fs::read_dir(&candidate_root) {
+            for entry in entries.flatten() {
+                let version = entry.file_name().to_string_lossy().into_owned();
+                let bundle = entry.path().join(slug);
+                if bundle.join(".complete").is_file() && bundle.join("package").is_dir() {
+                    if let Some(key) = version_key(&version) {
+                        lower_versions.push((key, version));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, version)) = lower_versions.into_iter().max_by_key(|(key, _)| *key) {
         return Ok(version);
     }
     // soldr#2951: `get_or_fetch` hands back an `Arc`, which needs a binding
@@ -146,7 +169,7 @@ pub async fn ensure_python_sysroot(
                 .collect::<Vec<_>>()
         ))
     })?;
-    let version = resolve_python_version_for_slug(slug).await?;
+    let version = resolve_python_version_for_slug(paths, slug).await?;
     let root = super::syslib_common::ensure_syslib_bundle(paths, "python", &version, slug).await?;
     Ok(PythonSysroot { root, version })
 }

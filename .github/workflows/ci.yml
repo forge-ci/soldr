@@ -99,9 +99,16 @@ jobs:
       actions: write
 
   # Query Signal once for the x64 Linux jobs in this workflow.
+  # `id-token: write` is required statically by GitHub Actions because
+  # `_ci-cross-build-linux.yml`'s `cross-build` job requests OIDC; `fleet`
+  # itself runs `route_only: true` and never touches OIDC.
   fleet:
     name: Select runner fleet
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       route_only: true
 
@@ -112,22 +119,18 @@ jobs:
   # on it.
   cancel-superseded:
     name: Cancel superseded queue runs
-    needs: fleet
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts/cancel_superseded.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
       - name: Cancel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,14 +168,16 @@ jobs:
           # "Update branch" merge head through its attested first parent.
           fetch-depth: 0
           # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read. The Dells' ~1 MB/s GitHub link made the
-          # full fetch take 1-3.5 min (tests/test_ci_checkout_depth.py).
+          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
           filter: blob:none
       # The selector executes base-repository code, never the PR helper.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-selector
+          filter: blob:none
+          sparse-checkout: .github/scripts/ci_mode.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -217,22 +222,23 @@ jobs:
           # `git diff --name-only base...head` needs commits and trees only.
           fetch-depth: 0
           # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read. The Dells' ~1 MB/s GitHub link made the
-          # full fetch take 1-3.5 min (tests/test_ci_checkout_depth.py).
+          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
           filter: blob:none
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-policy
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_path_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Select path-scoped CI jobs
         id: select
-        run: uv run --no-project --python 3.13 python .ci-policy/.github/scripts/ci_path_policy.py
+        run: python3 .ci-policy/.github/scripts/ci_path_policy.py
 
   # A Markdown-only PR must still report a lint verdict. Keep this no-op
   # separate from the real Lint job so docs do not allocate the toolchain and
@@ -288,6 +294,7 @@ jobs:
       # soldr#3024: check_nextest_bare_cargo.py (in the gate below) needs rg.
       - name: Install ripgrep
         run: |
+          if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
 
@@ -298,7 +305,7 @@ jobs:
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
       - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           cache: false
           build-cache: false
@@ -310,7 +317,10 @@ jobs:
 
       # The bootstrap release predates the cross-Clippy compiler fixes.
       # Use the checked-out Soldr for the hosted attestation, as Linux x64
-      # does for its ci-test driver.
+      # does for its ci-test driver. Hand off the bootstrap daemon/broker
+      # cleanly and keep setup-soldr's persistent SOLDR_CACHE_DIR so
+      # cross-target SDKs/syslibs are reused instead of re-downloaded on
+      # every hosted lint run.
       - name: Build Soldr for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
@@ -319,8 +329,12 @@ jobs:
         run: |
           soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
           install -D "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
+          soldr cache shutdown --shutdown-timeout-seconds 30 || soldr zccache stop
+          soldr broker remove
           printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"
-          printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
+          if [ -z "${SOLDR_CACHE_DIR:-}" ]; then
+            printf 'SOLDR_CACHE_DIR=%s\n' "$RUNNER_TEMP/soldr-hosted-lint/cache" >> "$GITHUB_ENV"
+          fi
 
       - name: Local gate (lint lane)
         env:
@@ -333,9 +347,9 @@ jobs:
 
   signed-lint:
     name: Signed lint attestations
-    needs: lint
+    needs: [fleet, lint]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -376,6 +390,7 @@ jobs:
       # The Nextest launch guard's tests call rg directly.
       - name: Install ripgrep
         run: |
+          if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
@@ -456,7 +471,7 @@ jobs:
 
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -577,6 +592,8 @@ jobs:
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
@@ -635,7 +652,7 @@ jobs:
       # uses a published soldr solely to build the source driver (soldr#3934).
       - name: Set up soldr for bootstrap build
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           toolchain: 1.98.1
           cook-delta: false
@@ -667,14 +684,31 @@ jobs:
           "$RUNNER_TEMP/soldr-bin/soldr" --version
           printf '%s\n' "${{ needs.ci-mode.outputs.checkout_sha }}" > "$RUNNER_TEMP/soldr-bin/source-sha"
 
+      # forge-ci/gh-runner#558: pre-compress the ~225 MiB dev ELF at zstd -9
+      # using soldr's built-in multi-threaded archive encoder before wrapping
+      # in a compression-level: 0 zip so self-hosted Dell runners behind the
+      # ~30-35 Mbps WAN uplink don't push raw bytes while still skipping
+      # single-threaded Node.js zlib in upload-artifact.
+      - name: Package bootstrap soldr artifact (zstd -9)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soldr-bootstrap-artifact"
+          "$RUNNER_TEMP/soldr-bin/soldr" archive \
+            --stage-dir "$RUNNER_TEMP/soldr-bin" \
+            --output "$RUNNER_TEMP/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst" \
+            --zstd-level 9
+          ls -lh "$RUNNER_TEMP/soldr-bin/soldr" \
+            "$RUNNER_TEMP/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst"
+
       - name: Upload bootstrap soldr artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: soldr-ci-bootstrap-linux-gnu
-          path: ${{ runner.temp }}/soldr-bin
+          path: ${{ runner.temp }}/soldr-bootstrap-artifact/soldr-ci-bootstrap-linux-gnu.tar.zst
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+          compression-level: 0 # already zstd -9 compressed above
 
   # soldr#1051 / #1038: all cross-builds go through the consolidated
   # _ci-cross-build-linux.yml workflow on ubuntu-24.04. Each pair
@@ -702,12 +736,21 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-gnu
       artifact_name: soldr-ci-e2e-linux-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      # No paired target-run consumer (see comment above); don't upload an
+      # unread ~500 MiB artifact over the shared WAN uplink (gh-runner#558).
+      upload_test_archive: false
+      artifact_priority: low
 
   # ---------- Linux ARM64 (gnu) ----------
   e2e-linux-arm64-build:
@@ -715,6 +758,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-gnu
@@ -727,6 +775,11 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: ubuntu-24.04-arm
@@ -748,6 +801,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-unknown-linux-musl
@@ -760,6 +818,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -781,6 +844,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-unknown-linux-musl
@@ -793,6 +861,11 @@ jobs:
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: ubuntu-24.04-arm
@@ -808,6 +881,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-apple-darwin
@@ -815,12 +893,18 @@ jobs:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
       upload_test_archive: true
+      artifact_priority: high
 
   e2e-macos-x64:
     name: run x86_64-apple-darwin archive (macOS Intel)
     needs: [ci-mode, e2e-macos-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-x64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       target: x86_64-apple-darwin
       runs_on: macos-15-intel
@@ -836,6 +920,11 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-apple-darwin
@@ -843,12 +932,18 @@ jobs:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
       upload_test_archive: true
+      artifact_priority: high
 
   e2e-macos-arm64:
     name: run aarch64-apple-darwin archive (macOS ARM)
     needs: [ci-mode, e2e-macos-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       target: aarch64-apple-darwin
       runs_on: macos-15
@@ -862,18 +957,29 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-x64:
     name: target-run x86_64-pc-windows-msvc
     needs: [ci-mode, e2e-windows-x64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-2025
@@ -896,18 +1002,29 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: x86_64-pc-windows-gnu
       artifact_name: soldr-ci-e2e-windows-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-x64-gnu:
     name: target-run x86_64-pc-windows-gnu
     needs: [ci-mode, e2e-windows-x64-gnu-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-2025
@@ -930,18 +1047,29 @@ jobs:
     needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
       target: aarch64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       bootstrap_artifact_name: soldr-ci-bootstrap-linux-gnu
+      artifact_priority: high
 
   e2e-windows-arm64:
     name: target-run aarch64-pc-windows-msvc
     needs: [ci-mode, e2e-windows-arm64-build]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-target-run.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: windows-11-arm
@@ -983,6 +1111,8 @@ jobs:
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
@@ -1036,6 +1166,16 @@ jobs:
         with:
           name: soldr-ci-bootstrap-linux-gnu
           path: ${{ runner.temp }}/soldr-bin
+
+      - name: Unpack shared bootstrap soldr artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive "$RUNNER_TEMP/soldr-bin/soldr-ci-bootstrap-linux-gnu.tar.zst" \
+            --dest "$RUNNER_TEMP/soldr-bin" \
+            --if-exists \
+            --remove-archive
 
       - name: Prepare Rust toolchain and target through Soldr
         shell: bash
@@ -1198,7 +1338,7 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
-        uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48
+        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
           toolchain: 1.98.1
           cook-delta: false
@@ -1256,6 +1396,12 @@ jobs:
       - name: Live SOLDR_LINKER=reld fetch + link probe
         shell: bash
         run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive dist/package.tar.zst \
+            --dest dist/package \
+            --if-exists \
+            --remove-archive
           # soldr#3539: the artifact ships soldr once; derive soldr-daemon.
           cp dist/package/soldr.exe dist/package/soldr-daemon.exe
           uv run --no-project --python 3.13 python \
@@ -1284,6 +1430,12 @@ jobs:
           path: dist
       - name: Live SOLDR_LINKER=reld fetch + link probe
         run: |
+          set -euo pipefail
+          python .github/scripts/ci_artifact_archive.py unpack \
+            --archive dist/package.tar.zst \
+            --dest dist/package \
+            --if-exists \
+            --remove-archive
           # soldr's own daemon spawn needs the sidecar binary executable too
           # (soldr#3276 §6 CI iteration: a daemon spawn "Permission denied"
           # on macOS traced back to only `soldr` itself being chmod +x'd).
@@ -1300,6 +1452,9 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/setup-soldr-action.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
@@ -1308,6 +1463,9 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/cook-size-gate.yml
+    permissions:
+      contents: read
+      id-token: write
     with:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
 
@@ -1316,6 +1474,9 @@ jobs:
     needs: ci-mode
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'macos-replay' }}
     uses: ./.github/workflows/macos-recovery-replay.yml
+    permissions:
+      contents: read
+      id-token: write
     secrets: inherit
 
   # ---------- Cancel-on-first-failure sentinels (soldr#3037 follow-up) ----------
@@ -1387,6 +1548,11 @@ jobs:
         with:
           # Policy and contracts come from reviewed base code.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_full_coverage.py
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -1413,6 +1579,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      id-token: write
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
@@ -1430,6 +1597,14 @@ jobs:
         with:
           # Policy and contracts come from reviewed base code.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/ci_summary.py
+            .github/scripts/ci_full_coverage.py
+            .github/scripts/ci_mode.py
+            ci/summary-contract.json
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -1449,6 +1624,17 @@ jobs:
           path: ${{ runner.temp }}/ci-summary.json
           retention-days: 7
           if-no-files-found: warn
+      - name: Purge ephemeral run artifacts from Forge artifact cache
+        if: ${{ always() && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+        run: |
+          if python3 .github/scripts/forge_artifact_transfer.py purge-prefix --help >/dev/null 2>&1; then # stdio-ok: feature-probe purge-prefix subcommand on base.sha checkout
+            python3 .github/scripts/forge_artifact_transfer.py purge-prefix \
+              --oidc \
+              --prefix "soldr/${GITHUB_RUN_ID}/" \
+              --best-effort
+          fi
 
   cancel-on-bootstrap-failure:
     name: Cancel run (bootstrap soldr failed)
@@ -1500,8 +1686,8 @@ jobs:
     name: End-of-queue cache janitor
     needs: [fleet, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -1509,11 +1695,13 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: ci.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f

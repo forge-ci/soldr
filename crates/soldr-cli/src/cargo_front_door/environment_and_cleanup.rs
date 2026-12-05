@@ -235,6 +235,21 @@ fn cleanup_after_aborted_cargo_run(
 }
 
 fn cleanup_target_incremental_dirs_after_aborted_build(target_dir: &std::path::Path) -> usize {
+    // soldr#4487: never remove incremental dirs while another live Cargo build
+    // holds a `.cargo-lock` anywhere under `target_dir`.
+    let _cargo_locks = match crate::cache_lib::cargo_lock::probe(target_dir) {
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Active(lock)) => {
+            eprintln!(
+                "soldr: skipping incremental dir cleanup under {}: active cargo lock at {} (soldr#4487)",
+                target_dir.display(),
+                lock.display()
+            );
+            return 0;
+        }
+        Err(_) => return 0,
+    };
+
     let mut candidates = Vec::new();
     collect_incremental_dir_candidates(target_dir, &mut candidates);
     candidates.sort();
@@ -301,12 +316,13 @@ fn augment_aborted_cargo_error(
         cleanup.summary()
     ));
     if timeout {
+        // soldr#4203: never recommend ZCCACHE_DISABLE=1 on daemon/compile stalls.
         message.push_str(
-            "; if the next build still stalls, run `ZCCACHE_DISABLE=1 soldr cargo clean -p <crate>` \
-             or remove the affected target/*/incremental directory, then retry the same command \
-             as `ZCCACHE_DISABLE=1 soldr cargo <same args>`; use \
-             `soldr logs paths` to inspect durable logs, and lower \
-             `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
+            "; if the next build still stalls, check `soldr daemon status` or run \
+             `soldr daemon restart`, run `soldr cargo clean -p <crate>` or remove \
+             the affected target/*/incremental directory; use `soldr logs paths` to \
+             inspect durable logs, and lower `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or \
+             `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
         );
     }
     SoldrError::Other(message)

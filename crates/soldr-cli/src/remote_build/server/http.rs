@@ -10,6 +10,7 @@ use super::{dispatch, finished_output, key, publish_session_failure, run_session
 use crate::attestation_stats::{live::LiveTracker, outbox};
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 use crate::remote_build::access::SessionAccess;
+use crate::remote_build::attestation_v2::{AttestationSigner, ATTESTATION_KEY_ENV};
 use crate::remote_build::auth::RunnerAuth;
 use crate::remote_build::wire::{self, Fetch};
 use crate::remote_build::{artifacts, control, retention};
@@ -22,6 +23,7 @@ struct RunnerState {
     artifact_streams: u8,
     worker: retention::Connection,
     live: Arc<LiveTracker>,
+    signer: Arc<AttestationSigner>,
 }
 
 pub(in crate::remote_build) async fn serve(
@@ -31,19 +33,50 @@ pub(in crate::remote_build) async fn serve(
     slot_limit: Option<u32>,
     artifact_streams: u8,
 ) -> io::Result<i32> {
+    serve_with_attestation_key(listener, root, auth, slot_limit, artifact_streams, None).await
+}
+
+pub(in crate::remote_build) async fn serve_with_attestation_key(
+    listener: tokio::net::TcpListener,
+    root: PathBuf,
+    auth: RunnerAuth,
+    slot_limit: Option<u32>,
+    artifact_streams: u8,
+    attestation_key_file: Option<PathBuf>,
+) -> io::Result<i32> {
     fs::create_dir_all(root.join("blobs"))?;
     fs::create_dir_all(root.join("sessions"))?;
     retention::prepare(&root)?;
+    let canonical_root = root.canonicalize()?;
+    let key_path = attestation_key_file
+        .or_else(|| {
+            std::env::var_os(ATTESTATION_KEY_ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| {
+            canonical_root
+                .join("credentials")
+                .join("attestation-v2.key")
+        });
+    let worker_name = kernal_api::platform::host::hostname();
+    let signer = Arc::new(AttestationSigner::load_or_create(&key_path, worker_name)?);
+    eprintln!(
+        "soldr remote attestation v2 public key: {} (key_id={})",
+        signer.public_key_hex(),
+        signer.key_id()
+    );
     let live = LiveTracker::new(&root);
     outbox::start(&root, Arc::clone(&live));
-    retention::maintain(root.canonicalize()?);
+    retention::maintain(canonical_root.clone());
     let state = RunnerState {
-        root: root.canonicalize()?,
+        root: canonical_root,
         auth,
         slot_limit,
         artifact_streams,
         worker: retention::Connection::default(),
         live,
+        signer,
     };
     let server = Server::from_listener(
         listener,
@@ -133,6 +166,7 @@ async fn handle(
         artifact_streams,
         worker,
         live,
+        signer,
     } = state;
     let Some(access) =
         SessionAccess::authorize(&auth, request.header("authorization"), operation == "start")
@@ -150,7 +184,7 @@ async fn handle(
             Err(error) => return request_error(error),
         };
         return control::stream_run(move |sink| {
-            let result = run_session(&root, &id, slot_limit, Some(sink), &output, &live);
+            let result = run_session(&root, &id, slot_limit, Some(sink), &output, &live, &signer);
             if let Err(error) = &result {
                 if !output.path().join("output/attestation.json").is_file() {
                     if let Err(publish_error) = publish_session_failure(&root, &id, error) {
@@ -166,7 +200,7 @@ async fn handle(
         if let Some(id) = operation.strip_prefix("run/") {
             let id = key(id, 32)?;
             let output = connection.allocate(&root, id)?;
-            let result = run_session(&root, id, slot_limit, None, &output, &live)?;
+            let result = run_session(&root, id, slot_limit, None, &output, &live, &signer)?;
             return Ok(response(
                 200,
                 wire::encode(&result)?,

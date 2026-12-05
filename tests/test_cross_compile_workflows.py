@@ -1,7 +1,9 @@
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
 from conftest import COOK_CACHE_ALLOWLIST_INPUT, WORKSPACE_CRATES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -207,7 +209,19 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
 
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     release_build = _job_block(release, "e2e_macos_x64_build", "e2e_macos_x64_replay")
-    assert _job_input(release_build, "use_forge_pool") == "false"
+    assert "use_forge_pool: false" not in release_build
+    assert (
+        _job_input(release_build, "pool_unavailable")
+        == "${{ needs.fleet.outputs.pool-unavailable }}"
+    )
+    release_replay = _job_block(
+        release, "e2e_macos_x64_replay", "release_execution_contract"
+    )
+    assert _job_input(release_replay, "use_forge_pool") == "true"
+    assert (
+        _job_input(release_replay, "pool_unavailable")
+        == "${{ needs.fleet.outputs.pool-unavailable }}"
+    )
 
 
 def test_windows_gnu_target_run_is_bounded_and_disk_safe() -> None:
@@ -396,10 +410,11 @@ def test_native_linux_runs_the_complete_workspace_suite() -> None:
     # the validation DAG or leak an old daemon route into nested tests.
     flattened = " ".join(build_and_test.split())
     assert build_and_test.count("name: Run prescribed host validation") == 1
-    # soldr#3024: four Linux test processes can overlap while every nested
-    # compiler remains governed by Soldr's shared/exclusive admission. The
-    # Windows-target cold-build override still reserves the complete pool.
-    assert 'NEXTEST_TEST_THREADS: "4"' in build_and_test
+    # soldr#3024 / soldr#4519: leave NEXTEST_TEST_THREADS unset in workflow YAML
+    # so `soldr ci-test` auto-sizes from CPUs, cgroup/host memory, and host
+    # runner caps (4 on 4-vCPU hosted runners, up to 12 on 64-CPU Dells) while
+    # nested compilers stay under Soldr admission.
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     # The driver is built into its own target dir under the runner temp:
     # `soldr cook`'s cargo-chef skeleton build overwrites every bin in the
     # workspace target dir with a `fn main() {}` stub.
@@ -657,7 +672,13 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
         'printf \'%s\\n\' "${{ needs.ci-mode.outputs.checkout_sha }}" > "$RUNNER_TEMP/soldr-bin/source-sha"'
         in verify
     )
-    assert "path: ${{ runner.temp }}/soldr-bin" in upload
+    package = _step_block(ci, "Package bootstrap soldr artifact (zstd -9)")
+    assert '--stage-dir "$RUNNER_TEMP/soldr-bin"' in package
+    assert "--zstd-level 9" in package
+    assert (
+        "path: ${{ runner.temp }}/soldr-bootstrap-artifact/"
+        "soldr-ci-bootstrap-linux-gnu.tar.zst" in upload
+    )
 
     # source-sha is adjacent artifact metadata, not an executable or directory
     # contract. Every pre-existing consumer addresses only the soldr file and
@@ -807,7 +828,10 @@ def test_production_cross_workflows_do_not_select_legacy_backends() -> None:
         assert legacy_command.search(body) is None
 
     ci_cross = workflows[1].read_text(encoding="utf-8")
-    assert "soldr cargo clippy \\\n            --target" in ci_cross
+    # forge-ci/ci.yml#626: per-platform Clippy in _ci-cross-build-linux.yml is
+    # retired because unified Lint / client attestation already covers every
+    # target once.
+    assert "soldr cargo clippy \\\n            --target" not in ci_cross
     assert "soldr cargo nextest archive" in ci_cross
     assert "Validate native target lifecycle" in cross_all_executable
     assert "Validate target lint and test lifecycle" in cross_all_executable
@@ -925,7 +949,7 @@ def test_external_zccache_bootstraps_get_exclusive_service_access() -> None:
     # execution uses four processes; nested compilers still enter the same
     # exclusive-aware service admission path.
     assert "exclusive compiler admission" in build_and_test
-    assert 'NEXTEST_TEST_THREADS: "4"' in build_and_test
+    assert "NEXTEST_TEST_THREADS:" not in build_and_test
     assert "Enlarge swap (OOM headroom)" in build_and_test
 
 
@@ -997,7 +1021,7 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     # assertion follows the logic rather than being dropped.
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48" in release
+        "uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
@@ -1075,7 +1099,7 @@ def test_release_wheels_use_soldr_with_legacy_hooks_for_other_platforms() -> Non
 
     assert _matrix_binary_source_prepares_gnu_linux()
     assert (
-        "uses: zackees/setup-soldr@6f06b46af2bde00d0790dc230422de909079ba48" in release
+        "uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093" in release
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
@@ -1312,3 +1336,176 @@ def test_every_artifact_consumer_derives_soldr_daemon() -> None:
                 assert derive.search(job), (
                     f"{workflow.name}: a job uses soldr-daemon without deriving it"
                 )
+
+
+def test_cross_build_sdk_caches_use_soldr_cache_dir_and_skip_node_cache() -> None:
+    """soldr#4548: resolve SDK caches under SOLDR_CACHE_DIR, skip on Dell node cache."""
+    cross = (WORKFLOWS / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
+    assert "${{ runner.temp }}/setup-soldr-soldr/" not in cross
+    sdk_steps = (
+        "Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)",
+        "Restore Apple SDK (x86_64)",
+        "Restore Apple SDK (aarch64)",
+        "Save MSVC CRT+SDK (via XWIN_CACHE_DIR)",
+        "Save Apple SDK (x86_64)",
+        "Save Apple SDK (aarch64)",
+    )
+    expected_root = (
+        "${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}"
+    )
+    for step_name in sdk_steps:
+        body = _step_block(cross, step_name)
+        assert expected_root in body, step_name
+        assert "env.FORGE_NODE_CACHE != '1'" in body, step_name
+
+    logs_upload = _step_block(cross, "Upload build log artifacts")
+    assert "if: failure() || cancelled()" in logs_upload
+    assert (
+        "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7"
+        in logs_upload
+    )
+
+
+_PERM_RANK = {"none": 0, "read": 1, "write": 2}
+
+
+@dataclass(frozen=True)
+class _WorkflowPerm:
+    scope: str
+    level: str
+
+
+@dataclass(frozen=True)
+class _WorkflowJobInfo:
+    name: str
+    uses_workflow: str | None
+    has_explicit_perms: bool
+    has_string_perms: bool
+    perms: tuple[_WorkflowPerm, ...]
+
+
+@dataclass(frozen=True)
+class _WorkflowInfo:
+    name: str
+    has_string_perms: bool
+    top_perms: tuple[_WorkflowPerm, ...]
+    jobs: tuple[_WorkflowJobInfo, ...]
+
+
+def _parse_perms(raw: object) -> tuple[_WorkflowPerm, ...]:
+    if not isinstance(raw, dict):
+        return ()
+    return tuple(
+        _WorkflowPerm(scope=scope, level=level)
+        for scope, level in raw.items()
+        if isinstance(scope, str) and isinstance(level, str)
+    )
+
+
+def _load_workflow_info(path: Path) -> _WorkflowInfo | None:
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        return None
+    raw_jobs = loaded.get("jobs")
+    parsed_jobs: list[_WorkflowJobInfo] = []
+    if isinstance(raw_jobs, dict):
+        for job_name, job in raw_jobs.items():
+            if not isinstance(job_name, str) or not isinstance(job, dict):
+                continue
+            uses = job.get("uses")
+            callee = (
+                uses.rsplit("/", 1)[-1]
+                if isinstance(uses, str) and uses.startswith("./.github/workflows/")
+                else None
+            )
+            raw_job_perms = job.get("permissions")
+            parsed_jobs.append(
+                _WorkflowJobInfo(
+                    name=job_name,
+                    uses_workflow=callee,
+                    has_explicit_perms="permissions" in job,
+                    has_string_perms=isinstance(raw_job_perms, str),
+                    perms=_parse_perms(raw_job_perms),
+                )
+            )
+    raw_top_perms = loaded.get("permissions")
+    return _WorkflowInfo(
+        name=path.name,
+        has_string_perms=isinstance(raw_top_perms, str),
+        top_perms=_parse_perms(raw_top_perms),
+        jobs=tuple(parsed_jobs),
+    )
+
+
+def _combine_perms(
+    items: list[_WorkflowPerm],
+) -> tuple[_WorkflowPerm, ...]:
+    best = {}
+    for item in items:
+        if _PERM_RANK.get(item.level, 0) > _PERM_RANK.get(
+            best.get(item.scope, "none"), 0
+        ):
+            best[item.scope] = item.level
+    return tuple(_WorkflowPerm(scope=k, level=v) for k, v in best.items())
+
+
+def _required_workflow_perms(
+    infos: tuple[_WorkflowInfo, ...],
+    wf_name: str,
+    seen: frozenset[str] = frozenset(),
+) -> tuple[_WorkflowPerm, ...]:
+    if wf_name in seen:
+        return ()
+    wf = next((info for info in infos if info.name == wf_name), None)
+    if wf is None:
+        return ()
+    collected: list[_WorkflowPerm] = list(wf.top_perms)
+    next_seen = seen | {wf_name}
+    for job in wf.jobs:
+        collected.extend(job.perms)
+        if job.uses_workflow is not None:
+            collected.extend(
+                _required_workflow_perms(infos, job.uses_workflow, next_seen)
+            )
+    return _combine_perms(collected)
+
+
+def _caller_permission_violations(
+    infos: tuple[_WorkflowInfo, ...], wf: _WorkflowInfo
+) -> list[str]:
+    violations: list[str] = []
+    for job in wf.jobs:
+        if job.uses_workflow is None:
+            continue
+        if job.has_string_perms or (not job.has_explicit_perms and wf.has_string_perms):
+            continue
+        eff_perms = job.perms if job.has_explicit_perms else wf.top_perms
+        granted_by_scope = {item.scope: item.level for item in eff_perms}
+        for needed in _required_workflow_perms(infos, job.uses_workflow):
+            granted = granted_by_scope.get(needed.scope, "none")
+            if _PERM_RANK.get(granted, 0) < _PERM_RANK.get(needed.level, 0):
+                violations.append(
+                    f"{wf.name} job {job.name} -> {job.uses_workflow}: "
+                    f"needs {needed.scope}: {needed.level}, grants {granted}"
+                )
+    return violations
+
+
+def test_reusable_workflow_callers_grant_transitive_permissions() -> None:
+    """Every caller job must grant all permissions transitively needed by callees.
+
+    GitHub Actions rejects the whole workflow with `startup_failure` when a
+    caller job omits a permission (such as `id-token: write`) requested by a
+    directly or transitively called reusable workflow.
+    """
+    infos = tuple(
+        info
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        if (info := _load_workflow_info(path)) is not None
+    )
+    violations = [
+        v for info in infos for v in _caller_permission_violations(infos, info)
+    ]
+    assert not violations, (
+        "Transitive reusable-workflow permission violations:\n" + "\n".join(violations)
+    )

@@ -64,6 +64,8 @@ mod log_summary;
 mod nested_cargo;
 /// soldr#2924 — direct nested-Cargo self-lock guard.
 mod nested_cargo_guard;
+mod nextest_admission;
+mod nextest_wrapper_prebuild;
 pub(crate) mod no_cache_detach;
 mod orphan_rmeta;
 /// `--porcelain` / `SOLDR_PORCELAIN` machine-readable front-door mode.
@@ -680,6 +682,9 @@ mod backtrace_policy_tests;
 mod cargo_abort_log_tests;
 #[cfg(test)]
 mod dylint_driver_tests;
+#[cfg(test)]
+#[path = "dylint_library_cache_route_tests.rs"]
+mod dylint_library_cache_route_tests;
 #[cfg(test)]
 mod dylint_link_ensure_tests;
 #[cfg(test)]

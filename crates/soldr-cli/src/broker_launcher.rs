@@ -24,12 +24,13 @@ use std::time::Duration;
 const DAEMON_ROUTE_READINESS_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub(crate) struct SoldrBackendLauncher {
-    /// Raw `std` mutex on purpose: it serializes daemon image verification and
-    /// is held across a whole-file hash and image copy, which on a slow disk
-    /// legitimately outlasts the `soldr_platform::sync` critical-section
-    /// watchdog (it aborted the broker on aarch64 CI). Waiters already poll
-    /// with progress reports (soldr#3836).
-    placed_images: std::sync::Mutex<HashMap<String, PlacedImage>>,
+    /// Short-held map of already-verified placed daemon images.
+    placed_images: Mutex<HashMap<String, PlacedImage>>,
+    /// Per-`(service_name, image_hash)` placement locks (soldr#4519 P1.2):
+    /// each entry uses a raw `std::sync::Mutex` so slow hashing/copying of one
+    /// route's image neither triggers the short critical-section watchdog
+    /// (soldr#3836) nor blocks unrelated broker routes.
+    placement_locks: Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
     route_deadlines: Mutex<HashMap<String, std::time::Instant>>,
     progress: tokio::sync::broadcast::Sender<LauncherProgress>,
 }
@@ -54,14 +55,23 @@ struct FileFingerprint {
 }
 
 impl SoldrBackendLauncher {
-    #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
     pub(crate) fn new() -> Self {
         let (progress, _) = tokio::sync::broadcast::channel(256);
         Self {
-            placed_images: std::sync::Mutex::new(HashMap::new()),
+            placed_images: Mutex::new(HashMap::new()),
+            placement_locks: Mutex::new(HashMap::new()),
             route_deadlines: Mutex::new(HashMap::new()),
             progress,
         }
+    }
+
+    #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+    fn placement_lock_for(&self, cache_key: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut locks = self.placement_locks.lock();
+        locks
+            .entry(cache_key.to_string())
+            .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
+            .clone()
     }
 
     pub(crate) fn note_route_deadline(&self, service_name: &str, deadline: std::time::Instant) {
@@ -517,9 +527,10 @@ impl SoldrBackendLauncher {
         );
         let lock_started = std::time::Instant::now();
         let mut next_lock_progress = Duration::from_secs(1);
-        let mut placed = loop {
-            match self.placed_images.try_lock() {
-                Ok(placed) => break placed,
+        let key_lock = self.placement_lock_for(&cache_key);
+        let _placement_guard = loop {
+            match key_lock.try_lock() {
+                Ok(guard) => break guard,
                 Err(std::sync::TryLockError::Poisoned(_)) => {
                     return Err(BackendLaunchError::AllocatorPoisoned)
                 }
@@ -546,13 +557,16 @@ impl SoldrBackendLauncher {
                 source_binary.display()
             ))
         })?;
-        if let Some(image) = placed.get(&cache_key) {
-            let placed_unchanged = file_fingerprint(&image.path)
-                .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
-            if image.source_fingerprint == source_fingerprint && placed_unchanged {
-                return Ok(image.path.clone());
+        {
+            let mut placed = self.placed_images.lock();
+            if let Some(image) = placed.get(&cache_key) {
+                let placed_unchanged = file_fingerprint(&image.path)
+                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+                if image.source_fingerprint == source_fingerprint && placed_unchanged {
+                    return Ok(image.path.clone());
+                }
+                placed.remove(&cache_key);
             }
-            placed.remove(&cache_key);
         }
         // soldr#2442 / 0.9.0: blake3 (via zccache's shared hasher) with a
         // (path,size,mtime) cache instead of a whole-file SHA-256 read, so a
@@ -657,7 +671,7 @@ impl SoldrBackendLauncher {
                 path.display()
             )));
         }
-        placed.insert(
+        self.placed_images.lock().insert(
             cache_key,
             PlacedImage {
                 path: path.clone(),

@@ -32,6 +32,21 @@ impl Grants {
         }
     }
 
+    /// Remove expired grants and return them so the caller can drop any staged
+    /// temp files outside the `PENDING` mutex critical section.
+    pub fn drain_expired(&mut self, now: Instant) -> Vec<Grant> {
+        let expired: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|(_, grant)| grant.expires <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        expired
+            .into_iter()
+            .filter_map(|key| self.jobs.remove(&key))
+            .collect()
+    }
+
     pub fn register(
         &mut self,
         job: &str,
@@ -40,9 +55,8 @@ impl Grants {
         (signed_url, etag): (String, String),
         expires: Instant,
         lookup: Option<super::peer::Lookup>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Grant>> {
         let now = Instant::now();
-        self.jobs.retain(|_, grant| grant.expires > now);
         let id = (job.to_owned(), generation.to_owned());
         if expires <= now || (self.jobs.len() >= self.grants_limit && !self.jobs.contains_key(&id))
         {
@@ -79,7 +93,7 @@ impl Grants {
             .get(&id)
             .map(|grant| Arc::clone(&grant.transfer))
             .unwrap_or_default();
-        self.jobs.insert(
+        let replaced = self.jobs.insert(
             id,
             Grant {
                 archive,
@@ -90,7 +104,7 @@ impl Grants {
                 expires,
             },
         );
-        Ok(())
+        Ok(replaced)
     }
 
     pub fn get(&self, job: &str, generation: &str, now: Instant) -> Option<&Grant> {
@@ -99,7 +113,18 @@ impl Grants {
             .filter(|grant| grant.expires > now)
     }
 
-    pub fn revoke(&mut self, job: &str) {
-        self.jobs.retain(|(owner, _), _| owner != job);
+    /// Remove all grants owned by `job` and return them so the caller can drop
+    /// any staged temp files outside the `PENDING` mutex critical section.
+    pub fn revoke(&mut self, job: &str) -> Vec<Grant> {
+        let owned: Vec<_> = self
+            .jobs
+            .keys()
+            .filter(|(owner, _)| owner == job)
+            .cloned()
+            .collect();
+        owned
+            .into_iter()
+            .filter_map(|key| self.jobs.remove(&key))
+            .collect()
     }
 }

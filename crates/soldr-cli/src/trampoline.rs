@@ -691,9 +691,10 @@ pub(crate) fn write_sidecar_atomic(path: &Path, data: &Sidecar) -> std::io::Resu
     {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all().ok();
+        let _ = soldr_platform::durability::sync_before_publish(&file);
     }
     fs::rename(&tmp, path)?;
+    soldr_platform::durability::record_published(path);
     Ok(())
 }
 
