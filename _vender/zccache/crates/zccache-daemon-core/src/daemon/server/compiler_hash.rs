@@ -160,6 +160,11 @@ pub(super) enum CompilerIdentityFlavor {
 }
 
 type CompilerHashKey = (NormalizedPath, CompilerIdentityFlavor);
+type ScopedCompilerHashKey = (
+    NormalizedPath,
+    CompilerIdentityFlavor,
+    Vec<(String, String)>,
+);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CompilerFileStamp {
@@ -212,6 +217,9 @@ struct PersistedCompilerHashes {
 #[derive(Default)]
 pub(super) struct CompilerHashCache {
     pub(super) entries: DashMap<CompilerHashKey, CompilerHashEntry>,
+    /// In-memory entries for rustup-proxy invocations whose toolchain depends
+    /// on client `RUSTUP_TOOLCHAIN` / `RUSTUP_HOME` / `CARGO_HOME` env vars.
+    scoped_entries: DashMap<ScopedCompilerHashKey, CompilerHashEntry>,
     /// Single-flight gates for the async identity probe (FastLED/fbuild#1466).
     probes: KeyedLocks,
     /// Set by every successful hash insert; cleared by [`Self::take_dirty`].
@@ -419,6 +427,42 @@ impl CompilerHashCache {
         })
     }
 
+    pub(super) fn get_or_hash_rustc_identity_with_env(
+        &self,
+        path: &Path,
+        client_env: &[(String, String)],
+    ) -> Option<ContentHash> {
+        let rustup_env = super::compiler_spawn::rustup_probe_env(client_env);
+        if rustup_env.is_empty() {
+            return self.get_or_hash_rustc_identity(path);
+        }
+        let stamp = CompilerFileStamp::read(path)?;
+        let key = (
+            NormalizedPath::new(path),
+            CompilerIdentityFlavor::RustcVv,
+            rustup_env,
+        );
+        if let Some(entry) = self.scoped_entries.get(&key) {
+            if entry.stamp == stamp && entry.reusable {
+                return Some(entry.hash);
+            }
+        }
+        let identity = versioned_identity_with_env(path, "-vV", &key.2)?;
+        let hash = identity.hash();
+        if CompilerFileStamp::read(path)? != stamp {
+            return None;
+        }
+        self.scoped_entries.insert(
+            key,
+            CompilerHashEntry {
+                stamp,
+                hash,
+                reusable: identity.is_verified_version(),
+            },
+        );
+        Some(hash)
+    }
+
     pub(super) fn get_or_hash_rustc_linker(&self, path: &Path) -> Option<ContentHash> {
         self.get_or_hash_versioned(path, CompilerIdentityFlavor::RustcLinker, |path| {
             versioned_identity(path, "--version")
@@ -431,6 +475,51 @@ impl CompilerHashCache {
     ) -> Option<ContentHash> {
         self.get_or_hash_versioned_async(path, CompilerIdentityFlavor::RustcVv, "-vV")
             .await
+    }
+
+    pub(super) async fn get_or_hash_rustc_identity_with_env_async(
+        &self,
+        path: &Path,
+        client_env: &[(String, String)],
+    ) -> Option<ContentHash> {
+        let rustup_env = super::compiler_spawn::rustup_probe_env(client_env);
+        if rustup_env.is_empty() {
+            return self.get_or_hash_rustc_identity_async(path).await;
+        }
+        let stamp = CompilerFileStamp::read(path)?;
+        let key = (
+            NormalizedPath::new(path),
+            CompilerIdentityFlavor::RustcVv,
+            rustup_env,
+        );
+        if let Some(entry) = self.scoped_entries.get(&key) {
+            if entry.stamp == stamp && entry.reusable {
+                return Some(entry.hash);
+            }
+        }
+        let gate = self.probes.get(&key.0);
+        let _guard = gate.acquire_for(OPERATION_TIMEOUT).await;
+        let stamp = CompilerFileStamp::read(path)?;
+        if let Some(entry) = self.scoped_entries.get(&key) {
+            if entry.stamp == stamp && entry.reusable {
+                return Some(entry.hash);
+            }
+        }
+        let identity =
+            versioned_identity_with_env_async(path.to_path_buf(), "-vV", key.2.clone()).await?;
+        let hash = identity.hash();
+        if CompilerFileStamp::read(path)? != stamp {
+            return None;
+        }
+        self.scoped_entries.insert(
+            key,
+            CompilerHashEntry {
+                stamp,
+                hash,
+                reusable: identity.is_verified_version(),
+            },
+        );
+        Some(hash)
     }
 
     pub(super) async fn get_or_hash_rustc_linker_async(&self, path: &Path) -> Option<ContentHash> {
@@ -527,7 +616,7 @@ impl CompilerHashCache {
         }
         // A NamedTempFile owns only its newly created private file. Failed
         // persistence cannot unlink a caller-supplied or live cache pathname.
-        let result = write_atomic_durable(path, &bytes);
+        let result = write_atomic(path, &bytes);
         if result.is_ok() {
             tracing::info!(
                 path = %path.display(),
@@ -586,25 +675,24 @@ impl CompilerHashCache {
         );
         Ok(Self {
             entries,
+            scoped_entries: DashMap::new(),
             probes: KeyedLocks::default(),
             dirty: AtomicBool::new(false),
         })
     }
 }
 
-fn write_atomic_durable(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = target
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(target).map_err(|error| error.error)?;
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    temporary
+        .into_temp_path()
+        .persist(target)
+        .map_err(|error| error.error)
 }
 
 /// A tool identity together with whether its version probe succeeded.
@@ -677,8 +765,19 @@ pub(super) fn version_and_binary(version: &[u8], binary: ContentHash) -> Content
 }
 
 fn versioned_identity(path: &Path, version_flag: &str) -> Option<RustcIdentity> {
+    versioned_identity_with_env(path, version_flag, &[])
+}
+
+fn versioned_identity_with_env(
+    path: &Path,
+    version_flag: &str,
+    client_env: &[(String, String)],
+) -> Option<RustcIdentity> {
     let binary = crate::hash::hash_file(path).ok()?;
-    let cmd = super::compiler_spawn::compiler_identity_probe_spawn(path, version_flag);
+    let cmd = super::compiler_spawn::apply_rustup_probe_env(
+        super::compiler_spawn::compiler_identity_probe_spawn(path, version_flag),
+        client_env,
+    );
     let timeout = rustc_probe_timeout();
     let probe = output_within(path, cmd, timeout);
     Some(versioned_identity_from_probe(
@@ -694,7 +793,18 @@ async fn versioned_identity_async(
     path: std::path::PathBuf,
     version_flag: &'static str,
 ) -> Option<RustcIdentity> {
-    let cmd = super::compiler_spawn::compiler_identity_probe_spawn(&path, version_flag);
+    versioned_identity_with_env_async(path, version_flag, Vec::new()).await
+}
+
+async fn versioned_identity_with_env_async(
+    path: std::path::PathBuf,
+    version_flag: &'static str,
+    client_env: Vec<(String, String)>,
+) -> Option<RustcIdentity> {
+    let cmd = super::compiler_spawn::apply_rustup_probe_env(
+        super::compiler_spawn::compiler_identity_probe_spawn(&path, version_flag),
+        &client_env,
+    );
     let timeout = rustc_probe_timeout();
     let probe = output_within_async(&path, cmd, timeout).await;
     kernal_api::async_engine::launch_blocking(move || {
