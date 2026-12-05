@@ -11,11 +11,8 @@
 //! This module is **purely a packer**. It is unrelated to the
 //! `cache_lib::save` archive transport — `save.rs` keeps its
 //! `DEFAULT_ZSTD_LEVEL = 3` for the short-lived save/load round-trip,
-//! while cook artifacts default to level 9. Level 19 + `--long=27` packed a
-//! real obs-studio closure (266 MB) in 26.1 s for 38 MiB; level 9 takes
-//! 1.24 s for 53 MiB, and every cook pays the pack while the extra bytes
-//! cost a few seconds of upload at most (soldr#4162). `SOLDR_ZSTD_LEVEL`
-//! overrides it; the long window applies from level 10 up.
+//! and cook artifacts default to level 3. `SOLDR_ZSTD_LEVEL` overrides
+//! the level. Cook uses the long window from level 10 up.
 //!
 //! The packer never reads or writes `cook_index_v1` itself — PR 3's
 //! pre-flight hydrate is what looks up entries via the daemon, and
@@ -27,15 +24,12 @@ use crate::core::hex_lower;
 use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Default zstd level for cross-repo cook artifacts (`SOLDR_ZSTD_LEVEL`
-/// overrides it). Was 19 + the long window: 20x slower to pack for 30%
-/// smaller artifacts, and decompression speed barely depends on the
-/// level. Do NOT reuse for the save/load transport — that path stays at
-/// `crate::cache_lib::save::DEFAULT_ZSTD_LEVEL = 3`.
-pub const COOK_ZSTD_LEVEL: i32 = 9;
+/// overrides it).
+pub const COOK_ZSTD_LEVEL: i32 = crate::core::CookConfig::default_zstd_level();
 
 /// `--long=27` window log enables zstd long-distance matching on the
 /// 128 MiB window — large enough that a typical trimmed `target/`
@@ -135,8 +129,12 @@ pub fn pack_cook_archive_at_level(
     let pid = std::process::id();
     let temp_path = tmp_dir.join(format!("cook-{pid}-{nanos}.tar.zst.tmp"));
 
-    let temp_file = File::create(&temp_path)?;
-    let mut encoder = streaming::ZstdEncoder::new(temp_file, level).map_err(io_err)?;
+    let output = CookArchiveWriter {
+        file: File::create(&temp_path)?,
+        hasher: Sha256Hasher::new(),
+        size_bytes: 0,
+    };
+    let mut encoder = streaming::ZstdEncoder::new(output, level).map_err(io_err)?;
     if cook_uses_long_window(level) {
         encoder.long_distance_matching(true).map_err(io_err)?;
         encoder.window_log(COOK_ZSTD_LONG_WINDOW).map_err(io_err)?;
@@ -159,29 +157,50 @@ pub fn pack_cook_archive_at_level(
         append_tree_with_precise_mtimes(&mut tar_builder, source_dir, Path::new(&prefix_name))?;
         tar_builder.finish().map_err(io_err)?;
     }
-    encoder.finish().map_err(io_err)?;
-
-    // Hash the on-disk file. Going through a fresh `Read` cycle is
-    // simpler than chaining a `Sha256Hasher` writer through the zstd encoder
-    // and matches the integrity model PR 3 uses on hydrate (re-hash
-    // the file at the named path and compare to the filename stem).
-    let (sha256, size_bytes) = hash_file(&temp_path)?;
+    // Finishing zstd writes the final compressed bytes into the digest.
+    let CookArchiveWriter {
+        file,
+        hasher,
+        size_bytes,
+    } = encoder.finish().map_err(io_err)?;
+    drop(file);
+    let sha256 = *hasher.finalize().as_bytes();
     let final_path = artifact_path_for_sha(cook_dir, &sha256);
 
     // Rename into place. If a row already exists, replace it — the
     // content is identical by construction (same sha256), so a
     // re-cook of the same recipe is idempotent.
-    std::fs::rename(&temp_path, &final_path).or_else(|_| {
-        // Same-sha file already there: drop the temp.
+    if let Err(error) = std::fs::rename(&temp_path, &final_path) {
         let _ = std::fs::remove_file(&temp_path);
-        Ok::<(), std::io::Error>(())
-    })?;
+        if !final_path.is_file() {
+            return Err(error.into());
+        }
+    }
 
     Ok(PackedCookArchive {
         path: final_path,
         sha256,
         size_bytes,
     })
+}
+
+struct CookArchiveWriter {
+    file: File,
+    hasher: Sha256Hasher,
+    size_bytes: u64,
+}
+
+impl Write for CookArchiveWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.hasher.update(&bytes[..written]);
+        self.size_bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// Append a tree with a POSIX pax `mtime` record before every entry.
