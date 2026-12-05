@@ -30,6 +30,17 @@ pub(crate) async fn run_remote_only_lint(
     expected_targets: &[String],
     require_cross_dylint: bool,
 ) -> Result<i32, SoldrError> {
+    run_remote_only_lint_with_evidence(args, cache_enabled, expected_targets, require_cross_dylint)
+        .await
+        .map(|(code, _)| code)
+}
+
+pub(crate) async fn run_remote_only_lint_with_evidence(
+    args: &[String],
+    cache_enabled: bool,
+    expected_targets: &[String],
+    require_cross_dylint: bool,
+) -> Result<(i32, Option<std::path::PathBuf>), SoldrError> {
     if !cache_enabled {
         return Err(SoldrError::Other(
             "lint --remote-only requires compiler caching to be enabled; refusing local fallback"
@@ -96,7 +107,7 @@ pub(crate) async fn run_remote_only_lint(
     eprintln!("Forge CI remote-only lint session {}", session.id);
     let v1_path = root.join("target/attestation.json");
     let code = match client.finish_run(&session.id, &v1_path).await {
-        Err(error) if control::terminal_blocked(&error) => return Ok(1),
+        Err(error) if control::terminal_blocked(&error) => return Ok((1, None)),
         Err(error) => {
             return Err(SoldrError::Other(format!(
                 "lint --remote-only: remote session {} failed ({error}); refusing local Rust compilation",
@@ -131,7 +142,7 @@ pub(crate) async fn run_remote_only_lint(
 
     crate::exit_guard::mark_spoke();
     eprintln!("Forge CI lint attestation (v2): {}", v2_path.display());
-    Ok(code)
+    Ok((code, Some(v2_path)))
 }
 
 async fn download_v2_attestation(
