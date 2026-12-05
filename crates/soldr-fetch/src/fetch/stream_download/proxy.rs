@@ -249,16 +249,6 @@ impl Proxy {
         })
     }
 
-    /// Enable a separate, tag-authenticated peer listener.
-    pub async fn with_peer_listener(mut self, options: PeerOptions) -> io::Result<Self> {
-        let (listener, peer) = peer::Peer::bind(options).await?;
-        let inner = Arc::get_mut(&mut self.inner)
-            .ok_or_else(|| io::Error::other("proxy already shared"))?;
-        inner.peer = Some(peer);
-        self.peer_listener = Some(listener);
-        Ok(self)
-    }
-
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
@@ -304,13 +294,7 @@ impl Proxy {
                     (socket, peer.ip(), false)
                 },
                 result = accept_apt(self.peer_listener.as_ref()) => {
-                    let (socket, caller) = result?;
-                    let inner = Arc::clone(&self.inner);
-                    tokio::spawn(async move {
-                        if let Some(peer) = &inner.peer {
-                            let _ = peer.serve(&inner, socket, caller).await;
-                        }
-                    });
+                    peer::spawn_serve(&self.inner, result?);
                     continue;
                 },
                 _ = gc.tick(), if !self.inner.routes.quotas.tiers.is_empty() => {
@@ -692,15 +676,8 @@ async fn serve_download(
     match (digest, range, req.route) {
         (_, Some(range), _) => stream_only(inner, socket, &req, Some(range)).await,
         (Some(digest), None, _) => {
-            serve_digest(
-                inner,
-                socket,
-                &req,
-                &Expect::Sha256(digest),
-                immutable,
-                false,
-            )
-            .await
+            let expect = Expect::Sha256(digest);
+            serve_digest(inner, socket, &req, &expect, immutable, false).await
         }
         (None, None, Some(route)) if route.mode == Mode::Mutable => {
             serve_mutable(inner, socket, &req, route).await
