@@ -28,11 +28,13 @@ MODULE = load_module()
 
 
 def test_expected_wheels_come_from_the_contract() -> None:
-    wheels = MODULE.expected_wheels("v1.2.3")
+    files = MODULE.expected_wheels("v1.2.3")
     contract_triples = MODULE.RELEASE_COMPLETENESS.included_triples()
+    wheels = [name for name in files if name.endswith(".whl")]
+    sdists = [name for name in files if name.endswith(".tar.gz")]
     assert len(wheels) == len(contract_triples)
     assert all(name.startswith("soldr-1.2.3-py3-none-") for name in wheels)
-    assert all(name.endswith(".whl") for name in wheels)
+    assert sdists == ["soldr-1.2.3.tar.gz"]
 
 
 def test_version_is_accepted_with_or_without_the_v_prefix() -> None:
@@ -65,7 +67,11 @@ def test_the_right_count_of_wrong_wheels_does_not_satisfy_the_gate() -> None:
 
 def test_extra_unexpected_files_do_not_mask_a_missing_wheel() -> None:
     expected = MODULE.expected_wheels("v1.2.3")
-    published = [*expected[1:], "soldr-1.2.3.tar.gz", "soldr-1.2.3-py3-none-any.whl"]
+    published = [
+        *expected[1:],
+        "soldr-1.2.3-extra.tar.gz",
+        "soldr-1.2.3-py3-none-any.whl",
+    ]
     assert MODULE.missing_wheels("v1.2.3", published) == [expected[0]]
 
 

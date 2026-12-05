@@ -522,10 +522,12 @@ fn acquire_root_for_startup(
     match outcome {
         RootAcquireOutcome::Acquired(guard) => Ok(guard),
         RootAcquireOutcome::AlreadyServing(pid) => Err(ServerError::AlreadyRunning(pid)),
-        RootAcquireOutcome::TimedOut => Err(ServerError::Io(std::io::Error::new(
-            std::io::ErrorKind::AddrInUse,
-            crate::daemon::lifecycle::describe_root_ownership_conflict(paths),
-        ))),
+        RootAcquireOutcome::HeldByOtherGeneration(_) | RootAcquireOutcome::TimedOut => {
+            Err(ServerError::Io(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                crate::daemon::lifecycle::describe_root_ownership_conflict(paths),
+            )))
+        }
     }
 }
 

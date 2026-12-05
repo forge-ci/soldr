@@ -48,6 +48,7 @@ EXPECTED = {
     "auto-release.yml": {
         "prepare": POOL,
         "full_ci_gate": POOL,
+        "build_sdist": POOL,
         "release_execution_contract": POOL,
         "publish": POOL,
         "verify_github_release": POOL,

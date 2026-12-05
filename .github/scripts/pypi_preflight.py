@@ -26,6 +26,7 @@ from pathlib import Path
 
 PROJECT = "soldr"
 FILE_LIMIT_BYTES = 100 * 1000 * 1000
+SDIST_LIMIT_BYTES = 20 * 1024 * 1024  # 20 MiB hard budget (soldr#4202)
 PROJECT_LIMIT_BYTES = 10 * 1000 * 1000 * 1000
 WARN_FRACTION = 0.9
 
@@ -51,8 +52,10 @@ class Verdict:
 
 
 def local_wheels(dist: Path) -> list[Wheel]:
+    """Every PyPI distribution file in `dist` (platform wheels + sdist, soldr#4202)."""
+    files = [*dist.glob("*.whl"), *dist.glob("*.tar.gz")]
     return sorted(
-        (Wheel(path.name, path.stat().st_size) for path in dist.glob("*.whl")),
+        (Wheel(path.name, path.stat().st_size) for path in files),
         key=lambda wheel: wheel.name,
     )
 
@@ -88,6 +91,11 @@ def evaluate(
             failures.append(
                 f"{wheel.name} is {wheel.size} bytes, over the {file_limit}-byte "
                 "PyPI per-file limit"
+            )
+        if wheel.name.endswith(".tar.gz") and wheel.size > SDIST_LIMIT_BYTES:
+            failures.append(
+                f"{wheel.name} is {wheel.size} bytes, over the {SDIST_LIMIT_BYTES}-byte "
+                "sdist size budget (soldr#4202)"
             )
     already = {item.name for item in published}
     new_bytes = sum(wheel.size for wheel in wheels if wheel.name not in already)

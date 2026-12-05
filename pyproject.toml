@@ -90,6 +90,44 @@ auditwheel = "check"
 # `--cfg tokio_unstable` set in .cargo/config.toml. Attach at runtime
 # with `tokio-console` (default 127.0.0.1:6669).
 features = ["tokio-console"]
+# soldr#4202: make the PyPI sdist self-contained and compact (<= 20 MiB).
+# Cargo parses every [workspace].members and [patch.crates-io] path in the
+# root Cargo.toml, and `.cargo/config.toml` supplies `--cfg tokio_unstable`
+# required by `features = ["tokio-console"]`.
+include = [
+    { path = ".cargo/config.toml", format = "sdist" },
+    { path = "rust-toolchain.toml", format = "sdist" },
+    { path = "LICENSE", format = "sdist" },
+    { path = "LICENSE-BSD-3-Clause", format = "sdist" },
+    { path = "crates/soldr-nextest-wrapper/Cargo.toml", format = "sdist" },
+    { path = "crates/soldr-nextest-wrapper/src/**/*", format = "sdist" },
+    { path = "_vender/kernal-api/**/*", format = "sdist" },
+    { path = "_vender/notify/**/*", format = "sdist" },
+    { path = "_vender/patches/**/*", format = "sdist" },
+    { path = "_vender/winx/**/*", format = "sdist" },
+    { path = "_vender/cap-primitives/**/*", format = "sdist" },
+    { path = "_vender/cap-fs-ext/**/*", format = "sdist" },
+    { path = "_vender/cap-std/**/*", format = "sdist" },
+    { path = "_vender/fs-set-times/**/*", format = "sdist" },
+    { path = "_vender/io-extras/**/*", format = "sdist" },
+    { path = "_vender/petgraph/**/*", format = "sdist" },
+    { path = "_vender/protox-parse/**/*", format = "sdist" },
+    { path = "_vender/hashlink/**/*", format = "sdist" },
+]
+exclude = [
+    "target/**",
+    "perf/**",
+    "tests/fixtures/**",
+    "docs/images/**",
+    "_vender/zccache/.github/**",
+    "_vender/zccache/docs/**",
+    "_vender/zccache/tasks/**",
+    "_vender/zccache/python/**",
+    "_vender/zccache/tests/**",
+    "**/*.png",
+    "**/*.tar.zst",
+    "**/*.whl",
+]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

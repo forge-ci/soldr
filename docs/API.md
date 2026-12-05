@@ -921,6 +921,9 @@ adaptive = true
 adaptive_ceiling = 64
 adaptive_memory_reserve_bytes = 2147483648  # 2 GiB
 adaptive_memory_per_slot_bytes = 1073741824 # 1 GiB
+# C/C++ amalgamations request exclusive admission only below this available
+# memory floor (GiB). Defaults to 16 GiB; Rust units are never exclusive.
+exclusive_below_available_gib = 16
 ```
 
 `SOLDR_JOBS` (including `soldr --jobs`), `[jobs].max_parallel_compiles`,
@@ -928,6 +931,8 @@ and `ZCCACHE_MAX_PARALLEL_COMPILES` each select a fixed budget, in that
 order of precedence. Set `SOLDR_ADAPTIVE_ADMISSION=0` or `[jobs].adaptive = false`
 to use the fixed topology default. `SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES` and
 `SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES` override the matching config values.
+`SOLDR_EXCLUSIVE_BELOW_AVAILABLE_GIB` overrides `[jobs].exclusive_below_available_gib`,
+and `SOLDR_EXCLUSIVE_GATE=off` disables the exclusive resource gate entirely.
 The daemon reads these settings at startup.
 
 Metadata-only Rust requests such as check, Clippy, and Dylint start at
@@ -943,6 +948,22 @@ including cgroup memory headroom or pressure when it constrains admission.
 name when available, admission phase, phase age, and held capacity units.
 Phase 2 means the host permit is held. Phase 3 means that permit has been
 released while the request may still be publishing its outputs.
+
+**Host-wide compile slot pool (`soldr#4332`):** all `soldr-daemon` instances
+for the same user coordinate through a shared OS file-lock slot pool so
+isolated roots (such as local-gate homes) keep separate caches without
+multiplying CPU concurrency across daemons:
+
+- `SOLDR_HOST_SLOT_POOL` — set to `0` / `false` / `no` / `off` to disable
+  cross-daemon slot pooling (enabled by default).
+- `SOLDR_HOST_SLOT_POOL_DIR` — override the shared slot-lock directory
+  (defaults to `$XDG_RUNTIME_DIR/soldr-host-slots`, else
+  `<temp_dir>/soldr-host-slots-<user>`).
+- `SOLDR_HOST_MAX_PARALLEL_COMPILES` — optional explicit ceiling on concurrent
+  compilers across all daemons on this host.
+- `SOLDR_ADMISSION_PRIORITY` — scheduling class on the shared pool
+  (`high`/`interactive`/`gate`, `normal`, or `background`/`low`; background
+  builds reserve the top quarter of slots for interactive/gate builds).
 
 ### `soldr ci-test`
 
@@ -3003,6 +3024,7 @@ Commands:
 | `SOLDR_FORGE_NODE_CACHE_DIR` | Internal daemon launch variable. Soldr forwards the validated Forge runner cache mount through the broker and revalidates it in the daemon before placing the route's embedded zccache store under the mount. | unset outside validated Forge runner launches |
 | `SOLDR_SCOPE` (soldr#4308) | Scope id, sanitized to `[A-Za-z0-9._-]` (other characters become `_`). When set, every writable path moves under `<root>/scopes/<id>/`: the state root, `pinned_bin`, the broker directory and socket (so each scope has its own broker and daemon), the Dylint target lock (`<scope root>/locks/dylint-targets.lock`) and the zccache dir. The daemon receives `SOLDR_SCOPE`, `ZCCACHE_SCOPE=<id>` and `ZCCACHE_CACHE_DIR=<scope root>/cache/zccache`; the Cargo child receives `SOLDR_SCOPE` and `ZCCACHE_SCOPE`. Unset or empty keeps today's layout byte for byte. | unset |
 | `SOLDR_TOOLCHAIN_LOWER` (soldr#4308) | Read-only toolchain source. A toolchain at `<lower>/toolchains/<channel>[-<host>]/` with a `.soldr-toolchain-complete` stamp (the layout setup-soldr#715 writes) counts as installed: `soldr toolchain install`/`prepare` skip rustup for it, a component or target already in it is a no-op, and a missing one fails with the typed `read-only toolchain lower` error before rustup runs. A fully stamped managed LLVM bundle at `<lower>/<llvm leaf>/` is used in place. soldr never writes into the lower. Cargo registry and git checkouts stay on the writable root. | unset |
+| `SOLDR_TOOLCHAIN_STORE` (soldr#4516) | Override for the host-shared content-addressed toolchain store used for hardlink deduplication across `SOLDR_CACHE_DIR` roots. | `~/.soldr/toolchain-store` |
 | `ZCCACHE_CACHE_SIZE_BYTES` | Exact embedded artifact budget in bytes. Mutually exclusive with `ZCCACHE_CACHE_SIZE_PERCENT`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
 | `ZCCACHE_CACHE_SIZE_PERCENT` | Embedded artifact budget as an integer percentage from 1 through 100. Mutually exclusive with `ZCCACHE_CACHE_SIZE_BYTES`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
 | `SOLDR_CACHE_LIFECYCLE` | Embedded-cache durability policy for `soldr cargo ...`. `job` leaves normal background persistence to the long-lived Soldr daemon. `command` requests an embedded cache flush before the command exits; it does not stop the root-owning daemon. | `job` |

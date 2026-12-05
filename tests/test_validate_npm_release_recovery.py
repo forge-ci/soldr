@@ -59,7 +59,7 @@ def _pypi(version: str = "0.9.0") -> JsonObject:
         "info": {"version": version},
         "urls": [
             {"filename": name, "packagetype": "bdist_wheel"}
-            for name in completeness.expected_pypi_files(
+            for name in completeness.expected_pypi_wheels(
                 f"v{version}", completeness.included_triples()
             )
         ],
