@@ -427,3 +427,119 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
     assert_eq!(gc::prune(&root, 0, false).unwrap(), Some(vec![key.clone()]));
     assert!(!key.exists());
 }
+
+/// soldr#4488: the normal Soldr Dylint entry point (`share_library_build`
+/// without `--no-build`) retains its per-key lock across the full build,
+/// post-build copy, and load lifecycle so a second contender on the same key
+/// waits until release while an unrelated key proceeds immediately.
+#[test]
+fn share_library_build_holds_per_key_lease_for_publication_and_loading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("ws-a");
+    let root_b = tmp.path().join("ws-b");
+    let root_other = tmp.path().join("ws-other");
+    workspace(&root_a);
+    workspace(&root_b);
+    workspace(&root_other);
+    package(&root_other.join("lint-dep"), "lint-dep", "0.2.0", "");
+
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let target_a = tmp.path().join("target-a");
+    let target_b = tmp.path().join("target-b");
+    let target_other = tmp.path().join("target-other");
+    let args = vec!["dylint".to_string(), "--all".to_string()];
+
+    let Some(lease_a) = share_library_build(&paths, &root_a, Some(&target_a), "nightly", &args)
+    else {
+        return; // host cannot create directory links (unprivileged Windows)
+    };
+    let store_a = lease_a.store().to_path_buf();
+
+    // Unrelated key proceeds without blocking on `lease_a`.
+    let started_other = std::time::Instant::now();
+    let lease_other =
+        share_library_build(&paths, &root_other, Some(&target_other), "nightly", &args)
+            .expect("unrelated key acquires independently");
+    assert_ne!(lease_other.store(), store_a.as_path());
+    assert!(started_other.elapsed() < std::time::Duration::from_secs(5));
+    drop(lease_other);
+
+    // Same-key contender waits until `lease_a` drops.
+    let paths_b = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let args_b = args.clone();
+    let waiter = std::thread::spawn(move || {
+        let begun = std::time::Instant::now();
+        let lease_b = share_library_build(&paths_b, &root_b, Some(&target_b), "nightly", &args_b)
+            .expect("second contender acquires after release");
+        assert_eq!(lease_b.store(), store_a.as_path());
+        begun.elapsed()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(
+        !waiter.is_finished(),
+        "same-key Dylint invocation must wait while another holds the publication/load lease"
+    );
+    drop(lease_a);
+    let waited = waiter.join().unwrap();
+    assert!(waited >= std::time::Duration::from_millis(200));
+}
+
+/// soldr#4488: `--no-build` Dylint runs only load libraries and therefore hold
+/// a shared per-key lease: two readers run concurrently while a publisher or
+/// `gc::prune` is still excluded until readers finish.
+#[test]
+fn no_build_dylint_runs_share_per_key_reader_lease() {
+    assert!(dylint_args_skip_library_build(&[
+        "dylint".into(),
+        "--no-build".into(),
+        "--".into(),
+        "--workspace".into(),
+    ]));
+    assert!(!dylint_args_skip_library_build(&[
+        "dylint".into(),
+        "--all".into(),
+        "--".into(),
+        "--no-build".into(),
+    ]));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("ws-a");
+    let root_b = tmp.path().join("ws-b");
+    workspace(&root_a);
+    workspace(&root_b);
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let target_a = tmp.path().join("target-a");
+    let target_b = tmp.path().join("target-b");
+    let args = vec![
+        "dylint".to_string(),
+        "--all".to_string(),
+        "--no-build".to_string(),
+    ];
+
+    let Some(lease_a) = share_library_build(&paths, &root_a, Some(&target_a), "nightly", &args)
+    else {
+        return; // host cannot create directory links
+    };
+    let store = lease_a.store().to_path_buf();
+
+    // A second shared reader on the same key acquires immediately without waiting.
+    let shared_b = gc::lock_key_shared(&store).expect("second reader acquires shared lock");
+    // An exclusive publisher must wait until both readers drop.
+    let store_pub = store.clone();
+    let publisher = std::thread::spawn(move || {
+        let begun = std::time::Instant::now();
+        let _pub_lock = gc::lock_key(&store_pub).expect("publisher acquires after readers");
+        begun.elapsed()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!publisher.is_finished(), "publisher must wait for readers");
+    drop(lease_a);
+    drop(shared_b);
+    let waited = publisher.join().unwrap();
+    assert!(waited >= std::time::Duration::from_millis(150));
+
+    // Confirm second workspace can also acquire a `--no-build` lease cleanly.
+    let lease_b = share_library_build(&paths, &root_b, Some(&target_b), "nightly", &args)
+        .expect("second workspace acquires shared lease");
+    assert_eq!(lease_b.store(), store.as_path());
+}

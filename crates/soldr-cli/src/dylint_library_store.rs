@@ -319,27 +319,56 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
     crate::platform::fs::links::create(&target.to_string_lossy(), &link, true)
 }
 
-/// Front-door entry point: share the library build tree for this run.
+/// Active per-key coordination lease for a shared Dylint library store entry
+/// (soldr#4488).
+///
+/// Held across the `cargo-dylint` run so publication (including Cargo's build,
+/// Soldr's atomic suffixed-library pre-placement, and upstream's post-build
+/// `copy_library` check) and library loading stay coordinated per key while
+/// unrelated keys run independently.
+pub(crate) struct LibraryStoreKeyLease {
+    _lock: gc::LockFile,
+    store: PathBuf,
+}
+
+impl LibraryStoreKeyLease {
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &Path {
+        &self.store
+    }
+}
+
+/// Whether `cargo dylint ...` passed `--no-build` before the `--` separator,
+/// making this invocation a pure library reader/loader rather than a publisher.
+pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
+    let before_sep = match args.iter().position(|arg| arg == "--") {
+        Some(pos) => &args[..pos],
+        None => args,
+    };
+    before_sep.iter().any(|arg| arg == "--no-build")
+}
+
+/// Front-door entry point: share the library build tree for this run and return
+/// the per-key lease to hold across `cargo-dylint` publication and loading
+/// (soldr#4488).
 pub(crate) fn share_library_build(
     paths: &crate::core::SoldrPaths,
     workspace_root: &Path,
     target_dir: Option<&Path>,
     channel: &str,
     args: &[String],
-) {
-    let Some(target_dir) = target_dir else {
-        return;
-    };
+) -> Option<LibraryStoreKeyLease> {
+    let target_dir = target_dir?;
     if crate::dylint_libraries::library_directories(workspace_root)
         .is_ok_and(|libraries| libraries.is_empty())
     {
-        return;
+        return None;
     }
     let store_root = paths.root.join("dylint").join("libraries");
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+    let result = (|| -> Result<Option<LibraryStoreKeyLease>, Box<dyn std::error::Error>> {
         let targets = invocation_targets(workspace_root, args)?;
         let Some(inputs) = StoreInputs::resolve_cached(workspace_root, target_dir) else {
-            return Ok(());
+            return Ok(None);
         };
         // Dylint lint libraries are always host-native rustc compiler plugins
         // loaded by the host `dylint-driver`, never cross-compiled for the
@@ -349,9 +378,12 @@ pub(crate) fn share_library_build(
         // (soldr#4519 P0.0 S3).
         let host_triple = crate::pyo3_detect::host_triple();
         let store = inputs.store_dir(&store_root, channel, host_triple);
-        // Per-key lock (soldr#4318): other keys proceed in parallel, and
-        // contention waits rather than falling back to a local rebuild.
-        let _key_lock = gc::lock_key(&store)?;
+        // Per-key lock (soldr#4318, soldr#4488): other keys proceed in
+        // parallel, and contention waits rather than falling back to a local
+        // rebuild. Retain the lock across `cargo-dylint` (shared for
+        // `--no-build` readers, exclusive for publishers) so the upstream
+        // post-build `copy_library` step and driver loading stay coordinated.
+        let key_lock = gc::lock_key(&store)?;
         let link_targets: Vec<PathBuf> = std::iter::once(target_dir.to_path_buf())
             .chain(targets.into_iter().map(|triple| target_dir.join(triple)))
             .collect();
@@ -378,12 +410,25 @@ pub(crate) fn share_library_build(
         }
         // Opportunistic: skipped when another prune holds the store lock.
         gc::prune(&store_root, 4, false)?;
-        Ok(())
+        let retained_lock = if dylint_args_skip_library_build(args) {
+            drop(key_lock);
+            gc::lock_key_shared(&store)?
+        } else {
+            key_lock
+        };
+        Ok(Some(LibraryStoreKeyLease {
+            _lock: retained_lock,
+            store,
+        }))
     })();
-    if let Err(error) = result {
-        eprintln!(
-            "soldr: could not share Dylint library builds ({error}); building locally instead"
-        );
+    match result {
+        Ok(lease) => lease,
+        Err(error) => {
+            eprintln!(
+                "soldr: could not share Dylint library builds ({error}); building locally instead"
+            );
+            None
+        }
     }
 }
 

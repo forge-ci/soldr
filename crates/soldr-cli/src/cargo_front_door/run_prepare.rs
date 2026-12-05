@@ -24,6 +24,9 @@ struct PreparedCargo {
     // Declared rustfmt-first so they drop in the original order.
     _rustfmt_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
     _dylint_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
+    /// Per-key lock on the shared Dylint library store (soldr#4488), held
+    /// across the entire `cargo-dylint` run (build, post-build copy, and load).
+    _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
 /// The Dylint scope of this invocation.
@@ -35,6 +38,8 @@ struct DylintScope {
     plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     /// The subcommand-tool bootstrap already resolved for an entrypoint.
     early_bootstrap: Option<SubcommandToolBootstrap>,
+    /// Per-key lease on the shared Dylint library store (soldr#4488).
+    library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
 /// The toolchain the child cargo runs under.
@@ -54,7 +59,6 @@ async fn prepare_child_cargo(
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<PreparedCargo, SoldrError> {
     let explicit = normalized.explicit_toolchain.as_deref();
-    let toolchain = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let ResolvedCargoToolchain {
         build_like_cargo,
         paths,
@@ -62,7 +66,7 @@ async fn prepare_child_cargo(
         cargo,
         rustc,
         cargo_bin_dir,
-    } = toolchain;
+    } = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let existing_path = std::env::var_os("PATH");
     // Build the embedded-cache session plan on a background Tokio task while
     // the rest of the front-door pipeline performs known-subcommand fetch,
@@ -195,6 +199,7 @@ async fn prepare_child_cargo(
         unrecorded_debug_warning: child_path.unrecorded_debug_warning,
         _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
         _dylint_shim_guard: child_path.dylint_shim_guard,
+        _dylint_library_key_lease: dylint.library_key_lease,
     })
 }
 
@@ -338,18 +343,18 @@ async fn prepare_dylint_scope(
                 args,
             ),
         );
-        crate::dylint_library_store::share_library_build(
+        let library_key_lease = crate::dylint_library_store::share_library_build(
             paths,
             &workspace_root,
             target_dir.as_deref(),
             &plan.channel,
             args,
         );
-        Some((bootstrap, plan))
+        Some((bootstrap, plan, library_key_lease))
     } else {
         None
     };
-    let dylint_plan = if let Some((_, plan)) = early_dylint.as_ref() {
+    let dylint_plan = if let Some((_, plan, _)) = early_dylint.as_ref() {
         Some(crate::dylint_toolchain::prepare_resolved(plan.clone())?)
     } else if dylint_scoped {
         Some(crate::dylint_toolchain::prepare(explicit_toolchain, &workspace_root).await?)
@@ -359,11 +364,16 @@ async fn prepare_dylint_scope(
     if let Some(plan) = dylint_plan.as_ref() {
         crate::dylint_target::ensure_targets(&plan.channel, &dylint_targets)?;
     }
+    let (early_bootstrap, library_key_lease) = match early_dylint {
+        Some((bootstrap, _, lease)) => (Some(bootstrap), lease),
+        None => (None, None),
+    };
     Ok(DylintScope {
         requested: dylint_requested,
         entrypoint: dylint_entrypoint,
         plan: dylint_plan,
-        early_bootstrap: early_dylint.map(|(bootstrap, _)| bootstrap),
+        early_bootstrap,
+        library_key_lease,
     })
 }
 

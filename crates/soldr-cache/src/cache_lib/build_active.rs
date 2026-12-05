@@ -10,9 +10,19 @@ use crate::core::SoldrPaths;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static IS_BUILD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WAITER_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Bounded wait slice used while polling `root-maintenance.lock` so a build
+/// never fails on lock contention (soldr#4280).
+const LEASE_WAIT_SLICE: Duration = Duration::from_secs(1);
+/// Emit the first contention diagnostic once a build has waited at least 1s.
+const LEASE_FIRST_REPORT_AFTER: Duration = Duration::from_secs(1);
+/// Re-emit progress while contention persists so long waits stay visible.
+const LEASE_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
 pub fn set(active: bool) {
     IS_BUILD_ACTIVE.store(active, Ordering::Release);
@@ -26,10 +36,19 @@ fn lease_dir(paths: &SoldrPaths) -> PathBuf {
     paths.root.join("build-leases")
 }
 
+fn waiters_dir(paths: &SoldrPaths) -> PathBuf {
+    lease_dir(paths).join("waiters")
+}
+
 const MAINTENANCE_LOCK_NAME: &str = "root-maintenance.lock";
+const MAINTENANCE_HOLDER_NAME: &str = "root-maintenance.holder";
 
 fn maintenance_lock_path(paths: &SoldrPaths) -> PathBuf {
     lease_dir(paths).join(MAINTENANCE_LOCK_NAME)
+}
+
+fn maintenance_holder_path(paths: &SoldrPaths) -> PathBuf {
+    lease_dir(paths).join(MAINTENANCE_HOLDER_NAME)
 }
 
 /// An OS-held lease that marks one build session active across processes.
@@ -71,6 +90,121 @@ impl Drop for BuildActivityLease {
     }
 }
 
+/// Metadata describing the current exclusive holder of `root-maintenance.lock`
+/// (soldr#4280). Stored in a sidecar file so waiting builds on Windows as well
+/// as Unix can read holder diagnostics without hitting byte-range lock conflicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceHolderInfo {
+    pub pid: u32,
+    pub reason: String,
+    pub command: String,
+    pub acquired_unix_ms: u64,
+}
+
+impl MaintenanceHolderInfo {
+    fn for_current_process(reason: &str) -> Self {
+        let command = std::env::args().collect::<Vec<_>>().join(" ");
+        let acquired_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Self {
+            pid: std::process::id(),
+            reason: reason.to_string(),
+            command,
+            acquired_unix_ms,
+        }
+    }
+
+    fn format_file(&self) -> String {
+        format!(
+            "pid={}\nreason={}\ncommand={}\nacquired_unix_ms={}\n",
+            self.pid,
+            self.reason.replace(['\r', '\n'], " "),
+            self.command.replace(['\r', '\n'], " "),
+            self.acquired_unix_ms
+        )
+    }
+
+    fn parse_file(text: &str) -> Option<Self> {
+        let mut pid = None;
+        let mut reason = String::new();
+        let mut command = String::new();
+        let mut acquired_unix_ms = 0u64;
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("pid=") {
+                pid = v.trim().parse().ok();
+            } else if let Some(v) = line.strip_prefix("reason=") {
+                reason = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("command=") {
+                command = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("acquired_unix_ms=") {
+                acquired_unix_ms = v.trim().parse().unwrap_or(0);
+            }
+        }
+        Some(Self {
+            pid: pid?,
+            reason,
+            command,
+            acquired_unix_ms,
+        })
+    }
+
+    fn describe(&self) -> String {
+        let mut parts = vec![format!("pid={}", self.pid)];
+        if !self.reason.is_empty() {
+            parts.push(format!("reason={}", self.reason));
+        }
+        if !self.command.is_empty() {
+            parts.push(format!("cmd={}", self.command));
+        }
+        parts.join(", ")
+    }
+}
+
+/// Read metadata about the process currently holding `root-maintenance.lock`,
+/// if recorded.
+pub fn maintenance_holder(paths: &SoldrPaths) -> Option<MaintenanceHolderInfo> {
+    let text = fs::read_to_string(maintenance_holder_path(paths)).ok()?;
+    MaintenanceHolderInfo::parse_file(&text)
+}
+
+/// OS-flocked sentinel file created while a build is waiting for
+/// `root-maintenance.lock` so maintenance passes see the waiting build and
+/// yield immediately instead of starving it (soldr#4280).
+struct BuildWaiterGuard {
+    file: File,
+    path: PathBuf,
+}
+
+impl BuildWaiterGuard {
+    fn register(paths: &SoldrPaths) -> Option<Self> {
+        let dir = waiters_dir(paths);
+        fs::create_dir_all(&dir).ok()?;
+        let seq = WAITER_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{}-{seq:016x}.wait", std::process::id()));
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .ok()?;
+        if kernal_api::fs_try_lock_exclusive(&file).is_err() {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
+        Some(Self { file, path })
+    }
+}
+
+impl Drop for BuildWaiterGuard {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self.file);
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// Shared side of the root-wide maintenance lease. The daemon uses this for
 /// session clients that did not enter through `soldr cargo`; the front door's
 /// [`BuildActivityLease`] adds the per-session diagnostic lock on top.
@@ -79,41 +213,135 @@ pub struct BuildRootLease {
 }
 
 impl BuildRootLease {
+    /// Acquire the shared build lease without ever failing on contention
+    /// timeout (soldr#4280). When maintenance currently holds
+    /// `root-maintenance.lock`, this registers a waiter sentinel (so
+    /// maintenance yields) and waits in bounded slices while emitting holder
+    /// and elapsed-wait diagnostics to stderr until the lease is acquired.
     pub fn acquire(paths: &SoldrPaths) -> io::Result<Self> {
+        Self::acquire_with_intervals(
+            paths,
+            LEASE_WAIT_SLICE,
+            LEASE_FIRST_REPORT_AFTER,
+            LEASE_REPORT_INTERVAL,
+            |line| eprintln!("{line}"),
+        )
+    }
+
+    fn acquire_with_intervals(
+        paths: &SoldrPaths,
+        wait_slice: Duration,
+        first_report_after: Duration,
+        report_interval: Duration,
+        mut on_diagnostic: impl FnMut(&str),
+    ) -> io::Result<Self> {
         let dir = lease_dir(paths);
         fs::create_dir_all(&dir)?;
+        let lock_path = maintenance_lock_path(paths);
+
+        // Fast path: uncontended acquisition creates no waiter files.
         let file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
-            .open(maintenance_lock_path(paths))?;
-        let lock = kernal_api::platform::fs::lock_shared_owned_for(
-            file,
-            crate::platform::wait::SHORT_LOCK,
-        )
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "could not acquire the build lease at {}: {error}",
-                    maintenance_lock_path(paths).display()
-                ),
-            )
-        })?;
-        Ok(Self { _lock: lock })
+            .open(&lock_path)?;
+        match kernal_api::platform::fs::try_lock_shared_owned(file) {
+            Ok(lock) => return Ok(Self { _lock: lock }),
+            Err(error) if is_retryable_lease_contention(&error) => {}
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "could not acquire the build lease at {}: {error}",
+                        lock_path.display()
+                    ),
+                ));
+            }
+        }
+
+        // Contended path: advertise that a build is waiting so maintenance
+        // yields at its next boundary, and keep waiting across bounded slices
+        // until the exclusive holder releases the lock.
+        let _waiter = BuildWaiterGuard::register(paths);
+        let started = Instant::now();
+        let mut last_report: Option<Instant> = None;
+
+        loop {
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            match kernal_api::platform::fs::lock_shared_owned_for(file, wait_slice) {
+                Ok(lock) => {
+                    if last_report.is_some() {
+                        on_diagnostic(&format!(
+                            "soldr: acquired build lease at {} after {:.1}s",
+                            lock_path.display(),
+                            started.elapsed().as_secs_f64()
+                        ));
+                    }
+                    return Ok(Self { _lock: lock });
+                }
+                Err(error) if is_retryable_lease_contention(&error) => {
+                    let now = Instant::now();
+                    let elapsed = now.saturating_duration_since(started);
+                    let due = match last_report {
+                        None => elapsed >= first_report_after,
+                        Some(prev) => now.saturating_duration_since(prev) >= report_interval,
+                    };
+                    if due {
+                        let holder = maintenance_holder(paths)
+                            .map(|info| info.describe())
+                            .unwrap_or_else(|| "holder unknown".to_string());
+                        on_diagnostic(&format!(
+                            "soldr: waiting for build lease at {} ({:.1}s elapsed; held by {holder})",
+                            lock_path.display(),
+                            elapsed.as_secs_f64()
+                        ));
+                        last_report = Some(now);
+                    }
+                }
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!(
+                            "could not acquire the build lease at {}: {error}",
+                            lock_path.display()
+                        ),
+                    ));
+                }
+            }
+        }
     }
+}
+
+fn is_retryable_lease_contention(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::TimedOut || lock_is_held(error)
 }
 
 /// Exclusive root-wide lease held for the complete destructive maintenance
 /// pass. Acquiring this lock blocks new build leases and fails while any build
-/// already owns its shared side, closing the probe-then-delete race.
+/// already owns its shared side (or is actively waiting for it), closing the
+/// probe-then-delete race without starving builds.
 pub struct MaintenanceLease {
+    holder_path: PathBuf,
     _lock: kernal_api::platform::fs::OwnedFileLock,
 }
 
 impl MaintenanceLease {
     pub fn try_acquire(paths: &SoldrPaths) -> io::Result<Option<Self>> {
+        Self::try_acquire_with_reason(paths, "maintenance")
+    }
+
+    pub fn try_acquire_with_reason(paths: &SoldrPaths, reason: &str) -> io::Result<Option<Self>> {
+        // Yield immediately if any build is already waiting on the lease so
+        // maintenance never starves builds (soldr#4280).
+        if any_waiting(paths) {
+            return Ok(None);
+        }
         let dir = lease_dir(paths);
         fs::create_dir_all(&dir)?;
         let file = OpenOptions::new()
@@ -123,11 +351,58 @@ impl MaintenanceLease {
             .truncate(false)
             .open(maintenance_lock_path(paths))?;
         match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
-            Ok(lock) => Ok(Some(Self { _lock: lock })),
+            Ok(lock) => {
+                let holder_path = maintenance_holder_path(paths);
+                let info = MaintenanceHolderInfo::for_current_process(reason);
+                let _ = fs::write(&holder_path, info.format_file());
+                Ok(Some(Self {
+                    holder_path,
+                    _lock: lock,
+                }))
+            }
             Err(error) if lock_is_held(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
+}
+
+impl Drop for MaintenanceLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.holder_path);
+    }
+}
+
+/// Return whether any build is currently waiting to acquire
+/// `root-maintenance.lock`. Stale, unlocked waiter sentinels are cleaned up.
+pub fn any_waiting(paths: &SoldrPaths) -> bool {
+    let dir = waiters_dir(paths);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if lock_is_held(&error) => return true,
+            Err(_) => continue,
+        };
+        match kernal_api::fs_try_lock_exclusive(&file) {
+            Ok(()) => {
+                let _ = kernal_api::fs_unlock(&file);
+                let _ = fs::remove_file(&path);
+            }
+            Err(error) if lock_is_held(&error) => return true,
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 /// Return whether any other process currently holds a build lease.
@@ -135,6 +410,9 @@ impl MaintenanceLease {
 /// Unreadable state fails closed as active. Stale, unlocked lease files are
 /// removed after successfully acquiring their lock.
 pub fn any_active(paths: &SoldrPaths) -> io::Result<bool> {
+    if any_waiting(paths) {
+        return Ok(true);
+    }
     let dir = lease_dir(paths);
     fs::create_dir_all(&dir)?;
     let root_lock = match OpenOptions::new()
@@ -169,7 +447,7 @@ pub fn any_active(paths: &SoldrPaths) -> io::Result<bool> {
         let path = entry.path();
         if path
             .file_name()
-            .is_some_and(|name| name == MAINTENANCE_LOCK_NAME)
+            .is_some_and(|name| name == MAINTENANCE_LOCK_NAME || name == MAINTENANCE_HOLDER_NAME)
         {
             continue;
         }
@@ -318,5 +596,113 @@ mod tests {
         MaintenanceLease::try_acquire(&paths)
             .unwrap()
             .expect("OS releases the crashed client's build lease");
+    }
+
+    /// soldr#4280: a build waiting on `root-maintenance.lock` past the first
+    /// bounded wait interval must never fail with a timeout; it keeps waiting,
+    /// advertises itself so maintenance yields, reports holder PID + reason
+    /// diagnostics, and succeeds cleanly once maintenance releases the lock.
+    #[test]
+    fn build_lease_keeps_waiting_past_first_interval_and_emits_holder_diagnostics() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("owned"));
+        let maintenance = MaintenanceLease::try_acquire_with_reason(&paths, "auto-gc target purge")
+            .unwrap()
+            .expect("initial maintenance lease");
+        let holder = maintenance_holder(&paths).expect("holder metadata recorded");
+        assert_eq!(holder.pid, std::process::id());
+        assert_eq!(holder.reason, "auto-gc target purge");
+
+        let waiter_paths = paths.clone();
+        let waiter = std::thread::spawn(move || {
+            let mut diagnostics = Vec::new();
+            let lease = BuildRootLease::acquire_with_intervals(
+                &waiter_paths,
+                Duration::from_millis(40),
+                Duration::from_millis(60),
+                Duration::from_millis(60),
+                |line| diagnostics.push(line.to_string()),
+            )
+            .expect("build lease must never fail on contention timeout");
+            drop(lease);
+            diagnostics
+        });
+
+        // Wait until the build has registered its waiter sentinel and crossed
+        // multiple bounded wait slices.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !any_waiting(&paths) {
+            assert!(Instant::now() < deadline, "waiter sentinel never appeared");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !waiter.is_finished(),
+            "build must remain waiting while maintenance holds the lock"
+        );
+        // Another maintenance attempt must yield while a build is waiting.
+        assert!(
+            MaintenanceLease::try_acquire(&paths).unwrap().is_none(),
+            "maintenance must yield to a waiting build"
+        );
+
+        drop(maintenance);
+        assert!(
+            maintenance_holder(&paths).is_none(),
+            "holder metadata is removed when maintenance releases the lock"
+        );
+
+        let diagnostics = waiter.join().unwrap();
+        assert!(
+            diagnostics.iter().any(|line| {
+                line.contains("waiting for build lease")
+                    && line.contains(&format!("pid={}", std::process::id()))
+                    && line.contains("auto-gc target purge")
+            }),
+            "expected holder/wait diagnostic, got: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|line| line.contains("acquired build lease")),
+            "expected acquisition completion diagnostic, got: {diagnostics:?}"
+        );
+        assert!(
+            !any_waiting(&paths),
+            "waiter sentinel cleaned up on acquire"
+        );
+    }
+
+    /// soldr#4280: a live waiter sentinel causes `MaintenanceLease::try_acquire`
+    /// to yield even when `root-maintenance.lock` itself is currently unlocked,
+    /// while a stale unlocked waiter file is cleaned up and never starves GC.
+    #[test]
+    fn maintenance_yields_to_live_waiter_and_cleans_stale_waiters() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("owned"));
+
+        let waiter = BuildWaiterGuard::register(&paths).expect("register waiter");
+        assert!(any_waiting(&paths));
+        assert!(any_active(&paths).unwrap());
+        assert!(
+            MaintenanceLease::try_acquire(&paths).unwrap().is_none(),
+            "maintenance must yield while a build is waiting"
+        );
+        drop(waiter);
+        assert!(!any_waiting(&paths));
+
+        // Leave a stale unlocked waiter file behind (simulating a hard kill).
+        let stale = waiters_dir(&paths).join("stale.wait");
+        fs::create_dir_all(waiters_dir(&paths)).unwrap();
+        fs::write(&stale, b"").unwrap();
+        assert!(
+            !any_waiting(&paths),
+            "stale unlocked waiter must be ignored"
+        );
+        assert!(!stale.exists(), "stale waiter file must be cleaned up");
+        assert!(
+            MaintenanceLease::try_acquire(&paths).unwrap().is_some(),
+            "maintenance resumes once no live waiter exists"
+        );
     }
 }
