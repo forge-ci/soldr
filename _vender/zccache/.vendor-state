@@ -5,4 +5,7 @@ upstream_tag_at_sync = "1.15.26"
 synced_at = "2026-12-02T22:10:00Z"
 deadline = "2026-12-16T22:10:00Z"
 driving_issue = "https://github.com/forge-ci/soldr/issues/4519"
-deltas = [{soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"}]
+deltas = [
+  {soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"},
+  {soldr_commit = "fc33e5f384ff6f541eda1b9ccb08393afa24b50a", summary = "Parse separate -Z values and forward rustup env in metadata/identity probes (soldr#4531)"},
+]
