@@ -44,6 +44,7 @@ pub(crate) fn prepare(
     components.dedup();
     targets.sort_unstable();
     targets.dedup();
+    let shared_root = extract_cache::read_through_root();
     crate::toolchain_prepare::block_on_thread(async move {
         let image =
             match RustupImage::resolve(&origin, &channel, &host, &profile, &components, &targets)
@@ -55,6 +56,9 @@ pub(crate) fn prepare(
                     return Ok(None);
                 }
             };
+        if let Some(shared_root) = shared_root {
+            return image.install_from_shared(&shared_root, &home, &name);
+        }
         image.install(&root, &home, &name, |private_home| {
             install_image(private_home, &channel, &profile, &components, &targets)
         })

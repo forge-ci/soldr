@@ -79,6 +79,16 @@ pub fn root(default: PathBuf) -> Option<PathBuf> {
     }
 }
 
+/// Explicit tree store used as a leased read-only source in read-through mode.
+pub fn read_through_root() -> Option<PathBuf> {
+    if !super::stream_download::download_mirror::store_read_through() {
+        return None;
+    }
+    std::env::var_os("SOLDR_EXTRACT_CACHE_DIR")
+        .filter(|value| !value.is_empty() && value != "off" && value != "0")
+        .map(PathBuf::from)
+}
+
 /// Windows tar extraction can materialize archive symlinks as copies.
 pub(super) fn tar_options() -> &'static str {
     if os() == HostOs::Windows {
@@ -98,7 +108,33 @@ pub(super) async fn catalogue(
     dest: &Path,
     extract: impl FnOnce(&Path, &Path) -> Result<(), SoldrError>,
 ) -> Result<(), SoldrError> {
-    let cache_root = root(paths.unscoped_root().join("proxy/trees"));
+    let shared_root = read_through_root();
+    let cache_root = if let Some(shared_root) = shared_root {
+        let profile = Profile::new(&entry.sha256, extractor, options);
+        if !is_digest(&profile.archive_sha256) {
+            return Err(invalid("catalogue archive SHA-256 is malformed").into());
+        }
+        let key = profile.key();
+        let dest = dest.to_owned();
+        let hit = tokio::task::spawn_blocking(move || {
+            let Ok(lease) = maintenance::try_lease_tree(&shared_root, &key, None) else {
+                return Ok::<_, SoldrError>(None);
+            };
+            copy_tree(lease.path(), &dest, true)?;
+            Ok(Some(key))
+        })
+        .await
+        .map_err(|error| io::Error::other(format!("extracted-tree read task: {error}")))??;
+        if let Some(key) = hit {
+            report_hit(&key).await;
+            return Ok(());
+        }
+        // The proxy populates the shared tree store. A slot only materializes
+        // the destination when the tree is absent or busy.
+        None
+    } else {
+        root(paths.unscoped_root().join("proxy/trees"))
+    };
     catalogue_at(
         cache_root.as_deref(),
         paths,
@@ -188,7 +224,7 @@ pub(super) async fn materialize(
             // A read-only mount can consume atomically published entries
             // without opening a writable lock or updating the stamp.
             if let Ok(lease) = lease_tree(root, &key) {
-                copy_tree(lease.path(), dest)?;
+                copy_tree(lease.path(), dest, false)?;
                 return Ok(Some(key));
             }
             eprintln!(
@@ -208,7 +244,7 @@ pub(super) async fn materialize(
             None => return Ok(None),
         },
     };
-    copy_tree(&entry.join("tree"), dest)?;
+    copy_tree(&entry.join("tree"), dest, false)?;
     if hit {
         stamp.last_access = stamp.last_access.max(now());
         write_json(&entry.join("stamp.json"), &stamp)?;
@@ -322,7 +358,7 @@ async fn publish(
     if try_publish(staging.path(), entry)? {
         return Ok(Some(stamp));
     }
-    copy_tree(&tree, dest)?;
+    copy_tree(&tree, dest, false)?;
     Ok(None)
 }
 
@@ -563,7 +599,7 @@ fn walk(
     Ok(())
 }
 
-fn copy_tree(tree: &Path, dest: &Path) -> Result<(), SoldrError> {
+fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrError> {
     let mut copied = false;
     walk(tree, tree, &mut |relative, source, metadata| {
         let target = dest.join(relative);
@@ -600,6 +636,13 @@ fn copy_tree(tree: &Path, dest: &Path) -> Result<(), SoldrError> {
             )?;
         } else if !metadata.is_file() {
             return Err(invalid("unsupported archive member type").into());
+        } else if independent {
+            let outcome = kernal_api::platform::fs::copy_file(source, &target)?;
+            fs::set_permissions(target, metadata.permissions())?;
+            copied |= matches!(
+                outcome,
+                kernal_api::platform::fs::CopyOutcome::Copied { .. }
+            );
         } else if os() == HostOs::Windows || fs::hard_link(source, &target).is_err() {
             fs::copy(source, target)?;
             copied = true;

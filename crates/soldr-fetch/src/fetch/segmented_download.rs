@@ -620,6 +620,7 @@ pub(crate) async fn try_segmented_download(
         file: named,
         sha256,
         bytes,
+        shared: false,
     })
 }
 

@@ -13,7 +13,9 @@
 //! every download (catalogue documents and parts, release assets, rustup-init,
 //! reld, quickinstall, binstall) is covered without a per-feature hook.
 
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Duration};
+
+use crate::core::SoldrError;
 
 pub(crate) const MIRROR_ENV_VAR: &str = "SOLDR_DOWNLOAD_MIRROR";
 pub(crate) const MIRROR_STRICT_ENV_VAR: &str = "SOLDR_DOWNLOAD_MIRROR_STRICT";
@@ -102,6 +104,15 @@ pub(crate) fn configured_mirror() -> Result<Option<String>, String> {
     parse_mirror(&std::env::var(MIRROR_ENV_VAR).unwrap_or_default())
 }
 
+pub(crate) fn store_read_through() -> bool {
+    crate::core::flag("SOLDR_STORE_READ_THROUGH")
+}
+
+fn stored_blob(response: &Response) -> bool {
+    response.header("x-soldr-cache") == Some(b"HIT")
+        || response.header("x-soldr-blob-stored") == Some(b"1")
+}
+
 pub(crate) fn strict() -> bool {
     crate::core::flag(MIRROR_STRICT_ENV_VAR)
 }
@@ -143,7 +154,7 @@ pub fn effective_mirror_report() -> String {
     }
 }
 
-use super::{safe_asset_url, Method, PendingRequest, Response};
+use super::{request_failure, safe_asset_url, Method, PendingRequest, Response};
 
 tokio::task_local! {
     // A proxy must resolve its own catalogue at the origin, even when
@@ -162,18 +173,25 @@ impl PendingRequest {
         self
     }
 
-    pub(in crate::fetch) async fn send(mut self) -> std::io::Result<Response> {
+    pub(in crate::fetch) async fn send(self) -> std::io::Result<Response> {
+        self.send_with_mirror().await.map(|(response, _)| response)
+    }
+
+    pub(super) async fn send_with_mirror(mut self) -> std::io::Result<(Response, bool)> {
         let body = std::mem::replace(&mut self.body, Ok(Vec::new()))?;
         let Some(target) = self.mirror_target()? else {
-            return self.execute(&self.url, &body).await;
+            return self
+                .execute(&self.url, &body)
+                .await
+                .map(|response| (response, false));
         };
         if let Some(sha256) = self.mirror_sha256.take() {
             self.headers.push((MIRROR_SHA256_HEADER, sha256));
         }
         // forge-ci/soldr#4315: one mirror attempt, then the origin once.
         let failure = match self.execute(&target, &body).await {
-            Ok(response) if !status_falls_back(response.status()) => return Ok(response),
-            Ok(response) if strict() => return Ok(response),
+            Ok(response) if !status_falls_back(response.status()) => return Ok((response, true)),
+            Ok(response) if strict() => return Ok((response, true)),
             Err(error) if strict() => {
                 return Err(std::io::Error::new(
                     error.kind(),
@@ -195,7 +213,9 @@ impl PendingRequest {
         );
         self.headers
             .retain(|(name, _)| !name.eq_ignore_ascii_case(MIRROR_SHA256_HEADER));
-        self.execute(&self.url, &body).await
+        self.execute(&self.url, &body)
+            .await
+            .map(|response| (response, false))
     }
 
     /// The mirror URL for this request, or `None` to go direct. Only
@@ -214,6 +234,36 @@ impl PendingRequest {
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
         Ok(mirror.and_then(|mirror| mirror_url(&self.url, &mirror)))
     }
+}
+
+pub(crate) async fn send_asset_request(
+    request: PendingRequest,
+    url: &str,
+    header_timeout: Duration,
+) -> Result<Response, SoldrError> {
+    send_asset_request_with_source(request, url, header_timeout)
+        .await
+        .map(|(response, _)| response)
+}
+
+pub(in crate::fetch) async fn send_asset_request_with_source(
+    request: PendingRequest,
+    url: &str,
+    header_timeout: Duration,
+) -> Result<(Response, bool), SoldrError> {
+    let safe_url = safe_asset_url(url);
+    tokio::time::timeout(header_timeout, request.send_with_mirror())
+        .await
+        .map_err(|_| {
+            SoldrError::Network(format!(
+                "asset request timed out waiting for headers: {safe_url}"
+            ))
+        })?
+        .map(|(response, mirrored)| {
+            let shared = mirrored && store_read_through() && stored_blob(&response);
+            (response, shared)
+        })
+        .map_err(|error| request_failure("asset", &safe_url, &error))
 }
 
 #[cfg(test)]

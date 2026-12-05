@@ -32,17 +32,38 @@ impl Drop for TreeLease {
 /// Pin a published tree by key, including when the cache is mounted read-only.
 /// A caller using this as a mount lower must keep the lease until unmount.
 pub fn lease_tree(root: &Path, key: &str) -> Result<TreeLease, SoldrError> {
+    lease_tree_with(root, key, None, |file| {
+        crate::platform::wait::lock_shared_for(file, crate::platform::wait::LONG_LOCK)
+    })
+}
+
+/// A busy entry is a miss for read-through consumers with a private fallback.
+pub(super) fn try_lease_tree(
+    root: &Path,
+    key: &str,
+    profile: Option<&Profile>,
+) -> Result<TreeLease, SoldrError> {
+    lease_tree_with(root, key, profile, kernal_api::fs_try_lock_shared)
+}
+
+fn lease_tree_with(
+    root: &Path,
+    key: &str,
+    profile: Option<&Profile>,
+    lock_shared: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<TreeLease, SoldrError> {
     if !is_digest(key) {
         return Err(invalid("invalid extracted-tree key").into());
     }
     let lock = File::open(lock_path(root, key))?;
-    crate::platform::wait::lock_shared_for(&lock, crate::platform::wait::LONG_LOCK)?;
+    lock_shared(&lock)?;
     let entry = root.join("v1").join(key);
-    read_valid_stamp(&entry, key, None, false)?;
-    Ok(TreeLease {
+    let lease = TreeLease {
         path: entry.join("tree"),
         _lock: lock,
-    })
+    };
+    read_valid_stamp(&entry, key, profile, profile.is_some())?;
+    Ok(lease)
 }
 
 #[derive(serde::Deserialize)]
