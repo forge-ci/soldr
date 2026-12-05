@@ -615,3 +615,21 @@ def test_build_log_upload_uses_v7_and_skips_green_runs() -> None:
         "if: (failure() || cancelled()) && steps.host_ci_cache.outcome == 'success'"
         in body
     )
+
+
+def test_the_host_lane_does_not_export_an_ignored_soldr_linker() -> None:
+    """soldr#4622: the lane links through soldr's managed gcc driver.
+
+    `soldr build` puts the managed gcc in `CARGO_TARGET_<T>_LINKER`, so a
+    `SOLDR_LINKER=fast` from setup-soldr's default was ignored with a warning
+    on every stage. rustc already passes `-fuse-ld=lld` to that driver, which
+    runs the runner's `ld.lld`: `fast` would select the same linker. The lane
+    opts out instead of exporting a setting that does nothing.
+    """
+    body = _step_body(
+        WORKFLOW.read_text(encoding="utf-8"), "Setup pinned soldr toolchain"
+    )
+    assert re.search(r"^\s+linker: platform-default\s*$", body, re.M), (
+        "the setup-soldr step must pass `linker: platform-default` (soldr#4622)"
+    )
+    assert "soldr#4622" in body

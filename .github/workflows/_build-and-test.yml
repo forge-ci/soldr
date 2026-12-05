@@ -243,6 +243,12 @@ jobs:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           toolchain: 1.98.1
+          # soldr#4622: do not export SOLDR_LINKER=fast. `soldr build` sets
+          # the managed gcc as this target's linker, so `fast` was ignored
+          # with a warning on every stage. rustc already passes
+          # `-fuse-ld=lld` to that gcc, which runs the runner's `ld.lld`;
+          # `fast` would pick the same lld.
+          linker: platform-default
           # Provision the ci-test Dylint foundation once, separately from
           # the stable source-driver target tree used by the prescribed DAG.
           ci-tests: true
