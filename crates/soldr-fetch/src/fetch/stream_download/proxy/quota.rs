@@ -17,30 +17,42 @@ fn lock_file(dir: &Path) -> io::Result<File> {
         .open(dir.join("quota.lock"))
 }
 
-pub async fn lease(dir: &Path) -> io::Result<File> {
+/// Advisory lock handle that unlocks explicitly on drop so concurrent
+/// `fork()`-before-`exec()` subprocess spawns never retain the `flock` past
+/// drop (soldr#4550).
+#[derive(Debug)]
+pub struct QuotaLease(File);
+
+impl Drop for QuotaLease {
+    fn drop(&mut self) {
+        let _ = kernal_api::fs_unlock(&self.0);
+    }
+}
+
+pub async fn lease(dir: &Path) -> io::Result<QuotaLease> {
     let file = lock_file(dir)?;
     if kernal_api::fs_try_lock_shared(&file).is_ok() {
-        return Ok(file);
+        return Ok(QuotaLease(file));
     }
     tokio::task::spawn_blocking(move || lock_shared(file)).await?
 }
 
-fn lock_shared(file: File) -> io::Result<File> {
+fn lock_shared(file: File) -> io::Result<QuotaLease> {
     kernal_api::fs_lock_shared(&file)?;
-    Ok(file)
+    Ok(QuotaLease(file))
 }
 
-pub(in crate::fetch) fn lease_blocking(dir: &Path) -> io::Result<File> {
+pub(in crate::fetch) fn lease_blocking(dir: &Path) -> io::Result<QuotaLease> {
     lock_shared(lock_file(dir)?)
 }
 
-pub(in crate::fetch) fn try_exclusive(dir: &Path) -> io::Result<Option<File>> {
+pub(in crate::fetch) fn try_exclusive(dir: &Path) -> io::Result<Option<QuotaLease>> {
     try_exclusive_file(lock_file(dir)?)
 }
 
-pub(in crate::fetch) fn try_exclusive_file(file: File) -> io::Result<Option<File>> {
+pub(in crate::fetch) fn try_exclusive_file(file: File) -> io::Result<Option<QuotaLease>> {
     match kernal_api::fs_try_lock_exclusive(&file) {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(QuotaLease(file))),
         Err(error)
             if error.kind() == io::ErrorKind::WouldBlock
                 || kernal_api::fs_is_lock_conflict(&error) =>
