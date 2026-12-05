@@ -1829,15 +1829,13 @@ def test_acquire_lease_polls_409_direct_r2_until_ready() -> None:
         MOD.HttpResponse(
             status=409,
             body_text=(
-                '{"error":"k is uploading directly to R2; retry once ready",'
-                '"code":"conflict"}'
+                '{"error":"k is uploading directly to R2; retry once ready","code":"conflict"}'
             ),
         ),
         MOD.HttpResponse(
             status=409,
             body_text=(
-                '{"error":"k is uploading directly to R2; retry once ready",'
-                '"code":"conflict"}'
+                '{"error":"k is uploading directly to R2; retry once ready","code":"conflict"}'
             ),
         ),
         MOD.HttpResponse(
@@ -1893,3 +1891,61 @@ def test_acquire_lease_polls_409_direct_r2_until_ready() -> None:
         assert len(calls) == 1
     finally:
         MOD._http_json_request = orig_req  # type: ignore[assignment]
+
+
+def test_prior_attempt_keys_walk_back_to_attempt_one() -> None:
+    """soldr#4624: rerun --failed consumers must find earlier attempts' uploads."""
+    assert MOD.prior_attempt_keys("soldr/47559565632/3/soldr-ci-e2e-x.tar") == [
+        "soldr/47559565632/2/soldr-ci-e2e-x.tar",
+        "soldr/47559565632/1/soldr-ci-e2e-x.tar",
+    ]
+    assert MOD.prior_attempt_keys("soldr/47559565632/1/a.tar") == []
+    assert MOD.prior_attempt_keys("other/key.tar") == []
+    assert MOD.DIRECT_R2_READY_MIN_WAIT_SECS >= 600
+
+
+def test_fetch_prior_attempts_falls_back_to_earlier_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried: list[tuple[str, int]] = []
+
+    def fake_fetch_one(args: argparse.Namespace) -> int:
+        key = args.key
+        tried.append((key, args.wait_secs))
+        if key.endswith("/2/a.tar"):
+            raise RuntimeError("lease failed HTTP 404: not found")
+        return 0 if key.endswith("/1/a.tar") else 1
+
+    monkeypatch.setattr(MOD, "_fetch_one", fake_fetch_one)
+    args = MOD._build_parser().parse_args(
+        ["fetch", "--key", "soldr/9/3/a.tar", "--out", "o", "--prior-attempts"]
+    )
+    assert MOD.cmd_fetch(args) == 0
+    assert tried == [
+        ("soldr/9/3/a.tar", 90),
+        ("soldr/9/2/a.tar", 0),
+        ("soldr/9/1/a.tar", 0),
+    ]
+
+    # Without the flag only the exact key is tried.
+    tried.clear()
+    args.prior_attempts = False
+    assert MOD.cmd_fetch(args) == 1
+    assert tried == [("soldr/9/3/a.tar", 90)]
+
+    # All attempts missing: the last error propagates.
+    tried.clear()
+    monkeypatch.setattr(
+        MOD, "_fetch_one", lambda a: (_ for _ in ()).throw(RuntimeError("404"))
+    )
+    args.prior_attempts = True
+    with pytest.raises(RuntimeError, match="404"):
+        MOD.cmd_fetch(args)
+
+
+def test_target_run_fetch_opts_into_prior_attempts() -> None:
+    root = Path(__file__).resolve().parent.parent
+    wf = (root / ".github" / "workflows" / "_ci-target-run.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "--prior-attempts" in wf

@@ -200,6 +200,7 @@ jobs:
             --key "$key" \
             --out artifact \
             --extract \
+            --prior-attempts \
             --oidc; then
             echo "fetched=true" >> "$GITHUB_OUTPUT"
           else
