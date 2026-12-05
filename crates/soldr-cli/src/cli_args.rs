@@ -557,7 +557,7 @@ pub(crate) enum Commands {
     /// `component` and `rust-toolchain.toml` declares a `channel`,
     /// soldr automatically inserts `--toolchain <channel>` after the
     /// subcommand (unless the user already passed `--toolchain`).
-    /// Every other invocation is forwarded verbatim.
+    /// Explicit `run <toolchain>` puts that toolchain's bin directory first on PATH.
     Rustup {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

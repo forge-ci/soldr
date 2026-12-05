@@ -427,6 +427,7 @@ mod toolchain_lower_cache;
 pub(crate) mod toolchain_plugins;
 pub(crate) mod toolchain_prepare;
 pub mod toolchain_readiness;
+mod toolchain_run;
 pub(crate) mod toolchain_std_libs;
 pub(crate) mod toolchain_store;
 pub mod trampoline;
