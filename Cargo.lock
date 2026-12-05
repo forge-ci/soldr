@@ -5684,7 +5684,7 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -5727,7 +5727,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-artifact"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5745,7 +5745,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-audit"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "serde",
  "serde_json",
@@ -5755,7 +5755,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-cli-core"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bincode",
  "bytes",
@@ -5787,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compile-trace"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "zccache-audit",
  "zccache-core",
@@ -5795,7 +5795,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compiler"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "clang",
  "kernal-api",
@@ -5808,7 +5808,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-core"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "kernal-api",
  "serde",
@@ -5820,7 +5820,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-daemon-core"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -5858,7 +5858,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-depgraph"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5878,7 +5878,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fingerprint"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "kernal-api",
  "rayon",
@@ -5893,7 +5893,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fscache"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5908,7 +5908,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-hash"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "kernal-api",
  "serde",
@@ -5916,7 +5916,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-ipc"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bytes",
  "dashmap",
@@ -5933,7 +5933,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-protocol"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "bytes",
  "kernal-api",
@@ -5948,7 +5948,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-watcher"
-version = "1.15.26"
+version = "1.15.27"
 dependencies = [
  "kernal-api",
  "rayon",

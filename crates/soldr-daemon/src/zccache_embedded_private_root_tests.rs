@@ -19,10 +19,12 @@ fn shutdown_report(
             steps: vec![zccache::embedded::FlushStepReport {
                 step: "persist indexes".to_owned(),
                 outcome,
+                elapsed_ms: 0,
             }],
             artifact_entries: 1,
             metadata_entries: 1,
         },
+        elapsed_ms: 0,
     }
 }
 
