@@ -46,6 +46,13 @@ def _non_compile(path: str) -> bool:
     return "/" not in path and (path.endswith(".md") or path in NON_COMPILE_ROOT_FILES)
 
 
+def reaches_rust_compile(changed: list[str] | None) -> bool:
+    """False only on proof that no changed path is read by any Rust compile."""
+    if not changed:
+        return True
+    return not all(_non_compile(path) for path in changed)
+
+
 def skip_reason(root: Path, changed: list[str] | None) -> str | None:
     """A logged reason to skip, or None to run (the default)."""
     if not changed:
