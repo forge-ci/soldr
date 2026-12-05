@@ -580,19 +580,18 @@ def test_dell_main_freshness_probe_reports_missing_exact_entries(
     assert "missing on main for dylint-driver" not in captured
 
 
-def _pr_shape_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+def _fill_pr_shape_env(env: dict[str, str], tmp_path: Path, clone: Path) -> None:
     github_env = tmp_path / "github-env"
     github_env.touch()
-    env = {
+    env |= {
         "FORGE_NODE_CACHE_TRUST": "internal",
         "FORGE_NODE_CACHE_RO_SOLDR": str(tmp_path / "ro-soldr"),
         "FORGE_NODE_CACHE_RO_CARGO": str(tmp_path / "ro-cargo"),
         "FORGE_NODE_CACHE_RO_RUSTUP": str(tmp_path / "ro-rustup"),
         "FORGE_NODE_CACHE_DISABLED_REASON": "readonly:soldr,readonly:cargo,readonly:rustup",
         "GITHUB_ENV": str(github_env),
+        "ZCCACHE_CACHE_DIR": str(clone),
     }
-    env.update(extra)
-    return env
 
 
 def test_pr_job_uses_its_writable_zccache_clone_alone(
@@ -602,7 +601,8 @@ def test_pr_job_uses_its_writable_zccache_clone_alone(
     mod = _load_script()
     clone = tmp_path / "zccache-clone"
     clone.mkdir()
-    env = _pr_shape_env(tmp_path, ZCCACHE_CACHE_DIR=str(clone))
+    env: dict[str, str] = {}
+    _fill_pr_shape_env(env, tmp_path, clone)
     rt, ws = tmp_path / "rt", tmp_path / "ws"
     slot = mod.acquire(env, "x", rt, ws)
     assert "persistent cache unavailable" not in capsys.readouterr().out
@@ -626,7 +626,8 @@ def test_pr_shape_without_a_usable_zccache_clone_falls_back(
     mod = _load_script()
     clone = tmp_path / "zccache-clone"
     clone.mkdir()
-    env = _pr_shape_env(tmp_path, ZCCACHE_CACHE_DIR=str(clone))
+    env: dict[str, str] = {}
+    _fill_pr_shape_env(env, tmp_path, clone)
     if shape == "zccache-missing":
         del env["ZCCACHE_CACHE_DIR"]
     elif shape == "zccache-not-a-dir":
