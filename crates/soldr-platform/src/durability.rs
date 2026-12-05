@@ -12,11 +12,13 @@ use crate::sync::Mutex;
 const SOLDR_DURABILITY_ENV: &str = "SOLDR_DURABILITY";
 /// Maximum time a caller waits for the durability worker.
 pub const FLUSH_BUDGET: Duration = Duration::from_secs(30);
+const BACKGROUND_FLUSH_THRESHOLD: usize = 1024;
+const MAX_DEFERRED_PATHS: usize = 4096;
 
 /// Persistence policy for reconstructible cache data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurabilityMode {
-    /// Defer disk barriers to explicit flush and clean exit.
+    /// Batch disk barriers for background drains, explicit flush and clean exit.
     AsyncOnExit,
     /// Rely on OS writeback.
     None,
@@ -35,20 +37,50 @@ impl DurabilityMode {
     }
 }
 
-type Pending = Arc<Mutex<BTreeSet<PathBuf>>>;
 type FlushReply = mpsc::SyncSender<io::Result<()>>;
 
+enum FlushRequest {
+    Background,
+    Checkpoint(FlushReply),
+}
+
+#[derive(Default)]
+struct Pending {
+    paths: BTreeSet<PathBuf>,
+    draining: usize,
+    background_requested: bool,
+}
+
+impl Pending {
+    fn record(&mut self, path: PathBuf) -> Result<bool, PathBuf> {
+        if !self.paths.contains(&path) {
+            // Reserve space for the active batch so failed syncs can be retried
+            // without growing the queue past its limit.
+            if self.paths.len() + self.draining >= MAX_DEFERRED_PATHS {
+                return Err(path);
+            }
+            self.paths.insert(path);
+        }
+        if self.paths.len() < BACKGROUND_FLUSH_THRESHOLD || self.background_requested {
+            return Ok(false);
+        }
+        self.background_requested = true;
+        Ok(true)
+    }
+}
+
 /// Writes remain visible in the page cache. This worker handles durability
-/// barriers only, so a producer never waits for a disk flush when recording.
+/// barriers in batches. When it falls behind, only the overflow publication
+/// is synced inline, keeping already queued writes available for retry.
 pub struct AsyncFlushHandle {
-    pending: Pending,
-    worker: Mutex<Option<mpsc::Sender<FlushReply>>>,
+    pending: Arc<Mutex<Pending>>,
+    worker: Mutex<Option<mpsc::Sender<FlushRequest>>>,
 }
 
 impl Default for AsyncFlushHandle {
     fn default() -> Self {
         Self {
-            pending: Arc::new(Mutex::new(BTreeSet::new())),
+            pending: Arc::new(Mutex::new(Pending::default())),
             worker: Mutex::new(None),
         }
     }
@@ -57,52 +89,97 @@ impl Default for AsyncFlushHandle {
 impl AsyncFlushHandle {
     /// Queue a path after its atomic publication succeeds.
     pub fn record(&self, path: &Path) {
-        match std::path::absolute(path) {
-            Ok(path) => {
-                self.pending.lock().insert(path);
+        let path = match std::path::absolute(path) {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!(
+                    "soldr: could not record {} for flush: {error}",
+                    path.display()
+                );
+                return;
             }
-            Err(error) => eprintln!(
-                "soldr: could not record {} for flush: {error}",
-                path.display()
-            ),
+        };
+        let recorded = self.pending.lock().record(path);
+        match recorded {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Err(error) = self.request_flush(FlushRequest::Background) {
+                    self.pending.lock().background_requested = false;
+                    eprintln!("soldr: could not schedule a deferred durability drain: {error}");
+                }
+            }
+            Err(path) => {
+                if let Err(error) = sync_paths(&BTreeSet::from([path])) {
+                    eprintln!("soldr: durability queue overflow: {error}");
+                }
+            }
         }
     }
 
     /// Wait for writes recorded before this barrier.
     pub fn flush_blocking(&self, timeout: Duration) -> io::Result<()> {
         let (ack, reply) = mpsc::sync_channel(1);
-        {
-            let mut worker = self.worker.lock();
-            if worker.is_none() {
-                if self.pending.lock().is_empty() {
-                    return Ok(());
-                }
-                let (tx, rx) = mpsc::channel::<FlushReply>();
-                let pending = Arc::clone(&self.pending);
-                std::thread::Builder::new()
-                    .name("soldr-flush".into())
-                    .spawn(move || {
-                        for ack in rx {
-                            let paths = std::mem::take(&mut *pending.lock());
-                            let result = sync_paths(&paths);
-                            if result.is_err() {
-                                pending.lock().extend(paths);
-                            }
-                            let _ = ack.try_send(result);
-                        }
-                    })?;
-                *worker = Some(tx);
-            }
-            worker
-                .as_ref()
-                .expect("worker started")
-                .send(ack)
-                .map_err(io::Error::other)?;
+        let has_work = {
+            let pending = self.pending.lock();
+            !pending.paths.is_empty() || pending.draining != 0
+        };
+        if !has_work {
+            return Ok(());
         }
+        self.request_flush(FlushRequest::Checkpoint(ack))?;
         reply.recv_timeout(timeout).map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => io::Error::new(io::ErrorKind::TimedOut, error),
             mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
         })?
+    }
+
+    fn request_flush(&self, request: FlushRequest) -> io::Result<()> {
+        let mut worker = self.worker.lock();
+        if worker.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let pending = Arc::clone(&self.pending);
+            std::thread::Builder::new()
+                .name("soldr-flush".into())
+                .spawn(move || flush_worker(&pending, rx))?;
+            *worker = Some(tx);
+        }
+        worker
+            .as_ref()
+            .expect("worker started")
+            .send(request)
+            .map_err(io::Error::other)
+    }
+}
+
+fn flush_worker(pending: &Mutex<Pending>, requests: mpsc::Receiver<FlushRequest>) {
+    for request in requests {
+        let paths = {
+            let mut pending = pending.lock();
+            let paths = std::mem::take(&mut pending.paths);
+            pending.draining = paths.len();
+            paths
+        };
+        let result = sync_paths(&paths);
+        {
+            let mut pending = pending.lock();
+            pending.draining = 0;
+            if result.is_err() {
+                pending.paths.extend(paths);
+            }
+            if matches!(request, FlushRequest::Background) {
+                pending.background_requested = false;
+            }
+        }
+        match request {
+            FlushRequest::Checkpoint(ack) => {
+                let _ = ack.try_send(result);
+            }
+            FlushRequest::Background => {
+                if let Err(error) = result {
+                    eprintln!("soldr: background durability drain failed: {error}");
+                }
+            }
+        }
     }
 }
 
@@ -228,9 +305,39 @@ mod tests {
         handle.record(&file);
         handle.record(&file);
         handle.record(&dir.path().join("evicted"));
-        assert_eq!(handle.pending.lock().len(), 2);
+        assert_eq!(handle.pending.lock().paths.len(), 2);
         handle.flush_blocking(FLUSH_BUDGET).unwrap();
-        assert!(handle.pending.lock().is_empty());
+        assert!(handle.pending.lock().paths.is_empty());
         assert_eq!(std::fs::read(file).unwrap(), b"complete");
+    }
+
+    #[test]
+    fn coalesces_background_requests_and_reserves_space_for_failed_drains() {
+        let mut pending = Pending::default();
+        for index in 1..=BACKGROUND_FLUSH_THRESHOLD {
+            let path = PathBuf::from(index.to_string());
+            assert_eq!(
+                pending.record(path),
+                Ok(index == BACKGROUND_FLUSH_THRESHOLD)
+            );
+        }
+        assert_eq!(pending.record(PathBuf::from("1")), Ok(false));
+        pending.draining = MAX_DEFERRED_PATHS - pending.paths.len();
+        let overflow = PathBuf::from("overflow");
+        assert_eq!(pending.record(overflow.clone()), Err(overflow));
+        assert_eq!(pending.record(PathBuf::from("1")), Ok(false));
+        assert_eq!(pending.paths.len() + pending.draining, MAX_DEFERRED_PATHS);
+    }
+
+    #[test]
+    fn threshold_starts_a_worker_before_an_explicit_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = AsyncFlushHandle::default();
+        for index in 0..BACKGROUND_FLUSH_THRESHOLD {
+            handle.record(&dir.path().join(index.to_string()));
+        }
+        assert!(handle.worker.lock().is_some());
+        handle.flush_blocking(FLUSH_BUDGET).unwrap();
+        assert!(handle.pending.lock().paths.is_empty());
     }
 }
