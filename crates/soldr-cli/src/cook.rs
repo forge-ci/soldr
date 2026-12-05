@@ -310,8 +310,10 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     let watchdog_config = crate::cook_watchdog::WatchdogConfig::from_env();
     let watchdog_paths = SoldrPaths::new()?;
 
-    // Phase 1: prepare. Cheap, deterministic, reads only the manifest tree.
-    if !parsed.cook_only {
+    let skip_chef = can_skip_chef(&parsed) && real_workspace_needs_exact_cook(&ctx.manifest_dir);
+
+    // Phase 1: prepare the recipe when Chef or the caller needs one.
+    if !skip_chef && !parsed.cook_only {
         let prepare_args = build_chef_prepare_args(&ctx);
         let prepare_target_dir = resolve_cook_target_dir(&ctx.manifest_dir, &parsed);
         let code = crate::cook_watchdog::run_with_watchdog(
@@ -327,7 +329,11 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         }
     }
 
-    let sanitized = sanitize_cargo_chef_recipe(&ctx.recipe_path, &ctx.manifest_dir)?;
+    let sanitized = if skip_chef {
+        RecipeSanitizeReport::default()
+    } else {
+        sanitize_cargo_chef_recipe(&ctx.recipe_path, &ctx.manifest_dir)?
+    };
     if sanitized.plugin_keys_removed > 0 {
         eprintln!(
             "soldr cook: removed {} generated cargo-chef plugin manifest keys from recipe",
@@ -351,7 +357,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
 
     // The preflight is specific to the chef skeleton. The exact build uses
     // the real manifests, including any workspaces omitted from the recipe.
-    let exact_only = sanitized.has_local_workspace_paths;
+    let exact_only = skip_chef || sanitized.has_local_workspace_paths;
     if !exact_only && report_uncookable_recipe(&ctx.recipe_path) {
         // Remote cache consumers treat exit 0 as permission to save a layer.
         // A skip must never publish a layer containing no cooked dependencies.
@@ -370,7 +376,12 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     // circuit Phase 2 entirely.
     let cook_target_dir = resolve_cook_target_dir(&ctx.manifest_dir, &parsed);
     let cook_marker_path = cook_target_dir.join(COOK_MARKER_FILE_NAME);
-    let expected_marker = compute_cook_marker(&ctx, &parsed);
+    let expected_marker = if skip_chef {
+        // Cargo checks the real sources and fingerprints on every exact build.
+        None
+    } else {
+        compute_cook_marker(&ctx, &parsed)
+    };
     let warm_skip = matches!(
         (&expected_marker, read_cook_marker(&cook_marker_path)),
         (Some(expected), Some(existing)) if existing == *expected
@@ -511,7 +522,9 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         eprintln!("{} {err}", yellow_warning_prefix());
     }
 
-    if parsed.keep_recipe {
+    if skip_chef {
+        eprintln!("soldr cook: deps built from the real manifests");
+    } else if parsed.keep_recipe {
         eprintln!(
             "soldr cook: recipe retained at {}",
             ctx.recipe_path.display()

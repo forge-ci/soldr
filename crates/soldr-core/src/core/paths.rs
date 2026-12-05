@@ -406,7 +406,7 @@ impl CookConfig {
         3
     }
     pub const fn default_zstd_level() -> i32 {
-        9
+        3
     }
     pub const fn default_zstd_long_window() -> u32 {
         27
