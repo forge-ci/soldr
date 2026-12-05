@@ -3,7 +3,9 @@
 
 Self-hosted forge Dells export ``FORGE_NODE_CACHE=1`` and mount tool caches
 into the job container. With all four tool directories provided (gh-runner#412),
-the per-slot zccache mount backs the CI cache domain. Acquire the slot
+the per-slot zccache mount backs the CI cache domain. A PR job's private,
+writable zccache clone does too when its other mounts are read-only
+(soldr#4618). Acquire the slot
 before setup-soldr can replace the runner's cache variables, then select it
 after setup. The daemon opens the real directory ``<slot>/host-ci``.
 
@@ -81,6 +83,24 @@ def enabled(env: dict[str, str]) -> bool:
     return env.get("FORGE_NODE_CACHE") == "1" and bool(env.get("SOLDR_CACHE_DIR"))
 
 
+def zccache_mount_only(env: dict[str, str]) -> bool:
+    """soldr#4618: a PR job's writable zccache clone backs the domain alone.
+
+    A same-repo PR job is classed ``internal``: the runner hook mounts a
+    private copy-on-write clone of the base ref's zccache snapshot and leaves
+    the ``soldr``, ``cargo`` and ``rustup`` mounts read-only, so it never
+    exports ``FORGE_NODE_CACHE=1``. The clone is private to the job and its
+    writes are discarded, so using it cannot leak into a trusted generation.
+    """
+    if env.get("FORGE_NODE_CACHE_TRUST") not in ("trusted", "internal"):
+        return False
+    mount = env.get("ZCCACHE_CACHE_DIR")
+    if not mount:
+        return False
+    path = Path(mount)
+    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+
+
 def _try_lease(slot: Path, owner: str, now: float) -> bool:
     lease = slot / LEASE
     slot.mkdir(parents=True, exist_ok=True)
@@ -116,9 +136,11 @@ def acquire(
     env: dict[str, str], target: str, runner_temp: Path, workspace: Path
 ) -> Path | None:
     cache_enabled = enabled(env)
-    runner_slot = cache_enabled and all(env.get(name) for name in RUNNER_CACHE_DIRS)
+    runner_slot = (
+        cache_enabled and all(env.get(name) for name in RUNNER_CACHE_DIRS)
+    ) or (zccache_mount_only(env))
     github_env = env.get("GITHUB_ENV")
-    if not cache_enabled:
+    if not (cache_enabled or runner_slot):
         print("node cache: persistent cache unavailable -- using actions/cache")
         return None
     mount = Path(env["ZCCACHE_CACHE_DIR"] if runner_slot else env["SOLDR_CACHE_DIR"])
