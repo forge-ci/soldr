@@ -402,3 +402,23 @@ fn host_agent_commands_parse_without_external_fetch() {
     }
     assert!(Cli::try_parse_from(["soldr", "agent", "run", "--unknown"]).is_err());
 }
+
+// soldr#4447: explicit `--no-cache` must export `SOLDR_CACHE_ENABLED=0` so
+// nested Cargo/Dylint re-entries preserve the caller's no-cache choice.
+#[test]
+fn no_cache_flag_publishes_cache_disabled_env_var() {
+    let _lock = ENV_LOCK.lock();
+    let name = crate::cache_lib::CACHE_ENABLED_ENV_VAR;
+    let previous = std::env::var(name).ok();
+    std::env::remove_var(name);
+
+    Cli::parse_from(["soldr", "--no-cache", "status"]).export_global_env();
+    let published = std::env::var(name).ok();
+
+    restore(name, previous);
+    assert_eq!(
+        published.as_deref(),
+        Some(crate::cache_lib::CACHE_DISABLED_VALUE),
+        "--no-cache must publish SOLDR_CACHE_ENABLED=0 for nested re-entries"
+    );
+}

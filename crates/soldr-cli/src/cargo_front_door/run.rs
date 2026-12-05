@@ -105,6 +105,9 @@ async fn run_cargo_front_door_ungated(
             .command
             .env("CARGO_RESOLVER_FEATURE_UNIFICATION", "workspace");
     }
+    // soldr#4211: prebuild `soldr-nextest-wrapper` outside test timeout budgets
+    // before launching `cargo nextest run`.
+    nextest_wrapper_prebuild::ensure_prebuilt_if_needed(&mut prepared)?;
     let mut session = FrontDoorBuildSession::begin(&mut prepared, &mut profile)?;
     // Everything above is pure soldr overhead the user pays before Cargo
     // starts. Emit the breakdown here so the total excludes Cargo itself.

@@ -111,7 +111,53 @@ def report(clock: Path, layer: str) -> None:
     )
 
 
+@dataclass(frozen=True)
+class FreshnessRecord:
+    mode: str
+    host: str | None
+    layer: str
+    key: str
+    actions_cache_present: bool
+
+
+def check_freshness(env: dict[str, str]) -> list[FreshnessRecord]:
+    """Report missing exact main Actions cache entries on trusted Dell runs (soldr#4442)."""
+    records: list[FreshnessRecord] = []
+    for layer in ("dylint-trees", "dylint-driver"):
+        prefix = f"FRESHNESS_{layer.upper().replace('-', '_')}"
+        key = env.get(f"{prefix}_KEY", "")
+        hit = env.get(f"{prefix}_HIT", "") == "true"
+        record = FreshnessRecord(
+            mode="freshness-check",
+            host=env.get("RUNNER_NAME"),
+            layer=layer,
+            key=key,
+            actions_cache_present=hit,
+        )
+        records.append(record)
+        print(
+            json.dumps(
+                {
+                    "mode": record.mode,
+                    "host": record.host,
+                    "layer": record.layer,
+                    "key": record.key,
+                    "actions_cache_present": record.actions_cache_present,
+                }
+            )
+        )
+        if not hit:
+            print(
+                f"::warning::actions cache fallback missing on main for {layer} "
+                f"(key={key}); a hosted main run is needed to refresh it (soldr#4442)"
+            )
+    return records
+
+
 def main() -> None:
+    if sys.argv[1] == "check-freshness":
+        check_freshness(dict(os.environ))
+        return
     runner_temp = Path(os.environ["RUNNER_TEMP"])
     clock = runner_temp / "forge-node-cache-probe-clock"
     if sys.argv[1] == "probe":

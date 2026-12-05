@@ -688,3 +688,146 @@ fn shim_dispatch_failure_is_not_annotated_as_silent() {
          diagnostic printed right above it: {stderr}"
     );
 }
+
+fn install_nested_no_cache_tools(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let tools = root.join("tools");
+    fs::create_dir_all(&tools).expect("create fake tool dir");
+    let log = root.join("tool.log");
+    let cargo = fake_script_path(&tools, "cargo");
+    let rustc = fake_script_path(&tools, "rustc");
+    let cargo_dylint = fake_script_path(&tools, "cargo-dylint");
+    let dylint_link = fake_script_path(&tools, "dylint-link");
+
+    write_script(
+        &cargo,
+        format!(
+            r#"#!/bin/sh
+echo "cargo argv=$* cache=${{SOLDR_CACHE_ENABLED:-<unset>}} wrapper=${{RUSTC_WRAPPER:-<unset>}}" >> "{log}"
+if [ "$1" = "metadata" ]; then
+  printf '{{"packages":[],"workspace_members":[],"workspace_default_members":[],"resolve":null,"target_directory":"target","version":1,"workspace_root":"."}}\n'
+  exit 0
+fi
+if [ "$1" = "dylint" ]; then
+  exec "{cargo_dylint}" "$@"
+fi
+exit 0
+"#,
+            log = log.display(),
+            cargo_dylint = cargo_dylint.display(),
+        ),
+    );
+    write_script(
+        &cargo_dylint,
+        format!(
+            r#"#!/bin/sh
+echo "cargo-dylint argv=$* cache=${{SOLDR_CACHE_ENABLED:-<unset>}} wrapper=${{RUSTC_WRAPPER:-<unset>}}" >> "{log}"
+case "${{1:-}}" in
+  --version) printf 'cargo-dylint 6.2.0\n'; exit 0 ;;
+  --help) exit 0 ;;
+esac
+cargo check --workspace
+"#,
+            log = log.display(),
+        ),
+    );
+    write_script(&dylint_link, "#!/bin/sh\nexit 0\n".to_string());
+    write_script(
+        &rustc,
+        r#"#!/bin/sh
+if [ "${1:-}" = "-vV" ]; then
+  printf 'rustc 1.89.0-nightly\nrelease: 1.89.0-nightly\ncommit-hash: 0123456789abcdef0123456789abcdef01234567\nhost: x86_64-unknown-linux-gnu\n'
+  exit 0
+fi
+exit 0
+"#
+        .to_string(),
+    );
+    (tools, cargo, rustc, log)
+}
+
+/// soldr#4447: `soldr --no-cache cargo dylint ...` sets `SOLDR_CACHE_ENABLED=0`
+/// on `cargo-dylint`. When `cargo-dylint` invokes nested `cargo` through the
+/// Dylint child shim dir (without `--no-cache` on argv and without
+/// `ZCCACHE_DISABLE`), the nested Cargo front door must preserve
+/// `SOLDR_CACHE_ENABLED=0` and must NOT re-enable the cache or inject
+/// `soldr-dylint` as `RUSTC_WRAPPER`.
+#[test]
+fn nested_dylint_cargo_preserves_explicit_no_cache() {
+    if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        return;
+    }
+    let root = unique_temp_dir("dylint-nested-no-cache");
+    let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
+    let (tools, cargo, rustc, log) = install_nested_no_cache_tools(&root);
+
+    let project = root.join("project");
+    fs::create_dir_all(&project).expect("create project dir");
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write Cargo.toml");
+
+    let channel = format!(
+        "nightly-2026-05-26-{}",
+        soldr_cli::pyo3_detect::host_triple()
+    );
+    let identity = format!("{channel}|1.89.0-nightly|0123456789abcdef0123456789abcdef01234567");
+    let driver_root = root.join("drivers");
+    let prebuilt_driver = driver_root.join(&channel).join("dylint-driver");
+    fs::create_dir_all(prebuilt_driver.parent().expect("driver parent"))
+        .expect("create prebuilt driver dir");
+    write_script(
+        &prebuilt_driver,
+        "#!/bin/sh\nprintf 'dylint-driver 6.2.0\\n'\n".to_string(),
+    );
+
+    let output = isolated_soldr_command()
+        .current_dir(&project)
+        .args(["--no-cache", "cargo", "dylint", "--all"])
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("SOLDR_HOME", root.join("soldr-home"))
+        .env("SOLDR_CACHE_DIR", root.join("cache"))
+        .env("SOLDR_TEST_CARGO_BIN", &cargo)
+        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
+        .env("DYLINT_DRIVER_PATH", &driver_root)
+        .env("SOLDR_DYLINT_CONFIGURED_TOOLCHAIN", &channel)
+        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE", "1.89.0-nightly")
+        .env(
+            "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH",
+            "0123456789abcdef0123456789abcdef01234567",
+        )
+        .env("SOLDR_DYLINT_PREPARED_IDENTITY", &identity)
+        .env("SOLDR_TEST_FORBID_SOURCE_BUILD", "1")
+        .env("SOLDR_ALLOW_UNPINNED", "1")
+        .env("PATH", prepend_to_path(&tools))
+        .env_remove("ZCCACHE_DISABLE")
+        .env_remove("SOLDR_CACHE_ENABLED")
+        .env_remove("RUSTC_WRAPPER")
+        .output()
+        .expect("run soldr --no-cache cargo dylint");
+
+    assert!(
+        output.status.success(),
+        "soldr --no-cache cargo dylint failed\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let trace = fs::read_to_string(&log).expect("read tool.log");
+    let nested_line = trace
+        .lines()
+        .find(|line| line.starts_with("cargo argv=check"))
+        .unwrap_or_else(|| panic!("expected nested cargo check invocation in log:\n{trace}"));
+    assert!(
+        nested_line.contains("cache=0"),
+        "nested Dylint Cargo must keep SOLDR_CACHE_ENABLED=0, got:\n{trace}"
+    );
+    assert!(
+        nested_line.contains("wrapper=<unset>"),
+        "nested Dylint Cargo must not inject soldr-dylint RUSTC_WRAPPER under --no-cache, got:\n{trace}"
+    );
+}

@@ -62,7 +62,9 @@ BUILD_LOGS_UPLOAD = "Upload build log artifacts"
 ZCCACHE_STORE = "Restore Tier-2 zccache object store (soldr#3039)"
 ZCCACHE_SAVE = "Save Tier-2 zccache object store (soldr#3102)"
 ZCCACHE_SCRUB = "Scrub runtime coordination state from the object store (soldr#3039)"
-ZCCACHE_STORE_PATH = "${{ env.SOLDR_CACHE_DIR }}/cache/zccache/daemon-state"
+# soldr#4442: workspace-relative path so Dell and hosted runners hash one
+# identical @actions/cache version; attached into SOLDR_CACHE_DIR/cache/zccache/daemon-state.
+ZCCACHE_STORE_PATH = ".soldr-actions-cache/zccache-daemon-state"
 CACHE_ENV_VARS = ("SOLDR_CACHE_DIR", "ZCCACHE_CACHE_DIR")
 CACHE_SHELL_ASSIGNMENT = re.compile(
     r"^(?:(?:export|env)\s+)?(?:SOLDR_CACHE_DIR|ZCCACHE_CACHE_DIR)\s*="

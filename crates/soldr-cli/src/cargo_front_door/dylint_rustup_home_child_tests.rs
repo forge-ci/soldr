@@ -49,8 +49,10 @@ fn child_rustup_home(
     dylint_plan: Option<&crate::dylint_toolchain::DylintToolchainPlan>,
 ) -> Option<PathBuf> {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let paths = SoldrPaths::with_root(fixture._root.path().join("soldr"));
     let (command, _) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
+        paths: &paths,
         cargo: &fixture.host_cargo,
         rustc: &fixture.host_rustc,
         trust_inherited_soldr_env: false,

@@ -200,6 +200,28 @@ pub async fn ensure_darwin_toolchain(
     if target != TARGET || sdk != SDK_VERSION {
         select_units(&ManifestIndex::empty(), host, target, sdk, universal)?;
     }
+    // soldr#4319: serve a stamped Darwin toolchain from SOLDR_TOOLCHAIN_LOWER
+    // before fetching the catalogue.
+    let parent = paths.root.join("sdk/darwin").join(TARGET).join(format!(
+        "llvm-{LLVM_VERSION}-swift-{SWIFT_VERSION}-sdk-{sdk}"
+    ));
+    for lower_parent in super::toolchain_lower::root_candidates(paths, &parent) {
+        if let Ok(entries) = std::fs::read_dir(&lower_parent) {
+            for entry in entries.flatten() {
+                let root = entry.path();
+                if let Ok(stamped) = std::fs::read_to_string(root.join(".complete")) {
+                    let id = stamped.trim().to_string();
+                    if !id.is_empty()
+                        && root.file_name().and_then(|n| n.to_str()) == Some(id.as_str())
+                        && validate_layout(&root, sdk).is_ok()
+                    {
+                        let root = root.canonicalize().unwrap_or(root);
+                        return Ok(DarwinToolchain::at(root, id, &[]));
+                    }
+                }
+            }
+        }
+    }
     let index = manifest_lookup::get_or_fetch().await;
     ensure_from_index(paths, &index, host, target, sdk, universal).await
 }

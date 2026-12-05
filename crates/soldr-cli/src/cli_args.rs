@@ -235,6 +235,15 @@ impl Cli {
     /// Lives here rather than in `run_cli` so the flag and its effect stay in
     /// one file; the dispatch path just calls this once.
     pub(crate) fn export_global_env(&self) {
+        // soldr#4447: publish `--no-cache` as `SOLDR_CACHE_ENABLED=0` so any
+        // nested soldr invocation (for example cargo-dylint re-entering via
+        // the child cargo shim) preserves the caller's explicit no-cache choice.
+        if self.no_cache {
+            std::env::set_var(
+                crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+                crate::cache_lib::CACHE_DISABLED_VALUE,
+            );
+        }
         // soldr#1766.
         if self.allow_unpinned {
             std::env::set_var(crate::toolchain::ALLOW_UNPINNED_ENV_VAR, "1");

@@ -247,6 +247,11 @@ pub async fn ensure_apple_sdk(
     if let Some(sdk) = sdk_from_xcrun() {
         return Ok(sdk);
     }
+    let selection = resolve_apple_sdk_selection(target_triple);
+    let install_dir = install_dir_for_selection(paths, &selection);
+    if let Some(sdk) = lower_sdk_dir(paths, &install_dir, &selection) {
+        return Ok(sdk);
+    }
     fetch_managed_sdk(paths, target_triple).await
 }
 
@@ -282,6 +287,24 @@ fn sdk_from_xcrun() -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn lower_sdk_dir(
+    paths: &SoldrPaths,
+    install_dir: &Path,
+    selection: &AppleSdkSelection,
+) -> Option<PathBuf> {
+    for lower_dir in super::toolchain_lower::root_candidates(paths, install_dir) {
+        if cache_stamp_is_current(&lower_dir.join(".complete"), selection) {
+            let expected = lower_dir.join(format!("MacOSX{}.sdk", selection.version));
+            if let Ok(found) = find_extracted_sdk_dir(&lower_dir, &expected) {
+                if validate_extracted_sdk(&found).is_ok() {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn fetch_managed_sdk(

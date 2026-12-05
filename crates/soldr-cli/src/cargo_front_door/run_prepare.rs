@@ -98,6 +98,7 @@ async fn prepare_child_cargo(
     };
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
+        paths: &paths,
         cargo: &cargo,
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
@@ -170,12 +171,10 @@ async fn prepare_child_cargo(
         profile,
     )?;
 
-    // Capture build diagnostics and non-TTY #422/`-Zthreads` output.
-    use std::io::IsTerminal;
-    // `-Zthreads` also requires a diagnostic capture under a TTY.
+    // Capture build diagnostics and non-TTY #422/`-Zthreads` output (also TTY under `-Zthreads`).
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
-        std::io::stderr().is_terminal(),
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
         zthreads_fallback::environment_mentions_zthreads(),
     );
     Ok(PreparedCargo {
@@ -371,6 +370,7 @@ async fn prepare_dylint_scope(
 /// The inputs that shape the child cargo command and its environment.
 struct ChildCargoSpec<'a> {
     args: &'a [String],
+    paths: &'a SoldrPaths,
     cargo: &'a Path,
     rustc: &'a Path,
     trust_inherited_soldr_env: bool,
@@ -401,7 +401,23 @@ fn build_child_cargo_command(
     let subcommand_env_overrides = compute_subcommand_env_overrides(args);
 
     let mut command = std::process::Command::new(spec.cargo);
-    command.args(crate::target_alias::args_without_glibc_floor(args).iter());
+    let cleaned_args = crate::target_alias::args_without_glibc_floor(args);
+    let bypass_active = zccache_disable_requested();
+    let final_args = if bypass_active && spec.build_like_cargo {
+        let budget = crate::cache_bypass::resolve_bypass_slot_budget(spec.paths);
+        crate::cache_bypass::cap_cargo_jobs_args(&cleaned_args, budget.jobs)
+    } else {
+        cleaned_args.into_owned()
+    };
+    command.args(final_args.iter());
+    if bypass_active {
+        crate::cache_bypass::enforce_and_record_zccache_disable(
+            &mut command,
+            spec.paths,
+            subcommand::first_cargo_subcommand(args),
+            spec.build_like_cargo,
+        );
+    }
     crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
     if subcommand::first_cargo_subcommand(args) == Some("install")
         && crate::binaries::home_origin_for_binary_opt(spec.cargo)

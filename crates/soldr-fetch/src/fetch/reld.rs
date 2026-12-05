@@ -109,9 +109,24 @@ pub async fn ensure_reld(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
         crate::platform::host::facts::arch(),
         crate::platform::host::facts::glibc_version().as_deref(),
     )?;
-    let base_url = std::env::var(RELD_BASE_URL_ENV_VAR)
+    let base_url_override = std::env::var(RELD_BASE_URL_ENV_VAR)
         .ok()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|value| !value.trim().is_empty());
+    if base_url_override.is_none() {
+        // soldr#4319: serve a complete reld bundle from SOLDR_TOOLCHAIN_LOWER
+        // before checking writable cache or touching the network.
+        let binary = managed_binary_path(paths, &asset);
+        for lower_binary in super::toolchain_lower::bin_candidates(paths, &binary) {
+            if asset
+                .files
+                .iter()
+                .all(|name| lower_binary.with_file_name(installed_name(name)).is_file())
+            {
+                return Ok(lower_binary);
+            }
+        }
+    }
+    let base_url = base_url_override
         .unwrap_or_else(|| "https://github.com/zackees/reld/releases/download".to_string());
     ensure_reld_from(paths, &base_url, &asset).await
 }

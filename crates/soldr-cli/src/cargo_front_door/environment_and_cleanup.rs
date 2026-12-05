@@ -301,12 +301,13 @@ fn augment_aborted_cargo_error(
         cleanup.summary()
     ));
     if timeout {
+        // soldr#4203: never recommend ZCCACHE_DISABLE=1 on daemon/compile stalls.
         message.push_str(
-            "; if the next build still stalls, run `ZCCACHE_DISABLE=1 soldr cargo clean -p <crate>` \
-             or remove the affected target/*/incremental directory, then retry the same command \
-             as `ZCCACHE_DISABLE=1 soldr cargo <same args>`; use \
-             `soldr logs paths` to inspect durable logs, and lower \
-             `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
+            "; if the next build still stalls, check `soldr daemon status` or run \
+             `soldr daemon restart`, run `soldr cargo clean -p <crate>` or remove \
+             the affected target/*/incremental directory; use `soldr logs paths` to \
+             inspect durable logs, and lower `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or \
+             `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
         );
     }
     SoldrError::Other(message)

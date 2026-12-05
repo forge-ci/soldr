@@ -396,7 +396,11 @@ fn timeout_error_mentions_cleanup_and_recovery() {
         "timeout message should summarize cleanup: {msg}"
     );
     assert!(
-        msg.contains("ZCCACHE_DISABLE=1 soldr cargo clean -p <crate>"),
+        msg.contains("soldr daemon status") && msg.contains("soldr daemon restart"),
+        "timeout message should direct callers to daemon diagnostics: {msg}"
+    );
+    assert!(
+        msg.contains("soldr cargo clean -p <crate>"),
         "timeout message should include actionable recovery: {msg}"
     );
     assert!(
@@ -404,12 +408,8 @@ fn timeout_error_mentions_cleanup_and_recovery() {
         "timeout message should point at fail-fast compile diagnostics: {msg}"
     );
     assert!(
-        msg.contains("ZCCACHE_DISABLE=1 soldr cargo <same args>"),
-        "timeout message should point at the cache bypass retry: {msg}"
-    );
-    assert!(
-        msg.contains("ZCCACHE_DISABLE=1"),
-        "timeout message should mention the zccache disable escape hatch: {msg}"
+        !msg.contains("ZCCACHE_DISABLE=1"),
+        "timeout message must not suggest ZCCACHE_DISABLE=1 (soldr#4203): {msg}"
     );
     assert!(
         msg.contains("soldr logs paths"),

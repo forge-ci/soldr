@@ -50,6 +50,17 @@ pub fn managed_llvm_bin_dir(paths: &SoldrPaths) -> PathBuf {
         .join("bin")
 }
 
+/// The stamped managed LLVM directory in `SOLDR_TOOLCHAIN_LOWER`, if complete
+/// (soldr#4308, soldr#4319). Accepts both `<lower>/<leaf>` and
+/// `<lower>/bin/<leaf>`.
+#[must_use]
+pub fn managed_llvm_lower_dir(paths: &SoldrPaths) -> Option<PathBuf> {
+    let install_dir = managed_llvm_install_dir(paths);
+    super::toolchain_lower::bin_candidates(paths, &install_dir)
+        .into_iter()
+        .find(|dir| super::llvm::stamp_is_complete(&dir.join(".complete")))
+}
+
 /// Has the install in `install_dir` been fully stamped?
 #[must_use]
 pub fn llvm_install_complete(install_dir: &Path) -> bool {
@@ -197,6 +208,9 @@ pub fn check_managed_llvm_host() -> Result<(), SoldrError> {
 /// install has no stamp, so the next caller redoes it under the lock.
 pub fn start_background_llvm_fetch(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     check_managed_llvm_host()?;
+    if let Some(lower_dir) = managed_llvm_lower_dir(paths) {
+        return Ok(lower_dir);
+    }
     let install_dir = managed_llvm_install_dir(paths);
     if llvm_install_complete(&install_dir) {
         return Ok(install_dir);

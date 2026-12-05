@@ -131,10 +131,19 @@ pub async fn ensure_syslib_bundle(
     version: &str,
     slug: &str,
 ) -> Result<PathBuf, SoldrError> {
+    let install_root = paths.bin.join("syslib").join(lib).join(version).join(slug);
+    // soldr#4319: a complete stamped bundle in the read-only lower is served
+    // in place without touching locks, writable dirs, or the catalogue.
+    for lower_root in super::toolchain_lower::bin_candidates(paths, &install_root) {
+        let lower_sysroot = lower_root.join("package");
+        let lower_stamp = lower_root.join(".complete");
+        if bundle_hit(lib, &lower_sysroot, &lower_stamp) {
+            return Ok(lower_sysroot);
+        }
+    }
     paths.ensure_dirs()?;
     let url = asset_url_for(lib, version, slug);
 
-    let install_root = paths.bin.join("syslib").join(lib).join(version).join(slug);
     let sysroot = install_root.join("package");
     let stamp = install_root.join(".complete");
 

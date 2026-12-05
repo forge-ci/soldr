@@ -133,9 +133,10 @@ def test_bosn_workspace_test_hands_off_from_bootstrap_to_source() -> None:
     assert [(v.name, v.value) for v in validation.env] == [
         ("CARGO_TARGET_DIR", "/target")
     ]
-    # CI's ci-test lane unsets the image's job caps (zackees/ci.yml#168).
-    assert set(validation.unset) == {"CARGO_BUILD_JOBS", "SOLDR_JOBS"}
-    # ...and the image's dev-loop profile overrides, for CI parity (#172).
+    # soldr#4210: preserve the caller/host CARGO_BUILD_JOBS and SOLDR_JOBS
+    # bounds instead of discarding them.
+    assert validation.unset == ()
+    # ...and still scrub dev-loop profile overrides, for CI parity (#172).
     assert validation.unset_prefixes == ("CARGO_PROFILE_",)
 
 
@@ -599,7 +600,7 @@ def test_smoke_command_runs_the_complete_repository_pipeline() -> None:
 
 
 @pytest.mark.parametrize("phase", ["source_start", "validation"])
-def test_source_handoff_removes_image_caps_before_daemon_and_cargo(
+def test_source_handoff_preserves_jobs_and_removes_profile_overrides(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
 ) -> None:
     handoff = load_script_module(
@@ -620,8 +621,9 @@ def test_source_handoff_removes_image_caps_before_daemon_and_cargo(
     handoff.run_step(getattr(plan, phase), repo=tmp_path)
 
     child_env = launch.call_args.kwargs["env"]
-    assert "CARGO_BUILD_JOBS" not in child_env
-    assert "SOLDR_JOBS" not in child_env
+    # soldr#4210: explicit host job bounds stay intact across source handoff.
+    assert child_env["CARGO_BUILD_JOBS"] == "2"
+    assert child_env["SOLDR_JOBS"] == "2"
     assert not any(name.startswith("CARGO_PROFILE_") for name in child_env)
     assert child_env["BUILD_UNRELATED_SETTING"] == "preserved"
 
