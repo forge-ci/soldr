@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import runpy
 import time
 import urllib.request
@@ -16,6 +17,7 @@ from typing import Any, TypedDict
 
 COVERAGE = runpy.run_path(str(Path(__file__).with_name("ci_full_coverage.py")))
 SELECTOR = runpy.run_path(str(Path(__file__).with_name("ci_mode.py")))
+REASONS = runpy.run_path(str(Path(__file__).with_name("ci_failure_reasons.py")))
 SCHEMA = "fleet-ci-summary/v1"
 
 
@@ -224,6 +226,49 @@ def run_attempt_failures(jobs: list[dict]) -> list[str]:
         ):
             failures.append(f"job {name!r} concluded {job.get('conclusion')}")
     return failures
+
+
+_AUDIT_FAILED = re.compile(r"^job '(.+)' concluded failure$")
+
+
+def explain_audit_failures(audit: list[str], jobs: list[dict]) -> list[str]:
+    """Append each failed job's cause (ci_failure_reasons.py) to its audit line.
+
+    Diagnostic only: the same number of failures is returned, so the verdict
+    cannot change, and a missing explanation leaves the line as it was.
+    """
+    failed = {m.group(1) for line in audit if (m := _AUDIT_FAILED.match(line))}
+    if not failed:
+        return audit
+    try:
+        explanations = REASONS["explain"](
+            jobs,
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            os.environ.get("GITHUB_TOKEN", ""),
+            failed=failed,
+        )
+    except Exception as error:  # never let diagnosis change the verdict
+        print(f"::warning::CI summary: could not explain failed jobs: {error}")
+        return audit
+    reasons = {item.job: item.reason for item in explanations}
+    write_step_summary(reasons)
+    explained = []
+    for line in audit:
+        m = _AUDIT_FAILED.match(line)
+        reason = reasons.get(m.group(1)) if m else None
+        explained.append(f"{line} -- {reason}" if reason else line)
+    return explained
+
+
+def write_step_summary(reasons: dict[str, str]) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path or not reasons:
+        return
+    rows = "".join(
+        f"| {name} | {reason.replace('|', '/')} |\n" for name, reason in reasons.items()
+    )
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(f"## Why CI failed\n\n| Job | Cause |\n| --- | --- |\n{rows}\n")
 
 
 def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str):
@@ -491,7 +536,7 @@ def main() -> int:
                 for job in attempt_jobs
                 if starved_nightly_probe(job, inputs["event_name"])
             ]
-            failures += run_attempt_failures(
+            audit = run_attempt_failures(
                 [
                     (
                         {**job, "conclusion": "skipped"}
@@ -501,6 +546,7 @@ def main() -> int:
                     for job in attempt_jobs
                 ]
             )
+            failures += explain_audit_failures(audit, attempt_jobs)
         except (OSError, ValueError) as error:
             # Fail closed: an unauditable run is not a green run.
             failures.append(f"cannot list run attempt jobs: {error}")
