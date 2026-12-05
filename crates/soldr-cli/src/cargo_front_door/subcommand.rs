@@ -418,26 +418,15 @@ pub(crate) fn cargo_args_specify_target(args: &[String]) -> bool {
     false
 }
 
-/// The single `--target` extractor for the cargo front door (soldr#3694).
-///
-/// Returns the first `--target <triple>` / `--target=<triple>` that cargo
-/// itself would parse. Scanning stops at `--`: everything after it is
-/// forwarded to the program or test harness (`cargo run -- --target foo`),
-/// never interpreted by cargo.
+pub(super) fn cargo_args_targets(args: &[String]) -> impl Iterator<Item = &str> {
+    crate::cli_dispatch::cargo_target_options(args).map(|(_, target)| target)
+}
+
+/// Resolve a target only for consumers that require a single target.
 pub(super) fn cargo_args_target(args: &[String]) -> Option<&str> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--target" {
-            return iter.next().map(String::as_str);
-        }
-        if let Some(rest) = arg.strip_prefix("--target=") {
-            return Some(rest);
-        }
-    }
-    None
+    let mut targets = cargo_args_targets(args);
+    let first = targets.next()?;
+    targets.next().is_none().then_some(first)
 }
 
 /// Owned form of [`cargo_args_target`].
@@ -460,6 +449,18 @@ mod target_tests {
         let equals = argvec("xwin build --release --target=x86_64-pc-windows-msvc");
         assert_eq!(cargo_args_target(&equals), Some("x86_64-pc-windows-msvc"));
         assert_eq!(cargo_args_target(&argvec("xwin build --release")), None);
+    }
+
+    #[test]
+    fn collects_targets_in_order_and_stops_at_separator() {
+        let args = argvec("clippy --target first --target=second -- --target ignored");
+        assert_eq!(
+            super::cargo_args_targets(&args).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(cargo_args_target(&args), None);
+        let missing = argvec("clippy --target -- --target ignored");
+        assert_eq!(super::cargo_args_targets(&missing).count(), 0);
     }
 
     /// soldr#3694: `--target` after `--` is a program argument, not cargo's.

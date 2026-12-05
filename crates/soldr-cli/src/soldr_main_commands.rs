@@ -16,7 +16,10 @@ async fn run_wheel_command(
 }
 
 /// `soldr cargo ...`: the cargo front door.
-async fn run_cargo_command(args: Vec<String>, flags: DispatchFlags) -> Result<(), SoldrError> {
+async fn run_cargo_command(mut args: Vec<String>, flags: DispatchFlags) -> Result<(), SoldrError> {
+    if let Some(code) = run_separate_clippy_targets(&mut args, flags)? {
+        guarded_exit(code);
+    }
     if let Some((verb, cargo_args)) = args.split_first() {
         if let Some(code) = crate::remote_build::auto::try_cargo(verb, cargo_args, flags.cache_enabled).await? {
             guarded_exit(code);
@@ -36,6 +39,71 @@ async fn run_cargo_command(args: Vec<String>, flags: DispatchFlags) -> Result<()
         )
         .await?,
     );
+}
+
+/// Keep incompatible SDK environments in separate Soldr processes.
+fn run_separate_clippy_targets(
+    args: &mut [String],
+    flags: DispatchFlags,
+) -> Result<Option<i32>, SoldrError> {
+    if cargo_front_door::first_cargo_subcommand(args) != Some("clippy") {
+        return Ok(None);
+    }
+    crate::target_alias::normalize_target_aliases_in_args(args);
+    let targets: Vec<_> = crate::cli_dispatch::cargo_target_options(args).collect();
+    if targets.len() < 2 {
+        return Ok(None);
+    }
+
+    let can_batch = crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
+        && ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none());
+    let batchable = |target: &str| {
+        can_batch
+            && target != crate::pyo3_detect::host_triple()
+            && crate::target_lifecycle::clippy_batch::supports_clippy_batch_target(target)
+    };
+    if targets.iter().all(|(_, target)| batchable(target)) {
+        return Ok(None);
+    }
+
+    // A receipt for a single child cannot prove the whole request.
+    if std::env::var_os("SOLDR_ATTEST_KEY_FILE").is_some() {
+        return Err(SoldrError::Other(
+            "Clippy targets require separate SDK environments; attest them separately".into(),
+        ));
+    }
+
+    let soldr = std::env::current_exe()?;
+    for (index, (_, target)) in targets.iter().enumerate() {
+        let in_batch = batchable(target);
+        if in_batch && targets[..index].iter().any(|(_, target)| batchable(target)) {
+            continue;
+        }
+        let mut filtered = args.to_vec();
+        for (other, (range, candidate)) in targets.iter().enumerate().rev() {
+            if other != index && !(in_batch && batchable(candidate)) {
+                filtered.drain(range.clone());
+            }
+        }
+        eprintln!("soldr: running separate Clippy SDK group starting with {target}");
+        let mut command = crate::lint_steps::cargo_step_command(
+            &soldr,
+            &filtered,
+            flags.cache_enabled,
+            flags.trust_inherited_soldr_env,
+        );
+        let mut child = crate::lint_steps::spawn_guarded(&mut command)?;
+        let status = crate::platform::wait::wait_for(
+            &mut child,
+            crate::platform::wait::WHOLE_COMMAND,
+        )?;
+        if !status.success() {
+            return Ok(Some(status.code().unwrap_or(1)));
+        }
+    }
+    Ok(Some(0))
 }
 
 fn run_shims_command(json: bool) -> Result<(), SoldrError> {

@@ -12,6 +12,7 @@ use crate::blessed_build::BlessedPrep;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::prepare_cmd::{classify_target, TargetAbi, TargetOs};
 
+pub(crate) mod clippy_batch;
 mod gnu_bundle;
 mod musl_bundle;
 use crate::platform::sync::Mutex;
@@ -92,11 +93,20 @@ pub(crate) fn provision_target_toolchain(target: &str) -> Result<(), SoldrError>
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) async fn prepare_target(
     paths: &SoldrPaths,
     target: &str,
     feature_args: &[String],
+) -> Result<BlessedPrep, SoldrError> {
+    prepare_target_with_scope(paths, target, feature_args, false).await
+}
+
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+async fn prepare_target_with_scope(
+    paths: &SoldrPaths,
+    target: &str,
+    feature_args: &[String],
+    batch: bool,
 ) -> Result<BlessedPrep, SoldrError> {
     // soldr#2139: `x86_64-unknown-linux-gnu.2.17` is a soldr-level spelling.
     // rustc, rustup and the catalogue sysroot tables know only the base triple,
@@ -221,7 +231,9 @@ pub(crate) async fn prepare_target(
         })?;
         let toolchain = crate::fetch::gnu_linux_toolchain::ensure(paths, base).await?;
         debug_assert_eq!(toolchain.target, bundle);
-        prep.path_dirs.push(toolchain.bin_dir.clone());
+        if !batch {
+            prep.path_dirs.push(toolchain.bin_dir.clone());
+        }
         let mut env = crate::fetch::gnu_linux_toolchain::env_for_target(&toolchain, base);
         // soldr#2309: pin the C++ stdlib end to end. The catalogue GNU driver
         // ships libstdc++ only, so any phase that decides on `-lc++` (CMake
@@ -246,6 +258,9 @@ pub(crate) async fn prepare_target(
             Ok(root) => crate::fetch::libuuid_sysroot::overlay_env(&mut env, base, &root),
             Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
         }
+        if batch {
+            clippy_batch::scope_linux_bundle_env(&mut env, base);
+        }
         prep.env.extend(env);
         add_link_self_contained_flag(&mut prep, base, &upper);
     } else if musl_uses_catalogue_toolchain {
@@ -259,13 +274,18 @@ pub(crate) async fn prepare_target(
             })?;
         let toolchain = crate::fetch::musl_linux_toolchain::ensure(paths, base).await?;
         debug_assert_eq!(toolchain.target, bundle);
-        prep.path_dirs.push(toolchain.bin_dir.clone());
+        if !batch {
+            prep.path_dirs.push(toolchain.bin_dir.clone());
+        }
         let mut env = crate::fetch::musl_linux_toolchain::env_for_target(&toolchain, base);
         let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
         env.push((
             format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
             format!("-C link-arg=--sysroot={sysroot}"),
         ));
+        if batch {
+            clippy_batch::scope_linux_bundle_env(&mut env, base);
+        }
         prep.env.extend(env);
     }
     Ok(prep)
@@ -433,7 +453,32 @@ pub(crate) async fn prepare_cargo_invocation(
     if !cargo_operation_requires_prep(&args) {
         return Ok(args);
     }
-    let Some(target) = crate::cli_dispatch::extract_target_from_args(&args) else {
+    let dylint = crate::cargo_front_door::first_cargo_subcommand(&args) == Some("dylint");
+    let mut targets: Vec<_> = crate::cli_dispatch::cargo_target_options(&args)
+        .map(|(_, target)| target.to_owned())
+        .collect();
+    if dylint && targets.is_empty() {
+        if let Some(separator) = args.iter().position(|arg| arg == "--") {
+            crate::target_alias::normalize_target_aliases_in_args(&mut args[separator + 1..]);
+        }
+        targets = crate::dylint_target::requested_targets_for_cargo(&args)?;
+    }
+    if targets.len() > 1 && crate::cargo_front_door::first_cargo_subcommand(&args) == Some("clippy")
+    {
+        let paths = SoldrPaths::new()?;
+        let feature_args = cargo_feature_flags(&args);
+        let mut preps = Vec::with_capacity(targets.len());
+        for target in &targets {
+            if !clippy_batch::supports_clippy_batch_target(target) {
+                return Err(SoldrError::Other(format!(
+                    "cannot prepare {target} in a shared Clippy environment"
+                )));
+            }
+            preps.push(prepare_target_with_scope(&paths, target, &feature_args, true).await?);
+        }
+        return clippy_batch::apply_clippy_batch_prep(args, &preps);
+    }
+    let Some(target) = targets.into_iter().next() else {
         // A native host invocation (no `--target`) -- every `soldr lint
         // --host-only` clippy/check/dylint step and every plain `soldr cargo
         // build` -- skipped prep entirely, so openssl-sys never saw the

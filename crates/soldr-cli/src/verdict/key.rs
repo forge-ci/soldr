@@ -38,6 +38,9 @@ const BASE_ENV: &[&str] = &[
     "CARGO_TARGET_*",
     "CARGO_PROFILE_*",
     "CARGO_UNSTABLE_*",
+    "CMAKE_*",
+    "SOLDR_GNU_LINUX_*",
+    "SOLDR_MUSL_LINUX_*",
 ];
 
 /// Prefix-matched variables that only move output or scheduling.

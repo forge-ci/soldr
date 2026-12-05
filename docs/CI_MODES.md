@@ -214,3 +214,17 @@ pre-seed is skipped when no rustup is installed, because setup-soldr
 bootstraps it, and `.github/scripts/ensure_linux_build_tools.sh` installs
 clang/lld when they are absent. Missing clang made about 95 linker-driver tests
 fail under act2.
+
+### Cross-target Clippy batching
+
+On Linux, the push lint gate runs cross-target Clippy for the GNU and musl
+catalogue targets in one Cargo invocation. The implicit host Clippy and each
+target's nightly Dylint still run separately. The logical gate names are
+unchanged, and a failed batch leaves every member unproven.
+
+Darwin uses architecture-specific Apple SDK roots. Windows MSVC uses
+architecture-specific Xwin roots and a clang shim on PATH, and Windows GNU
+uses its own MinGW compiler directory. Each of these targets gets its own
+Clippy invocation. A direct multi-target Clippy request also uses separate
+processes when the targets need incompatible SDK environments or when global
+Rust flags would override the target-specific flags.
