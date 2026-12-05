@@ -1907,11 +1907,11 @@ def test_prior_attempt_keys_walk_back_to_attempt_one() -> None:
 def test_fetch_prior_attempts_falls_back_to_earlier_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tried: list[tuple[str, int]] = []
+    tried: list[str] = []
 
     def fake_fetch_one(args: argparse.Namespace) -> int:
         key = args.key
-        tried.append((key, args.wait_secs))
+        tried.append(f"{key}@{args.wait_secs}")
         if key.endswith("/2/a.tar"):
             raise RuntimeError("lease failed HTTP 404: not found")
         return 0 if key.endswith("/1/a.tar") else 1
@@ -1922,16 +1922,16 @@ def test_fetch_prior_attempts_falls_back_to_earlier_attempt(
     )
     assert MOD.cmd_fetch(args) == 0
     assert tried == [
-        ("soldr/9/3/a.tar", 90),
-        ("soldr/9/2/a.tar", 0),
-        ("soldr/9/1/a.tar", 0),
+        "soldr/9/3/a.tar@90",
+        "soldr/9/2/a.tar@0",
+        "soldr/9/1/a.tar@0",
     ]
 
     # Without the flag only the exact key is tried.
     tried.clear()
     args.prior_attempts = False
     assert MOD.cmd_fetch(args) == 1
-    assert tried == [("soldr/9/3/a.tar", 90)]
+    assert tried == ["soldr/9/3/a.tar@90"]
 
     # All attempts missing: the last error propagates.
     tried.clear()

@@ -187,14 +187,14 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
     return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
 
 
-def _run_jobs(ci: CiRun, run: Runner) -> list[dict[str, object]]:
+def _job_conclusions(ci: CiRun, run: Runner) -> list[str]:
     out = _ok(
         run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
     )
     jobs: object = json.loads(out).get("jobs", [])
     if not isinstance(jobs, list):
         return []
-    return [job for job in jobs if isinstance(job, dict)]
+    return [str(job.get("conclusion") or "") for job in jobs if isinstance(job, dict)]
 
 
 def _run_age_secs(ci: CiRun, now: datetime) -> float | None:
@@ -219,9 +219,7 @@ def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
     age = _run_age_secs(ci, now)
     if age is not None and age > STALE_RUN_AGE_SECS:
         return True
-    return any(
-        job.get("conclusion") in _FAILED_JOB_CONCLUSIONS for job in _run_jobs(ci, run)
-    )
+    return any(c in _FAILED_JOB_CONCLUSIONS for c in _job_conclusions(ci, run))
 
 
 def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
