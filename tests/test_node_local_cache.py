@@ -578,3 +578,77 @@ def test_dell_main_freshness_probe_reports_missing_exact_entries(
         "::warning::actions cache fallback missing on main for dylint-trees" in captured
     )
     assert "missing on main for dylint-driver" not in captured
+
+
+def _pr_shape_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    github_env = tmp_path / "github-env"
+    github_env.touch()
+    env = {
+        "FORGE_NODE_CACHE_TRUST": "internal",
+        "FORGE_NODE_CACHE_RO_SOLDR": str(tmp_path / "ro-soldr"),
+        "FORGE_NODE_CACHE_RO_CARGO": str(tmp_path / "ro-cargo"),
+        "FORGE_NODE_CACHE_RO_RUSTUP": str(tmp_path / "ro-rustup"),
+        "FORGE_NODE_CACHE_DISABLED_REASON": "readonly:soldr,readonly:cargo,readonly:rustup",
+        "GITHUB_ENV": str(github_env),
+    }
+    env.update(extra)
+    return env
+
+
+def test_pr_job_uses_its_writable_zccache_clone_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#4618: zccache writable, soldr/cargo/rustup read-only."""
+    mod = _load_script()
+    clone = tmp_path / "zccache-clone"
+    clone.mkdir()
+    env = _pr_shape_env(tmp_path, ZCCACHE_CACHE_DIR=str(clone))
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    slot = mod.acquire(env, "x", rt, ws)
+    assert "persistent cache unavailable" not in capsys.readouterr().out
+    assert slot == clone.resolve() / "soldr-host-ci" / "x"
+    assert not (slot / mod.LEASE).exists()
+    assert "FORGE_NODE_CACHE_HELD=1" in Path(env["GITHUB_ENV"]).read_text("utf-8")
+    mod.select(env, "x", rt)
+    assert f"SOLDR_CACHE_DIR={slot / 'host-ci'}\n" in Path(env["GITHUB_ENV"]).read_text(
+        "utf-8"
+    )
+    mod.release(rt, success=True)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["zccache-missing", "zccache-not-a-dir", "no-trust-class", "untrusted-class"],
+)
+def test_pr_shape_without_a_usable_zccache_clone_falls_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str
+) -> None:
+    mod = _load_script()
+    clone = tmp_path / "zccache-clone"
+    clone.mkdir()
+    env = _pr_shape_env(tmp_path, ZCCACHE_CACHE_DIR=str(clone))
+    if shape == "zccache-missing":
+        del env["ZCCACHE_CACHE_DIR"]
+    elif shape == "zccache-not-a-dir":
+        env["ZCCACHE_CACHE_DIR"] = str(tmp_path / "absent")
+    elif shape == "no-trust-class":
+        del env["FORGE_NODE_CACHE_TRUST"]
+    else:
+        env["FORGE_NODE_CACHE_TRUST"] = "fork"
+    assert mod.acquire(env, "x", tmp_path / "rt", tmp_path / "ws") is None
+    assert "persistent cache unavailable" in capsys.readouterr().out
+    assert not (clone / "soldr-host-ci").exists()
+    assert "FORGE_NODE_CACHE_HELD" not in Path(env["GITHUB_ENV"]).read_text("utf-8")
+
+
+def test_tier2_trim_also_runs_on_the_node_cache_path() -> None:
+    """soldr#4618: an attached slot is trimmed too, or it grows without bound."""
+    body = _step_body(
+        WORKFLOW.read_text(encoding="utf-8"),
+        "Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)",
+    )
+    if_line = next(
+        line.strip() for line in body.splitlines() if line.strip().startswith("if:")
+    )
+    assert "FORGE_NODE_CACHE_HELD" not in if_line
+    assert "--trim" in body
