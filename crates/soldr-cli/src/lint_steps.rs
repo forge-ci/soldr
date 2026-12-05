@@ -173,7 +173,7 @@ pub(crate) fn run_porcelain(
                     cache_enabled,
                     trust_inherited_soldr_env,
                     concurrency,
-                    false,
+                    crate::lint_steps_parallel::WaveMode::Standard(false),
                 )?;
                 let mut failed_mark = None;
                 for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
@@ -360,7 +360,7 @@ pub(crate) async fn run_planned_steps(
                     cache_enabled,
                     trust_inherited_soldr_env,
                     concurrency,
-                    true,
+                    crate::lint_steps_parallel::WaveMode::Standard(true),
                 )?;
                 let mut stderr = std::io::stderr().lock();
                 for result in &wave_outcome.results {
