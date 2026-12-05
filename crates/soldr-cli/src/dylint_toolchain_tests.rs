@@ -889,7 +889,7 @@ fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
         .to_string()
         .contains("no toolchain directory was created"));
     ensure_dylint_toolchain_ready_at(&home, channel, || {
-        crate::toolchain::rustup_toolchain_install_with_profile(channel, Some("minimal"))
+        crate::toolchain_lower::install_dylint_toolchain(channel)
     })
     .expect("the stamped lower satisfies Dylint readiness");
 

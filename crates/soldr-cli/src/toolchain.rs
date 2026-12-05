@@ -954,7 +954,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
-    if let Some(dir) = crate::toolchain_lower::expose_lower_toolchain(channel)? {
+    if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
         eprintln!(
             "soldr: toolchain {channel} is provided by the read-only lower {}",
             dir.display()

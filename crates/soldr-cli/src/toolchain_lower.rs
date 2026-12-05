@@ -9,22 +9,19 @@ use crate::rustup_binary;
 use crate::toolchain::run_toolchain_command;
 
 /// soldr#4308: the stamped `channel` toolchain in `SOLDR_TOOLCHAIN_LOWER`.
-fn lower_toolchain_dir(channel: &str) -> Option<PathBuf> {
+pub(crate) fn lower_toolchain_dir(channel: &str) -> Option<PathBuf> {
     let lower = crate::core::toolchain_lower()?;
     crate::core::scope::lower_toolchain_dir_in(&lower, channel, crate::pyo3_detect::host_triple())
 }
 
-/// Expose a stamped toolchain through the home the Rustup child actually uses.
-/// A runner-provided RUSTUP_HOME can differ from Soldr's scope-local home.
-pub(crate) fn expose_lower_toolchain(channel: &str) -> Result<Option<PathBuf>, SoldrError> {
-    let Some(lower) = lower_toolchain_dir(channel) else {
-        return Ok(None);
-    };
-    let home = crate::toolchain::effective_rustup_home().ok_or_else(|| {
-        SoldrError::Other(format!("could not resolve the Rustup home for {channel}"))
-    })?;
-    link_lower_into_rustup_home(&home, &lower)?;
-    Ok(Some(lower))
+/// Dylint launches Rustup against the effective home, so make its stamped
+/// nightly visible there before checking readiness or resolving its compiler.
+pub(crate) fn install_dylint_toolchain(channel: &str) -> Result<i32, SoldrError> {
+    if let Some(lower) = lower_toolchain_dir(channel) {
+        let home = crate::dylint_rustup_home::dylint_rustup_home()?;
+        link_lower_into_rustup_home(&home, &lower)?;
+    }
+    crate::toolchain::rustup_toolchain_install_with_profile(channel, Some("minimal"))
 }
 
 fn link_lower_into_rustup_home(home: &Path, lower: &Path) -> std::io::Result<()> {

@@ -399,8 +399,7 @@ fn plan_from_installed_explicit_nightly(
 
 fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchainPlan, SoldrError> {
     if resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(channel)).is_err() {
-        let code =
-            crate::toolchain::rustup_toolchain_install_with_profile(channel, Some("minimal"))?;
+        let code = crate::toolchain_lower::install_dylint_toolchain(channel)?;
         if code != 0 {
             return Err(SoldrError::Other(format!(
                 "rustup failed to install {channel} (exit {code})"
@@ -852,7 +851,7 @@ fn validate_identity(channel: &str, identity: &NightlyIdentity) -> Result<(), So
 fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
     ensure_dylint_toolchain_ready_at(&manager_home, &plan.channel, || {
-        crate::toolchain::rustup_toolchain_install_with_profile(&plan.channel, Some("minimal"))
+        crate::toolchain_lower::install_dylint_toolchain(&plan.channel)
     })?;
     if crate::dylint_toolchain_readiness::required_components_ready_on_disk(
         &manager_home,
