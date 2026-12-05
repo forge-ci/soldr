@@ -219,6 +219,7 @@ fn cache_flush_checkpoints_embedded_state() {
             "artifact_store",
             "compiler_hash",
             "depgraph",
+            "durability_flush",
             "metadata",
             "system_includes",
         ],
