@@ -26,34 +26,17 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             .and_then(|c| c.jobs.max_parallel_compiles),
     );
     let jobs_match = info.compile_jobs as usize == local.jobs;
+    let broker_skew = crate::broker_skew::probe_broker_skew();
 
     if json {
-        let payload = serde_json::json!({
-            "running": true,
-            "version": info.version,
-            "pkg_version": claimed_pkg,
-            "pkg_version_matches_cli": true,
-            "cli_pkg_version": env!("CARGO_PKG_VERSION"),
-            "pid": info.pid,
-            "generation": info.generation,
-            "uptime_secs": info.uptime_secs,
-            "request_count": info.request_count,
-            "in_flight_compiles": info.in_flight_compiles,
-            "admission": info.admission,
-            "compile_jobs": {
-                "daemon": info.compile_jobs,
-                "daemon_source": info.compile_jobs_source,
-                "cli_would_resolve": local.jobs,
-                "cli_source": local.source.describe(),
-                "matches": jobs_match,
-            },
-            "cook": {
-                "entries": cook.entries,
-                "total_bytes": cook.total_bytes,
-                "hits_this_session": cook.hits_this_session,
-            },
-        });
-        println!("{}", serde_json::to_string(&payload).unwrap_or_default());
+        render_json(
+            info,
+            claimed_pkg,
+            broker_skew.as_ref(),
+            &local,
+            jobs_match,
+            &cook,
+        );
         return;
     }
 
@@ -61,6 +44,14 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
         "soldr-daemon: pid={} generation={} uptime={}s requests={} protocol={}",
         info.pid, info.generation, info.uptime_secs, info.request_count, info.version
     );
+    if let Some(skew) = &broker_skew {
+        println!(
+            "  broker: MISMATCH — running {} (this cli: {}); retire with `{}`",
+            crate::broker_skew::short_broker_identity(&skew.running_broker),
+            crate::broker_skew::short_broker_identity(&skew.this_soldr),
+            skew.remedy,
+        );
+    }
     match info.in_flight_compiles {
         Some(count) => println!("  in-flight compiles: {count}"),
         None => println!("  in-flight compiles: unknown (daemon does not report it)"),
@@ -118,6 +109,43 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
         "  cook: entries={} total_bytes={} hits_this_session={}",
         cook.entries, cook.total_bytes, cook.hits_this_session
     );
+}
+
+fn render_json(
+    info: &StatusInfo,
+    claimed_pkg: &str,
+    broker_skew: Option<&crate::broker_skew::BrokerSkew>,
+    local: &crate::core::jobs::ResolvedJobs,
+    jobs_match: bool,
+    cook: &crate::daemon::protocol::CookStats,
+) {
+    let payload = serde_json::json!({
+        "running": true,
+        "version": info.version,
+        "pkg_version": claimed_pkg,
+        "pkg_version_matches_cli": true,
+        "cli_pkg_version": env!("CARGO_PKG_VERSION"),
+        "broker_skew": broker_skew,
+        "pid": info.pid,
+        "generation": info.generation,
+        "uptime_secs": info.uptime_secs,
+        "request_count": info.request_count,
+        "in_flight_compiles": info.in_flight_compiles,
+        "admission": info.admission,
+        "compile_jobs": {
+            "daemon": info.compile_jobs,
+            "daemon_source": info.compile_jobs_source,
+            "cli_would_resolve": local.jobs,
+            "cli_source": local.source.describe(),
+            "matches": jobs_match,
+        },
+        "cook": {
+            "entries": cook.entries,
+            "total_bytes": cook.total_bytes,
+            "hits_this_session": cook.hits_this_session,
+        },
+    });
+    println!("{}", serde_json::to_string(&payload).unwrap_or_default());
 }
 
 pub(crate) fn print_adaptive(a: &crate::core::wire::proto::WireAdaptiveAdmission) {

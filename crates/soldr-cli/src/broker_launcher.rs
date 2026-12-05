@@ -5,6 +5,15 @@
 //! process-local `SOLDR_*` namespace, so the broker must apply that namespace
 //! explicitly when it creates `soldr-daemon`.
 
+mod image_source;
+#[cfg(test)]
+use image_source::placed_route_image;
+pub(crate) use image_source::routes_root;
+use image_source::{
+    file_fingerprint, image_hash_memo_dir, memoized_image_digest, resolve_image_source,
+    route_image_hash, route_image_paths, FileFingerprint, ImageSource,
+};
+
 use crate::platform::sync::Mutex;
 use running_process::broker::backend_handle::BackendHandle;
 use running_process::broker::protocol::Endpoint;
@@ -44,14 +53,7 @@ pub(crate) struct LauncherProgress {
 
 struct PlacedImage {
     path: PathBuf,
-    source_fingerprint: FileFingerprint,
     placed_fingerprint: FileFingerprint,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileFingerprint {
-    len: u64,
-    modified_nanos: u128,
 }
 
 impl SoldrBackendLauncher {
@@ -195,7 +197,7 @@ impl SoldrBackendLauncher {
                     request,
                     "image-source-resolved",
                     format!(
-                        "registered daemon image {} is gone; reusing the broker-placed copy {}",
+                        "registered daemon image {} is unavailable or was replaced; reusing the broker-placed copy {}",
                         request.service_definition.binary_path,
                         path.display()
                     ),
@@ -260,14 +262,22 @@ impl SoldrBackendLauncher {
         );
         self.ensure_route_deadline(request)?;
         let paths = routed_paths(request)?;
-        let source_binary = self.resolve_image_source(request)?;
-        // The broker is the sole owner of daemon placement.  Resolve the
-        // request's allow-listed source image into this route's stable runtime
-        // tree before spawning so the child PID registered below is the
-        // long-lived daemon, never a short-lived self-relocation trampoline.
-        // `ensure_daemon_relocated` serializes concurrent copies under the
-        // route root; running-process serializes launch for the backend key.
-        let binary_path = self.place_backend_image(request, &source_binary)?;
+        // soldr#4345: once this route's verified image is placed in the
+        // broker-owned runtime, never re-validate it against the mutable
+        // installed binary path (which `uv tool install` may overwrite
+        // mid-build).
+        let binary_path = if let Some(cached) = self.cached_placed_image(request)? {
+            cached
+        } else {
+            let source_binary = self.resolve_image_source(request)?;
+            // The broker is the sole owner of daemon placement.  Resolve the
+            // request's allow-listed source image into this route's stable runtime
+            // tree before spawning so the child PID registered below is the
+            // long-lived daemon, never a short-lived self-relocation trampoline.
+            // `ensure_daemon_relocated` serializes concurrent copies under the
+            // route root; running-process serializes launch for the backend key.
+            self.place_backend_image(request, &source_binary)?
+        };
         self.ensure_route_deadline(request)?;
         self.report_progress(
             request,
@@ -377,7 +387,12 @@ impl SoldrBackendLauncher {
                 // up must not be published as this route's backend.
                 if let Err(error) = self.ensure_route_deadline(request) {
                     let _ = child.kill();
-                    reap_on_exit(child);
+                    reap_on_exit_for_route(
+                        child,
+                        request.key.service_name.clone(),
+                        paths.clone(),
+                        daemon_log_path.clone(),
+                    );
                     return Err(error);
                 }
                 // soldr#3561: the request converged on the generation's
@@ -386,7 +401,12 @@ impl SoldrBackendLauncher {
                 if handle.daemon_process.pid != child.id() {
                     let _ = child.kill();
                 }
-                reap_on_exit(child);
+                reap_on_exit_for_route(
+                    child,
+                    request.key.service_name.clone(),
+                    paths.clone(),
+                    daemon_log_path.clone(),
+                );
                 if debug {
                     eprintln!(
                         "soldr broker: route ready route={} elapsed={:?}",
@@ -398,7 +418,12 @@ impl SoldrBackendLauncher {
             }
             Err(err) => {
                 let _ = child.kill();
-                reap_on_exit(child);
+                reap_on_exit_for_route(
+                    child,
+                    request.key.service_name.clone(),
+                    paths.clone(),
+                    daemon_log_path.clone(),
+                );
                 drop(log);
                 let err = daemon_launch_failure(&err, &daemon_log_path);
                 if debug {
@@ -422,11 +447,38 @@ impl SoldrBackendLauncher {
 /// 48 on one host, 100+ on another (soldr#3057, soldr#3075). The reaper thread
 /// is per daemon and parks in `wait`, so it costs nothing while the daemon runs.
 /// The handle is returned only so a test can join it.
+#[cfg(test)]
 fn reap_on_exit(mut child: running_process::DaemonChild) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("soldr-daemon-reaper".into())
         .spawn(move || {
             let _ = child.wait();
+        })
+        .ok()
+}
+
+/// Wait on a spawned daemon child, log its exit status/signal, and persist
+/// abnormal exit attribution so affected clients see why a route died
+/// (soldr#3057, soldr#4222).
+fn reap_on_exit_for_route(
+    mut child: running_process::DaemonChild,
+    route: String,
+    paths: crate::core::SoldrPaths,
+    daemon_log_path: PathBuf,
+) -> Option<std::thread::JoinHandle<()>> {
+    let pid = child.id();
+    std::thread::Builder::new()
+        .name("soldr-daemon-reaper".into())
+        .spawn(move || {
+            if let Ok(status) = child.wait() {
+                crate::daemon_exit_attribution::record_reaped_exit(
+                    &paths,
+                    &route,
+                    pid,
+                    status,
+                    &daemon_log_path,
+                );
+            }
         })
         .ok()
 }
@@ -512,6 +564,24 @@ impl SoldrBackendLauncher {
         }
     }
 
+    fn cached_placed_image(
+        &self,
+        request: &BackendLaunchRequest<'_>,
+    ) -> Result<Option<PathBuf>, BackendLaunchError> {
+        let image_hash = route_image_hash(request)?;
+        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
+        let mut placed = self.placed_images.lock();
+        if let Some(image) = placed.get(&cache_key) {
+            let placed_unchanged = file_fingerprint(&image.path)
+                .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+            if placed_unchanged {
+                return Ok(Some(image.path.clone()));
+            }
+            placed.remove(&cache_key);
+        }
+        Ok(None)
+    }
+
     #[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
     #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     fn place_backend_image(
@@ -520,11 +590,7 @@ impl SoldrBackendLauncher {
         source_binary: &std::path::Path,
     ) -> Result<PathBuf, BackendLaunchError> {
         let image_hash = route_image_hash(request)?;
-        let cache_key = format!(
-            "{}\0{}\0{image_hash}",
-            request.key.service_name,
-            source_binary.display()
-        );
+        let cache_key = format!("{}\0{image_hash}", request.key.service_name);
         let lock_started = std::time::Instant::now();
         let mut next_lock_progress = Duration::from_secs(1);
         let key_lock = self.placement_lock_for(&cache_key);
@@ -551,23 +617,23 @@ impl SoldrBackendLauncher {
                 }
             }
         };
+        {
+            let mut placed = self.placed_images.lock();
+            if let Some(image) = placed.get(&cache_key) {
+                let placed_unchanged = file_fingerprint(&image.path)
+                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
+                if placed_unchanged {
+                    return Ok(image.path.clone());
+                }
+                placed.remove(&cache_key);
+            }
+        }
         let source_fingerprint = file_fingerprint(source_binary).map_err(|err| {
             BackendLaunchError::Launcher(format!(
                 "could not inspect registered soldr-daemon image {}: {err}",
                 source_binary.display()
             ))
         })?;
-        {
-            let mut placed = self.placed_images.lock();
-            if let Some(image) = placed.get(&cache_key) {
-                let placed_unchanged = file_fingerprint(&image.path)
-                    .is_ok_and(|fingerprint| fingerprint == image.placed_fingerprint);
-                if image.source_fingerprint == source_fingerprint && placed_unchanged {
-                    return Ok(image.path.clone());
-                }
-                placed.remove(&cache_key);
-            }
-        }
         // soldr#2442 / 0.9.0: blake3 (via zccache's shared hasher) with a
         // (path,size,mtime) cache instead of a whole-file SHA-256 read, so a
         // warm image is not re-read on every launch. Matches the registration
@@ -675,56 +741,11 @@ impl SoldrBackendLauncher {
             cache_key,
             PlacedImage {
                 path: path.clone(),
-                source_fingerprint,
                 placed_fingerprint,
             },
         );
         Ok(path)
     }
-}
-
-/// The directory every broker route's staged daemon image lives under.
-pub(crate) fn routes_root() -> PathBuf {
-    crate::daemon::service_definition::broker_owned_paths()
-        .root
-        .join("routes")
-}
-
-/// The route's daemon image digest (`soldr-image-blake3` label): the identity a
-/// placed image is verified against and a route claim is adopted by.
-fn route_image_hash<'a>(
-    request: &'a BackendLaunchRequest<'_>,
-) -> Result<&'a str, BackendLaunchError> {
-    request
-        .service_definition
-        .labels
-        .get(crate::daemon::backend_handle_adoption::SOLDR_DAEMON_IMAGE_HASH_LABEL)
-        .map(String::as_str)
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            BackendLaunchError::Launcher(
-                "soldr daemon service definition is missing a valid BLAKE3 image hash".to_string(),
-            )
-        })
-}
-
-fn route_image_paths(request: &BackendLaunchRequest<'_>) -> crate::core::SoldrPaths {
-    crate::core::SoldrPaths::with_root(routes_root().join(&request.key.service_name))
-}
-
-fn file_fingerprint(path: &std::path::Path) -> std::io::Result<FileFingerprint> {
-    use std::time::UNIX_EPOCH;
-
-    let metadata = std::fs::metadata(path)?;
-    let modified_nanos = metadata
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(std::io::Error::other)?
-        .as_nanos();
-    Ok(FileFingerprint {
-        len: metadata.len(),
-        modified_nanos,
-    })
 }
 
 fn routed_paths(
@@ -741,99 +762,6 @@ fn routed_paths(
             )
         })?;
     Ok(crate::core::SoldrPaths::with_root(PathBuf::from(root)))
-}
-
-fn canonical_backend_binary(
-    request: &BackendLaunchRequest<'_>,
-) -> Result<PathBuf, BackendLaunchError> {
-    let definition = request.service_definition;
-    if definition.binary_path.is_empty() {
-        return Err(BackendLaunchError::EmptyBinaryPath);
-    }
-    if definition.per_version_binary_dir.is_empty() {
-        return Err(BackendLaunchError::EmptyPerVersionBinaryDir);
-    }
-    let path = PathBuf::from(&definition.binary_path);
-    let binary = std::fs::canonicalize(&path)
-        .map_err(|source| BackendLaunchError::CanonicalizeBinary { path, source })?;
-    let path = PathBuf::from(&definition.per_version_binary_dir);
-    let root = std::fs::canonicalize(&path)
-        .map_err(|source| BackendLaunchError::CanonicalizeBinaryRoot { path, source })?;
-    if !binary.starts_with(&root) {
-        return Err(BackendLaunchError::BinaryOutsideAllowRoot { binary, root });
-    }
-    Ok(binary)
-}
-
-/// Where a launch takes its daemon image from.
-#[derive(Debug, PartialEq, Eq)]
-enum ImageSource {
-    /// The path the route's service definition registered.
-    Registered(PathBuf),
-    /// A copy the broker placed in the route's runtime tree earlier.
-    Placed(PathBuf),
-}
-
-/// Resolve the registered daemon image, falling back to the broker's own
-/// placed copy when the registered path no longer exists (soldr#4170).
-///
-/// Routes are keyed by root and image hash, not by who registered them, so
-/// every session running the same soldr rewrites one service definition and
-/// the last writer's path wins. A front door running from a per-session shim
-/// dir (`<tmp>/soldr-shims-XXXX/`) registers a path that disappears when that
-/// session ends. The broker verified and copied that image into the route's
-/// runtime tree the first time it launched the route, and that copy is what
-/// the daemon actually runs from; refusing every later launch of the shared
-/// route because the registrar's directory is gone broke every other
-/// session's build. The copy is accepted only when its digest equals the
-/// route's image hash label, the same check a registered image must pass.
-fn resolve_image_source(
-    request: &BackendLaunchRequest<'_>,
-    runtime_root: &Path,
-    digest: &dyn Fn(&Path) -> std::io::Result<String>,
-) -> Result<ImageSource, BackendLaunchError> {
-    match canonical_backend_binary(request) {
-        Ok(path) => Ok(ImageSource::Registered(path)),
-        Err(error @ BackendLaunchError::CanonicalizeBinary { .. }) => {
-            let image_hash = route_image_hash(request)?;
-            placed_route_image(runtime_root, image_hash, digest)
-                .map(ImageSource::Placed)
-                .ok_or(error)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// A daemon image under `runtime_root` whose digest is `image_hash`.
-///
-/// Placement writes `<runtime_root>/<generation>/soldr-daemon`, or
-/// `<generation>/<pkg>.scripts/soldr-daemon` for a repaired wheel layout
-/// (see `ensure_daemon_relocated_for_route_with_digest`).
-fn placed_route_image(
-    runtime_root: &Path,
-    image_hash: &str,
-    digest: &dyn Fn(&Path) -> std::io::Result<String>,
-) -> Option<PathBuf> {
-    let file = crate::platform::executable::name::native("soldr-daemon");
-    let mut candidates = Vec::new();
-    for generation in std::fs::read_dir(runtime_root).ok()?.flatten() {
-        let generation = generation.path();
-        candidates.push(generation.join(&file));
-        let Ok(entries) = std::fs::read_dir(&generation) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "scripts") {
-                candidates.push(path.join(&file));
-            }
-        }
-    }
-    candidates.sort();
-    candidates.into_iter().find(|candidate| {
-        candidate.is_file()
-            && digest(candidate).is_ok_and(|hash| hash.eq_ignore_ascii_case(image_hash))
-    })
 }
 
 /// Opt-out for placing the daemon in its own systemd user scope (soldr#4012).
@@ -899,31 +827,6 @@ fn prune_route_claim_after_probe_failure(
         .unwrap_or(false);
     }
     false
-}
-
-/// soldr#2521 B1: machine-scoped image-hash memo so isolated roots share hits.
-fn image_hash_memo_dir() -> std::path::PathBuf {
-    crate::daemon::image_hash::machine_scoped_cache_dir(
-        &crate::daemon::service_definition::broker_owned_paths()
-            .cache
-            .join("image-hash"),
-    )
-}
-
-/// Placement identity from the same memo that verified the source image, so
-/// placing it does not re-read the whole file (soldr#3831). A hard-linked
-/// placed copy shares the source's inode and therefore its memo entry.
-fn memoized_image_digest(
-    path: &Path,
-    stage: &'static str,
-    progress: &mut dyn FnMut(&'static str, u64, u64),
-) -> Result<String, crate::core::SoldrError> {
-    crate::daemon::image_hash::cached_blake3_hex_with_progress(
-        &image_hash_memo_dir(),
-        path,
-        |completed, total| progress(stage, completed, total),
-    )
-    .map_err(crate::core::SoldrError::Io)
 }
 
 #[cfg(test)]

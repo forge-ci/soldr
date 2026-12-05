@@ -33,6 +33,47 @@ pub(crate) fn observed_broker_skew() -> Option<BrokerSkew> {
     OBSERVED_BROKER_SKEW.lock().clone()
 }
 
+/// Bounded, read-only broker-skew check for failure diagnostics, `daemon status`,
+/// and `soldr doctor` (soldr#4221). Reuses any skew already recorded by this
+/// process; otherwise performs one bounded admin status probe against the
+/// resolved broker endpoint and compares its identity against this binary.
+pub(crate) fn probe_broker_skew() -> Option<BrokerSkew> {
+    if let Some(skew) = observed_broker_skew() {
+        return Some(skew);
+    }
+    let endpoint = crate::broker_identity::ResolvedBrokerEndpoint::resolve().ok()?;
+    let expected = crate::broker_server::broker_image_instance_id().ok()?;
+    let bind = endpoint.bind_endpoint;
+    let probe = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let (observed, _pid) = crate::broker_spawn::broker_snapshot_at(&runtime, &bind)?;
+        runtime.shutdown_background();
+        Some(observed)
+    };
+    let observed = if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| scope.spawn(probe).join().ok().flatten())?
+    } else {
+        probe()?
+    };
+    classify_broker_skew(&observed, &expected)
+}
+
+/// Pure comparison between an observed broker instance id and this binary's
+/// expected broker instance id.
+pub(crate) fn classify_broker_skew(observed: &str, expected: &str) -> Option<BrokerSkew> {
+    if observed == expected {
+        return None;
+    }
+    Some(BrokerSkew {
+        running_broker: observed.to_string(),
+        this_soldr: expected.to_string(),
+        remedy: BROKER_REMOVE_COMMAND,
+    })
+}
+
 /// File beside the staged broker image that records the broker identity the
 /// notice was last printed for, so it prints once per broker generation.
 pub(crate) const BROKER_SKEW_MARKER: &str = "broker-skew-warned";

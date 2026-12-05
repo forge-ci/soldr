@@ -74,6 +74,10 @@ pub fn run() -> i32 {
         }
         Err(err) => {
             eprintln!("soldr-daemon failed: {err:?}");
+            // soldr#4204: mark that a diagnostic was printed so the #2024
+            // silent-exit guard does not append a misleading "fault in soldr"
+            // footer over a real ownership/startup error.
+            crate::exit_guard::mark_spoke();
             1
         }
     }
