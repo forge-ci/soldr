@@ -1600,6 +1600,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_summary.py
+            .github/scripts/ci_failure_reasons.py
             .github/scripts/ci_full_coverage.py
             .github/scripts/ci_mode.py
             ci/summary-contract.json
