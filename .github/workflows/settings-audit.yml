@@ -17,25 +17,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fleet:
-    name: Select runner fleet
-    uses: ./.github/workflows/_ci-cross-build-linux.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      route_only: true
-
   audit:
-    needs: fleet
     name: Repository settings audit
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          python-version: "3.13"
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/settings_audit.py
+            ci/repo-settings.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Compare live settings with ci/repo-settings.json
         env:
           GH_TOKEN: ${{ github.token }}

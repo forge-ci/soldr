@@ -45,16 +45,6 @@ permissions:
   actions: write
 
 jobs:
-  fleet:
-    name: Select runner fleet
-    if: ${{ !cancelled() }}
-    uses: ./.github/workflows/_ci-cross-build-linux.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      route_only: true
-
   ci-pre:
     name: CI Pre
     if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.event != 'merge_group' }}
@@ -71,11 +61,10 @@ jobs:
   # reviewed workflow and code, never the queue candidate's. Dispatch runs it
   # too, so the sweep can be exercised without waiting for queue traffic.
   queue-cache-sweep:
-    needs: fleet
     name: End-of-queue cache sweep
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'merge_group' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -83,15 +72,19 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.sha }}
+          filter: blob:none
+          sparse-checkout: ci.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Evict down to the cache budget
@@ -101,20 +94,20 @@ jobs:
         run: python3 -m ci_lint cache janitor --repo .
 
   closed-pr-cleanup:
-    needs: fleet
     name: Delete closed PR caches
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           # The PR's merge ref may be gone once it is closed; run the default
           # branch's reviewed script instead of the PR's.
           ref: ${{ github.event.repository.default_branch }}
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/check_cache_budget.py

@@ -91,8 +91,16 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/cancel_superseded.py",
         ".github/scripts/check_cache_budget.py",
         ".github/scripts/ci_path_policy.py",
+        ".github/scripts/ci_mode.py",
+        ".github/scripts/cross_stress_matrix.py",
+        ".github/scripts/dev_build_gate.py",
         ".github/scripts/fleet_route.py",
+        ".github/scripts/perf_gate.py",
+        ".github/scripts/release_completeness.py",
+        ".github/scripts/settings_audit.py",
         ".github/scripts/verify_owner_attestation.py",
+        ".github/scripts/wheel_lane_policy.py",
+        ".github/scripts/windows_e2e_policy.py",
     }
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")
@@ -106,11 +114,9 @@ BASELINE: frozenset[JobRef] = frozenset(
         JobRef("_ci-cross-build-linux.yml", "cross-build"),
         JobRef("baseline-zero-deps.yml", "build-soldr"),
         JobRef("baseline-zero-deps.yml", "docker-baseline"),
-        JobRef("benchmark-stats.yml", "gate"),
         JobRef("cross-compile-all-targets.yml", "bootstrap-and-linux-x86"),
         JobRef("cross-compile-all-targets.yml", "cross-compile"),
         JobRef("docker-linux-cross-smoke.yml", "smoke"),
-        JobRef("perf-matrix.yml", "gate"),
     }
 )
 

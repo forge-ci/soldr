@@ -41,6 +41,13 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"cross_stress_matrix.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 SCHEMA_VERSION = 1
 
 # The three OSes in the sweep and, for each, the two OTHER OSes it must

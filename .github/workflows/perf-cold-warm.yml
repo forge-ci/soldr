@@ -132,12 +132,11 @@ jobs:
           retention-days: 7
 
   purge-demo-caches:
-    needs: fleet
     # Cache deletion only. soldr#1978 item 8.
-    timeout-minutes: 15
+    timeout-minutes: 2
     name: Purge demo caches
     if: ${{ inputs.run_mode == 'Purge cache and run cold build before warm build' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     steps:
       - name: Delete prior perf-cold-warm cache entries
         shell: bash

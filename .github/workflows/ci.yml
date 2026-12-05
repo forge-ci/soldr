@@ -126,10 +126,11 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           sparse-checkout: .github/scripts/cancel_superseded.py
           sparse-checkout-cone-mode: false
+          filter: blob:none
           persist-credentials: false
       - name: Cancel
         env:
@@ -138,9 +139,9 @@ jobs:
 
   ci-mode:
     name: CI mode
-    needs: [fleet, owner-attestation]
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    needs: owner-attestation
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
     # commit, the compare to the base, and the queued PR over the API.
     permissions:
@@ -159,7 +160,7 @@ jobs:
       # exact-head PR proof or the merge-group local-gate verdict.
       skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) && 'true' || 'false' }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -167,11 +168,17 @@ jobs:
           # and diffs the PR from its merge base; GATE-003 accepts a GitHub
           # "Update branch" merge head through its attested first parent.
           fetch-depth: 0
-          # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
+          # Blobless partial clone + sparse checkout: stays well inside
+          # forge-quick's 256 MiB memory ceiling while keeping full commit+tree
+          # history (tests/test_ci_checkout_depth.py).
           filter: blob:none
+          sparse-checkout: |
+            ci.toml
+            local-gate.toml
+            ci-attestations.yml
+          sparse-checkout-cone-mode: false
       # The selector executes base-repository code, never the PR helper.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-selector
@@ -179,16 +186,14 @@ jobs:
           sparse-checkout: .github/scripts/ci_mode.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
       # Keep the legacy verifier for non-PR runs, including merge groups.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         if: ${{ github.event_name != 'pull_request' }}
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Select mode and verify checkout
@@ -210,22 +215,24 @@ jobs:
 
   path-selection:
     name: CI path selection
-    needs: fleet
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           # `git diff --name-only base...head` needs commits and trees only.
           fetch-depth: 0
-          # Blobless partial clone: full commit+tree history (~8 MB vs ~105 MB),
-          # blobs fetched lazily on read (tests/test_ci_checkout_depth.py).
+          # Blobless partial clone + sparse checkout: full commit+tree history
+          # without materializing 4,800 working-tree files inside forge-quick's
+          # 256 MiB cgroup (tests/test_ci_checkout_depth.py).
           filter: blob:none
+          sparse-checkout: .github/scripts/ci_path_policy.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-policy
@@ -579,29 +586,29 @@ jobs:
   # both outputs true, including on a PR with the older fast-build label.
   windows-e2e-policy:
     name: Windows E2E policy
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     outputs:
       run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
       run_platform_e2e: ${{ steps.policy.outputs.run_platform_e2e }}
       reason: ${{ steps.policy.outputs.reason }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github/scripts/windows_e2e_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      # soldr#2763: uv must exist before the first step that uses it.
-      - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Classify Windows E2E requirement
         id: policy
-        run: uv run --no-project --python 3.13 python .github/scripts/windows_e2e_policy.py --full
+        run: python3 .github/scripts/windows_e2e_policy.py --full
 
   # soldr#1248: darwin/MSVC cross-build lanes need a current in-tree
   # host soldr to drive the blessed `soldr build --target ...` surface.
@@ -1099,28 +1106,28 @@ jobs:
   # skips the policy job and the build job before allocating either runner.
   wheel-cross-policy:
     name: wheel lane policy
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     outputs:
       matrix: ${{ steps.policy.outputs.matrix }}
       reason: ${{ steps.policy.outputs.reason }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.ci-mode.outputs.checkout_sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github/scripts/wheel_lane_policy.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      # soldr#2763: uv must exist before the first step that uses it.
-      - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Select wheel lane matrix
         id: policy
-        run: uv run --no-project --python 3.13 python .github/scripts/wheel_lane_policy.py --full
+        run: python3 .github/scripts/wheel_lane_policy.py --full
 
   wheel-cross-verify:
     name: soldr wheel --target ${{ matrix.target }} (tag vs bytes)
@@ -1695,17 +1702,19 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ github.sha }}
+          filter: blob:none
           sparse-checkout: ci.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
           ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
           path: .ci-lint
+          filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Evict down to the cache budget
