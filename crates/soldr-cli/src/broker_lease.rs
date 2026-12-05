@@ -49,6 +49,8 @@ pub(crate) enum BrokerLeaseError {
         #[source]
         source: std::io::Error,
     },
+    #[error("broker image publication failed: {0}")]
+    ImagePublication(#[source] std::io::Error),
     #[error("broker resurrection nonce generation failed: {0}")]
     Random(kernal_api::random::RandomError),
 }
@@ -169,6 +171,29 @@ impl BrokerLease {
     /// returning, so callers can safely spawn immediately afterward.
     pub(crate) fn renew(&self) -> Result<(), BrokerLeaseError> {
         let connection = open_database(&self.path).map_err(|source| self.database_error(source))?;
+        self.renew_on(&connection)
+    }
+
+    /// Publish a prepared image while the lease transaction fences takeovers.
+    /// A slow copy or sync runs before this. No database handle survives into
+    /// the broker child.
+    pub(crate) fn publish_image(
+        &self,
+        publish: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), BrokerLeaseError> {
+        let mut connection =
+            open_database(&self.path).map_err(|source| self.database_error(source))?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| self.database_error(source))?;
+        self.renew_on(&transaction)?;
+        publish().map_err(BrokerLeaseError::ImagePublication)?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))
+    }
+
+    fn renew_on(&self, connection: &Connection) -> Result<(), BrokerLeaseError> {
         let now = unix_now_ms();
         let changed = connection
             .execute(
@@ -500,10 +525,49 @@ mod tests {
         assert!(second.generation > first.generation);
         assert!(matches!(first.check_fence(), Err(BrokerLeaseError::Fenced)));
         assert!(matches!(first.renew(), Err(BrokerLeaseError::Fenced)));
+        assert!(matches!(
+            first.publish_image(|| panic!("a fenced stager must not publish")),
+            Err(BrokerLeaseError::Fenced)
+        ));
         first.release();
         second
             .check_fence()
             .expect("a former holder cannot release its successor");
+    }
+
+    #[test]
+    fn slow_stager_can_publish_if_its_generation_is_still_current() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lease.sqlite3");
+        let image = temp.path().join("broker");
+        let lease = BrokerLease::acquire(&path).unwrap();
+        let connection = open_database(&path).unwrap();
+        connection
+            .execute("UPDATE broker_lease SET expires_ms=0", [])
+            .unwrap();
+        drop(connection);
+        assert!(matches!(lease.check_fence(), Err(BrokerLeaseError::Fenced)));
+
+        lease
+            .publish_image(|| {
+                let mut contender = Connection::open(&path).unwrap();
+                contender.busy_timeout(Duration::ZERO).unwrap();
+                let transaction =
+                    contender.transaction_with_behavior(TransactionBehavior::Immediate);
+                assert!(matches!(
+                    transaction,
+                    Err(rusqlite::Error::SqliteFailure(code, _))
+                        if code.code == rusqlite::ErrorCode::DatabaseBusy
+                ));
+                std::fs::write(&image, b"current")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(image).unwrap(), b"current");
+        let expires_ms: i64 = open_database(&path)
+            .unwrap()
+            .query_row("SELECT expires_ms FROM broker_lease", [], |row| row.get(0))
+            .unwrap();
+        assert!(expires_ms > 0);
     }
 
     #[test]

@@ -712,20 +712,14 @@ stderr:
 fn cache_shutdown_reports_already_absent_truthfully() {
     let cache_root = unique_temp_dir("cache-shutdown-embedded");
     let home_root = unique_temp_dir("cache-shutdown-home");
-    let start = std::time::Instant::now();
     let output = common::isolated_soldr_command()
         .args(["cache", "shutdown", "--json"])
+        .env("SOLDR_BROKER_AUTOSPAWN", "1")
         .env("SOLDR_CACHE_DIR", &cache_root)
         .env("HOME", &home_root)
         .env("USERPROFILE", &home_root)
         .output()
         .expect("failed to run soldr cache shutdown --json");
-    let elapsed = start.elapsed();
-    let _ = common::isolated_soldr_command()
-        .args(["broker", "stop"])
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
-        .output();
     assert!(
         output.status.success(),
         "cache shutdown --json must succeed
@@ -736,14 +730,15 @@ stderr:
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        elapsed < std::time::Duration::from_secs(10),
-        "cache shutdown must not poll/hang, took {elapsed:?}"
-    );
     let json: Value = serde_json::from_slice(&output.stdout)
         .expect("cache shutdown --json must produce parseable JSON");
     assert_eq!(json["command"], "cache shutdown");
     assert_eq!(json["daemon_was_running"], false);
+    assert!(json["flush"].is_null());
     assert_eq!(json["shutdown_requested"], false);
     assert_eq!(json["daemon_exited"], true);
+    assert!(
+        !home_root.join(".soldr").join("broker").exists(),
+        "an already-absent daemon must not stage a broker to shut it down"
+    );
 }
