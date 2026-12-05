@@ -145,13 +145,56 @@ def test_all_slots_busy_falls_back_to_hosted_cache(tmp_path: Path) -> None:
     github_env.touch()
     assert mod.acquire(env, "x", tmp_path / "late", tmp_path / "wsl") is None
     assert not (tmp_path / "late" / "soldr-host-ci").exists()
+    env["RUNNER_WORKSPACE"] = str(tmp_path / "runner-workspace")
     mod.select(env, "x", tmp_path / "late")
-    root = tmp_path / "late" / "soldr-host-ci" / "x"
+    root = tmp_path / "runner-workspace" / ".soldr-host-ci" / "x"
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         f"SOLDR_CACHE_DIR={root}",
         f"ZCCACHE_CACHE_DIR={root / 'cache/zccache'}",
     ]
     _assert_cache_gates(github_env, restores=True, saves=True)
+    (root / "cache-object").touch()
+    mod.release(tmp_path / "late")
+    assert not root.exists()
+    assert not (tmp_path / "late" / mod.FALLBACK_STATE_FILE).exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_workspace_fallback_uses_deepest_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_script()
+    runner_workspace = tmp_path / "runner work"
+    workspace_parent = tmp_path / "workspace"
+    runner_temp = tmp_path / "temp"
+    github_env = tmp_path / "github-env"
+    mounts = [
+        "1 0 0:1 / / rw - overlay overlay rw",
+        rf"2 1 0:2 / {tmp_path}/runner\040work rw - tmpfs tmpfs rw",
+    ]
+    read_text = Path.read_text
+
+    def read_mountinfo(path: Path, *args, **kwargs) -> str:
+        if path == Path("/proc/self/mountinfo"):
+            return "\n".join(mounts)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_mountinfo)
+    env = {
+        "RUNNER_WORKSPACE": str(runner_workspace),
+        "GITHUB_WORKSPACE": str(workspace_parent / "repo"),
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.select(env, "x", runner_temp)
+    root = workspace_parent / ".soldr-host-ci" / "x"
+    assert f"SOLDR_CACHE_DIR={root}\n" in github_env.read_text(encoding="utf-8")
+    mod.release(runner_temp)
+    assert not root.exists()
+
+    mounts.append(f"3 1 0:3 / {workspace_parent} rw - tmpfs tmpfs rw")
+    mod.select(env, "x", runner_temp)
+    root = runner_temp / "soldr-host-ci" / "x"
+    assert f"SOLDR_CACHE_DIR={root}\n" in github_env.read_text(encoding="utf-8")
 
 
 def test_runner_provided_slot_skips_leasing_and_persists_cache(tmp_path: Path) -> None:

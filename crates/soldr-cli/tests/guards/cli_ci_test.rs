@@ -70,6 +70,7 @@ const ADMISSION_KNOBS: &[&str] = &[
     "SOLDR_NEXTEST_MAX_THREADS",
     "SETUP_SOLDR_PERSISTENT_DESCRIPTOR",
     "SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB",
+    "SOLDR_MEMORY_BUDGET_MIB",
     "SOLDR_CI_TEST_PER_TEST_MEMORY_MIB",
     "SOLDR_CI_TEST_MEMORY_RESERVE_MIB",
     "SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB",
@@ -942,6 +943,13 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
     // Host/runner env can raise the automatic cap (still bounded by memory).
     let (plan, _) = admission_plan("64", "92160", None, &[("SOLDR_NEXTEST_MAX_THREADS", "16")]);
     assert_eq!(nextest_test_threads_argument(&plan), "16");
+
+    let (plan, _) = admission_plan("64", "92160", None, &[("SOLDR_MEMORY_BUDGET_MIB", "6144")]);
+    assert_eq!(nextest_test_threads_argument(&plan), "4");
+    assert_eq!(
+        object(&plan, "test_admission")["memory_source"],
+        "SOLDR_MEMORY_BUDGET_MIB"
+    );
 
     // SOLDR_RUNNER_CPUS caps logical_cpus when SOLDR_CI_TEST_LOGICAL_CPUS is unset.
     let mut command = isolated_soldr_command();

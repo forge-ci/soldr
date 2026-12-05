@@ -23,6 +23,19 @@ pub use crate::platform_imp::host::resources::{
 const PROC_MEMINFO: &str = "/proc/meminfo";
 pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
 
+/// Optional memory ceiling for Soldr's admission estimates, in MiB.
+pub const MEMORY_BUDGET_MIB_ENV: &str = "SOLDR_MEMORY_BUDGET_MIB";
+
+/// Return the configured positive memory budget in bytes, if present.
+pub fn configured_memory_budget_bytes() -> Option<u64> {
+    let mib: u64 = std::env::var(MEMORY_BUDGET_MIB_ENV)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    mib.checked_mul(1024 * 1024).filter(|bytes| *bytes > 0)
+}
+
 /// Available memory for this process, accounting for nested cgroup v2 limits
 /// and host availability. On other platforms, use the native memory probe.
 pub fn effective_available_memory_bytes() -> Option<u64> {

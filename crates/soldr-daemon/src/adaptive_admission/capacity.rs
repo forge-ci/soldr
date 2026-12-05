@@ -35,7 +35,7 @@ impl Capacity {
         Self {
             target,
             state: Mutex::new(State {
-                limit: target.floor,
+                limit: target.startup_floor(),
                 held: 0,
                 running: 0,
                 resident: 0,

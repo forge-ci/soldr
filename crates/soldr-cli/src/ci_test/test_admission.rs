@@ -78,6 +78,7 @@ const FALLBACK_TEST_THREADS: u64 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemorySource {
     Override,
+    ConfiguredBudget,
     CgroupHeadroom,
     MemAvailable,
     OsAvailablePhysical,
@@ -88,6 +89,7 @@ impl MemorySource {
     pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::Override => MEMORY_AVAILABLE_MIB_ENV,
+            Self::ConfiguredBudget => crate::platform::host::resources::MEMORY_BUDGET_MIB_ENV,
             Self::CgroupHeadroom => "cgroup headroom (memory.max - memory.current)",
             Self::MemAvailable => "MemAvailable",
             Self::OsAvailablePhysical => "OS available physical memory",
@@ -147,7 +149,7 @@ pub(crate) fn tightest_available_with_ancestor(
 /// Probe this host now. `override_mib` replaces only the available figure.
 pub(crate) fn read_memory(override_mib: Option<u64>) -> MemoryReading {
     let snapshot = HostResourceSnapshot::capture();
-    let (available_bytes, source) = match override_mib {
+    let (mut available_bytes, mut source) = match override_mib {
         Some(mib) => (Some(mib.saturating_mul(MIB)), MemorySource::Override),
         None => tightest_available_with_ancestor(
             &snapshot,
@@ -155,6 +157,12 @@ pub(crate) fn read_memory(override_mib: Option<u64>) -> MemoryReading {
             crate::platform::host::resources::available_physical_memory_bytes(),
         ),
     };
+    if let Some(budget) = crate::platform::host::resources::configured_memory_budget_bytes()
+        .filter(|budget| available_bytes.is_none_or(|available| *budget < available))
+    {
+        available_bytes = Some(budget);
+        source = MemorySource::ConfiguredBudget;
+    }
     MemoryReading {
         available_bytes,
         source,

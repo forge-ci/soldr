@@ -17,7 +17,8 @@ needed when the job has no persistent slot.
 Older runners that only provide the shared Soldr root still need leases.
 ``acquire`` leases the first free slot directory (``mkdir`` is atomic) and
 ``release`` drops it. A lease older than ``STALE_SECS`` is reclaimed. When no
-slot is free the job uses the standard actions/cache path in ``runner.temp``.
+slot is free the job uses actions/cache with a workspace-backed domain.
+Release removes that domain after the final cache save and log upload.
 
 Usage:
   node_cache_domain.py acquire --target T --runner-temp DIR --workspace DIR
@@ -32,6 +33,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -45,6 +47,7 @@ STALE_SECS = 6 * 3600
 LEASE = ".lease"
 WARM = ".warm"
 STATE_FILE = "forge-node-cache-slot"
+FALLBACK_STATE_FILE = "forge-host-ci-fallback"
 DYLINT_ATTACHED = "forge-node-cache-dylint-attached"
 DYLINT_TREES = ("libraries", "target")
 RUNNER_CACHE_DIRS = (
@@ -97,7 +100,7 @@ def acquire(
     runner_slot = cache_enabled and all(env.get(name) for name in RUNNER_CACHE_DIRS)
     github_env = env.get("GITHUB_ENV")
     if not cache_enabled:
-        print("node cache: FORGE_NODE_CACHE unset -- using runner.temp domain")
+        print("node cache: persistent cache unavailable -- using actions/cache")
         return None
     mount = Path(env["ZCCACHE_CACHE_DIR"] if runner_slot else env["SOLDR_CACHE_DIR"])
     root = mount.resolve() / "soldr-host-ci" / target
@@ -138,13 +141,75 @@ def acquire(
     return slot
 
 
+def _mount_fstype(path: Path) -> str | None:
+    try:
+        mountinfo = Path("/proc/self/mountinfo").read_text(
+            encoding="utf-8", errors="surrogateescape"
+        )
+    except OSError:
+        return None
+    path = path.resolve()
+    best_depth = 0
+    fstype = None
+    for line in mountinfo.split("\n"):
+        mount, separator, filesystem = line.partition(" - ")
+        fields = mount.split()
+        if not separator or len(fields) < 5 or not filesystem:
+            continue
+        mountpoint = Path(
+            re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4])
+        )
+        depth = len(mountpoint.parts)
+        if depth >= best_depth and path.is_relative_to(mountpoint):
+            best_depth = depth
+            fstype = filesystem.split()[0]
+    return fstype
+
+
+def _workspace_domain(
+    env: dict[str, str], target: str, runner_temp: Path
+) -> Path | None:
+    candidates = []
+    if runner_workspace := env.get("RUNNER_WORKSPACE"):
+        candidates.append(Path(runner_workspace))
+    if workspace := env.get("GITHUB_WORKSPACE"):
+        candidates.append(Path(workspace).parent)
+    for base in dict.fromkeys(candidates):
+        domain = base.resolve() / ".soldr-host-ci" / target
+        fstype = _mount_fstype(domain)
+        if fstype in {"tmpfs", "ramfs"}:
+            print(f"node cache: skipping {domain} on {fstype}")
+            continue
+        if domain.is_symlink() or domain.parent.is_symlink():
+            raise ValueError(f"host CI cache root uses a symlink: {domain}")
+        try:
+            domain.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"node cache: cannot use {domain}: {exc}")
+            continue
+        runner_temp.mkdir(parents=True, exist_ok=True)
+        (runner_temp / FALLBACK_STATE_FILE).write_text(str(domain), encoding="utf-8")
+        print(
+            f"node cache: selected {domain} "
+            f"(workspace fallback, {fstype or 'filesystem type unavailable'})"
+        )
+        return domain
+    return None
+
+
 def select(env: dict[str, str], target: str, runner_temp: Path) -> None:
     state = runner_temp / STATE_FILE
     if state.is_file():
         slot = Path(state.read_text(encoding="utf-8").strip())
         domain = slot / "host-ci"
+        print(f"node cache: selected {domain} (persistent node cache slot)")
     else:
-        domain = runner_temp / "soldr-host-ci" / target
+        domain = _workspace_domain(env, target, runner_temp)
+        if domain is None:
+            domain = runner_temp / "soldr-host-ci" / target
+            print(
+                f"node cache: selected {domain} (last resort: no usable workspace fallback)"
+            )
     if domain.is_symlink():
         raise ValueError(f"host CI cache root is a symlink: {domain}")
     domain.mkdir(parents=True, exist_ok=True)
@@ -170,7 +235,7 @@ def _retry_read_only_cleanup(
     remove(path)
 
 
-def _discard_dylint_tree(path: Path) -> None:
+def _discard_tree(path: Path) -> None:
     try:
         if path.is_symlink():
             path.unlink()
@@ -260,11 +325,11 @@ def _replace_dylint_tree(source: Path | None, dest: Path) -> None:
             raise
         keep_previous = False
     finally:
-        _discard_dylint_tree(incoming)
+        _discard_tree(incoming)
         if keep_previous:
             print(f"::warning::node cache: previous Dylint tree retained at {previous}")
         else:
-            _discard_dylint_tree(previous)
+            _discard_tree(previous)
 
 
 def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) -> bool:
@@ -294,6 +359,13 @@ def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) ->
 
 
 def release(runner_temp: Path, *, success: bool = False) -> None:
+    fallback = runner_temp / FALLBACK_STATE_FILE
+    if fallback.is_file():
+        domain = Path(fallback.read_text(encoding="utf-8").strip())
+        if domain.is_absolute() and domain.parent.name == ".soldr-host-ci":
+            _discard_tree(domain)
+        if not domain.exists():
+            fallback.unlink()
     state = runner_temp / STATE_FILE
     if not state.is_file():
         return

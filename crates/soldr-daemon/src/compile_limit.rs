@@ -81,6 +81,13 @@ pub(crate) fn resolve_and_announce(
             .adaptive_memory_per_slot_bytes
             .filter(|bytes| *bytes > 0))
         .unwrap_or(target.memory.per_slot_bytes);
+    target.memory.limit_bytes = crate::platform::host::resources::configured_memory_budget_bytes();
+    if let Some(bytes) = target.memory.limit_bytes {
+        eprintln!(
+            "soldr-daemon: memory budget = {bytes} bytes; startup compile slots = {}",
+            target.startup_floor(),
+        );
+    }
     eprintln!(
         "soldr-daemon: compile concurrency = {} (from {}), ceiling = {}",
         resolved.jobs,
