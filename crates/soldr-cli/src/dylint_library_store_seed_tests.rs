@@ -107,6 +107,8 @@ fn seed_uses_newest_store_when_overlap_ties_and_recognizes_legacy_libraries() {
 
 #[test]
 fn seeded_store_has_its_own_gc_lifetime() {
+    use super::super::gc::{self, PruneDecision};
+
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("stores");
     std::fs::create_dir(&root).unwrap();
@@ -115,17 +117,55 @@ fn seeded_store_has_its_own_gc_lifetime() {
     seed_store(&root, &new, "nightly", "host", &["one".into()]).unwrap();
     let target = tmp.path().join("target");
     super::super::link_libraries_dir(&target, &new).unwrap();
-    super::super::gc::register_link(&target, &new).unwrap();
+    gc::register_link(&target, &new).unwrap();
+    assert!(source.join(".last-used").is_file());
+    assert!(new.join(".last-used").is_file());
     assert_eq!(
-        super::super::gc::prune(&root, 0, false).unwrap().unwrap(),
-        vec![source]
+        std::fs::read_dir(source.join(".soldr-links"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        std::fs::read_dir(new.join(".soldr-links")).unwrap().count(),
+        1
+    );
+
+    let prune = || {
+        let mut skipped = std::collections::BTreeMap::new();
+        let removed = gc::prune_with_decisions(&root, 0, false, |key, decision| {
+            skipped.insert(key.to_path_buf(), decision);
+        })
+        .unwrap()
+        .expect("the isolated store-wide GC lock should be available");
+        (removed, skipped)
+    };
+    let donor_lock = gc::lock_key(&source).unwrap();
+    let (removed, skipped) = prune();
+    assert!(removed.is_empty(), "{removed:?}, {skipped:?}");
+    assert_eq!(
+        skipped.get(&source),
+        Some(&PruneDecision::Busy),
+        "{skipped:?}"
+    );
+    assert_eq!(
+        skipped.get(&new),
+        Some(&PruneDecision::Linked),
+        "{skipped:?}"
+    );
+    drop(donor_lock);
+
+    let (removed, skipped) = prune();
+    assert_eq!(removed, vec![source], "{skipped:?}");
+    assert_eq!(
+        skipped.get(&new),
+        Some(&PruneDecision::Linked),
+        "{skipped:?}"
     );
     assert_eq!(seeded_bytes(&new), "source");
     crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
-    assert_eq!(
-        super::super::gc::prune(&root, 0, false).unwrap().unwrap(),
-        vec![new]
-    );
+    let (removed, skipped) = prune();
+    assert_eq!(removed, vec![new], "{skipped:?}");
 }
 
 #[test]
