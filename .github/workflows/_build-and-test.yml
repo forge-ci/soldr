@@ -853,14 +853,33 @@ jobs:
         run: |
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           if [[ ! -x "$source_soldr" ]]; then source_soldr=soldr; fi
+          sample_io_pressure() {
+            if [[ -r /proc/pressure/io ]]; then
+              echo "Host I/O pressure $1"
+              cat /proc/pressure/io || true
+              grep -E '^(Dirty|Writeback):' /proc/meminfo || true
+            fi
+          }
+          shutdown_started_ms=$(($(date +%s) * 1000))
+          sample_io_pressure "before daemon shutdown"
           # Graceful shutdown flushes the embedded cache itself. Skip the
-          # separate checkpoint, whose deadline precedes the exit wait.
+          # separate checkpoint and use the lifecycle events to time the drain.
           echo "Stopping the host CI Soldr daemon"
           status=0
-          "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 \
+          time -p "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 --json \
             || status=$?
+          lifecycle="$SOLDR_CACHE_DIR/cache/soldr-daemon/lifecycle.jsonl"
+          if [[ -r "$lifecycle" ]]; then
+            echo "Daemon shutdown lifecycle events (timestamps in milliseconds)"
+            tail -n 64 "$lifecycle" | awk -v start="$shutdown_started_ms" '
+              /"event":"(shutdown-phase-[^"]+|died-shutdown)"/ &&
+                match($0, /"ts_ms":[0-9]+/) &&
+                substr($0, RSTART + 8, RLENGTH - 8) + 0 >= start { print }
+            ' || true
+          fi
+          sample_io_pressure "after daemon shutdown"
           echo "Removing the host CI broker (daemon shutdown exit: $status)"
-          "$source_soldr" broker remove || true
+          time -p "$source_soldr" broker remove || true
           exit "$status"
 
       # soldr#3039 Phase 0: the `actions/cache` post-step tars the object store
