@@ -23,8 +23,59 @@
 
 use super::*;
 
-/// The daemon image's source path, set by the broker's service definition.
+/// The daemon image's lineage label ([`image_lineage`]), set by the broker's
+/// service definition.
 pub const SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR: &str = "SOLDR_DAEMON_IMAGE_SOURCE";
+
+/// Runner directories whose absolute location differs per runner slot
+/// (soldr#4619). A daemon image below one of them is recorded relative to it,
+/// so the same build in slot 9 and slot 26 shares one lineage.
+pub const SLOT_ANCHOR_ENV_VARS: [&str; 5] = [
+    "RUNNER_TEMP",
+    "RUNNER_TOOL_CACHE",
+    "GITHUB_WORKSPACE",
+    "RUNNER_WORKSPACE",
+    "HOME",
+];
+
+/// The lineage label for a daemon image at `binary` (soldr#4619).
+///
+/// soldr#3882 keyed lineage on the image's raw path so CI's bootstrap soldr
+/// and its source-built driver never adopt each other's store. On a forge
+/// Dell that path also carries the runner slot (`.../s9/_work/_temp/...`), so
+/// a store recorded in one slot was never adopted in another. The longest
+/// anchor directory containing the image is replaced by `${NAME}`; the rest
+/// of the path still tells the bootstrap and the source build apart. An
+/// image under no anchor keeps its raw path.
+pub fn image_lineage(binary: &std::path::Path, anchors: &[(&str, std::path::PathBuf)]) -> String {
+    let best = anchors
+        .iter()
+        .filter(|(_, dir)| !dir.as_os_str().is_empty())
+        .filter_map(|(name, dir)| Some((name, dir, binary.strip_prefix(dir).ok()?)))
+        .max_by_key(|(_, dir, _)| dir.components().count());
+    let Some((name, _, rest)) = best else {
+        return binary.display().to_string();
+    };
+    let rest: Vec<String> = rest
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    format!("${{{name}}}/{}", rest.join("/"))
+}
+
+/// [`image_lineage`] with anchors read from this process's environment.
+/// Anchors are canonicalized like the image path; one that does not resolve
+/// is skipped.
+pub fn image_lineage_from_env(binary: &std::path::Path) -> String {
+    let anchors: Vec<(&str, std::path::PathBuf)> = SLOT_ANCHOR_ENV_VARS
+        .iter()
+        .filter_map(|name| {
+            let dir = std::env::var_os(name).filter(|value| !value.is_empty())?;
+            Some((*name, std::fs::canonicalize(dir).ok()?))
+        })
+        .collect();
+    image_lineage(binary, &anchors)
+}
 
 /// Store-root file naming the lineage that created the store.
 const LINEAGE_FILE: &str = "image-source";
@@ -231,6 +282,96 @@ mod tests {
         let parent = paths.cache.join("zccache").join("daemon-state");
         std::fs::create_dir_all(&parent).unwrap();
         (temp, paths, parent)
+    }
+
+    /// soldr#4619: the same source-built driver in two Dell runner slots.
+    fn slot_anchors(slot: &str) -> Vec<(&'static str, std::path::PathBuf)> {
+        let base =
+            std::path::PathBuf::from(format!("/var/lib/obs-runner/dyn/forge-ci/{slot}/_work"));
+        vec![
+            ("RUNNER_TEMP", base.join("_temp")),
+            ("RUNNER_TOOL_CACHE", base.join("_tool")),
+            ("RUNNER_WORKSPACE", base.join("soldr")),
+            ("GITHUB_WORKSPACE", base.join("soldr").join("soldr")),
+        ]
+    }
+
+    fn source_driver(slot: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!(
+            "/var/lib/obs-runner/dyn/forge-ci/{slot}/_work/_temp/soldr-source-driver/x86_64-unknown-linux-gnu/debug/soldr"
+        ))
+    }
+
+    #[test]
+    fn the_lineage_does_not_carry_the_runner_slot() {
+        let s9 = image_lineage(&source_driver("s9"), &slot_anchors("s9"));
+        let s26 = image_lineage(&source_driver("s26"), &slot_anchors("s26"));
+        assert_eq!(s9, s26);
+        assert_eq!(
+            s9,
+            "${RUNNER_TEMP}/soldr-source-driver/x86_64-unknown-linux-gnu/debug/soldr"
+        );
+    }
+
+    #[test]
+    fn a_store_recorded_in_one_slot_is_adopted_in_another() {
+        let (_temp, paths, parent) = fixture();
+        let s9 = image_lineage(&source_driver("s9"), &slot_anchors("s9"));
+        lineage_store(&parent, "embedded-v1-soldr-daemon-s9", 700, &s9);
+        let s26 = image_lineage(&source_driver("s26"), &slot_anchors("s26"));
+        let current = parent.join("embedded-v1-soldr-daemon-s26");
+        adopt_sibling_store(&paths, &current, Some(&s26)).unwrap();
+        let version = zccache::core::config::versioned_subdir();
+        assert_eq!(
+            std::fs::metadata(current.join(&version).join("index.bin"))
+                .unwrap()
+                .len(),
+            700
+        );
+    }
+
+    #[test]
+    fn the_bootstrap_store_is_still_not_adopted_by_the_source_driver() {
+        let (_temp, paths, parent) = fixture();
+        let bootstrap_binary = std::path::PathBuf::from(
+            "/var/lib/obs-runner/dyn/forge-ci/s9/_work/_tool/soldr/0.9.66/x64/soldr",
+        );
+        let bootstrap = image_lineage(&bootstrap_binary, &slot_anchors("s9"));
+        let kept = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-bootstrap",
+            900,
+            &bootstrap,
+        );
+        let source = image_lineage(&source_driver("s26"), &slot_anchors("s26"));
+        assert_ne!(bootstrap, source);
+        let current = parent.join("embedded-v1-soldr-daemon-new");
+        adopt_sibling_store(&paths, &current, Some(&source)).unwrap();
+        assert!(!current.exists());
+        assert!(kept.exists());
+    }
+
+    #[test]
+    fn the_longest_anchor_wins_and_an_unanchored_image_keeps_its_path() {
+        let anchors = vec![
+            ("HOME", std::path::PathBuf::from("/home/runner")),
+            (
+                "RUNNER_TEMP",
+                std::path::PathBuf::from("/home/runner/work/_temp"),
+            ),
+            ("RUNNER_WORKSPACE", std::path::PathBuf::new()),
+        ];
+        assert_eq!(
+            image_lineage(
+                std::path::Path::new("/home/runner/work/_temp/d/soldr"),
+                &anchors
+            ),
+            "${RUNNER_TEMP}/d/soldr"
+        );
+        assert_eq!(
+            image_lineage(std::path::Path::new("/opt/soldr/bin/soldr"), &anchors),
+            "/opt/soldr/bin/soldr"
+        );
     }
 
     #[test]

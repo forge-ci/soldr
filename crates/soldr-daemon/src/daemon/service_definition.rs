@@ -124,11 +124,13 @@ pub(crate) fn soldr_daemon_service_definition_for_paths(
     )?;
     // soldr#3882: the daemon adopts only an idle store its own image
     // lineage left behind, never another soldr's (CI's bootstrap store).
+    // soldr#4619: the lineage is relative to the runner's slot directories,
+    // so a store recorded in one Dell slot is adopted in another.
     add_daemon_env_labels(
         &mut definition,
         [(
             crate::zccache_embedded::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR.into(),
-            binary.display().to_string().into(),
+            crate::zccache_embedded::image_lineage_from_env(&binary).into(),
         )],
     )?;
 

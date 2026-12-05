@@ -928,7 +928,7 @@ fn scrub_compile_journal_file(path: &std::path::Path) -> std::io::Result<()> {
 
 #[path = "zccache_embedded_legacy.rs"]
 mod legacy;
-pub use adopt::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR;
+pub use adopt::{image_lineage, image_lineage_from_env, SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR};
 pub(crate) use legacy::migrate_legacy_cache_root;
 pub use legacy::sweep_legacy_cache_roots;
 #[cfg(test)]
