@@ -389,7 +389,7 @@ def _adopt_directory(source: Path, dest: Path) -> None:
             source.rename(incoming)
         except OSError:
             shutil.copytree(source, incoming, symlinks=True)
-            _discard_dylint_tree(source)
+            _discard_tree(source)
         if dest.is_symlink() or dest.exists():
             dest.rename(previous)
             keep_previous = True
@@ -402,9 +402,9 @@ def _adopt_directory(source: Path, dest: Path) -> None:
             raise
         keep_previous = False
     finally:
-        _discard_dylint_tree(incoming)
+        _discard_tree(incoming)
         if not keep_previous:
-            _discard_dylint_tree(previous)
+            _discard_tree(previous)
 
 
 def attach_restored(workspace: Path, soldr_cache_dir: Path, layer: str) -> bool:
@@ -439,7 +439,7 @@ def stage_save(workspace: Path, soldr_cache_dir: Path, layer: str) -> bool:
         dst = stage_root / mapping.stage_rel
         if not src.is_dir():
             continue
-        _discard_dylint_tree(dst)
+        _discard_tree(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dst, symlinks=True)
         staged = True
@@ -450,7 +450,7 @@ def cleanup_stage(workspace: Path) -> None:
     """Remove the temporary workspace-relative Actions cache staging directory."""
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
     if stage_root.exists() or stage_root.is_symlink():
-        _discard_dylint_tree(stage_root)
+        _discard_tree(stage_root)
 
 
 def release(runner_temp: Path, *, success: bool = False) -> None:
