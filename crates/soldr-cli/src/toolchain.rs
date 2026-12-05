@@ -954,7 +954,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
-    if let Some(dir) = lower_toolchain_dir(channel) {
+    if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
         eprintln!(
             "soldr: toolchain {channel} is provided by the read-only lower {}",
             dir.display()
@@ -978,9 +978,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     Ok(status.code().unwrap_or(1))
 }
 
-pub(crate) use crate::toolchain_lower::{
-    lower_toolchain_dir, rustup_component_add, rustup_target_add,
-};
+pub(crate) use crate::toolchain_lower::{rustup_component_add, rustup_target_add};
 
 pub(crate) fn run_toolchain_command(
     command: &mut std::process::Command,

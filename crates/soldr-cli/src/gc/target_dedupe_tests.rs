@@ -69,6 +69,7 @@ fn identical_deps_across_worktrees_share_one_inode() {
     // Workspace-specific file with identical bytes must stay separate.
     write_old(&a.join("debug/deps/dep-1234.d"), &payload);
     write_old(&b.join("debug/deps/dep-1234.d"), &payload);
+    let b_mtime = std::fs::metadata(b.join(rel)).unwrap().modified().unwrap();
 
     let report = dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
 
@@ -86,6 +87,12 @@ fn identical_deps_across_worktrees_share_one_inode() {
     assert_eq!(report.files_reflinked, 1, "{report:?}");
     assert_eq!(report.bytes_saved, payload.len() as u64);
     assert_eq!(std::fs::read(b.join(rel)).unwrap(), payload);
+    // A reflinked dependency keeps its mtime, or cargo would see every
+    // dependent as stale and rebuild it.
+    assert_eq!(
+        std::fs::metadata(b.join(rel)).unwrap().modified().unwrap(),
+        b_mtime
+    );
     assert_eq!(report.files_hardlinked, 0, "{report:?}");
     assert_ne!(
         ino(&a.join("debug/deps/dep-1234.d")),
