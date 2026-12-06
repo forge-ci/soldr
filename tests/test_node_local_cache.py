@@ -668,13 +668,20 @@ def test_scope_version_separates_soldr_generations_on_a_node_cache(
         "FORGE_NODE_CACHE": "1",
         "SOLDR_CACHE_DIR": str(root),
         "GITHUB_ENV": str(github_env),
+        "RUNNER_NAME": "dell-x-dyn forge/9",
     }
     module.scope_version(env, tmp_path)
-    scoped = root / "soldr-v9.8.7"
+    scoped = root / "soldr-v9.8.7-dell-x-dyn_forge_9"
     assert scoped.is_dir()
     assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
 
-    # Idempotent, and inert off the node cache.
+    # Idempotent, and inert without a cache root. A shared root is scoped
+    # even when FORGE_NODE_CACHE is not set (concurrent containers).
     module.scope_version({**env, "SOLDR_CACHE_DIR": str(scoped)}, tmp_path)
     module.scope_version({"GITHUB_ENV": str(github_env)}, tmp_path)
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+    github_env.write_text("", encoding="utf-8")
+    module.scope_version(
+        {k: v for k, v in env.items() if k != "FORGE_NODE_CACHE"}, tmp_path
+    )
     assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
