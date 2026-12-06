@@ -135,7 +135,14 @@ fn in_use(store: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// Retain the N newest keys plus every live key. Unknown legacy entries are
+/// A key used this recently may still be read by a run whose target
+/// directory has since been relinked to another key (soldr#4400): no
+/// backlink proves it live any more, so only its age can. One run never
+/// outlasts the longest child bound.
+const RECENT_USE_GRACE: std::time::Duration = crate::platform::wait::LONG_CHILD;
+
+/// Retain the N newest keys, every live key, and every key used within
+/// [`RECENT_USE_GRACE`]. Unknown legacy entries are
 /// retained: without backlinks we cannot establish that they are unused.
 ///
 /// Returns `Ok(None)` without doing anything when another prune holds the
@@ -183,7 +190,14 @@ pub(super) fn prune_with_decisions(
     }
     keys.sort_by(|a, b| b.cmp(a));
     let mut removed = Vec::new();
-    for (_, key) in keys.into_iter().skip(keep) {
+    let now = std::time::SystemTime::now();
+    for (used, key) in keys.into_iter().skip(keep) {
+        let recent = now
+            .duration_since(used)
+            .map_or(true, |age| age < RECENT_USE_GRACE);
+        if recent {
+            continue;
+        }
         let Some(_key_lock) = try_lock_key(&key)? else {
             skipped(&key, PruneDecision::Busy);
             continue;
