@@ -247,6 +247,36 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     print("===================================================", flush=True)
 
 
+# The exact command main CI's Linux x64 lane runs in "Build ci-test driver"
+# (.github/workflows/_build-and-test.yml). The dev build shares that lane's
+# warm compile cache only while every rustc argument matches it, so this must
+# stay identical to that step (tests/test_native_release_build.py checks).
+HOST_CI_DRIVER_BUILD = ("cargo", "build", "--profile", "dev", "-p", "soldr-cli")
+
+
+def build_dev_binary(driver: Path, target: str) -> None:
+    """Build the dev-channel `soldr` exactly like main CI's host driver.
+
+    Dev binaries run only on the NixOS Dells and are optimised for build
+    time: no `--no-cache`, none of the public release's portability settings.
+    Like that CI step this unsets the global job caps setup-soldr may export
+    and builds into the workspace `target/`; the binary lands in
+    `target/<target>/debug/`.
+    """
+    restore_version_manifests()
+    env = dict(os.environ)
+    for key in ("CARGO_BUILD_JOBS", "SOLDR_JOBS", "SOLDR_RELEASE_CI"):
+        env.pop(key, None)
+    env["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
+    run(
+        [str(driver), *HOST_CI_DRIVER_BUILD, "--bin", "soldr", "--target", target],
+        env=env,
+    )
+    github_env = os.environ.get("GITHUB_ENV")
+    if target.endswith("-unknown-linux-gnu") and github_env:
+        run([str(driver), "prepare", "--target", target, "--github-env", github_env])
+
+
 def wheel_environment(
     base: Mapping[str, str], *, driver: Path, cargo_bridge: Path
 ) -> MappingProxyType[str, str]:
@@ -410,6 +440,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matrix_binary = subparsers.add_parser("matrix-binary")
     matrix_binary.add_argument("--target", required=True)
+    matrix_binary.add_argument(
+        "--dev",
+        action="store_true",
+        help="dev channel: main CI's host driver build, through the shared cache",
+    )
 
     wheel = subparsers.add_parser("musl-wheel")
     wheel.add_argument("--driver", type=Path, required=True)
@@ -427,7 +462,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not driver.is_file():
         parser.error(f"pinned Soldr driver does not exist: {driver}")
     if args.command == "matrix-binary":
-        build_matrix_binary(driver, args.target)
+        if args.dev:
+            build_dev_binary(driver, args.target)
+        else:
+            build_matrix_binary(driver, args.target)
     elif args.command == "binary":
         build_binary(driver, args.target)
     else:
