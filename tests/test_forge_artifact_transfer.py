@@ -1893,3 +1893,9 @@ def test_acquire_lease_polls_409_direct_r2_until_ready() -> None:
         assert len(calls) == 1
     finally:
         MOD._http_json_request = orig_req  # type: ignore[assignment]
+
+
+def test_inflight_direct_r2_upload_wait_outlasts_large_archive_uploads() -> None:
+    # soldr#4624: consumers polled an in-flight upload for ~166 s, gave up,
+    # and fell back to a GitHub artifact the producer never uploaded.
+    assert MOD.DIRECT_R2_READY_MIN_WAIT_SECS >= 1800.0
