@@ -303,6 +303,18 @@ jobs:
       # standalone gate in sync.
       # The checks' history and rationale (soldr#1966, #2013, #2102, #2763,
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
+      # soldr#4649: Lint compiles every declared target on main pushes
+      # (#4514). Back it with the persistent forge node cache slot, as the
+      # Linux x64 test lane does, instead of a fresh $RUNNER_TEMP domain.
+      # Record the slot before setup-soldr changes the cache env.
+      - name: Acquire forge node cache slot
+        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py acquire \
+            --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" \
+            --workspace "$GITHUB_WORKSPACE"
+
       - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
@@ -314,6 +326,13 @@ jobs:
           soldr-mini-cache: false
           solo-toolchain-cache: false
           cook-delta: false
+
+      - name: Select persistent lint cache domain
+        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        shell: bash
+        run: |
+          python3 .github/scripts/node_cache_domain.py select \
+            --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}"
 
       # The bootstrap release predates the cross-Clippy compiler fixes.
       # Use the checked-out Soldr for the hosted attestation, as Linux x64
@@ -341,6 +360,15 @@ jobs:
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ needs.ci-mode.outputs.owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
+
+      - name: Release forge node cache slot
+        if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
+        run: python3 .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
 
       # Linux x64 runs the host test gate through `soldr ci-test`.
       # An unattested owner PR also needs the all-target lint gate above.
