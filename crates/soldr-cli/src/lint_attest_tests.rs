@@ -299,10 +299,18 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
         assert_eq!(
             execute(
                 repo.path(),
-                vec![crate::lint_steps::PlannedStep::Cargo {
-                    label: "fmt".into(),
-                    args: vec!["fmt".into(), "--check".into()],
-                }],
+                vec![
+                    crate::lint_steps::PlannedStep::Cargo {
+                        label: "fmt".into(),
+                        args: vec!["fmt".into(), "--check".into()],
+                    },
+                    crate::lint_steps::PlannedStep::Python(crate::lint_steps::ExtraCommand {
+                        label: "python: ruff check".into(),
+                        program: runner.clone(),
+                        args: vec!["cargo".into()],
+                        cwd: repo.path().to_path_buf(),
+                    }),
+                ],
                 work,
                 tree.clone(),
                 state.path(),
@@ -322,6 +330,8 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
         assert_eq!(json["results"][0]["ok"], code == 0);
         assert_eq!(json["results"][0]["key"], "existing-verdict-key");
         assert_eq!(json["results"][1]["exit_code"], 75);
+        assert_eq!(json["python"][0]["check"], "python: ruff check");
+        assert_eq!(json["python"][0]["exit_code"], 0);
         assert_eq!(json["autofixed"], serde_json::json!([]));
     }
 }

@@ -104,6 +104,8 @@ pub struct LintMetadata {
     /// `examples`, `benches`, `all-targets`; soldr#4537).
     #[serde(default)]
     pub dylint_targets: Option<Vec<String>>,
+    #[serde(default)]
+    pub python: PythonLintSetting,
 }
 
 /// A Cargo target-selection flag for the Dylint lint step (soldr#4537).
@@ -154,23 +156,93 @@ impl DylintTarget {
     }
 }
 
+/// Python lint is enabled when a root pyproject exists, unless opted out.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PythonLintSetting {
+    Enabled(bool),
+    Overrides(PythonLintConfig),
+}
+
+impl Default for PythonLintSetting {
+    fn default() -> Self {
+        Self::Enabled(true)
+    }
+}
+
+#[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PythonLintConfig {
+    pub paths: Vec<String>,
+    pub ruff: RuffLintConfig,
+    pub basedpyright: BasedpyrightLintConfig,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuffLintConfig {
+    pub version: String,
+    pub check: bool,
+    pub black: bool,
+    pub isort: bool,
+}
+
+impl Default for RuffLintConfig {
+    fn default() -> Self {
+        Self {
+            version: "0.12.12".into(),
+            check: true,
+            black: true,
+            isort: true,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BasedpyrightLintConfig {
+    pub version: String,
+    pub mode: BasedpyrightMode,
+    pub project: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BasedpyrightMode {
+    #[default]
+    All,
+    Off,
+}
+
+impl Default for BasedpyrightLintConfig {
+    fn default() -> Self {
+        Self {
+            version: "1.40.2".into(),
+            mode: BasedpyrightMode::All,
+            project: None,
+        }
+    }
+}
+
 /// A built-in `soldr lint rust` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LintStep {
     Fmt,
     Clippy,
     Dylint,
+    Python,
 }
 
 impl LintStep {
     /// Every built-in step, in today's order.
-    pub const ALL: [LintStep; 3] = [LintStep::Fmt, LintStep::Clippy, LintStep::Dylint];
+    pub const ALL: [LintStep; 4] = [Self::Fmt, Self::Clippy, Self::Dylint, Self::Python];
 
     pub fn name(self) -> &'static str {
         match self {
             LintStep::Fmt => "fmt",
             LintStep::Clippy => "clippy",
             LintStep::Dylint => "dylint",
+            LintStep::Python => "python",
         }
     }
 
@@ -185,6 +257,7 @@ pub struct LintConfig {
     pub steps: Vec<LintStep>,
     pub extra: Vec<Vec<String>>,
     pub dylint_targets: Option<Vec<DylintTarget>>,
+    pub python: PythonLintSetting,
 }
 
 impl Default for LintConfig {
@@ -194,6 +267,7 @@ impl Default for LintConfig {
             steps: LintStep::ALL.to_vec(),
             extra: Vec::new(),
             dylint_targets: None,
+            python: PythonLintSetting::default(),
         }
     }
 }
@@ -215,7 +289,7 @@ impl std::fmt::Display for LintConfigError {
             Self::UnknownStep { name } => write!(
                 f,
                 "lint: unknown step {name:?} in [workspace.metadata.soldr.lint].steps; \
-                 expected fmt, clippy, or dylint (repo commands belong in `extra`)"
+                 expected fmt, clippy, dylint, or python (repo commands belong in `extra`)"
             ),
             Self::DuplicateStep { name } => write!(
                 f,
@@ -303,6 +377,7 @@ impl LintMetadata {
             steps,
             extra: self.extra.clone(),
             dylint_targets,
+            python: self.python.clone(),
         })
     }
 }
@@ -319,6 +394,8 @@ pub fn lint_config_from(start: &Path) -> Result<(LintConfig, Option<PathBuf>), S
             None => return Ok((LintConfig::default(), None)),
         }
     };
+    let manifest = std::path::absolute(manifest)
+        .map_err(|err| SoldrError::Other(format!("lint: manifest path: {err}")))?;
     let root = manifest.parent().map(Path::to_path_buf);
     let config = match read_soldr_metadata(&manifest)?.lint {
         Some(table) => table.resolve()?,
@@ -785,7 +862,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let table = LintMetadata {
             steps: Some(vec!["fmt".into(), "ruff".into()]),
             extra: Vec::new(),
-            dylint_targets: None,
+            ..LintMetadata::default()
         };
         assert_eq!(
             table.resolve(),
@@ -807,7 +884,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let dup = LintMetadata {
             steps: Some(vec!["fmt".into(), "fmt".into()]),
             extra: Vec::new(),
-            dylint_targets: None,
+            ..LintMetadata::default()
         };
         assert_eq!(
             dup.resolve(),
@@ -816,7 +893,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
         let empty = LintMetadata {
             steps: None,
             extra: vec![vec![]],
-            dylint_targets: None,
+            ..LintMetadata::default()
         };
         assert_eq!(
             empty.resolve(),
@@ -854,6 +931,7 @@ dylint_targets = ["lib", "bins"]
                 "benches".into(),
                 "all-targets".into(),
             ]),
+            ..LintMetadata::default()
         }
         .resolve()
         .expect("all supported dylint targets");

@@ -123,7 +123,7 @@ PY_DIRS = (
     "tools",
     ".claude/hooks",
 )
-RUFF = (*PY, "--with", "ruff>=0.12,<0.13")
+RUFF = (*PY, "--with", "ruff==0.12.12")
 PYTHON_LINT_CHECKS = (
     (
         "Python lint and import order (Ruff)",
