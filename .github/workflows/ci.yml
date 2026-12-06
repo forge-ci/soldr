@@ -1444,6 +1444,9 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-windows-x64-build.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -1458,7 +1461,27 @@ jobs:
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      # soldr#4624: the producer hands this archive to the Forge artifact
+      # cache and then skips the GitHub upload, so fetch it from there first.
+      - name: Fetch cross-build artifact from Forge artifact cache
+        id: forge_artifact_fetch
+        if: vars.FORGE_ARTIFACT_CACHE_URL != ''
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/soldr-ci-e2e-windows-x64.tar"
+          if uv run --no-project --python 3.13 python .github/scripts/forge_artifact_transfer.py fetch \
+            --key "$key" --out dist --extract --oidc; then
+            echo "fetched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
+            echo "fetched=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.forge_artifact_fetch.outputs.fetched != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: soldr-ci-e2e-windows-x64
           path: dist
@@ -1482,6 +1505,9 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -1493,7 +1519,27 @@ jobs:
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      # soldr#4624: the producer hands this archive to the Forge artifact
+      # cache and then skips the GitHub upload, so fetch it from there first.
+      - name: Fetch cross-build artifact from Forge artifact cache
+        id: forge_artifact_fetch
+        if: vars.FORGE_ARTIFACT_CACHE_URL != ''
+        shell: bash
+        env:
+          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
+          FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/soldr-ci-e2e-macos-arm64.tar"
+          if uv run --no-project --python 3.13 python .github/scripts/forge_artifact_transfer.py fetch \
+            --key "$key" --out dist --extract --oidc; then
+            echo "fetched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
+            echo "fetched=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.forge_artifact_fetch.outputs.fetched != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: soldr-ci-e2e-macos-arm64
           path: dist
