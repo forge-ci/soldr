@@ -508,6 +508,35 @@ def release(runner_temp: Path, *, success: bool = False) -> None:
     print(f"node cache: finished {slot}")
 
 
+def scope_version(env: dict[str, str], workspace: Path) -> None:
+    """Point ``SOLDR_CACHE_DIR`` at a per-soldr-version subroot of a node cache.
+
+    One daemon generation owns a soldr root at a time (soldr#3374, #3456).
+    A job's setup-soldr daemon (the pinned release) and the soldr built from
+    this checkout are different generations; on a shared node-cache root the
+    first one holds the root (for example during cache maintenance) and the
+    second one's daemon exits with "root ownership is busy". Jobs at the same
+    version still share warm state through the versioned subroot.
+    """
+    if not enabled(env):
+        print("node cache: inactive; SOLDR_CACHE_DIR unchanged")
+        return
+    version = json.loads((workspace / "package.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+    root = Path(env["SOLDR_CACHE_DIR"])
+    if root.name.startswith("soldr-v"):
+        print(f"node cache: already version-scoped at {root}")
+        return
+    scoped = root / f"soldr-v{version}"
+    scoped.mkdir(parents=True, exist_ok=True)
+    output = env.get("GITHUB_ENV")
+    if output:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"SOLDR_CACHE_DIR={scoped}\n")
+    print(f"node cache: SOLDR_CACHE_DIR scoped to {scoped}")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -520,6 +549,7 @@ def main(argv: list[str]) -> int:
             "stage-save",
             "cleanup-stage",
             "release",
+            "scope-version",
         ),
     )
     parser.add_argument("--target")
@@ -534,11 +564,13 @@ def main(argv: list[str]) -> int:
             success=os.environ.get("FORGE_NODE_CACHE_JOB_STATUS") == "success",
         )
         return 0
-    if args.action == "attach-dylint":
-        attach_dylint(args.runner_temp, args.workspace)
-        return 0
-    if args.action == "cleanup-stage":
-        cleanup_stage(args.workspace)
+    workspace_actions = {
+        "scope-version": lambda: scope_version(dict(os.environ), args.workspace),
+        "attach-dylint": lambda: attach_dylint(args.runner_temp, args.workspace),
+        "cleanup-stage": lambda: cleanup_stage(args.workspace),
+    }
+    if args.action in workspace_actions:
+        workspace_actions[args.action]()
         return 0
     if args.action in ("attach-restored", "stage-save"):
         if not args.layer:
