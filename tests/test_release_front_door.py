@@ -6,6 +6,7 @@ import json
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ class GhRun:
     status: str
     conclusion: str
     jobs: tuple[Job, ...] = ()
+    created_at: str = ""
 
     def to_json(self) -> dict:
         return {
@@ -46,6 +48,7 @@ class GhRun:
             "displayTitle": self.title,
             "status": self.status,
             "conclusion": self.conclusion,
+            "createdAt": self.created_at,
         }
 
 
@@ -92,8 +95,9 @@ def ci_run(
     conclusion: str = "",
     sha: str = SHA,
     jobs: tuple[Job, ...] = (),
+    created_at: str = "",
 ) -> GhRun:
-    return GhRun(run_id, f"CI full {sha}", status, conclusion, jobs)
+    return GhRun(run_id, f"CI full {sha}", status, conclusion, jobs, created_at)
 
 
 def test_a_fresh_candidate_dispatches_full_ci() -> None:
@@ -109,10 +113,45 @@ def test_a_running_ci_waits_without_dispatching() -> None:
     assert not git.dispatched()
 
 
-def test_a_green_ci_dispatches_the_release_with_its_run_id() -> None:
-    git = FakeGit(
-        ci_runs=[ci_run(9, "completed", "failure"), ci_run(8, "completed", "success")]
+NOW = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
+
+
+def test_a_running_ci_with_a_failed_job_dispatches_a_fresh_ci() -> None:
+    # soldr#4624: run 47559565632 sat non-completed after jobs had failed.
+    jobs = (
+        Job("CI mode"),
+        Job("E2E windows", conclusion="failure"),
+        Job("Full coverage", "queued", ""),
     )
+    git = FakeGit(ci_runs=[ci_run(7, "in_progress", jobs=jobs)])
+    plan = REL.plan_start(SHA, git, now=NOW)
+    assert plan.action == "dispatch-ci"
+
+
+def test_a_run_queued_past_the_age_cap_dispatches_a_fresh_ci() -> None:
+    old = (NOW - timedelta(seconds=REL.STALE_RUN_AGE_SECS + 60)).isoformat()
+    git = FakeGit(ci_runs=[ci_run(7, "queued", jobs=(Job("CI mode"),), created_at=old)])
+    assert REL.plan_start(SHA, git, now=NOW).action == "dispatch-ci"
+
+
+def test_a_young_healthy_run_still_waits() -> None:
+    young = (NOW - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    jobs = (Job("CI mode"), Job("Lint", "in_progress", ""))
+    git = FakeGit(ci_runs=[ci_run(7, "in_progress", jobs=jobs, created_at=young)])
+    plan = REL.plan_start(SHA, git, now=NOW)
+    assert (plan.action, plan.detail) == ("wait-for-ci", "7")
+
+
+def test_a_dead_run_does_not_hide_a_live_one() -> None:
+    dead = ci_run(9, "in_progress", jobs=(Job("Lint", conclusion="failure"),))
+    live = ci_run(8, "in_progress", jobs=(Job("Lint", "in_progress", ""),))
+    git = FakeGit(ci_runs=[dead, live])
+    plan = REL.plan_start(SHA, git, now=NOW)
+    assert (plan.action, plan.detail) == ("wait-for-ci", "8")
+
+
+def test_a_green_ci_dispatches_the_release_with_its_run_id() -> None:
+    git = FakeGit(ci_runs=[ci_run(9, "completed", "failure"), ci_run(8, "completed", "success")])
     assert REL.main(["start", "--sha", SHA], run=git) == 0
     (call,) = git.dispatched()
     assert call[3] == "auto-release.yml"

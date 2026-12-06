@@ -422,9 +422,12 @@ jobs:
     if: ${{ !cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
+    # id-token: the template's `reserve` job asks Signal for a Dell lease
+    # with GitHub OIDC (gh-runner#427 step 2, soldr#4623).
     permissions:
       contents: read
       actions: read
+      id-token: write
     uses: ./.github/workflows/_build-and-test.yml
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
@@ -1536,8 +1539,13 @@ jobs:
   full-coverage:
     name: Full coverage
     needs: [fleet, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
+    # soldr#4624: the sentinel still runs `always()` so a failed full run
+    # gets an explicit red verdict, but once any need failed or was cancelled
+    # it goes to a hosted runner: a forge-pool job queued on a dead run can sit
+    # forever (timeout-minutes does not bound queue time) and keeps the run
+    # out of `completed`, which blocked ci/release.py.
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}

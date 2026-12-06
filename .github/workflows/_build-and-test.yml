@@ -65,9 +65,39 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
+  # gh-runner#427 step 2 / soldr#4623: reserve a Dell slot through Signal's
+  # lease ledger instead of queueing on the static pool labels. A lease-bound
+  # runner carries the lease id, so the Dell dispatcher attaches the per-ref
+  # repo-cache snapshot (/opt/forge-cache/zccache) and the trust class the
+  # ledger derived from the verified event. The ledger answers hosted for a
+  # fork PR, an event it does not allow, or no free slot; any selector failure
+  # falls back to the static-label route below.
+  reserve:
+    name: Reserve runner
+    if: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - name: Reserve a Dell slot
+        id: select
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0 # ci.yml#569
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ${{ inputs.runner }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: build-and-test-${{ inputs.target }}
+
   build-and-test:
     name: ${{ inputs.target }}
-    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runner }}
+    needs: reserve
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.reserve.result == 'success' && needs.reserve.outputs.runs-on != '' && fromJSON(needs.reserve.outputs.runs-on) || (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runner }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 90
     env:
@@ -223,6 +253,13 @@ jobs:
           python3 .github/scripts/node_cache_domain.py acquire \
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
+
+      # soldr#4620: which events write the Actions cache entries. Only main
+      # push/schedule/dispatch runs write; merge-queue and PR refs never do.
+      - name: Decide Actions cache save policy (soldr#4620)
+        id: cache_save_policy
+        shell: bash
+        run: python3 .github/scripts/actions_cache_save_policy.py --event "${{ github.event_name }}" --ref "${{ github.ref }}"
 
       # soldr#1799: pin the soldr that builds us. This prevents action-default
       # drift from changing build or catalogue behavior between lanes.
@@ -822,12 +859,12 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Stage Dylint driver for Actions cache save (soldr#4442)
-        if: env.FORGE_NODE_CACHE_HELD != '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 .github/scripts/node_cache_domain.py stage-save --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Dylint driver and prepared-plan marker
-        if: env.FORGE_NODE_CACHE_HELD != '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -836,7 +873,7 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Save Dylint libraries and analysis trees (soldr#3047)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.dylint_trees.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -950,12 +987,12 @@ jobs:
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' }}
         shell: bash
         run: python3 .github/scripts/node_cache_domain.py stage-save --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' }}
+        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.cache_save_policy.outputs.save == 'true' && steps.host_ci_cache_stop.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-actions-cache/zccache-daemon-state

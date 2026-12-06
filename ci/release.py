@@ -73,6 +73,14 @@ class CiRun:
     run_id: int
     status: str
     conclusion: str
+    created_at: str = ""
+
+
+# soldr#4624: a full CI run queued or in progress longer than this is treated
+# as dead (e.g. a self-hosted job no runner will ever pick up), so `start`
+# dispatches a fresh run instead of waiting on it forever.
+STALE_RUN_AGE_SECS = 6 * 60 * 60
+_FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
 
 
 @dataclass(frozen=True)
@@ -108,9 +116,7 @@ def version_at(sha: str, run: Runner) -> str:
     manifest = tomllib.loads(_ok(run, ["git", "show", f"{sha}:Cargo.toml"]))
     version = manifest.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(version, str):
-        raise ReleaseError(
-            "Cargo.toml at the candidate has no [workspace.package].version"
-        )
+        raise ReleaseError("Cargo.toml at the candidate has no [workspace.package].version")
     return version
 
 
@@ -151,11 +157,16 @@ def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
             "--limit",
             "50",
             "--json",
-            "databaseId,displayTitle,status,conclusion",
+            "databaseId,displayTitle,status,conclusion,createdAt",
         ],
     )
     return [
-        CiRun(int(item["databaseId"]), item["status"], item.get("conclusion") or "")
+        CiRun(
+            int(item["databaseId"]),
+            item["status"],
+            item.get("conclusion") or "",
+            item.get("createdAt") or "",
+        )
         for item in json.loads(out)
         if item.get("displayTitle") == f"CI full {sha}"
     ]
@@ -168,13 +179,44 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
         return True
     if ci.conclusion not in ("", "cancelled"):
         return False
-    out = _ok(
-        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
-    )
+    out = _ok(run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"])
     return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
 
 
-def plan_start(sha: str, run: Runner) -> Plan:
+def _job_conclusions(ci: CiRun, run: Runner) -> list[str]:
+    out = _ok(run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"])
+    jobs: object = json.loads(out).get("jobs", [])
+    if not isinstance(jobs, list):
+        return []
+    return [str(job.get("conclusion") or "") for job in jobs if isinstance(job, dict)]
+
+
+def _run_age_secs(ci: CiRun, now: datetime) -> float | None:
+    if not ci.created_at:
+        return None
+    try:
+        created = datetime.fromisoformat(ci.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (now - created).total_seconds()
+
+
+def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
+    """A non-completed run that can never prove the SHA (soldr#4624).
+
+    Either a job has already failed, or the run has been queued/in progress
+    past STALE_RUN_AGE_SECS (a stuck self-hosted job keeps it non-completed
+    even after force-cancel).
+    """
+    age = _run_age_secs(ci, now)
+    if age is not None and age > STALE_RUN_AGE_SECS:
+        return True
+    return any(c in _FAILED_JOB_CONCLUSIONS for c in _job_conclusions(ci, run))
+
+
+def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
     validate_sha(sha, run)
     version = version_at(sha, run)
     tag = f"v{version}"
@@ -188,7 +230,11 @@ def plan_start(sha: str, run: Runner) -> Plan:
     passed = next((r for r in runs if ci_run_proves(r, run)), None)
     if passed is not None:
         return Plan(version, "dispatch-release", str(passed.run_id))
-    running = next((r for r in runs if r.status != "completed"), None)
+    current = now or datetime.now(timezone.utc)
+    running = next(
+        (r for r in runs if r.status != "completed" and not ci_run_is_dead(r, run, current)),
+        None,
+    )
     if running is not None:
         return Plan(version, "wait-for-ci", str(running.run_id))
     return Plan(version, "dispatch-ci", "")
@@ -306,13 +352,9 @@ def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
 
 def release_targets() -> list[str]:
     """The canonical release targets (ci/canonical-targets.json)."""
-    contract = json.loads(
-        (ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8")
-    )
+    contract = json.loads((ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8"))
     return [
-        entry["triple"]
-        for entry in contract["targets"]
-        if entry["release"]["status"] == "included"
+        entry["triple"] for entry in contract["targets"] if entry["release"]["status"] == "included"
     ]
 
 

@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -368,8 +369,7 @@ def _resolve_auth_token(args: argparse.Namespace) -> str | None:
     except Exception as exc:
         if static_token:
             print(
-                f"forge-artifact: OIDC token exchange failed ({exc}); "
-                "falling back to static token",
+                f"forge-artifact: OIDC token exchange failed ({exc}); falling back to static token",
                 file=sys.stderr,
             )
             return static_token
@@ -941,8 +941,7 @@ def _try_daemon_handoff(
         )
     except Exception as exc:
         print(
-            f"forge-artifact: daemon handoff failed ({exc}); "
-            "falling back to direct upload",
+            f"forge-artifact: daemon handoff failed ({exc}); falling back to direct upload",
             file=sys.stderr,
         )
     return None
@@ -1186,8 +1185,7 @@ def _try_local_lan_fetch(
         return LocalLanFetchResult(size_bytes=total, sha256=actual_sha)
     except Exception as exc:
         print(
-            f"forge-artifact: local-lan fetch failed ({exc}); "
-            "falling back to artifact cache",
+            f"forge-artifact: local-lan fetch failed ({exc}); falling back to artifact cache",
             file=sys.stderr,
         )
         return None
@@ -1263,7 +1261,10 @@ def _finalize_fetched_tar(tmp_tar: Path, out_path: Path, extract: bool) -> None:
         shutil.move(str(tmp_tar), str(out_path))
 
 
-DIRECT_R2_READY_MIN_WAIT_SECS = 180.0
+# soldr#4624: a 400-660 MB daemon upload from a Dell to R2 can take well over
+# 3 minutes; the server keeps answering 409 "retry once ready" while it is in
+# flight, so wait up to 15 minutes for it (404 not-found still uses --wait-secs).
+DIRECT_R2_READY_MIN_WAIT_SECS = 900.0
 
 
 def _is_direct_r2_inflight_conflict(resp: HttpResponse) -> bool:
@@ -1429,7 +1430,54 @@ def _dispatch_native_fetch(
     return _run_native_fetch(native, args, supports_daemon_url=False, token=token)
 
 
+_RUN_ATTEMPT_KEY = re.compile(r"^(?P<head>[^/]+/\d+/)(?P<attempt>\d+)(?P<tail>/.+)$")
+
+
+def prior_attempt_keys(key: str) -> list[str]:
+    """Keys for earlier run attempts, newest first (soldr#4624).
+
+    `gh run rerun --failed` does not rerun the producers, so attempt N's
+    consumers must find uploads keyed under attempts N-1 .. 1.
+    """
+    match = _RUN_ATTEMPT_KEY.match(key)
+    if match is None:
+        return []
+    attempt = int(match.group("attempt"))
+    head, tail = match.group("head"), match.group("tail")
+    return [f"{head}{n}{tail}" for n in range(attempt - 1, 0, -1)]
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
+    fallbacks = (
+        prior_attempt_keys(args.key) if getattr(args, "prior_attempts", False) else []
+    )
+    if not fallbacks:
+        return _fetch_one(args)
+    keys = [args.key, *fallbacks]
+    for idx, key in enumerate(keys):
+        attempt_args = argparse.Namespace(**vars(args))
+        attempt_args.key = key
+        if idx > 0:
+            # Earlier attempts' producers are finished: a missing key will not
+            # appear later, so do not wait on 404 (in-flight 409s still wait).
+            attempt_args.wait_secs = 0
+        last = idx == len(keys) - 1
+        try:
+            rc = _fetch_one(attempt_args)
+        except Exception as exc:
+            if last:
+                raise
+            print(
+                f"[forge-artifact] fetch miss key={key} ({exc}); trying prior attempt"
+            )
+            continue
+        if rc == 0 or last:
+            return rc
+        print(f"[forge-artifact] fetch miss key={key} rc={rc}; trying prior attempt")
+    return 1
+
+
+def _fetch_one(args: argparse.Namespace) -> int:
     start = time.monotonic()
     daemon_url = _resolve_fetch_daemon_url(args)
     native = shutil.which("forge-artifact")
@@ -1559,6 +1607,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fe.add_argument("--oidc", action="store_true")
     p_fe.add_argument("--wait-secs", type=int, default=90)
     p_fe.add_argument("--force-python", action="store_true")
+    p_fe.add_argument(
+        "--prior-attempts",
+        action="store_true",
+        help="on a miss for soldr/<run>/<attempt>/..., retry attempts N-1..1",
+    )
 
     p_purge = sub.add_parser("purge-prefix")
     p_purge.add_argument("--cache-url", default=default_cache_url)

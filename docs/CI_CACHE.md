@@ -248,7 +248,15 @@ In [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
   `actions/cache` stores — the Dylint foundation trees and the dogfood
   zccache store — get the same effect by splitting into an unconditional
   `actions/cache/restore` followed by an `actions/cache/save` step gated on
-  `github.ref == 'refs/heads/main'`.
+  `.github/scripts/actions_cache_save_policy.py` (soldr#4620).
+- Who writes each `actions/cache` entry (soldr#4620): the Tier-2 zccache
+  store, the Dylint foundation trees and the Dylint driver are all written
+  only by `push`, `schedule` (the nightly) and `workflow_dispatch` runs on
+  `refs/heads/main` that do not hold a persistent node-cache slot. A
+  merge-queue ref (`gh-readonly-queue/...`) is a new ref per queue entry, so
+  nothing could ever read what it saved; `pull_request` runs restore `main`'s
+  entries and never save. A Dell job holding a node slot neither saves nor,
+  once its slot is warm, restores: the artifact lives in the slot.
 
 ### The Tier-2 object store is persisted, not just isolated (soldr#3041)
 
