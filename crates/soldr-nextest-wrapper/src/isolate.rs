@@ -48,10 +48,14 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// daemon (route ...)"). The runner cache opt-in would similarly let the
 /// test's own daemon use the caller's mount instead of the private root.
 /// A runner's extraction cache override likewise bypasses the private root.
-const OUTER_SESSION_ENVS: [&str; 7] = [
+/// An outer `soldr --no-cache` exports `SOLDR_CACHE_ENABLED=0` for its own
+/// re-entries (soldr#4447); a test's nested soldr must not inherit it, or
+/// every cache-path assertion silently sees the cache disabled.
+const OUTER_SESSION_ENVS: [&str; 8] = [
     "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
+    "SOLDR_CACHE_ENABLED",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
     "SOLDR_EXTRACT_CACHE_DIR",
