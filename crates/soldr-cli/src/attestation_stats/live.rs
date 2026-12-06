@@ -21,6 +21,8 @@ const MAX_OUTPUT_LINES: usize = 60;
 const MAX_LINE_CHARS: usize = 240;
 const MAX_RECENT: usize = 10;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// Well inside the two minutes a host metrics agent treats a snapshot as live.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,6 +113,9 @@ pub(crate) struct LiveSnapshot {
     pub worker: String,
     pub worker_version: String,
     pub observed_unix_ms: u64,
+    /// Warm slots this worker allocates up to; absent when `--slots 0` turns them off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_limit: Option<u32>,
     pub pipeline: PipelineHealth,
     pub active: Vec<ActiveSession>,
     pub recent: Vec<RecentSession>,
@@ -128,11 +133,12 @@ pub(crate) struct LiveTracker {
     world_readable: bool,
     worker: String,
     worker_version: String,
+    slot_limit: Option<u32>,
     state: crate::platform::sync::Mutex<TrackerState>,
 }
 
 impl LiveTracker {
-    pub(crate) fn new(root: &Path) -> Arc<Self> {
+    pub(crate) fn new(root: &Path, slot_limit: Option<u32>) -> Arc<Self> {
         let env_path = std::env::var_os(LIVE_SNAPSHOT_ENV)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
@@ -145,6 +151,7 @@ impl LiveTracker {
             world_readable,
             worker,
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
+            slot_limit,
             state: crate::platform::sync::Mutex::new(TrackerState {
                 pipeline: PipelineHealth::default(),
                 active: Vec::new(),
@@ -157,12 +164,13 @@ impl LiveTracker {
     }
 
     #[cfg(test)]
-    pub(crate) fn at_path(path: PathBuf, worker: &str) -> Arc<Self> {
+    pub(crate) fn at_path(path: PathBuf, worker: &str, slot_limit: Option<u32>) -> Arc<Self> {
         Arc::new(Self {
             path,
             world_readable: false,
             worker: worker.to_string(),
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
+            slot_limit,
             state: crate::platform::sync::Mutex::new(TrackerState {
                 pipeline: PipelineHealth::default(),
                 active: Vec::new(),
@@ -405,6 +413,19 @@ impl LiveTracker {
         self.write_snapshot(&snapshot);
     }
 
+    /// Rewrite the snapshot on a fixed interval so an idle worker's file stays current.
+    pub(crate) fn start_heartbeat(self: &Arc<Self>) {
+        let tracker = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                tracker.flush_now();
+            }
+        });
+    }
+
     pub(crate) fn flush_now(&self) {
         let now = unix_ms();
         let snapshot = {
@@ -421,6 +442,7 @@ impl LiveTracker {
             worker: self.worker.clone(),
             worker_version: self.worker_version.clone(),
             observed_unix_ms: now,
+            slot_limit: self.slot_limit,
             pipeline: state.pipeline.clone(),
             active: state.active.clone(),
             recent: state.recent.iter().cloned().collect(),
@@ -671,7 +693,7 @@ mod tests {
     fn live_tracker_transitions_stages_tails_output_and_moves_to_recent() {
         let scratch = tempfile::tempdir().unwrap();
         let snapshot_path = scratch.path().join("live.json");
-        let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-fsx3mn2");
+        let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-fsx3mn2", Some(29));
         let session = "a".repeat(32);
         let guard = tracker.begin_session(
             &session,
@@ -742,20 +764,22 @@ mod tests {
         assert_eq!(done.recent[0].session, session);
         assert_eq!(done.recent[0].exit_code, 0);
         assert_eq!(done.recent[0].output_tail.len(), MAX_OUTPUT_LINES);
+        assert_eq!(done.slot_limit, Some(29));
     }
 
     #[test]
     fn live_tracker_guard_cleans_up_aborted_session() {
         let scratch = tempfile::tempdir().unwrap();
         let snapshot_path = scratch.path().join("live.json");
-        let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-jw22zc3");
+        let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-jw22zc3", None);
         let session = "b".repeat(32);
         {
             let guard = tracker.begin_session(&session, "build", SessionContext::default());
             guard.fail("build lease timed out");
         }
-        let done: LiveSnapshot =
-            serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+        let written = fs::read(&snapshot_path).unwrap();
+        assert!(!String::from_utf8_lossy(&written).contains("slot_limit"));
+        let done: LiveSnapshot = serde_json::from_slice(&written).unwrap();
         assert!(done.active.is_empty());
         assert_eq!(done.recent.len(), 1);
         assert_eq!(done.recent[0].exit_code, 1);
