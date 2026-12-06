@@ -72,6 +72,23 @@ def test_published_files_reads_every_release() -> None:
     assert [f.size for f in PRE.published_files(document)] == [3, 4]
 
 
+def test_an_oversized_sdist_fails_budget() -> None:
+    verdict = PRE.evaluate(
+        [wheel("soldr-0.9.65.tar.gz", 21 * 1024 * 1024)],
+        [],
+        file_limit=100 * MB,
+        project_limit=10_000 * MB,
+    )
+    assert any("sdist size budget" in failure for failure in verdict.failures)
+
+
+def test_local_wheels_includes_sdist_and_wheels(tmp_path: Path) -> None:
+    (tmp_path / "soldr-0.9.65-py3-none-win_amd64.whl").write_bytes(b"whl")
+    (tmp_path / "soldr-0.9.65.tar.gz").write_bytes(b"sdist")
+    names = [item.name for item in PRE.local_wheels(tmp_path)]
+    assert names == ["soldr-0.9.65-py3-none-win_amd64.whl", "soldr-0.9.65.tar.gz"]
+
+
 def test_the_publish_job_preflights_before_uploading() -> None:
     workflow = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
         encoding="utf-8"

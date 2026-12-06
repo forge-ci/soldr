@@ -86,10 +86,12 @@ def test_release_workflow_builds_and_publishes_musllinux_wheels() -> None:
         REPO_ROOT / ".github" / "scripts" / "verify_pypi_wheels.py"
     ).read_text(encoding="utf-8")
     assert "RELEASE_COMPLETENESS.expected_pypi_files" in wheel_gate
-    expected_wheels = release_completeness.expected_pypi_files(
+    expected_files = release_completeness.expected_pypi_files(
         "v1.2.3", release_completeness.included_triples()
     )
+    expected_wheels = [name for name in expected_files if name.endswith(".whl")]
     assert len(expected_wheels) == 8, expected_wheels
+    assert "soldr-1.2.3.tar.gz" in expected_files
     assert any("musllinux_1_2_x86_64" in name for name in expected_wheels)
     assert any("musllinux_1_2_aarch64" in name for name in expected_wheels)
 

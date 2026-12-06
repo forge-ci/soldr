@@ -438,25 +438,9 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let paths = SoldrPaths::with_root(root);
     crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &paths.root)
         .map_err(|error| format!("unsafe manual maintenance root: {error}"))?;
-    let _legacy_root_owner =
-        crate::daemon::lifecycle::RootOwnershipGuard::try_acquire_legacy_root(&paths)
-            .map_err(|error| format!("acquire legacy root ownership: {error}"))?
-            .ok_or_else(|| {
-                "refusing orphan-root maintenance: legacy root ownership is busy".to_string()
-            })?;
-    let _root_owner = if crate::daemon::generation_key::generation_state_dir(&paths)
-        != crate::cache_lib::soldr_daemon_dir(&paths)
-    {
-        Some(
-            crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
-                .map_err(|error| format!("acquire root ownership: {error}"))?
-                .ok_or_else(|| {
-                    "refusing orphan-root maintenance: root ownership is busy".to_string()
-                })?,
-        )
-    } else {
-        None
-    };
+    let _root_owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+        .map_err(|error| format!("acquire root ownership: {error}"))?
+        .ok_or_else(|| "refusing orphan-root maintenance: root ownership is busy".to_string())?;
     if let Some(owner) = crate::daemon::other_generations::recorded_generation_owners(&paths)
         .into_iter()
         .find(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid))

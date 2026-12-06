@@ -800,17 +800,20 @@ pub(crate) enum Commands {
         restore: Option<std::path::PathBuf>,
     },
 
-    /// soldr#938 — print the cross-compile env block (shell-eval).
+    /// soldr#938 — print the cross-compile env block (shell-eval) or list
+    /// registered environment variables (`soldr env list`, soldr#4200).
     #[command(
         name = "env",
-        long_about = "Print the cross-compile env block soldr would set internally for the given target, in shell-eval form. Use to bridge env into shells/IDE integrations that bypass `soldr cargo`:\n\n  eval \"$(soldr env --target mac-arm64)\"\n  soldr env --target win-x64 --shell-export   # `export KEY=VALUE` for sh/bash/zsh\n  soldr env --target linux-x64-musl --json    # stable JSON for tooling\n\nResolves the target via the same alias table soldr build uses (`win-x64`, `mac-arm64`, etc.; or Rust triple). JSON output includes the shared target-aware PyO3 plan. PYO3_NO_PYTHON is emitted only for a workspace-metadata-proven ABI3 cross extension; target Python compatibility assets are opt-in and separate from OS SDK preparation. See soldr#1610 + soldr#1614."
+        long_about = "Print the cross-compile env block soldr would set internally for the given target, or list registered environment variables (`soldr env list`):\n\n  soldr env list                              # list public env keys + live values\n  soldr env list --all --json                 # full JSON registry (GEN-035)\n  eval \"$(soldr env --target mac-arm64)\"\n  soldr env --target win-x64 --shell-export   # `export KEY=VALUE` for sh/bash/zsh\n  soldr env --target linux-x64-musl --json    # stable JSON for tooling\n\nResolves the target via the same alias table soldr build uses (`win-x64`, `mac-arm64`, etc.; or Rust triple). JSON output includes the shared target-aware PyO3 plan. PYO3_NO_PYTHON is emitted only for a workspace-metadata-proven ABI3 cross extension; target Python compatibility assets are opt-in and separate from OS SDK preparation. See soldr#1610 + soldr#1614."
     )]
     Env {
+        #[command(subcommand)]
+        action: Option<crate::env_cmd::EnvSubcommand>,
         /// Target triple OR soldr alias (e.g. `win-x64`, `mac-arm64`,
         /// `linux-x64-musl`, `apple-silicon`, `x86_64-pc-windows-msvc`).
         /// See `crate::target_alias` for the full alias table.
         #[arg(long, value_name = "TRIPLE-OR-ALIAS")]
-        target: String,
+        target: Option<String>,
         /// Emit `export KEY=VALUE` lines (shell-export form) suitable
         /// for `eval`. Default is bare `KEY=VALUE` lines which `set
         /// -a` users can also source.

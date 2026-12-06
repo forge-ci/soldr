@@ -88,6 +88,10 @@ impl Capacity {
         }
     }
 
+    pub(crate) fn current_limit(&self) -> usize {
+        self.state.lock().limit
+    }
+
     pub(crate) async fn acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Permit {
         // Each FIFO semaphore gives only the head access to admission. Dropping
         // a waiting future releases its turn, without leaving a ticket behind.

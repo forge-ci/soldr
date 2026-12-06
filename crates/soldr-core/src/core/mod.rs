@@ -25,6 +25,8 @@ pub mod canonical_targets;
 pub mod cargo_target_dir;
 pub mod clud;
 pub mod cpu_topology;
+/// soldr#4200 — central typed environment-variable key registry (`EnvKey`).
+pub mod env;
 pub mod env_flag;
 pub mod git;
 pub mod installer_watchdog;
@@ -63,6 +65,10 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 
 pub use canonical_targets::{canonical_targets, is_canonical, CANONICAL_TARGETS};
 pub use clud::{running_under_clud, CLUD_SESSION_ENV_VAR};
+pub use env::{
+    CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError, EnvValue, EnvValueKind,
+    EnvVisibility,
+};
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,

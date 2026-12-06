@@ -129,11 +129,12 @@ async fn dispatch_build_command(
         } => build_from_source_cmd::run(&tool, target, version),
         Commands::Install(args) => crate::install::run(args).await,
         Commands::Env {
+            action,
             target,
             shell_export,
             json,
             plan_only,
-        } => exit_with(env_cmd::run_env_command(&target, shell_export, json, plan_only).await),
+        } => exit_with(env_cmd::dispatch(action, target, shell_export, json, plan_only).await),
         other => return Ok(Some(other)),
     };
     handled.map(|()| None)
