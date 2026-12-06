@@ -1,7 +1,7 @@
 //! Unit coverage split from `auto.rs` for the soldr#2493
 //! 1,000-line production-source ceiling.
 
-use super::schedule::AUTO_GC_THROTTLE_SECONDS;
+use super::schedule::{sweep_lock, AUTO_GC_THROTTLE_SECONDS};
 use super::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -566,4 +566,33 @@ fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_t
         !unlocked_stale_target.exists() && !unlocked_stale_rmeta.exists(),
         "unlocked stale target must be removed even with leftover .cargo-lock"
     );
+}
+
+/// soldr#4209: cross-root target passes serialize on `gc-target-pass.lock`
+/// outside `build-leases/` (so `any_active` never mistakes a target pass for an
+/// active build), and a concurrent second sweep logs `target_pass_in_flight`
+/// without consuming the daily throttle marker.
+#[test]
+fn stale_target_pass_defers_when_target_pass_lock_is_held() {
+    let root = tempfile::tempdir().expect("temp GC root");
+    let paths = SoldrPaths::with_root(root.path().to_path_buf());
+    let log = root.path().join("logs/auto-gc.log");
+
+    let held = try_target_pass_lock(&paths, &log).expect("acquire target pass lock");
+    assert!(
+        !crate::cache_lib::build_active::any_active(&paths).expect("probe build activity"),
+        "gc-target-pass.lock must live outside build-leases/ so builds and probes never see it as an active build"
+    );
+
+    run_stale_target_pass(&paths, &crate::core::AutoGcConfig::default(), &log);
+    let text = std::fs::read_to_string(&log).expect("read auto-gc log");
+    assert!(
+        text.contains("deferred reason=target_pass_in_flight"),
+        "expected target_pass_in_flight deferral in log, got:\n{text}"
+    );
+    assert!(
+        !stale_target_marker_path(&paths).exists(),
+        "deferred pass must not consume the daily stale-target marker"
+    );
+    drop(held);
 }

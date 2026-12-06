@@ -30,7 +30,9 @@ use running_process::broker::protocol::{Frame, HelloReply};
 use running_process::broker::protocol_v2::{session_frame, SessionEnvVar};
 use running_process::broker::session_codec::try_decode_session_frame;
 
+mod failure;
 mod setup;
+use failure::connection_failure_error;
 use setup::{establish_session, HandoffTimeout};
 
 static NEXT_BROKER_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -135,12 +137,12 @@ pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
         }
         Err(err) if is_connection_failure(&err) => {
             use std::io::IsTerminal;
-            SessionHotPathOutcome::HardFail(io::Error::other(connection_failure_message(
+            SessionHotPathOutcome::HardFail(connection_failure_error(
                 &err,
                 &service_name,
                 started.elapsed(),
                 io::stderr().is_terminal(),
-            )))
+            ))
         }
         Err(err) => SessionHotPathOutcome::HardFail(err.source),
     }
@@ -187,33 +189,22 @@ fn is_connection_failure(err: &SessionError) -> bool {
 }
 
 /// The loud, stand-alone failure printed when the daemon connection cannot be
-/// established or re-established in time (soldr#3815). Red on a terminal; the
-/// text reads the same without colour.
+/// established or re-established in time (soldr#3815, soldr#4221, soldr#4222).
+/// Red on a terminal; the text reads the same without colour.
+#[cfg(test)]
 fn connection_failure_message(
     err: &SessionError,
     service_name: &str,
     elapsed: Duration,
     color: bool,
 ) -> String {
-    let what = if err.broker_unreachable || err.source.kind() == io::ErrorKind::TimedOut {
-        "could not connect to the soldr daemon"
-    } else {
-        "lost the connection to the soldr daemon"
-    };
-    let text = format!(
-        "soldr: ERROR: {what} (route {service_name}) after {:.1}s: {}\n\
-         soldr: the compile was not completed; this build cannot continue. Recover with:\n\
-         soldr:   soldr daemon status\n\
-         soldr:   soldr daemon stop && soldr daemon start\n\
-         soldr:   soldr logs paths   (daemon and broker logs)",
-        elapsed.as_secs_f64(),
-        err.source
-    );
-    if color {
-        format!("\x1b[1;31m{text}\x1b[0m")
-    } else {
-        text
-    }
+    failure::format_connection_failure(
+        err,
+        service_name,
+        elapsed,
+        color,
+        &failure::ConnectionFailureContext::default(),
+    )
 }
 
 /// Did the relay close before the terminal `Exit` frame and before any
@@ -629,9 +620,15 @@ where
                             negotiated.connection_id,
                             route,
                         ));
+                        // soldr#4217: the broker's own handoff ack budget is
+                        // `DEFAULT_HANDOFF_ACK_DEADLINE` (5 s) before it falls
+                        // back to same-connection proxying. Give the client the
+                        // env-overridable `progress_silence` margin (5 s default)
+                        // rather than 100 ms so a loaded broker's fallback frame
+                        // is not cut short.
                         response_deadline = tokio::time::Instant::now()
                             + running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE
-                            + std::time::Duration::from_millis(100);
+                            + deadlines.progress_silence;
                         continue;
                     }
                     return Ok(route);

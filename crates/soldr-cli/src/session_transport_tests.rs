@@ -466,3 +466,178 @@ fn session_setup_defaults_to_the_route_ceiling() {
     );
     assert_eq!(session_setup_timeout(ceiling, Some("600")), ceiling);
 }
+
+/// soldr#4217: once the broker's own `DEFAULT_HANDOFF_ACK_DEADLINE` (5 s)
+/// expires, a loaded broker may deliver its fallback `HandoffAck` well past
+/// 100 ms later. The client must wait `DEFAULT_HANDOFF_ACK_DEADLINE +
+/// deadlines.progress_silence` so the compile still succeeds.
+#[tokio::test(start_paused = true)]
+async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
+    use prost::Message as _;
+    use running_process::broker::protocol::{
+        hello_reply, Negotiated, PayloadEncoding, CONTROL_PAYLOAD_PROTOCOL,
+        HANDOFF_PAYLOAD_PROTOCOL,
+    };
+
+    let (mut client, mut server) = tokio::io::duplex(4096);
+    let token = vec![7u8; 16];
+    let correlation_id = 42u64;
+    let ack_delay =
+        running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE + Duration::from_millis(500);
+    tokio::spawn(async move {
+        let reply = HelloReply {
+            result: Some(hello_reply::Result::Negotiated(Negotiated {
+                backend_pipe: "fallback-pipe".to_string(),
+                daemon_version: "9.9.9".to_string(),
+                server_capabilities: running_process::broker::capabilities::CAP_HANDLE_PASSING,
+                handle_passed_token: token.clone(),
+                connection_id: correlation_id,
+                ..Default::default()
+            })),
+        };
+        let negotiated_frame = Frame {
+            envelope_version: ENVELOPE_VERSION as u32,
+            kind: FrameKind::Response as i32,
+            payload_protocol: CONTROL_PAYLOAD_PROTOCOL,
+            payload: reply.encode_to_vec(),
+            request_id: 1,
+            payload_encoding: PayloadEncoding::None as i32,
+            ..Default::default()
+        };
+        server
+            .write_all(&encode_framed(&negotiated_frame).expect("encode negotiated"))
+            .await
+            .expect("write negotiated");
+        server.flush().await.expect("flush negotiated");
+
+        tokio::time::sleep(ack_delay).await;
+
+        let ack = HandoffAck {
+            token,
+            correlation_id,
+            accepted: false,
+            error_detail: String::new(),
+        };
+        let ack_frame = Frame {
+            envelope_version: ENVELOPE_VERSION as u32,
+            kind: FrameKind::Event as i32,
+            payload_protocol: HANDOFF_PAYLOAD_PROTOCOL,
+            payload: ack.encode_to_vec(),
+            request_id: 1,
+            payload_encoding: PayloadEncoding::None as i32,
+            ..Default::default()
+        };
+        server
+            .write_all(&encode_framed(&ack_frame).expect("encode ack"))
+            .await
+            .expect("write ack");
+        server.flush().await.expect("flush ack");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+
+    let route = read_negotiated_with_deadlines(
+        &mut client,
+        1,
+        crate::broker_deadlines::BrokerDeadlines::defaults(),
+    )
+    .await
+    .expect("fallback confirmation after 5.5 s must succeed under default progress_silence margin");
+    assert_eq!(route.backend_pipe, "fallback-pipe");
+}
+
+/// soldr#4217: the handoff margin is governed by `BrokerDeadlines::progress_silence`,
+/// so overriding `SOLDR_BROKER_PROGRESS_SILENCE_MS` tunes the handoff wait too.
+#[tokio::test(start_paused = true)]
+async fn handoff_deadline_honors_custom_progress_silence_budget() {
+    let (mut client, server) = tokio::io::duplex(4096);
+    tokio::spawn(late_negotiated_reply(server, Duration::ZERO, true));
+    let mut deadlines = crate::broker_deadlines::BrokerDeadlines::defaults();
+    deadlines.progress_silence = Duration::from_millis(250);
+    let started = tokio::time::Instant::now();
+    let error = read_negotiated_with_deadlines(&mut client, 1, deadlines)
+        .await
+        .expect_err("silent handoff must still time out");
+    let waited = started.elapsed();
+    let expected =
+        running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE + deadlines.progress_silence;
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<HandoffTimeout>()),
+        "{error}"
+    );
+    assert!(
+        waited >= expected && waited < expected + Duration::from_millis(50),
+        "expected timeout near {expected:?}, waited {waited:?}"
+    );
+}
+
+/// soldr#4221: a version-skewed broker failure must explicitly name the skew,
+/// mark itself as a control-plane failure (not a crate source error), and
+/// direct the user to `soldr broker remove` rather than `soldr daemon stop`.
+#[test]
+fn skewed_broker_failure_names_broker_remove_and_control_plane() {
+    let err = SessionError::pre_output(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "broker first-response deadline exceeded",
+    ));
+    let ctx = failure::ConnectionFailureContext {
+        broker_skew: Some(crate::broker_skew::BrokerSkew {
+            running_broker: format!("soldr-0.9.54-{}", "a".repeat(64)),
+            this_soldr: format!("soldr-0.9.65-{}", "b".repeat(64)),
+            remedy: crate::broker_spawn::BROKER_REMOVE_COMMAND,
+        }),
+        recent_daemon_exit: None,
+    };
+    let text = failure::format_connection_failure(
+        &err,
+        "soldr-daemon-route",
+        Duration::from_secs(10),
+        false,
+        &ctx,
+    );
+    assert!(text.contains("control-plane failure"), "{text}");
+    assert!(text.contains("0.9.54-aaaaaaaa"), "{text}");
+    assert!(text.contains("0.9.65-bbbbbbbb"), "{text}");
+    assert!(text.contains("soldr broker remove"), "{text}");
+    assert!(
+        !text.contains("soldr daemon stop"),
+        "skewed-broker recovery must not point at daemon stop: {text}"
+    );
+}
+
+/// soldr#4222: when a daemon child recently aborted with a signal and left a
+/// zccache watchdog diagnostic, the client connection-loss message surfaces
+/// both the signal and the watchdog line.
+#[test]
+fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
+    let err = SessionError {
+        output_started: false,
+        broker_unreachable: false,
+        source: io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"),
+    };
+    let ctx = failure::ConnectionFailureContext {
+        broker_skew: None,
+        recent_daemon_exit: Some(crate::daemon_exit_attribution::DaemonExitSummary {
+            pid: 9876,
+            route: "soldr-daemon-route".into(),
+            exit_code: None,
+            signal: Some(6),
+            signal_name: Some("SIGABRT".into()),
+            summary: "signal SIGABRT (6)".into(),
+            watchdog_cause: Some("zccache: lock hold exceeded its budget.".into()),
+            unix_ms: 1_000,
+        }),
+    };
+    let text = failure::format_connection_failure(
+        &err,
+        "soldr-daemon-route",
+        Duration::from_secs(2),
+        false,
+        &ctx,
+    );
+    assert!(text.contains("pid=9876"), "{text}");
+    assert!(text.contains("SIGABRT"), "{text}");
+    assert!(text.contains("zccache: lock hold exceeded"), "{text}");
+}

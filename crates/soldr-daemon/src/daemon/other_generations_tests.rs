@@ -66,3 +66,22 @@ fn dead_or_absent_claims_fall_back_to_the_hedged_message() {
     let text = describe_unrecorded_owner(&paths, &dead, |_| false);
     assert!(text.contains("no daemon route claim"), "{text}");
 }
+
+/// soldr#4204: when `root-owner.lock` has live OS lock holders, name them
+/// directly even when this route has no route claim yet.
+#[test]
+fn live_lock_holders_are_named_even_without_route_claim() {
+    let temp = TempDir::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let holders = [crate::platform::process::inspect::ProcessHolder {
+        pid: 1380152,
+        exe: PathBuf::from("/home/u/.soldr/routes/soldr-daemon"),
+    }];
+    let text = describe_unrecorded_owner_with_holders(&paths, &[], &holders, |_| true);
+    assert!(text.contains("PID 1380152"), "{text}");
+    assert!(
+        text.contains("/home/u/.soldr/routes/soldr-daemon"),
+        "{text}"
+    );
+    assert!(!text.contains("no daemon route claim"), "{text}");
+}

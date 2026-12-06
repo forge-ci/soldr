@@ -53,11 +53,22 @@ pub(crate) fn recorded_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOw
 }
 
 /// The ownership-conflict text when this route has no recorded daemon.
-/// Other generation claims are context only; they cannot identify this lock's
-/// holder.
+/// Inspects live OS holders of `root-owner.lock` first (soldr#4204) before
+/// falling back to sibling-generation context.
 pub(crate) fn describe_unrecorded_owner(
     paths: &SoldrPaths,
     owners: &[GenerationOwner],
+    is_alive: impl Fn(u32) -> bool,
+) -> String {
+    let lock = crate::daemon::lifecycle::root_owner_lock_path(paths);
+    let holders = crate::platform::process::inspect::find_file_holders(&lock);
+    describe_unrecorded_owner_with_holders(paths, owners, &holders, is_alive)
+}
+
+pub(crate) fn describe_unrecorded_owner_with_holders(
+    paths: &SoldrPaths,
+    owners: &[GenerationOwner],
+    holders: &[crate::platform::process::inspect::ProcessHolder],
     is_alive: impl Fn(u32) -> bool,
 ) -> String {
     let root = paths.root.display();
@@ -68,6 +79,20 @@ pub(crate) fn describe_unrecorded_owner(
          soldr: use SOLDR_CACHE_DIR=<scratch dir> to build with a separate root.",
         lock.display()
     );
+    if !holders.is_empty() {
+        let mut details = String::new();
+        for (i, holder) in holders.iter().enumerate() {
+            details.push_str(&format!(
+                "  {}: PID {} image {}\n",
+                i + 1,
+                holder.pid,
+                holder.exe.display()
+            ));
+        }
+        return format!(
+            "soldr root ownership is busy: {root} -- this route's lock is held by:\n{details}{remedies}"
+        );
+    }
     if let Some(owner) = owners.iter().find(|owner| is_alive(owner.pid)) {
         return format!(
             "soldr root ownership is busy: {root} (no daemon route claim to name this route's lock holder).\n\

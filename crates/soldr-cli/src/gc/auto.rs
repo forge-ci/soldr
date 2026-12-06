@@ -18,16 +18,13 @@ use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
 use crate::core::SoldrPaths;
 use crate::GcCargoArgs;
 
-use super::cargo_native::invoke_cargo_native_gc;
+use super::cargo_native::{invoke_cargo_native_gc, CARGO_GC_CHILD_TIMEOUT};
 use super::discovery::target_still_cold;
 use super::purge::resolve_gc_dev_roots;
 
 #[path = "auto_schedule.rs"]
 mod schedule;
-use schedule::{
-    auto_gc_throttle_expired, request_sweep, run_reserved_sweep, sweep_lock, touch_auto_gc_marker,
-};
-const AUTO_CARGO_GC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+use schedule::{auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker};
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const AUTO_GC_DISABLE_ENV_VAR: &str = "SOLDR_AUTO_GC_DISABLED";
 /// Retain daemon event rows for 30 days when no daemon owns this root.
@@ -488,31 +485,18 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         );
         let _ = append_auto_gc_log_line(&log_path, &line);
 
-        // Tier 1: conservative cargo GC (no explicit --max-*-age flags
-        // so cargo uses its own conservative defaults). Only attempt
-        // when the volume holds the cargo home.
-        let mut last_tier = 0u8;
-        let mut cargo_gc_failed = false;
+        // soldr#4209: auto Tier 1 (`cargo -Zgc clean gc` with default ages) is
+        // redundant with stable Cargo's own daily auto-GC (1.88+), which runs
+        // inside ordinary Cargo commands that already hold `.package-cache-mutate`.
+        // Skip straight to Tier 2 (workspace target purge) and Tier 3
+        // (aggressive `--max-*-age` cargo GC, gated on a non-blocking
+        // `.package-cache-mutate` probe).
+        let mut last_tier = 1u8;
         let cargo_volume_paths = plan
             .paths
             .iter()
             .filter(|p| matches!(p.kind, crate::cache_lib::auto_gc::AutoGcPathKind::CargoHome))
             .count();
-        if cargo_volume_paths > 0 {
-            let outcome = run_conservative_cargo_gc_background(&log_path);
-            last_tier = 1;
-            cargo_gc_failed = outcome.exit_code != 0;
-            let _ = append_auto_gc_log_line(
-                &log_path,
-                &format!(
-                    "tier=1 volume={} exit_code={} skipped={} reason={}",
-                    plan.volume_key,
-                    outcome.exit_code,
-                    outcome.skipped,
-                    outcome.reason.as_deref().unwrap_or("ran")
-                ),
-            );
-        }
 
         // Re-probe and decide whether to escalate.
         let mut free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(0);
@@ -523,102 +507,104 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         if has_policy_action("workspace_targets")
             && crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
         {
-            let mut workspace_targets: Vec<_> = plan
-                .paths
-                .iter()
-                .filter(|p| {
-                    matches!(
-                        p.kind,
-                        crate::cache_lib::auto_gc::AutoGcPathKind::WorkspaceTarget
-                    )
-                })
-                .map(|p| p.path.clone())
-                .collect();
-            let registry_rows_on_volume = workspace_targets.len();
+            if let Some(_target_pass_lock) = try_target_pass_lock(&paths, &log_path) {
+                let mut workspace_targets: Vec<_> = plan
+                    .paths
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p.kind,
+                            crate::cache_lib::auto_gc::AutoGcPathKind::WorkspaceTarget
+                        )
+                    })
+                    .map(|p| p.path.clone())
+                    .collect();
+                let registry_rows_on_volume = workspace_targets.len();
 
-            // soldr#2700: the registry alone is not a complete picture of
-            // what is on disk. It is written only when a build goes
-            // through soldr's cargo front door or the wrapper's
-            // fire-and-forget daemon touch, so plain-`cargo` builds —
-            // dylint drivers, vendored `.extern-repos/` checkouts, agent
-            // worktrees — never appear, and tier 2 kept no-opping while
-            // 106.4 GB of them filled the volume. Walk the allowlisted
-            // dev roots for the rest.
-            //
-            // Only here, never in `enumerate_auto_gc_paths`: this is a
-            // sized walk of the whole tree, and running it on every
-            // sweeper firing would put that I/O in front of builds that
-            // are not under pressure at all. Reaching tier 2 already
-            // means tier 1 ran and the volume is still short.
-            let discovery_roots = resolve_gc_dev_roots(&paths).unwrap_or_default();
-            let known: Vec<_> = workspace_targets
-                .iter()
-                .map(|path| crate::cache_lib::target_registry::TargetRow {
-                    path: path.clone(),
-                    last_used: 0,
-                })
+                // soldr#2700: the registry alone is not a complete picture of
+                // what is on disk. It is written only when a build goes
+                // through soldr's cargo front door or the wrapper's
+                // fire-and-forget daemon touch, so plain-`cargo` builds —
+                // dylint drivers, vendored `.extern-repos/` checkouts, agent
+                // worktrees — never appear, and tier 2 kept no-opping while
+                // 106.4 GB of them filled the volume. Walk the allowlisted
+                // dev roots for the rest.
+                //
+                // Only here, never in `enumerate_auto_gc_paths`: this is a
+                // sized walk of the whole tree, and running it on every
+                // sweeper firing would put that I/O in front of builds that
+                // are not under pressure at all. Reaching tier 2 already
+                // means tier 1 ran and the volume is still short.
+                let discovery_roots = resolve_gc_dev_roots(&paths).unwrap_or_default();
+                let known: Vec<_> = workspace_targets
+                    .iter()
+                    .map(|path| crate::cache_lib::target_registry::TargetRow {
+                        path: path.clone(),
+                        last_used: 0,
+                    })
+                    .collect();
+                let discovered_rows: Vec<_> = super::discovery::discovered_target_rows(
+                    &discovery_roots,
+                    super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH,
+                    &known,
+                )
+                .into_iter()
+                .filter(|row| probe.volume_key(&row.path).as_deref() == Some(&plan.volume_key))
                 .collect();
-            let discovered_rows: Vec<_> = super::discovery::discovered_target_rows(
-                &discovery_roots,
-                super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH,
-                &known,
-            )
-            .into_iter()
-            .filter(|row| probe.volume_key(&row.path).as_deref() == Some(&plan.volume_key))
-            .collect();
-            let discovered_on_volume = discovered_rows.len();
-            workspace_targets.extend(discovered_rows.iter().map(|row| row.path.clone()));
+                let discovered_on_volume = discovered_rows.len();
+                workspace_targets.extend(discovered_rows.iter().map(|row| row.path.clone()));
 
-            if workspace_targets.is_empty() {
-                // soldr#2700: previously this branch wrote nothing at
-                // all, so "tier 2 had no candidates" and "tier 2 never
-                // ran" were the same empty log — the exact ambiguity
-                // #1286 removed one level up. Always say it.
-                let _ = append_auto_gc_log_line(
-                    &log_path,
-                    &format!(
-                        "tier=2 volume={} skipped=true reason=no_workspace_targets \
+                if workspace_targets.is_empty() {
+                    // soldr#2700: previously this branch wrote nothing at
+                    // all, so "tier 2 had no candidates" and "tier 2 never
+                    // ran" were the same empty log — the exact ambiguity
+                    // #1286 removed one level up. Always say it.
+                    let _ = append_auto_gc_log_line(
+                        &log_path,
+                        &format!(
+                            "tier=2 volume={} skipped=true reason=no_workspace_targets \
                          registry_rows_on_volume=0 discovered_on_volume=0 roots={}",
-                        plan.volume_key,
-                        discovery_roots.len(),
-                    ),
-                );
-            } else {
-                let tier2 = run_soldr_target_purge_background(
-                    &paths,
-                    &workspace_targets,
-                    discovered_rows,
-                    validated.min_age_secs,
-                    Some(&log_path),
-                );
-                last_tier = 2;
-                free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(free_bytes);
-                // Per-stage counts (#705) — distinguishes
-                // "no candidates" vs "candidates filtered out
-                // pre-delete" so the next time someone hits 0-byte
-                // tier-2 reclaim, they can immediately see WHERE
-                // candidates went. registry_rows_on_volume is the
-                // pre-scan view; discovered_on_volume is what the
-                // #2700 walk added on top of it; candidates is the
-                // post-threshold + post-guard view; on_volume_matched
-                // is the after-intersect-with-affected-volumes view.
-                let _ = append_auto_gc_log_line(
-                    &log_path,
-                    &format!(
-                        "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} \
+                            plan.volume_key,
+                            discovery_roots.len(),
+                        ),
+                    );
+                } else {
+                    let tier2 = run_soldr_target_purge_background(
+                        &paths,
+                        &workspace_targets,
+                        discovered_rows,
+                        validated.min_age_secs,
+                        Some(&log_path),
+                    );
+                    last_tier = 2;
+                    free_bytes = probe.free_bytes(&plan.paths[0].path).unwrap_or(free_bytes);
+                    // Per-stage counts (#705) — distinguishes
+                    // "no candidates" vs "candidates filtered out
+                    // pre-delete" so the next time someone hits 0-byte
+                    // tier-2 reclaim, they can immediately see WHERE
+                    // candidates went. registry_rows_on_volume is the
+                    // pre-scan view; discovered_on_volume is what the
+                    // #2700 walk added on top of it; candidates is the
+                    // post-threshold + post-guard view; on_volume_matched
+                    // is the after-intersect-with-affected-volumes view.
+                    let _ = append_auto_gc_log_line(
+                        &log_path,
+                        &format!(
+                            "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} \
                          registry_rows_on_volume={registry_rows_on_volume} \
                          discovered_on_volume={discovered_on_volume} \
                          candidates={} skipped={} \
                          dropped_missing={} on_volume_matched={}",
-                        plan.volume_key,
-                        tier2.reclaimed,
-                        (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
-                        tier2.candidates,
-                        tier2.skipped,
-                        tier2.dropped_missing,
-                        tier2.on_volume_matched,
-                    ),
-                );
+                            plan.volume_key,
+                            tier2.reclaimed,
+                            (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
+                            tier2.candidates,
+                            tier2.skipped,
+                            tier2.dropped_missing,
+                            tier2.on_volume_matched,
+                        ),
+                    );
+                }
             }
         }
 
@@ -631,7 +617,6 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         // nightly or accept that tier 3 won't fire on this box.
         if crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
             && cargo_volume_paths > 0
-            && !cargo_gc_failed
         {
             if !nightly_toolchain_available() {
                 last_tier = 3;
@@ -758,47 +743,7 @@ struct AutoGcCargoOutcome {
 fn invoke_background_cargo_gc(
     args: &GcCargoArgs,
 ) -> Result<super::cargo_native::GcCargoOutput, crate::core::SoldrError> {
-    let cargo_home = crate::core::resolve_cargo_home()
-        .ok_or_else(|| crate::core::SoldrError::Other("could not resolve Cargo home".into()))?;
-    let _cargo_gc_lock = sweep_lock(&cargo_home.join(".soldr-auto-gc")).ok_or_else(|| {
-        crate::core::SoldrError::Other(
-            "automatic Cargo GC is busy or its lock is unavailable".into(),
-        )
-    })?;
-    invoke_cargo_native_gc(args, true, AUTO_CARGO_GC_TIMEOUT)
-}
-
-fn run_conservative_cargo_gc_background(log_path: &std::path::Path) -> AutoGcCargoOutcome {
-    let args = GcCargoArgs {
-        dry_run: false,
-        toolchain: None,
-        max_src_age: None,
-        max_crate_age: None,
-        max_index_age: None,
-        max_git_co_age: None,
-        max_git_db_age: None,
-        max_download_age: None,
-        max_src_size: None,
-        max_crate_size: None,
-        max_git_size: None,
-        max_download_size: None,
-        json: true,
-    };
-    match invoke_background_cargo_gc(&args) {
-        Ok(outcome) => AutoGcCargoOutcome {
-            exit_code: outcome.exit_code,
-            skipped: outcome.skipped,
-            reason: outcome.skipped_reason,
-        },
-        Err(e) => {
-            let _ = append_auto_gc_log_line(log_path, &format!("tier=1 invoke_error={e}"));
-            AutoGcCargoOutcome {
-                exit_code: 1,
-                skipped: true,
-                reason: Some(format!("invoke_error: {e}")),
-            }
-        }
-    }
+    invoke_cargo_native_gc(args, true, CARGO_GC_CHILD_TIMEOUT)
 }
 
 fn aggressive_cargo_gc_args(ages: &crate::cache_lib::auto_gc::CargoGcAgeSeconds) -> GcCargoArgs {
