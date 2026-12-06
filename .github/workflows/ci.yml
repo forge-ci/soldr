@@ -262,11 +262,40 @@ jobs:
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
+  # soldr#4649: a plain forge-pool `runs-on` takes gh-runner's legacy JIT
+  # path, which carries no Signal lease. A lease-less slot fails closed to
+  # trust `internal` (read-only tenant caches) and gets no per-ref repo-cache
+  # snapshot (`missing:zccache`), so every Clippy/Dylint compile was cold.
+  # Reserve a leased runner instead: the lease carries the verified trust
+  # class and the repo-cache snapshot. Hosted fallback is unchanged.
+  lint-pool:
+    name: Select Lint runner
+    needs: [fleet]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LEASE_CLASS != '' && needs.fleet.outputs.pool-unavailable != 'true' }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: lint
+          fallback: ubuntu-24.04
+
   lint:
     name: Lint
-    needs: [fleet, ci-mode, path-selection]
+    needs: [fleet, ci-mode, path-selection, lint-pool]
     if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on) }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
     steps:
