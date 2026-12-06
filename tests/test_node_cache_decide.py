@@ -212,7 +212,7 @@ def test_report_uses_restore_outcome_and_timer(tmp_path, monkeypatch, capsys):
 def test_workflow_probe_uses_the_restore_keys_and_keeps_legacy_gates():
     workflow = SCRIPTS.parent / "workflows" / "_build-and-test.yml"
     jobs = yaml.safe_load(workflow.read_text())["jobs"]
-    steps = next(job["steps"] for job in jobs.values() if "steps" in job)
+    steps = jobs["build-and-test"]["steps"]
     probe_index = next(
         index
         for index, step in enumerate(steps)

@@ -65,9 +65,39 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
+  # gh-runner#427 step 2 / soldr#4623: reserve a Dell slot through Signal's
+  # lease ledger instead of queueing on the static pool labels. A lease-bound
+  # runner carries the lease id, so the Dell dispatcher attaches the per-ref
+  # repo-cache snapshot (/opt/forge-cache/zccache) and the trust class the
+  # ledger derived from the verified event. The ledger answers hosted for a
+  # fork PR, an event it does not allow, or no free slot; any selector failure
+  # falls back to the static-label route below.
+  reserve:
+    name: Reserve runner
+    if: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - name: Reserve a Dell slot
+        id: select
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0 # ci.yml#569
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ${{ inputs.runner }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: build-and-test-${{ inputs.target }}
+
   build-and-test:
     name: ${{ inputs.target }}
-    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runner }}
+    needs: reserve
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.reserve.result == 'success' && needs.reserve.outputs.runs-on != '' && fromJSON(needs.reserve.outputs.runs-on) || (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runner }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 90
     env:

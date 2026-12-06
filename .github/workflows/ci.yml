@@ -422,9 +422,12 @@ jobs:
     if: ${{ !cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
+    # id-token: the template's `reserve` job asks Signal for a Dell lease
+    # with GitHub OIDC (gh-runner#427 step 2, soldr#4623).
     permissions:
       contents: read
       actions: read
+      id-token: write
     uses: ./.github/workflows/_build-and-test.yml
     with:
       pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
