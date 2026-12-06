@@ -143,7 +143,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/zccache
-          ref: "faa5e5ae855f6273df1dbe830f59c04bc4883b05" # vendored zccache 1.15.26
+          ref: "1b3a6429cc0a92e039d67c54a1e65c42afc9133d" # vendored zccache 1.15.27
           path: zccache-fixture
 
       - name: Install uv
