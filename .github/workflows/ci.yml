@@ -289,7 +289,10 @@ jobs:
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: lint
-          fallback: ubuntu-24.04
+          # Forge-ci first: a lease that does not come online falls back to
+          # the Dell pool (legacy JIT, still a Dell), not to a hosted runner.
+          # Forks and an unavailable pool skip this step and stay hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
 
   lint:
     name: Lint
