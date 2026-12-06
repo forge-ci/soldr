@@ -1263,7 +1263,11 @@ def _finalize_fetched_tar(tmp_tar: Path, out_path: Path, extract: bool) -> None:
         shutil.move(str(tmp_tar), str(out_path))
 
 
-DIRECT_R2_READY_MIN_WAIT_SECS = 180.0
+# soldr#4624: a 409 "uploading directly to R2" is live progress, not failure.
+# The producer skips the GitHub artifact once its handoff starts, so giving up
+# early leaves the consumer nothing to fall back to. A 660 MB cross-build
+# archive outlasted the old 180 s budget on release full CI 47559565632.
+DIRECT_R2_READY_MIN_WAIT_SECS = 1800.0
 
 
 def _is_direct_r2_inflight_conflict(resp: HttpResponse) -> bool:
