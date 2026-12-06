@@ -679,7 +679,9 @@ jobs:
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
-    timeout-minutes: 15
+    # Cold Dell runners: the build finishes near 14 min and the post-step
+    # cache save then crossed 15 (release full CI 47574616657, 3 attempts).
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -1387,7 +1389,9 @@ jobs:
     needs: [fleet, ci-mode, build-linux-x64]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    # Cold Dell runners: the driver build alone took 10.5 min and the proof
+    # build crossed 20 (release full CI 47574616657, 3 attempts).
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
