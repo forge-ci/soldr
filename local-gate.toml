@@ -6,7 +6,7 @@
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py"]
 # The remote Lint job runs `ci/local_gate.py --lane lint` and nothing else.
 mirrors = ["ci.yml:lint"]
-setup-steps = ["Enlarge swap (OOM headroom)", "Install ripgrep", "Build Soldr for hosted attestation"]
+setup-steps = ["Enlarge swap (OOM headroom)", "Install ripgrep", "Build Soldr for hosted attestation", "Acquire forge node cache slot", "Select persistent lint cache domain", "Release forge node cache slot"]
 verify = "ci.yml:ci-mode"
 # Owner lint admission must run before ci-mode.
 # ci-pre must not wait on anything (zackees/ci.yml#23); path-selection only
@@ -15,7 +15,7 @@ verify = "ci.yml:ci-mode"
 # run first, needing only `fleet`. `fleet` (the Dell-outage pool-select,
 # .github/scripts/fleet_route.py) must run first: every pool job, ci-mode
 # included, takes its runner from it.
-verify-exempt = ["ci-pre", "owner-attestation", "path-selection", "cancel-superseded", "fleet"]
+verify-exempt = ["ci-pre", "owner-attestation", "path-selection", "cancel-superseded", "fleet", "lint-pool"]
 mode = "enforce"
 
 # zackees/ci.yml#168 (GATE-005), soldr#3516: soldr's tests start soldr

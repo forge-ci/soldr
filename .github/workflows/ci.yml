@@ -343,7 +343,7 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
         run: |
-          python3 .github/scripts/node_cache_domain.py acquire \
+          uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py acquire \
             --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
 
@@ -368,7 +368,7 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
         run: |
-          python3 .github/scripts/node_cache_domain.py select \
+          uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py select \
             --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}"
 
       # The bootstrap release predates the cross-Clippy compiler fixes.
@@ -405,7 +405,7 @@ jobs:
         shell: bash
         env:
           FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
-        run: python3 .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
+        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
 
       # Linux x64 runs the host test gate through `soldr ci-test`.
       # An unattested owner PR also needs the all-target lint gate above.
@@ -1639,7 +1639,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [fleet, ci-mode, owner-attestation, python-tests, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [fleet, ci-mode, owner-attestation, python-tests, lint-pool, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
