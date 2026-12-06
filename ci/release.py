@@ -116,9 +116,7 @@ def version_at(sha: str, run: Runner) -> str:
     manifest = tomllib.loads(_ok(run, ["git", "show", f"{sha}:Cargo.toml"]))
     version = manifest.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(version, str):
-        raise ReleaseError(
-            "Cargo.toml at the candidate has no [workspace.package].version"
-        )
+        raise ReleaseError("Cargo.toml at the candidate has no [workspace.package].version")
     return version
 
 
@@ -181,16 +179,12 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
         return True
     if ci.conclusion not in ("", "cancelled"):
         return False
-    out = _ok(
-        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
-    )
+    out = _ok(run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"])
     return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
 
 
 def _job_conclusions(ci: CiRun, run: Runner) -> list[str]:
-    out = _ok(
-        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
-    )
+    out = _ok(run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"])
     jobs: object = json.loads(out).get("jobs", [])
     if not isinstance(jobs, list):
         return []
@@ -238,11 +232,7 @@ def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
         return Plan(version, "dispatch-release", str(passed.run_id))
     current = now or datetime.now(timezone.utc)
     running = next(
-        (
-            r
-            for r in runs
-            if r.status != "completed" and not ci_run_is_dead(r, run, current)
-        ),
+        (r for r in runs if r.status != "completed" and not ci_run_is_dead(r, run, current)),
         None,
     )
     if running is not None:
@@ -362,13 +352,9 @@ def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
 
 def release_targets() -> list[str]:
     """The canonical release targets (ci/canonical-targets.json)."""
-    contract = json.loads(
-        (ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8")
-    )
+    contract = json.loads((ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8"))
     return [
-        entry["triple"]
-        for entry in contract["targets"]
-        if entry["release"]["status"] == "included"
+        entry["triple"] for entry in contract["targets"] if entry["release"]["status"] == "included"
     ]
 
 

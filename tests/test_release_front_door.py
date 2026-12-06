@@ -151,9 +151,7 @@ def test_a_dead_run_does_not_hide_a_live_one() -> None:
 
 
 def test_a_green_ci_dispatches_the_release_with_its_run_id() -> None:
-    git = FakeGit(
-        ci_runs=[ci_run(9, "completed", "failure"), ci_run(8, "completed", "success")]
-    )
+    git = FakeGit(ci_runs=[ci_run(9, "completed", "failure"), ci_run(8, "completed", "success")])
     assert REL.main(["start", "--sha", SHA], run=git) == 0
     (call,) = git.dispatched()
     assert call[3] == "auto-release.yml"
