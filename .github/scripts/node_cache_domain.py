@@ -515,11 +515,15 @@ def scope_version(env: dict[str, str], workspace: Path) -> None:
     A job's setup-soldr daemon (the pinned release) and the soldr built from
     this checkout are different generations; on a shared node-cache root the
     first one holds the root (for example during cache maintenance) and the
-    second one's daemon exits with "root ownership is busy". Jobs at the same
-    version still share warm state through the versioned subroot.
+    second one's daemon exits with "root ownership is busy". Concurrent jobs
+    in different containers cannot see each other's daemons either, so the
+    subroot is also keyed by runner slot (``RUNNER_NAME``): a slot runs one
+    job at a time, and its later jobs reuse the same warm subroot. Any
+    ``SOLDR_CACHE_DIR`` shared across slots needs this, whether or not
+    ``FORGE_NODE_CACHE`` is set.
     """
-    if not enabled(env):
-        print("node cache: inactive; SOLDR_CACHE_DIR unchanged")
+    if not env.get("SOLDR_CACHE_DIR"):
+        print("node cache: no SOLDR_CACHE_DIR; unchanged")
         return
     version = json.loads((workspace / "package.json").read_text(encoding="utf-8"))[
         "version"
@@ -528,7 +532,8 @@ def scope_version(env: dict[str, str], workspace: Path) -> None:
     if root.name.startswith("soldr-v"):
         print(f"node cache: already version-scoped at {root}")
         return
-    scoped = root / f"soldr-v{version}"
+    slot = re.sub(r"[^A-Za-z0-9._-]", "_", env.get("RUNNER_NAME", "")) or "local"
+    scoped = root / f"soldr-v{version}-{slot}"
     scoped.mkdir(parents=True, exist_ok=True)
     output = env.get("GITHUB_ENV")
     if output:
