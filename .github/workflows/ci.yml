@@ -1244,6 +1244,12 @@ jobs:
             --if-exists \
             --remove-archive
 
+      # soldr#3456: the soldr built from this checkout must not share a
+      # node-cache root with the setup-soldr daemon of another version.
+      - name: Scope node cache root to this soldr version
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py scope-version --runner-temp "${{ runner.temp }}"
+
       - name: Prepare Rust toolchain and target through Soldr
         shell: bash
         run: |

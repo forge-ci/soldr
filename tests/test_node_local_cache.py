@@ -653,3 +653,28 @@ def test_tier2_trim_also_runs_on_the_node_cache_path() -> None:
     )
     assert "FORGE_NODE_CACHE_HELD" not in if_line
     assert "--trim" in body
+
+
+def test_scope_version_separates_soldr_generations_on_a_node_cache(
+    tmp_path: Path,
+) -> None:
+    # One daemon generation owns a root (soldr#3456); the job's setup-soldr
+    # daemon and the source-built soldr must not share one node-cache root.
+    module = _load_script()
+    (tmp_path / "package.json").write_text('{"version": "9.8.7"}', encoding="utf-8")
+    github_env = tmp_path / "github_env"
+    root = tmp_path / "forge-cache" / "soldr"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(root),
+        "GITHUB_ENV": str(github_env),
+    }
+    module.scope_version(env, tmp_path)
+    scoped = root / "soldr-v9.8.7"
+    assert scoped.is_dir()
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+
+    # Idempotent, and inert off the node cache.
+    module.scope_version({**env, "SOLDR_CACHE_DIR": str(scoped)}, tmp_path)
+    module.scope_version({"GITHUB_ENV": str(github_env)}, tmp_path)
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
