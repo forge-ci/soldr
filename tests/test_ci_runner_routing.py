@@ -32,7 +32,9 @@ EXPECTED = {
         "ci-mode": POOL,
         "path-selection": POOL,
         "lint-docs": QUICK,
-        "lint": POOL,
+        # #4651: Lint runs on the runner its lint-pool selector leased.
+        "lint": "${{ fromJSON(needs.lint-pool.outputs.runs-on) }}",
+        "lint-pool": QUICK,
         "signed-lint": POOL,
         "python-tests": POOL,
         "windows-e2e-policy": POOL,

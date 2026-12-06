@@ -172,6 +172,8 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert scheduled == set(full_jobs) | {
         "ci-mode",
         "lint",
+        # #4651: the leased-runner selector Lint runs on.
+        "lint-pool",
         "build-linux-x64",
         "e2e-linux-x64",
         "full-coverage",
