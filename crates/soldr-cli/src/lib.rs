@@ -469,6 +469,7 @@ mod http_server;
 mod pair_cmd;
 mod proxy_cmd;
 mod remote_build;
+mod tailnet_cmd;
 
 /// CLI entry logic — formerly the `main.rs` crate root (#1490 Phase 1).
 mod soldr_main;

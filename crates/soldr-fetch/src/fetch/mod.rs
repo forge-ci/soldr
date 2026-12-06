@@ -21,7 +21,7 @@ pub use known_tools::{
     known_cargo_subcommands, lookup_by_cargo_subcommand, lookup_by_crate, wraps_inner_cargo_build,
     ToolSpec, CARGO_CHEF_PINNED_VERSION, CARGO_NEXTEST_PINNED_VERSION, KNOWN_TOOLS,
 };
-
+pub mod tailscale;
 pub mod trust;
 pub use trust::{
     sha256_of, verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome,
