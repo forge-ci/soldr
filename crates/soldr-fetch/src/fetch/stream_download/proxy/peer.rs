@@ -590,6 +590,31 @@ async fn download(
     Ok(Some((temp, expected_length, publish)))
 }
 
+impl Proxy {
+    /// Enable a separate, tag-authenticated peer listener.
+    pub async fn with_peer_listener(mut self, options: PeerOptions) -> io::Result<Self> {
+        let (listener, peer) = Peer::bind(options).await?;
+        let inner = std::sync::Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| io::Error::other("proxy already shared"))?;
+        inner.peer = Some(peer);
+        self.peer_listener = Some(listener);
+        Ok(self)
+    }
+}
+
+/// Serve one accepted peer connection in the background.
+pub(super) fn spawn_serve(
+    inner: &std::sync::Arc<Inner>,
+    (socket, caller): (TcpStream, SocketAddr),
+) {
+    let inner = std::sync::Arc::clone(inner);
+    tokio::spawn(async move {
+        if let Some(peer) = &inner.peer {
+            let _ = peer.serve(&inner, socket, caller).await;
+        }
+    });
+}
+
 #[cfg(test)]
 mod socks5_tests {
     use super::*;
@@ -628,29 +653,4 @@ mod socks5_tests {
             .await
             .unwrap();
     }
-}
-
-impl Proxy {
-    /// Enable a separate, tag-authenticated peer listener.
-    pub async fn with_peer_listener(mut self, options: PeerOptions) -> io::Result<Self> {
-        let (listener, peer) = Peer::bind(options).await?;
-        let inner = std::sync::Arc::get_mut(&mut self.inner)
-            .ok_or_else(|| io::Error::other("proxy already shared"))?;
-        inner.peer = Some(peer);
-        self.peer_listener = Some(listener);
-        Ok(self)
-    }
-}
-
-/// Serve one accepted peer connection in the background.
-pub(super) fn spawn_serve(
-    inner: &std::sync::Arc<Inner>,
-    (socket, caller): (TcpStream, SocketAddr),
-) {
-    let inner = std::sync::Arc::clone(inner);
-    tokio::spawn(async move {
-        if let Some(peer) = &inner.peer {
-            let _ = peer.serve(&inner, socket, caller).await;
-        }
-    });
 }
