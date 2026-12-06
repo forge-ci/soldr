@@ -69,6 +69,9 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
     command.env("RUSTC_WRAPPER", "/caller/.soldr/shims/rustc");
     command.env("FORGE_NODE_CACHE", "1");
     command.env("SOLDR_EXTRACT_CACHE_DIR", "/caller/shared/extracted");
+    // soldr#4447: an outer `soldr --no-cache` exports this for its own
+    // re-entries; a test's nested soldr must decide caching for itself.
+    command.env("SOLDR_CACHE_ENABLED", "0");
     apply(&mut command, base.path()).expect("apply");
     for name in OUTER_SESSION_ENVS {
         assert!(
@@ -78,6 +81,12 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
             "{name} is removed"
         );
     }
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "SOLDR_CACHE_ENABLED" && value.is_none()),
+        "the outer front door's no-cache choice is not inherited"
+    );
 }
 
 #[test]
