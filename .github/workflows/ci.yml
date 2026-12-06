@@ -348,7 +348,12 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
-          cache: false
+          # Forge-ci first (soldr#4649): on a Dell node-cache slot, cook the
+          # dependency layer into the persistent node cache. Hosted fallback
+          # keeps every reuse layer off, as before. A prebuilt soldr is never
+          # restored (soldr#2451): soldr-mini/solo-toolchain stay off.
+          cache: ${{ env.FORGE_NODE_CACHE_HELD == '1' }}
+          prebuild-deps: ${{ env.FORGE_NODE_CACHE_HELD == '1' && 'soldr-cook' || 'none' }}
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
