@@ -104,6 +104,14 @@ pub(crate) fn adopt_sibling_store(
     stable_root: &std::path::Path,
     lineage: Option<&str>,
 ) -> Result<(), EmbeddedServiceError> {
+    adopt_sibling_store_within(&paths.root, stable_root, lineage)
+}
+
+pub(crate) fn adopt_sibling_store_within(
+    boundary: &std::path::Path,
+    stable_root: &std::path::Path,
+    lineage: Option<&str>,
+) -> Result<(), EmbeddedServiceError> {
     // soldr#3882: every outcome is printed to the daemon's stderr (CI's
     // uploaded daemon-spawn.log). A silent no-op left a 0-hit lane with no
     // way to tell which of these held.
@@ -125,7 +133,7 @@ pub(crate) fn adopt_sibling_store(
         );
         return Ok(());
     };
-    crate::cache_lib::path_safety::validate_owned_directory(&paths.root, parent)?;
+    crate::cache_lib::path_safety::validate_owned_directory(boundary, parent)?;
     let candidates = sibling_stores_largest_first(parent, stable_root, lineage)?;
     if candidates.is_empty() {
         eprintln!(
