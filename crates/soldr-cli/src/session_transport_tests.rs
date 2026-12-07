@@ -68,11 +68,33 @@ fn only_a_relay_lost_before_any_output_is_retried() {
         eof,
         "SESSION relay closed before Exit"
     )));
+    // soldr#4603: a broken pipe or reset before any output reaches this process
+    // is the same pre-output daemon loss and is safe to retry once.
+    assert!(relay_lost_before_output(&lost(
+        false,
+        io::ErrorKind::BrokenPipe,
+        "Broken pipe (os error 32)"
+    )));
+    assert!(relay_lost_before_output(&lost(
+        false,
+        io::ErrorKind::ConnectionReset,
+        "Connection reset by peer"
+    )));
     // Output already reached the terminal: a retry would print it twice.
     assert!(!relay_lost_before_output(&lost(
         true,
         eof,
         "SESSION relay closed before Exit"
+    )));
+    assert!(!relay_lost_before_output(&lost(
+        true,
+        io::ErrorKind::BrokenPipe,
+        "Broken pipe (os error 32)"
+    )));
+    assert!(!relay_lost_before_output(&lost(
+        true,
+        io::ErrorKind::ConnectionReset,
+        "Connection reset by peer"
     )));
     // A policy refusal or a timeout is not a lost relay.
     assert!(!relay_lost_before_output(&lost(

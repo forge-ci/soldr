@@ -396,7 +396,7 @@ pub fn publish_broker_route_claim(paths: &SoldrPaths, daemon: &DaemonProcess) ->
         .encode_probe_identity(&mut encoded)
         .map_err(io::Error::other)?;
     temporary.write_all(&encoded)?;
-    temporary.as_file().sync_all()?;
+    soldr_platform::durability::sync_file_unless_none(temporary.as_file())?;
     let temporary = temporary
         .into_temp_path()
         .keep()

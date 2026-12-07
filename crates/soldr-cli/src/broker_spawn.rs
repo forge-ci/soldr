@@ -867,7 +867,8 @@ fn stage_broker_image(
     output.flush().map_err(|error| error.to_string())?;
     crate::platform::fs::permissions::make_private(&temporary)
         .map_err(|error| error.to_string())?;
-    output.sync_all().map_err(|error| error.to_string())?;
+    soldr_platform::durability::sync_file_unless_none(&output)
+        .map_err(|error| error.to_string())?;
     drop(output);
     drop(input);
     #[cfg(debug_assertions)]

@@ -175,6 +175,7 @@ fn idle_exit_due(
 }
 
 async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
+    let mut missing_image = crate::daemon::lifecycle::MissingImageDetector::default();
     loop {
         tokio::time::sleep(IDLE_POLL_INTERVAL).await;
         let inflight = crate::daemon::inflight_compiles::count();
@@ -182,6 +183,7 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
             // Restart the idle clock: the timeout counts from the last
             // compile or maintenance, not from the last control request.
             state.touch_activity();
+            missing_image.observe(Some(true));
             continue;
         }
         if idle_exit_due(
@@ -189,7 +191,7 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
             idle_timeout,
             inflight,
             state.maintenance_activity.is_active(),
-        ) || own_image_superseded()
+        ) || own_image_superseded(&mut missing_image, crate::daemon::lifecycle::daemon_image_present())
         {
             // Tag the exit reason BEFORE notifying so the main task's
             // post-shutdown lifecycle JSONL emit picks `died-idle`.
@@ -200,16 +202,18 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
     }
 }
 
-/// Has this daemon's own executable been deleted? (soldr#4335)
+/// Has this daemon's own executable been persistently absent? (soldr#4335, soldr#4603)
 ///
-/// Gate and fixture roots are removed wholesale when their run ends. A daemon
-/// running from a deleted image has no future client: the next build on its
-/// route gets a fresh image and a fresh daemon. The maintenance loop's
-/// soldr#1987 stand-down catches the same state, but only after three
-/// five-minute ticks and whether or not work is in flight; the idle watchdog
-/// consults this only once nothing is in flight, so it can act at once.
-fn own_image_superseded() -> bool {
-    crate::daemon::lifecycle::daemon_image_present() == Some(false)
+/// Gate and fixture roots are removed wholesale when their run ends, so an
+/// idle daemon whose image is genuinely gone should stand down before the
+/// 15-minute maintenance detector fires. Require `DAEMON_IMAGE_MISSING_STRIKES`
+/// consecutive idle ticks (`MissingImageDetector`) rather than exiting on a
+/// single transient `false` sighting.
+fn own_image_superseded(
+    detector: &mut crate::daemon::lifecycle::MissingImageDetector,
+    present: Option<bool>,
+) -> bool {
+    detector.observe(present)
 }
 
 /// Exit as soon as the process that asked for this daemon is gone.
@@ -269,5 +273,17 @@ mod idle_watchdog_tests {
             false
         ));
         assert!(idle_exit_due(timeout, timeout, 0, false));
+    }
+
+    #[test]
+    fn missing_image_exit_requires_consecutive_strikes() {
+        let mut detector = crate::daemon::lifecycle::MissingImageDetector::default();
+        assert!(!own_image_superseded(&mut detector, Some(false)));
+        assert!(!own_image_superseded(&mut detector, Some(false)));
+        // A transient sighting clears the strike count.
+        assert!(!own_image_superseded(&mut detector, Some(true)));
+        assert!(!own_image_superseded(&mut detector, Some(false)));
+        assert!(!own_image_superseded(&mut detector, Some(false)));
+        assert!(own_image_superseded(&mut detector, Some(false)));
     }
 }
