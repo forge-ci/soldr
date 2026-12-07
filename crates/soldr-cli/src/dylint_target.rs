@@ -169,8 +169,18 @@ fn complete_marker(toolchain_dir: &Path, target: &str) -> std::path::PathBuf {
         .join(".soldr-dylint-std-complete")
 }
 
+/// A target's `rust-std` is complete without taking a lock when either:
+/// - Soldr itself wrote `.soldr-dylint-std-complete` after verifying `libcore`, or
+/// - The toolchain directory carries `LOWER_TOOLCHAIN_STAMP` (`.soldr-toolchain-complete`),
+///   meaning a read-only CAS lower validated and atomically published the toolchain
+///   directory, and `libcore-*.rlib` is present for this target (never attempt to
+///   write a marker into a read-only lower mount).
 fn target_std_complete(toolchain_dir: &Path, target: &str) -> bool {
-    complete_marker(toolchain_dir, target).is_file() && target_std_installed(toolchain_dir, target)
+    (complete_marker(toolchain_dir, target).is_file()
+        || toolchain_dir
+            .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+            .is_file())
+        && target_std_installed(toolchain_dir, target)
 }
 
 fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Result<()> {
@@ -531,5 +541,28 @@ mod tests {
             panic!("warm targets must not invoke installer")
         })
         .unwrap();
+    }
+
+    #[test]
+    fn stamped_lower_toolchain_is_complete_without_writing_per_target_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-08-15";
+        let target = "x86_64-pc-windows-msvc";
+        let toolchain = stub_toolchain(home.path(), channel);
+        fake_install(&toolchain, target);
+        std::fs::write(
+            toolchain.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+            "nightly-2026-08-15-stub-host\n",
+        )
+        .unwrap();
+
+        assert!(!complete_marker(&toolchain, target).exists());
+        assert!(target_std_complete(&toolchain, target));
+        ensure_target_at(home.path(), channel, target, || {
+            panic!("stamped read-only lower target must not reinstall")
+        })
+        .unwrap();
+        assert!(!complete_marker(&toolchain, target).exists());
+        assert!(!target_std_complete(&toolchain, "aarch64-apple-darwin"));
     }
 }
