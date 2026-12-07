@@ -165,8 +165,9 @@ fn rustup_targets_add_at(
     if targets.is_empty() {
         return Ok(0);
     }
-    let use_lower = lower_toolchain_dir(channel)
-        .filter(|lower_dir| !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir)));
+    let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
+        !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
+    });
     if use_lower.is_some() {
         for target in targets {
             if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
@@ -199,11 +200,7 @@ mod tests {
     fn write_stub_toolchain(dir: &Path) {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("lib/rustlib")).unwrap();
-        std::fs::write(
-            dir.join("lib/rustlib/multirust-channel-manifest.toml"),
-            "",
-        )
-        .unwrap();
+        std::fs::write(dir.join("lib/rustlib/multirust-channel-manifest.toml"), "").unwrap();
         std::fs::write(
             dir.join("bin")
                 .join(crate::platform::executable::name::native("rustc")),
