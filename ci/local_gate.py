@@ -862,6 +862,11 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     parser.add_argument("--list", action="store_true", help="print the checks and exit")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2))
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help="git base ref or commit SHA for merge-base ratchets",
+    )
     args = parser.parse_args(argv)
 
     event = os.environ.get("GITHUB_EVENT_NAME", "")
@@ -875,7 +880,8 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     if hosted_attestation or signed_main:
         wanted = (*wanted, "rust")
-    base_ref = lint_base(base_ref, signed_main=signed_main)
+    effective_base_ref = base_ref if base_ref is not None else args.base_ref
+    base_ref = lint_base(effective_base_ref, signed_main=signed_main)
     available = checks(base_ref) if base_ref else checks()
     selected = [c for c in available if args.lane == "all" or c.lane in wanted]
     if base_ref is None and event and event != "pull_request":
