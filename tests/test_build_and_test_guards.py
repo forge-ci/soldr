@@ -305,7 +305,7 @@ def test_canonical_cache_domain_precedes_every_host_build_and_test() -> None:
     assert workflow.startswith(
         "\n      - name: Install ci-test Rust components", setup_end
     )
-    assert "node_cache_domain.py select" in domain
+    assert "forge_env.py select" in domain
     assert workflow.index(CANONICAL_CACHE) < workflow.index(CI_TEST_DRIVER)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1838)
     assert workflow.index(CANONICAL_CACHE) < workflow.index(GUARD_1799)
@@ -517,7 +517,7 @@ def test_the_object_store_key_rotates_and_falls_back() -> None:
     assert "attest resolve" not in workflow
     assert "ci-attestations" not in workflow
     assert "\n  actions: read\n" not in workflow
-    assert "if: env.FORGE_NODE_CACHE_WARM != '1'" in body
+    assert "if: env.FORGE_SEED_FROM_ACTIONS == '1'" in body
     assert "zccache-unit-v1-${{ inputs.target }}-" in restore_lines
     assert any(
         line.startswith("zccache-unit-v1-${{ inputs.target }}-")
@@ -550,7 +550,7 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
 
     assert "if: always()" in body
     assert "continue-on-error: true" in body
-    assert "env.FORGE_NODE_CACHE_HELD != '1'" in body
+    assert "env.FORGE_SAVE_TO_ACTIONS == '1'" in body
     assert "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" in body
     assert "-name staging -prune" in body
     for pattern in ("'*.lock'", "'*.sock'", "'*.socket'", "'*.pid'"):
@@ -567,7 +567,7 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     assert workflow.count(f"- name: {ZCCACHE_SAVE}") == 1
     save = _step_body(workflow, ZCCACHE_SAVE)
     assert (
-        "if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' "
+        "if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' "
         "&& steps.host_ci_cache_stop.outcome == 'success' }}" in save
     )
     assert "actions/cache/save@" in save

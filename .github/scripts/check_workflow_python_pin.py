@@ -92,6 +92,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/check_cache_budget.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/fleet_route.py",
+        ".github/scripts/forge_env.py",
         ".github/scripts/verify_owner_attestation.py",
     }
 )

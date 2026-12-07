@@ -1,0 +1,43 @@
+{
+  "contract_version": "1",
+  "env_keys": [
+    "FORGE_ENV_VERSION",
+    "FORGE_CI",
+    "FORGE_LEASED",
+    "FORGE_TRUST",
+    "FORGE_CACHE_MODE",
+    "FORGE_CACHE_ROOT",
+    "FORGE_CACHE_WARM",
+    "FORGE_COOK",
+    "FORGE_SEED_FROM_ACTIONS",
+    "FORGE_SAVE_TO_ACTIONS",
+    "FORGE_REASON"
+  ],
+  "derived_cache_env_keys": [
+    "SOLDR_CACHE_DIR",
+    "ZCCACHE_CACHE_DIR"
+  ],
+  "output_keys": [
+    "FORGE_ENV_VERSION",
+    "FORGE_CI",
+    "FORGE_LEASED",
+    "FORGE_TRUST",
+    "FORGE_CACHE_MODE",
+    "FORGE_CACHE_WARM",
+    "FORGE_COOK",
+    "FORGE_SEED_FROM_ACTIONS",
+    "FORGE_SAVE_TO_ACTIONS",
+    "FORGE_REASON"
+  ],
+  "domains": {
+    "FORGE_ENV_VERSION": ["1"],
+    "FORGE_CI": ["0", "1"],
+    "FORGE_LEASED": ["0", "1"],
+    "FORGE_TRUST": ["trusted", "internal", "fork", "hosted"],
+    "FORGE_CACHE_MODE": ["node", "actions", "none"],
+    "FORGE_CACHE_WARM": ["0", "1"],
+    "FORGE_COOK": ["on", "off"],
+    "FORGE_SEED_FROM_ACTIONS": ["0", "1"],
+    "FORGE_SAVE_TO_ACTIONS": ["0", "1"]
+  }
+}
