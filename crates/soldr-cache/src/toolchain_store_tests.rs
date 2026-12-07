@@ -203,3 +203,56 @@ fn link_toolchain_dir_skips_read_only_lower_stamped_dirs() {
     assert_eq!(stats, LinkStats::default());
     assert!(!store.join("objects").exists());
 }
+
+#[test]
+fn link_rustup_home_until_stops_immediately_when_cancelled() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("rustup");
+    write(&home.join("toolchains/1.98.1/bin/rustc"), b"rustc");
+    write(&home.join("toolchains/1.98.1/bin/cargo"), b"cargo");
+
+    let mut hashed = 0usize;
+    let (stats, completed) = link_rustup_home_with_hasher_until(
+        &store,
+        &home,
+        |file| {
+            hashed += 1;
+            hash_file(file)
+        },
+        &|| true,
+    );
+    assert!(!completed);
+    assert_eq!(hashed, 0);
+    assert_eq!(stats, LinkStats::default());
+}
+
+#[test]
+fn link_toolchain_dir_aborts_remaining_files_on_cross_device_error() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let tc = root.path().join("rustup/toolchains/1.98.1");
+    for idx in 0..8 {
+        write(&tc.join(format!("bin/tool-{idx}")), b"payload");
+    }
+
+    let mut hashed = 0usize;
+    let mut known_inodes = HashSet::new();
+    let mut failing_hasher = |_file: &Path| -> io::Result<String> {
+        hashed += 1;
+        Err(io::Error::from(io::ErrorKind::CrossesDevices))
+    };
+    let (stats, completed) = link_toolchain_dir_with_inodes(
+        &store,
+        &tc,
+        &mut known_inodes,
+        &mut failing_hasher,
+        &|| false,
+    );
+    assert!(completed);
+    assert_eq!(
+        hashed, 1,
+        "a cross-device error must abort the toolchain walk after the first file"
+    );
+    assert_eq!(stats.skipped_files, 1);
+}

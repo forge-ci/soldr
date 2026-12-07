@@ -101,3 +101,40 @@ fn a_marker_that_cannot_be_written_does_not_fail_startup() {
 
     scrub_existing_compile_journals(&paths).expect("startup must survive");
 }
+
+/// Regression: when the embedded zccache store lives under a Forge node-cache
+/// mount outside `paths.root` (or after `SOLDR_CACHE_DIR` is scoped per slot),
+/// an existing `logs/` directory must validate against the mount boundary
+/// rather than failing startup with "escapes selected product root".
+#[test]
+fn node_cache_logs_validate_against_mount_boundary_outside_product_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
+    let mount = temp.path().join("forge-node-zccache");
+    std::fs::create_dir_all(&paths.root).unwrap();
+    std::fs::create_dir_all(&mount).unwrap();
+
+    let (logs, boundary) =
+        node_cache::logs_dir_with_boundary_for(&paths, &derive_identity(), Some(mount.clone()));
+    assert_eq!(boundary, mount);
+    assert!(!logs.starts_with(&paths.root));
+    assert!(!node_cache::validate_existing_logs(&boundary, &logs).unwrap());
+
+    std::fs::create_dir_all(&logs).unwrap();
+    assert!(node_cache::validate_existing_logs(&boundary, &logs).unwrap());
+    assert!(
+        crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &logs).is_err(),
+        "validating mount logs against paths.root was the failing path"
+    );
+}
+
+#[test]
+fn node_cache_logs_reject_path_escaping_mount_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mount = temp.path().join("forge-node-zccache");
+    let external = temp.path().join("external-logs");
+    std::fs::create_dir_all(&mount).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+
+    assert!(node_cache::validate_existing_logs(&mount, &external).is_err());
+}

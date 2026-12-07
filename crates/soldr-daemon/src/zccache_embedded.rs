@@ -848,11 +848,9 @@ const JOURNAL_SCRUB_MARKER: &str = ".compile-journal-scrub-v1";
 /// from a file this function already cleaned. Only a store written by a
 /// pre-#1149 soldr has anything to scrub, and such a store has no marker.
 fn scrub_existing_compile_journals(paths: &SoldrPaths) -> std::io::Result<()> {
-    let logs = embedded_version_root(paths).join("logs");
-    match std::fs::symlink_metadata(&logs) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-        Ok(_) => crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &logs)?,
+    let (logs, boundary) = node_cache::logs_dir_with_boundary(paths, &derive_identity());
+    if !node_cache::validate_existing_logs(&boundary, &logs)? {
+        return Ok(());
     }
     let marker = logs.join(JOURNAL_SCRUB_MARKER);
     if marker.exists() {

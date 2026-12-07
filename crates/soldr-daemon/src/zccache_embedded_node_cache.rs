@@ -27,6 +27,43 @@ pub(super) fn resolve_root(paths: &SoldrPaths, identity: &HostIdentity) -> PathB
     }
 }
 
+pub(super) fn logs_dir_with_boundary(
+    paths: &SoldrPaths,
+    identity: &HostIdentity,
+) -> (PathBuf, PathBuf) {
+    logs_dir_with_boundary_for(paths, identity, node_cache_mount())
+}
+
+pub(super) fn logs_dir_with_boundary_for(
+    paths: &SoldrPaths,
+    identity: &HostIdentity,
+    mount: Option<PathBuf>,
+) -> (PathBuf, PathBuf) {
+    let (root, boundary) = match mount {
+        Some(mount) => (store_root(&mount, identity), mount),
+        None => (
+            private_zccache_cache_root(paths, identity),
+            paths.root.clone(),
+        ),
+    };
+    (
+        root.join(zccache::core::config::versioned_subdir())
+            .join("logs"),
+        boundary,
+    )
+}
+
+pub(super) fn validate_existing_logs(boundary: &Path, logs: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(logs) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+        Ok(_) => {
+            validate_owned_directory(boundary, logs)?;
+            Ok(true)
+        }
+    }
+}
+
 pub(super) fn prepare_root(
     paths: &SoldrPaths,
     daemon: &DaemonProcess,

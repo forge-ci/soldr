@@ -109,28 +109,73 @@ pub(super) fn rustup_homes_for_backfill(
 
 /// Link every toolchain in `homes` into `store`, then drop unreferenced
 /// (`nlink == 1`) store objects.
+#[cfg(test)]
 pub(super) fn run_for_homes(store: &Path, homes: &[PathBuf]) -> ComponentOutcome {
+    run_for_homes_until(store, homes, &|| false).0
+}
+
+fn run_for_homes_until(
+    store: &Path,
+    homes: &[PathBuf],
+    should_stop: &dyn Fn() -> bool,
+) -> (ComponentOutcome, bool) {
     let mut stats = soldr_cache::toolchain_store::LinkStats::default();
     for home in homes {
-        stats.add(&soldr_cache::toolchain_store::link_rustup_home(store, home));
+        let (home_stats, completed) =
+            soldr_cache::toolchain_store::link_rustup_home_until(store, home, should_stop);
+        stats.add(&home_stats);
+        if !completed {
+            return (
+                ComponentOutcome {
+                    items_removed: stats.deduplicated_files,
+                    bytes_reclaimed: stats.deduplicated_bytes,
+                    error: None,
+                },
+                false,
+            );
+        }
+    }
+    if should_stop() {
+        return (
+            ComponentOutcome {
+                items_removed: stats.deduplicated_files,
+                bytes_reclaimed: stats.deduplicated_bytes,
+                error: None,
+            },
+            false,
+        );
     }
     let (removed_objects, removed_bytes) =
         soldr_cache::toolchain_store::gc_unreferenced_objects(store);
-    ComponentOutcome {
-        items_removed: stats.deduplicated_files.saturating_add(removed_objects),
-        bytes_reclaimed: stats.deduplicated_bytes.saturating_add(removed_bytes),
-        error: None,
-    }
+    (
+        ComponentOutcome {
+            items_removed: stats.deduplicated_files.saturating_add(removed_objects),
+            bytes_reclaimed: stats.deduplicated_bytes.saturating_add(removed_bytes),
+            error: None,
+        },
+        true,
+    )
 }
 
 /// Run toolchain dedupe backfill + unreferenced-object GC when overdue or
-/// forced, persisting the throttle timestamp marker on completion.
-pub(super) fn run_if_due(paths: &SoldrPaths, now: SystemTime, force: bool) -> ComponentOutcome {
-    if !force && !is_due(paths, now) {
+/// forced, persisting the throttle timestamp marker on completion. Stops
+/// cooperatively without writing the marker if `should_stop` triggers (e.g.
+/// daemon shutdown) so `daemon stop` / `cache shutdown` never hang on a
+/// large rustup scan.
+pub(super) fn run_if_due(
+    paths: &SoldrPaths,
+    now: SystemTime,
+    force: bool,
+    should_stop: &dyn Fn() -> bool,
+) -> ComponentOutcome {
+    if should_stop() || (!force && !is_due(paths, now)) {
         return ComponentOutcome::default();
     }
     let homes = rustup_homes_for_backfill(paths, should_include_caller_home(paths));
-    let mut outcome = run_for_homes(&paths.toolchain_store, &homes);
+    let (mut outcome, completed) = run_for_homes_until(&paths.toolchain_store, &homes, should_stop);
+    if !completed {
+        return outcome;
+    }
     if let Err(error) = record_last_backfill(paths, now) {
         tracing::warn!(%error, "could not record toolchain dedupe backfill timestamp");
         outcome.error = Some(format!("record_toolchain_dedupe_marker: {error}"));
