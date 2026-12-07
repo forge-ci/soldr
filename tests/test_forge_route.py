@@ -1,0 +1,303 @@
+"""Tests for `.github/scripts/forge_route.py` (soldr#4653 Phase 2)."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "forge_route.py"
+spec = importlib.util.spec_from_file_location("forge_route", SCRIPT)
+assert spec is not None and spec.loader is not None
+fr = importlib.util.module_from_spec(spec)
+sys.modules["forge_route"] = fr
+spec.loader.exec_module(fr)
+
+LABELS = ["self-hosted", "forge-pool"]
+ORG = "forge-ci"
+
+
+def _read_outputs(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _status(*hosts: object) -> dict:
+    return {
+        "schema": "forge-ci.pool-status",
+        "version": 1,
+        "orgs": {ORG: {"state": "ok", "dispatcher": {"hosts": list(hosts)}}},
+    }
+
+
+def _healthy_status() -> dict:
+    return _status({"age_s": 2, "labels": LABELS, "hold": None})
+
+
+def test_busy_and_queued_dispatcher_is_available() -> None:
+    busy = {
+        "age_s": 5,
+        "labels": LABELS,
+        "idle": 0,
+        "busy": 24,
+        "room": 0,
+        "spare": 0,
+        "queued": 10,
+        "hold": None,
+    }
+    assert fr.pool_unavailable(_status(busy), ORG, LABELS) is False
+
+
+def test_all_matching_hosts_drained_are_unavailable_even_with_busy_runners() -> None:
+    drained = {
+        "age_s": 4,
+        "labels": LABELS,
+        "busy": 8,
+        "hold": {"reason": "drain", "age_s": 20},
+    }
+    assert fr.pool_unavailable(_status(drained, drained), ORG, LABELS) is True
+    busy = {**drained, "hold": None, "spare": 0}
+    assert fr.pool_unavailable(_status(drained, busy), ORG, LABELS) is False
+
+
+def test_pressure_hold_is_available() -> None:
+    pressured = {
+        "age_s": 4,
+        "labels": LABELS,
+        "spare": 0,
+        "hold": {"reason": "cache", "age_s": 20},
+    }
+    assert fr.pool_unavailable(_status(pressured), ORG, LABELS) is False
+
+
+def test_no_online_matching_dispatcher_is_unavailable() -> None:
+    stale = {"age_s": 181, "labels": LABELS, "hold": None}
+    other = {"age_s": 4, "labels": ["self-hosted", "forge-quick"]}
+    assert fr.pool_unavailable(_status(stale, other), ORG, LABELS) is True
+    assert fr.pool_unavailable(_status(), ORG, LABELS) is True
+    status = _status()
+    status["orgs"][ORG]["dispatcher"] = None
+    assert fr.pool_unavailable(status, ORG, LABELS) is True
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        None,
+        {"schema": "unexpected"},
+        {"schema": "forge-ci.pool-status", "version": True, "orgs": {}},
+        _status(None),
+        _status({"age_s": float("nan"), "labels": LABELS, "hold": None}),
+        _status({"age_s": True, "labels": LABELS, "hold": None}),
+        _status({"age_s": -1, "labels": LABELS, "hold": None}),
+    ],
+)
+def test_unknown_status_keeps_the_pool_preference(status: object) -> None:
+    assert fr.pool_unavailable(status, ORG, LABELS) is None
+
+
+def test_drain_reason_is_case_insensitive_and_age_boundary_holds() -> None:
+    drained_upper = {
+        "age_s": 180,
+        "labels": LABELS,
+        "hold": {"reason": "DRAINING", "age_s": 5},
+    }
+    assert fr.pool_unavailable(_status(drained_upper), ORG, LABELS) is True
+    at_boundary = {"age_s": 180, "labels": LABELS, "hold": None}
+    assert fr.pool_unavailable(_status(at_boundary), ORG, LABELS) is False
+
+
+def test_http_exception_keeps_pool_preference() -> None:
+    import http.client
+
+    def incomplete(_org: str) -> object:
+        raise http.client.IncompleteRead(b"partial")
+
+    decision = fr.decide_route(
+        {
+            "GITHUB_EVENT_NAME": "push",
+            "FORGE_ORG": ORG,
+            "FORGE_POOL_LABELS": json.dumps(LABELS),
+        },
+        fetch_status=incomplete,
+    )
+    assert decision.eligible is True
+    assert decision.pool_unavailable is False
+    assert decision.reason == "pool-status-unknown"
+
+
+def test_main_unexpected_exception_falls_back_to_hosted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setattr(
+        fr, "decide_route", lambda _env: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    assert fr.main() == 0
+    assert "::warning title=route::" in capsys.readouterr().out
+    lines = _read_outputs(out)
+    assert "eligible=false" in lines
+    assert 'runs-on="ubuntu-24.04"' in lines
+    assert "reason=route-error:RuntimeError" in lines
+
+
+def test_decide_route_eligible_with_lease_class() -> None:
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "FORGE_POOL_LEASE_CLASS": "linux-x64-large",
+    }
+    decision = fr.decide_route(env, fetch_status=lambda _org: _healthy_status())
+    assert decision.eligible is True
+    assert decision.pool_unavailable is False
+    assert decision.lease_eligible is True
+    assert json.loads(decision.runs_on) == LABELS
+    assert json.loads(decision.lease_fallback) == LABELS
+    assert decision.reason == "pool-eligible"
+
+
+def test_decide_route_same_repo_pr_is_eligible(tmp_path: Path) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "repository": {"full_name": "forge-ci/soldr"},
+                "pull_request": {"head": {"repo": {"full_name": "forge-ci/soldr"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_REPOSITORY": "forge-ci/soldr",
+        "GITHUB_EVENT_PATH": str(event),
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+    }
+    decision = fr.decide_route(env, fetch_status=lambda _org: _healthy_status())
+    assert decision.eligible is True
+    assert decision.lease_eligible is False
+    assert json.loads(decision.runs_on) == LABELS
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["fork-repo", "missing-event", "corrupt-event", "pull-request-target", "fork-flag"],
+)
+def test_decide_route_fails_closed_for_forks_without_calling_signal(
+    tmp_path: Path, case: str
+) -> None:
+    env = {
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "FORGE_POOL_LEASE_CLASS": "linux-x64-large",
+        "GITHUB_REPOSITORY": "forge-ci/soldr",
+    }
+    if case == "fork-repo":
+        ev = tmp_path / "ev.json"
+        ev.write_text(
+            json.dumps(
+                {"pull_request": {"head": {"repo": {"full_name": "outsider/soldr"}}}}
+            ),
+            encoding="utf-8",
+        )
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+        env["GITHUB_EVENT_PATH"] = str(ev)
+    elif case == "missing-event":
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+    elif case == "corrupt-event":
+        ev = tmp_path / "bad.json"
+        ev.write_text("{bad", encoding="utf-8")
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+        env["GITHUB_EVENT_PATH"] = str(ev)
+    elif case == "pull-request-target":
+        env["GITHUB_EVENT_NAME"] = "pull_request_target"
+    else:
+        env["FORGE_PR_IS_FORK"] = "1"
+
+    def must_not_call(_org: str) -> object:
+        raise AssertionError("Signal must not be queried for forks")
+
+    decision = fr.decide_route(env, fetch_status=must_not_call)
+    assert decision.eligible is False
+    assert decision.lease_eligible is False
+    assert decision.pool_unavailable is False
+    assert json.loads(decision.runs_on) == "ubuntu-24.04"
+    assert json.loads(decision.lease_fallback) == "ubuntu-24.04"
+    assert decision.reason == "fork-pr"
+
+
+@pytest.mark.parametrize(
+    ("mode", "raw_labels", "expected_reason"),
+    [
+        ("hosted", json.dumps(LABELS), "mode-hosted"),
+        ("", "", "no-pool-labels"),
+        ("", "not-json", "no-pool-labels"),
+        ("", "[]", "no-pool-labels"),
+    ],
+)
+def test_decide_route_hosted_kill_switch_and_missing_labels(
+    mode: str, raw_labels: str, expected_reason: str
+) -> None:
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_MODE": mode,
+        "FORGE_POOL_LABELS": raw_labels,
+    }
+    decision = fr.decide_route(env, fetch_status=lambda _org: _healthy_status())
+    assert decision.eligible is False
+    assert json.loads(decision.runs_on) == "ubuntu-24.04"
+    assert decision.reason == expected_reason
+
+
+@pytest.mark.parametrize("unavailable", [True, False, None])
+def test_main_writes_normalized_github_outputs(
+    unavailable: bool | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if unavailable is not None:
+        status = _status() if unavailable else _healthy_status()
+        monkeypatch.setattr(
+            fr,
+            "urlopen",
+            lambda *args, **kwargs: io.BytesIO(json.dumps(status).encode()),
+        )
+    else:
+
+        def timeout(*_args: object, **_kwargs: object) -> None:
+            raise TimeoutError
+
+        monkeypatch.setattr(fr, "urlopen", timeout)
+
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("FORGE_POOL_LABELS", json.dumps(LABELS))
+    monkeypatch.setenv("FORGE_ORG", ORG)
+    monkeypatch.setenv("FORGE_POOL_LEASE_CLASS", "linux-x64-large")
+    monkeypatch.delenv("FORGE_POOL_MODE", raising=False)
+    monkeypatch.delenv("FORGE_PR_IS_FORK", raising=False)
+    assert fr.main() == 0
+
+    expected_runs_on = (
+        json.dumps("ubuntu-24.04") if unavailable is True else json.dumps(LABELS)
+    )
+    expected_eligible = "false" if unavailable is True else "true"
+    expected_reason = (
+        "pool-unavailable"
+        if unavailable is True
+        else ("pool-eligible" if unavailable is False else "pool-status-unknown")
+    )
+    assert _read_outputs(out) == [
+        f"eligible={expected_eligible}",
+        f"pool-unavailable={str(unavailable is True).lower()}",
+        f"lease-eligible={expected_eligible}",
+        f"runs-on={expected_runs_on}",
+        f"lease-fallback={expected_runs_on}",
+        f"reason={expected_reason}",
+    ]

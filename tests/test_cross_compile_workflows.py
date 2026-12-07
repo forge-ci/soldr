@@ -188,39 +188,37 @@ def test_linux_x64_musl_replay_is_sharded_and_consumes_its_archive() -> None:
 
 
 def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> None:
-    same_repo = (
-        "(github.event_name != 'pull_request' || "
-        "github.event.pull_request.head.repo.full_name == github.repository)"
+    cross = (WORKFLOWS / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
+    assert (
+        "      use_forge_pool:\n        type: boolean\n        default: true\n" in cross
     )
-    for filename, fallback, default, availability in (
-        (
-            "_ci-cross-build-linux.yml",
-            "'ubuntu-24.04'",
-            "true",
-            "(inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable)",
-        ),
-        ("_ci-target-run.yml", "inputs.runs_on", "false", "inputs.pool_unavailable"),
-    ):
-        workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
-        pool_input = f"      use_forge_pool:\n        type: boolean\n        default: {default}\n"
-        assert pool_input in workflow
-        assert f"&& {same_repo} && {availability} != 'true'" in workflow
-        assert f"fromJSON(vars.FORGE_POOL_LABELS) || {fallback}" in workflow
+    assert (
+        "runs-on: ${{ inputs.use_forge_pool && "
+        "fromJSON(inputs.runs_on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') "
+        "|| 'ubuntu-24.04' }}" in cross
+    )
+
+    target_run = (WORKFLOWS / "_ci-target-run.yml").read_text(encoding="utf-8")
+    assert (
+        "      use_forge_pool:\n        type: boolean\n        default: false\n"
+        in target_run
+    )
+    assert (
+        "runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' "
+        "&& fromJSON(inputs.pool_runs_on) || inputs.runs_on }}" in target_run
+    )
 
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     release_build = _job_block(release, "e2e_macos_x64_build", "e2e_macos_x64_replay")
     assert "use_forge_pool: false" not in release_build
-    assert (
-        _job_input(release_build, "pool_unavailable")
-        == "${{ needs.fleet.outputs.pool-unavailable }}"
-    )
+    assert _job_input(release_build, "runs_on") == "${{ needs.route.outputs.runs-on }}"
     release_replay = _job_block(
         release, "e2e_macos_x64_replay", "release_execution_contract"
     )
     assert _job_input(release_replay, "use_forge_pool") == "true"
     assert (
-        _job_input(release_replay, "pool_unavailable")
-        == "${{ needs.fleet.outputs.pool-unavailable }}"
+        _job_input(release_replay, "pool_runs_on")
+        == "${{ needs.route.outputs.runs-on }}"
     )
 
 
@@ -622,7 +620,7 @@ def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     block = _job_block(ci, "build-linux-x64", "pep517-daemon-smoke")
     # The serial gate stays behind the real Lint job and CI mode. A docs-only
     # PR reports a cheap Lint context, so the host lane skips only that case.
-    assert "\n    needs: [fleet, ci-mode, path-selection, lint]\n" in block
+    assert "\n    needs: [route, ci-mode, path-selection, lint]\n" in block
     assert "needs.path-selection.outputs.docs_only != 'true'" in block
     assert "needs.lint.result == 'success'" in block
     assert "soldr#1676" in block
@@ -644,8 +642,8 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
     assert "needs.ci-mode.outputs.mode != 'minimal'" in producer_header
-    assert "\n    needs: [fleet, ci-mode, build-linux-x64]\n" in producer_header
-    assert re.search(r"(?m)^    needs: \[fleet, ci-mode, path-selection, lint\]$", host)
+    assert "\n    needs: [route, ci-mode, build-linux-x64]\n" in producer_header
+    assert re.search(r"(?m)^    needs: \[route, ci-mode, path-selection, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
     # no longer asks for it; the template skips the download on an empty name.

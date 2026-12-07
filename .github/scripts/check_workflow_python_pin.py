@@ -91,8 +91,8 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/cancel_superseded.py",
         ".github/scripts/check_cache_budget.py",
         ".github/scripts/ci_path_policy.py",
-        ".github/scripts/fleet_route.py",
         ".github/scripts/forge_env.py",
+        ".github/scripts/forge_route.py",
         ".github/scripts/verify_owner_attestation.py",
     }
 )
@@ -247,6 +247,11 @@ def job_runs_repo_python(job: dict) -> bool:
 FORGE_QUICK_FALLBACK = re.compile(
     r"\$\{\{ vars\.(FORGE_QUICK_LABELS|FORGE_POOL_LABELS) != '' && .*fromJSON\(vars\.\1\) \|\| '([^']+)' \}\}"
 )
+# soldr#4653: `needs.route.outputs.<key>` resolves via `forge_route.py` to
+# either the Forge Dell Ubuntu 24.04 pool or hosted `ubuntu-24.04`.
+FORGE_ROUTED_RUNNER = re.compile(
+    r"""\$\{\{ fromJSON\(needs\.route\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \}\}"""
+)
 
 
 def stdlib_only_job(job: dict) -> bool:
@@ -254,12 +259,14 @@ def stdlib_only_job(job: dict) -> bool:
     runs_on = job.get("runs-on")
     if not isinstance(runs_on, str):
         return False
-    # soldr#4351: the forge-quick and forge-pool kill switches fall back to
-    # a versioned ubuntu; the quick image ships its own pinned python3, and
-    # the stdlib scripts enforce their runtime floor themselves.
+    # soldr#4351, #4653: forge-quick kill switches and unified route outputs
+    # fall back to versioned ubuntu-24.04; the stdlib scripts enforce their
+    # runtime floor themselves.
     quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
     if quick:
         runs_on = quick.group(2)
+    elif FORGE_ROUTED_RUNNER.fullmatch(runs_on):
+        runs_on = "ubuntu-24.04"
     if not VERSIONED_UBUNTU.fullmatch(runs_on):
         return False
     scripts = set(SCRIPT_PATTERN.findall(job_run_text(job)))

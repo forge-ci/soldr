@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  fleet:
+  route:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -52,7 +52,7 @@ jobs:
 
   build:
     name: cross-build x86_64-apple-darwin (linux host)
-    needs: fleet
+    needs: route
     # On pull requests only the `macos-replay` label starts this; `labeled`
     # fires for every label, so the gate is on the label that was applied.
     if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
@@ -61,7 +61,7 @@ jobs:
       contents: read
       id-token: write
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-apple-darwin
       artifact_name: soldr-macos-replay-x64
       source_ref: ${{ github.sha }}
@@ -72,14 +72,14 @@ jobs:
 
   replay:
     name: target-run x86_64-apple-darwin
-    needs: [fleet, build]
+    needs: [route, build]
     if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
       id-token: write
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      pool_runs_on: ${{ needs.route.outputs.runs-on }}
       use_forge_pool: true
       runs_on: ubuntu-24.04
       target: x86_64-apple-darwin

@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  fleet:
+  route:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -27,9 +27,9 @@ jobs:
       route_only: true
 
   cold-matrix:
-    needs: fleet
+    needs: route
     name: cold N=1, N=2, N=8 Cargo orchestration matrix
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Three cases each have a 30-minute diagnostic timeout. Leave enough room
     # for all three plus the one-time source build and the always() upload.
     timeout-minutes: 120

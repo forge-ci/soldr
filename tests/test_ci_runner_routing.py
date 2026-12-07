@@ -1,4 +1,4 @@
-"""Contract for Dell routing and platform-specific hosted runners."""
+"""Contract for Dell routing and platform-specific hosted runners (soldr#4653)."""
 
 from __future__ import annotations
 
@@ -20,57 +20,54 @@ def fleet_runs_on(var: str) -> str:
 
 
 QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
-POOL = (
-    "${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted'"
-    f" && {SAME_REPO} && needs.fleet.outputs.pool-unavailable != 'true'"
-    " && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}"
-)
+ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+ROUTED_LINT = "${{ fromJSON(needs.route.outputs.lint || '\"ubuntu-24.04\"') }}"
 
 EXPECTED = {
     "ci.yml": {
+        "route": QUICK,
         "cancel-superseded": QUICK,
-        "ci-mode": POOL,
-        "path-selection": POOL,
+        "ci-mode": ROUTED,
+        "path-selection": ROUTED,
         "lint-docs": QUICK,
-        # #4651: Lint runs on the runner its lint-pool selector leased.
-        "lint": "${{ fromJSON(needs.lint-pool.outputs.runs-on) }}",
-        "lint-pool": QUICK,
-        "signed-lint": POOL,
-        "python-tests": POOL,
-        "windows-e2e-policy": POOL,
-        "e2e-cross-bootstrap-soldr": POOL,
-        "wheel-cross-policy": POOL,
-        "reld-dogfood-proof-linux": POOL,
-        "full-coverage": POOL,
-        "ci-summary": POOL,
+        "lint": ROUTED_LINT,
+        "signed-lint": ROUTED,
+        "python-tests": ROUTED,
+        "windows-e2e-policy": ROUTED,
+        "e2e-cross-bootstrap-soldr": ROUTED,
+        "wheel-cross-policy": ROUTED,
+        "reld-dogfood-proof-linux": ROUTED,
+        "full-coverage": ROUTED,
+        "ci-summary": ROUTED,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
         "queue-cache-janitor": QUICK,
     },
     "auto-release.yml": {
-        "prepare": POOL,
-        "full_ci_gate": POOL,
-        "release_execution_contract": POOL,
-        "publish": POOL,
-        "verify_github_release": POOL,
-        "publish-pypi": POOL,
-        "publish-npm": POOL,
-        "release-completeness": POOL,
-        "dev_gate": POOL,
-        "dev_publish": POOL,
+        "prepare": ROUTED,
+        "full_ci_gate": ROUTED,
+        "release_execution_contract": ROUTED,
+        "publish": ROUTED,
+        "verify_github_release": ROUTED,
+        "publish-pypi": ROUTED,
+        "publish-npm": ROUTED,
+        "release-completeness": ROUTED,
+        "dev_gate": ROUTED,
+        "dev_build": ROUTED,
+        "dev_publish": ROUTED,
     },
     "benchmark-stats.yml": {
-        "gate": POOL,
-        "benchmark": POOL,
-        "deploy-pages": POOL,
+        "gate": ROUTED,
+        "benchmark": ROUTED,
+        "deploy-pages": ROUTED,
     },
     "macos-universal2-probe.yml": {
-        "run-on-macos-x64": POOL,
+        "run-on-macos-x64": ROUTED,
     },
     "windows-guest-probe.yml": {
-        "guest": POOL,
-        "restore": POOL,
-        "delete-disk": POOL,
+        "guest": ROUTED,
+        "restore": ROUTED,
+        "delete-disk": ROUTED,
     },
     "ci-pre.yml": {
         "cache-janitor": QUICK,
@@ -86,8 +83,7 @@ def _jobs(name: str) -> dict:
 def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
     # forge-ci/ci.yml#626: zero Linux x64 jobs across all workflows are
     # hardcoded to GitHub's hosted ubuntu-24.04 / ubuntu-latest queue; every
-    # Linux x64 job routes through FORGE_POOL_LABELS or FORGE_QUICK_LABELS
-    # with ubuntu-24.04 fallback only for forks, hosted kill-switch, or outage.
+    # Linux x64 job routes through the unified `route` job or FORGE_QUICK_LABELS.
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
         actual = {
             job_id
@@ -109,7 +105,7 @@ def test_no_linux_job_is_pinned_to_a_hosted_runner(workflow: str) -> None:
     ("workflow", "job_id"),
     [(w, j) for w, jobs in sorted(EXPECTED.items()) for j in sorted(jobs)],
 )
-def test_linux_job_routes_through_its_fleet_kill_switch(
+def test_linux_job_routes_through_the_unified_router(
     workflow: str, job_id: str
 ) -> None:
     assert _jobs(workflow)[job_id]["runs-on"] == EXPECTED[workflow][job_id]
@@ -130,44 +126,74 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def test_dell_pool_availability_is_probed_once_by_a_shared_selector() -> None:
-    selector = _jobs("_ci-cross-build-linux.yml")["fleet"]
+def test_reusable_router_runs_forge_route_on_forge_quick() -> None:
+    selector = _jobs("_ci-cross-build-linux.yml")["route"]
     assert selector["runs-on"] == QUICK
     assert selector["timeout-minutes"] <= 2
     assert selector["continue-on-error"] is True
-    assert selector["outputs"]["pool-unavailable"] == (
-        "${{ steps.route.outputs.pool-unavailable }}"
+    assert "container" not in selector and "services" not in selector
+    assert "runs-on" in selector["outputs"]
+    checkout = next(
+        step
+        for step in selector["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
     )
-    route = next(step for step in selector["steps"] if step.get("id") == "route")
-    assert "fleet_route.py" in route["run"]
-    assert SAME_REPO in route["if"]
-    assert "vars.FORGE_POOL_MODE != 'hosted'" in route["if"]
-    assert "vars.FORGE_POOL_LABELS != ''" in route["if"]
+    assert (
+        checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    )
+    policy = next(step for step in selector["steps"] if step.get("id") == "policy")
+    assert "forge_route.py" in policy["run"]
 
 
-def test_all_direct_pool_jobs_read_dispatcher_availability() -> None:
+def test_ci_yml_route_job_unifies_policy_and_lint_lease() -> None:
+    jobs = _jobs("ci.yml")
+    assert "fleet" not in jobs
+    assert "lint-pool" not in jobs
+    router = jobs["route"]
+    assert router["runs-on"] == QUICK
+    assert router["timeout-minutes"] <= 2
+    assert router["continue-on-error"] is True
+    assert "container" not in router and "services" not in router
+    assert router["permissions"]["id-token"] == "write"
+    checkout = next(
+        step
+        for step in router["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert (
+        checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    )
+    policy = next(step for step in router["steps"] if step.get("id") == "policy")
+    assert "forge_route.py" in policy["run"]
+    lint_step = next(step for step in router["steps"] if step.get("id") == "lint")
+    assert (
+        lint_step["uses"]
+        == "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
+    )
+    assert lint_step["if"] == "${{ steps.policy.outputs.lease-eligible == 'true' }}"
+
+
+def test_no_workflow_has_inline_forge_pool_labels_runs_on_expressions() -> None:
+    # soldr#4653 Phase 2: all inline `fromJSON(vars.FORGE_POOL_LABELS)` runs-on
+    # expressions are replaced by `fromJSON(needs.route.outputs.<key>)`.
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
         jobs = _jobs(workflow.name)
         for name, job in jobs.items():
             runs_on = job.get("runs-on")
-            if (
-                not isinstance(runs_on, str)
-                or "fromJSON(vars.FORGE_POOL_LABELS)" not in runs_on
-            ):
-                continue
-            assert SAME_REPO in runs_on, (workflow.name, name)
-            assert "vars.FORGE_POOL_MODE != 'hosted'" in runs_on, (workflow.name, name)
-            assert "vars.FORGE_POOL_LABELS != ''" in runs_on, (workflow.name, name)
-            assert "pool-unavailable" in runs_on or "pool_unavailable" in runs_on
-            if "needs.fleet.outputs.pool-unavailable" in runs_on:
-                assert "fleet" in _needs(job)
-                if workflow.name == "_ci-cross-build-linux.yml":
+            if isinstance(runs_on, str):
+                assert "fromJSON(vars.FORGE_POOL_LABELS)" not in runs_on, (
+                    workflow.name,
+                    name,
+                )
+            if isinstance(runs_on, str) and "needs.route.outputs." in runs_on:
+                assert "route" in _needs(job), (workflow.name, name)
+                if workflow.name in ("ci.yml", "_ci-cross-build-linux.yml"):
                     continue
                 assert (
-                    jobs["fleet"]["uses"]
+                    jobs["route"]["uses"]
                     == "./.github/workflows/_ci-cross-build-linux.yml"
                 )
-                assert jobs["fleet"]["with"] == {"route_only": True}
+                assert jobs["route"]["with"] == {"route_only": True}
 
 
 @pytest.mark.parametrize(
@@ -176,16 +202,15 @@ def test_all_direct_pool_jobs_read_dispatcher_availability() -> None:
         (w, j)
         for w, jobs in sorted(EXPECTED.items())
         for j, r in sorted(jobs.items())
-        if r == POOL
+        if r in (ROUTED, ROUTED_LINT)
     ],
 )
-def test_pool_jobs_read_the_selector(workflow: str, job_id: str) -> None:
-    assert "fleet" in _needs(_jobs(workflow)[job_id])
+def test_routed_jobs_depend_on_route(workflow: str, job_id: str) -> None:
+    assert "route" in _needs(_jobs(workflow)[job_id])
 
 
-def test_ci_pre_has_no_pool_jobs() -> None:
-    # ci-pre waits on nothing in ci.yml (zackees/ci.yml#23). Its only pool
-    # job (the retired ci-attestations publisher) took a selector copy; the
-    # remaining cache-control jobs all run on forge-quick.
+def test_ci_pre_has_no_route_job() -> None:
+    # ci-pre waits on nothing in ci.yml (zackees/ci.yml#23).
+    assert "route" not in _jobs("ci-pre.yml")
     assert "fleet" not in _jobs("ci-pre.yml")
     assert "needs" not in _jobs("ci.yml")["ci-pre"]

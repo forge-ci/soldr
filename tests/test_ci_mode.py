@@ -29,7 +29,7 @@ def _job(name: str) -> str:
 
 def test_owner_attestation_controls_lint_and_is_required() -> None:
     job = _job("ci-mode")
-    assert "needs: [fleet, owner-attestation]" in job
+    assert "needs: [route, owner-attestation]" in job
     assert "needs.owner-attestation.outputs.verified" in job
     assert "needs.ci-mode.outputs.skip_lint != 'true'" in _job("lint")
     assert "github.event_name == 'merge_group' && steps.gate.outputs.skip_lint" in job
@@ -172,8 +172,6 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert scheduled == set(full_jobs) | {
         "ci-mode",
         "lint",
-        # #4651: the leased-runner selector Lint runs on.
-        "lint-pool",
         "build-linux-x64",
         "e2e-linux-x64",
         "full-coverage",
@@ -189,8 +187,8 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "owner-attestation",
         "python-tests",
         "signed-lint",
-        # Dell-outage fallback: the one pool-select call (fleet_route.py).
-        "fleet",
+        # Unified runner router (#4653: forge_route.py + actions/pool-select).
+        "route",
         # GEN-022 (forge-ci/ci.yml#405/#409): merge-queue housekeeping,
         # event-scoped and independent of CI mode.
         "cancel-superseded",

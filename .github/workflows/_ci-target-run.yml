@@ -13,10 +13,10 @@ name: CI target run (download + nextest run)
 on:
   workflow_call:
     inputs:
-      pool_unavailable:
+      pool_runs_on:
         type: string
-        default: "true"
-        description: Whether Signal confirmed the Dell pool unavailable.
+        default: ""
+        description: Pre-routed JSON runs-on value from the caller's route job.
       target:
         type: string
         required: true
@@ -109,7 +109,7 @@ permissions:
 jobs:
   target-run:
     name: target-run ${{ inputs.target }} (${{ matrix.replay.label }})
-    runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runs_on }}
+    runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' && fromJSON(inputs.pool_runs_on) || inputs.runs_on }}
     permissions:
       contents: read
       id-token: write
