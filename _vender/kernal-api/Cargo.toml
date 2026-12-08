@@ -426,7 +426,7 @@ prost-types = { version = "=0.14.4", optional = true }
 # the exact set of supported hosts/filesystems this release covers.
 reflink-copy = { version = "=0.1.30", optional = true }
 serde = { version = "=1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "=1.0.151", optional = true, features = ["raw_value"] }
+serde_json = { version = "=1.0.157", optional = true, features = ["raw_value"] }
 sha2 = { version = "=0.10.9", optional = true }
 tar = { version = "=0.4.46", optional = true }
 # Keep relocated Soldr executables independent of a host liblzma.
