@@ -391,6 +391,12 @@ fn signal_done(signal: &(Mutex<bool>, Condvar)) {
 }
 
 fn load_stored(load_path: &std::path::Path) -> Vec<(String, UnitMemory)> {
+    // soldr#4684: on a fresh cache root there is no stored history to load;
+    // avoid opening and creating `state.sqlite3` in parallel with startup
+    // `TargetRegistry::open`.
+    if !load_path.exists() {
+        return Vec::new();
+    }
     let db = match crate::cache_lib::state_store::open_state_db(load_path) {
         Ok(db) => db,
         Err(error) => {

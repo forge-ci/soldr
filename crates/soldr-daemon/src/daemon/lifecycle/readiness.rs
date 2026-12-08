@@ -78,15 +78,17 @@ struct RetryOutcome {
     claim_observed: bool,
 }
 
-fn retry_status_until_ready<F, R>(
+fn retry_status_until_ready<F, R, L>(
     mut status: F,
     mut retiring_route_is_verified: R,
+    mut pid_is_alive: L,
     timeout: Duration,
     require_verified_identity: bool,
 ) -> RetryOutcome
 where
     F: FnMut() -> Result<crate::daemon::protocol::StatusInfo, crate::daemon::client::ClientError>,
     R: FnMut() -> Option<(u32, u64)>,
+    L: FnMut(u32) -> bool,
 {
     let started = Instant::now();
     let mut probes = 0u32;
@@ -130,6 +132,18 @@ where
             {
                 std::thread::sleep(Duration::from_millis(25));
             }
+            // soldr#4688: on a negotiated start, a transient `NotRunning`
+            // (for example, a Windows named pipe momentarily unavailable while
+            // the control-endpoint pool warms up) must be retried while the
+            // claimed daemon process is still alive; if the process has exited,
+            // fail immediately instead of burning the 120 s budget.
+            Err(crate::daemon::client::ClientError::NotRunning)
+                if require_verified_identity
+                    && expected.is_some_and(|(pid, _)| pid_is_alive(pid))
+                    && started.elapsed() < timeout =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
             Err(error) => break Err(error),
         }
     };
@@ -154,6 +168,30 @@ where
     retry_status_until_ready(
         status,
         retiring_route_is_verified,
+        crate::platform::process::inspect::is_alive,
+        timeout,
+        require_verified_identity,
+    )
+    .result
+}
+
+#[cfg(test)]
+pub(crate) fn status_with_retiring_retry_and_liveness<F, R, L>(
+    status: F,
+    retiring_route_is_verified: R,
+    pid_is_alive: L,
+    timeout: Duration,
+    require_verified_identity: bool,
+) -> Result<crate::daemon::protocol::StatusInfo, crate::daemon::client::ClientError>
+where
+    F: FnMut() -> Result<crate::daemon::protocol::StatusInfo, crate::daemon::client::ClientError>,
+    R: FnMut() -> Option<(u32, u64)>,
+    L: FnMut(u32) -> bool,
+{
+    retry_status_until_ready(
+        status,
+        retiring_route_is_verified,
+        pid_is_alive,
         timeout,
         require_verified_identity,
     )
@@ -183,6 +221,7 @@ pub fn status_after_negotiated_route(
     let outcome = retry_status_until_ready(
         || crate::daemon::client::status(sock_path),
         || negotiated_route_identity(paths, backend_pipe, daemon_version),
+        crate::platform::process::inspect::is_alive,
         timeout,
         true,
     );

@@ -610,7 +610,17 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
                     return Ok(())
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(fs::create_dir(&target)?)
+                    match fs::create_dir(&target) {
+                        Ok(()) => return Ok(()),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            let existing = fs::symlink_metadata(&target)?;
+                            if existing.is_dir() && !links::is_link_or_reparse(&existing) {
+                                return Ok(());
+                            }
+                            return Err(invalid("cache directory overlaps a non-directory").into());
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 Ok(_) => return Err(invalid("cache directory overlaps a non-directory").into()),
                 Err(error) => return Err(error.into()),
