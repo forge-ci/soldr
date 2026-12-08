@@ -1,0 +1,1187 @@
+"""Tests for `.github/scripts/forge_env.py` (soldr#4653).
+
+Covers the normalized `FORGE_ENV_VERSION=1` contract across every runner and
+trust scenario, golden contract key pinning, workflow wiring for `ci.yml`
+(`lint`) and `_build-and-test.yml`, and the ported node-cache slot, Dylint
+attachment (including soldr#4661 pair-completeness), staging, freshness, and
+version-scoping invariants.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SCRIPT = REPO_ROOT / ".github" / "scripts" / "forge_env.py"
+GOLDEN_CONTRACT = REPO_ROOT / "tests" / "fixtures" / "forge_env_contract_v1.json"
+
+HOST_CI = "${{ env.SOLDR_CACHE_DIR }}"
+
+ACTIONS_CACHE_STEPS = (
+    "Restore Tier-2 zccache object store (soldr#3039)",
+    "Restore Dylint libraries and analysis trees",
+    "Restore Dylint driver and prepared-plan marker",
+    "Save Dylint driver and prepared-plan marker",
+    "Save Dylint libraries and analysis trees (soldr#3047)",
+    "Save Tier-2 zccache object store (soldr#3102)",
+)
+FRESHNESS_LOOKUP_STEPS = (
+    "Check Actions cache freshness (dylint-trees, soldr#4442)",
+    "Check Actions cache freshness (dylint-driver, soldr#4442)",
+)
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("forge_env", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["forge_env"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _step_body(workflow: str, step_name: str) -> str:
+    start = workflow.index(f"- name: {step_name}")
+    nxt = workflow.find("\n      - name: ", start + 1)
+    return workflow[start : nxt if nxt != -1 else len(workflow)]
+
+
+@dataclass(frozen=True)
+class KvEntry:
+    """One parsed ``KEY=VALUE`` entry."""
+
+    key: str
+    value: str
+
+
+@dataclass(frozen=True)
+class EnvSnapshot:
+    """Parsed ``KEY=VALUE`` lines from a ``GITHUB_ENV`` or ``GITHUB_OUTPUT`` file."""
+
+    entries: tuple[KvEntry, ...]
+
+    def __getitem__(self, key: str) -> str:
+        for entry in reversed(self.entries):
+            if entry.key == key:
+                return entry.value
+        raise KeyError(key)
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        for entry in reversed(self.entries):
+            if entry.key == key:
+                return entry.value
+        return default
+
+
+def _read_kv(path: Path) -> EnvSnapshot:
+    entries: list[KvEntry] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        key, value = line.split("=", 1)
+        entries.append(KvEntry(key=key, value=value))
+    return EnvSnapshot(entries=tuple(entries))
+
+
+def _populate_dylint_workspace(workspace: Path, marker: str = "ok") -> None:
+    for tree in ("libraries", "target"):
+        out = workspace / "target" / "dylint" / tree / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "artifact.o").write_text(marker, encoding="utf-8")
+
+
+def _assert_contract_domains(env_map: EnvSnapshot) -> None:
+    golden = json.loads(GOLDEN_CONTRACT.read_text(encoding="utf-8"))
+    for key, allowed in golden["domains"].items():
+        assert env_map[key] in allowed, (key, env_map[key])
+
+
+def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> None:
+    env = _read_kv(github_env)
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert workflow.count("uses: actions/cache/") == len(ACTIONS_CACHE_STEPS) + len(
+        FRESHNESS_LOOKUP_STEPS
+    )
+    for name in ACTIONS_CACHE_STEPS:
+        body = _step_body(workflow, name)
+        is_restore = name.startswith("Restore")
+        gate = "FORGE_SEED_FROM_ACTIONS" if is_restore else "FORGE_SAVE_TO_ACTIONS"
+        if_line = next(
+            line.strip() for line in body.splitlines() if line.strip().startswith("if:")
+        )
+        assert f"env.{gate} == '1'" in if_line, name
+        assert (env.get(gate) == "1") == (restores if is_restore else saves), name
+    for name in FRESHNESS_LOOKUP_STEPS:
+        body = _step_body(workflow, name)
+        assert "lookup-only: true" in body, name
+        assert "env.FORGE_CACHE_MODE == 'node'" in body, name
+        assert "github.ref == 'refs/heads/main'" in body, name
+
+
+# ---------------------------------------------------------------------------
+# Golden contract pinning
+# ---------------------------------------------------------------------------
+
+
+def test_golden_contract_keys_are_pinned() -> None:
+    mod = _load_script()
+    golden = json.loads(GOLDEN_CONTRACT.read_text(encoding="utf-8"))
+    assert mod.CONTRACT_VERSION == golden["contract_version"]
+    assert list(mod.CONTRACT_ENV_KEYS) == golden["env_keys"]
+    assert list(mod.CONTRACT_OUTPUT_KEYS) == golden["output_keys"]
+
+
+def test_probe_writes_exact_golden_keys_to_env_and_output(tmp_path: Path) -> None:
+    mod = _load_script()
+    golden = json.loads(GOLDEN_CONTRACT.read_text(encoding="utf-8"))
+    github_env = tmp_path / "github-env"
+    github_output = tmp_path / "github-output"
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_NAME": "GitHub Actions 1",
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+        "GITHUB_OUTPUT": str(github_output),
+    }
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+
+    env_lines = github_env.read_text(encoding="utf-8").splitlines()
+    out_lines = github_output.read_text(encoding="utf-8").splitlines()
+    assert [line.split("=", 1)[0] for line in env_lines] == (
+        golden["env_keys"] + golden["derived_cache_env_keys"]
+    )
+    assert [line.split("=", 1)[0] for line in out_lines] == golden["output_keys"]
+    _assert_contract_domains(_read_kv(github_env))
+
+
+# ---------------------------------------------------------------------------
+# Probe matrix: leased Dell, PR clone/RO/scratch, fork, legacy JIT, hosted, crash
+# ---------------------------------------------------------------------------
+
+
+def test_trusted_push_on_leased_dell_cold_and_warm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    github_output = tmp_path / "github-output"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-3",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+        "GITHUB_OUTPUT": str(github_output),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    mod.probe(env, "x86_64-unknown-linux-gnu", rt, ws)
+    out = capsys.readouterr().out
+    assert "::warning::" not in out
+
+    expected_root = (
+        node / "zccache" / "soldr-host-ci" / "x86_64-unknown-linux-gnu" / "host-ci"
+    ).resolve()
+    assert github_env.read_text(encoding="utf-8").splitlines() == [
+        "FORGE_ENV_VERSION=1",
+        "FORGE_CI=1",
+        "FORGE_LEASED=1",
+        "FORGE_TRUST=trusted",
+        "FORGE_CACHE_MODE=node",
+        f"FORGE_CACHE_ROOT={expected_root}",
+        "FORGE_CACHE_WARM=0",
+        "FORGE_COOK=on",
+        "FORGE_SEED_FROM_ACTIONS=1",
+        "FORGE_SAVE_TO_ACTIONS=0",
+        "FORGE_REASON=node-runner-slot-trusted",
+        f"SOLDR_CACHE_DIR={expected_root}",
+        f"ZCCACHE_CACHE_DIR={expected_root / 'cache' / 'zccache'}",
+    ]
+    _assert_cache_gates(github_env, restores=True, saves=False)
+
+    # Populate both Dylint trees and release with success -> next run is warm.
+    _populate_dylint_workspace(ws)
+    assert mod.attach_dylint(rt, ws) is True
+    mod.release(rt, success=True)
+
+    github_env.write_text("", encoding="utf-8")
+    github_output.write_text("", encoding="utf-8")
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt2", tmp_path / "ws2")
+    warm_env = _read_kv(github_env)
+    assert warm_env["FORGE_CACHE_MODE"] == "node"
+    assert warm_env["FORGE_CACHE_WARM"] == "1"
+    assert warm_env["FORGE_COOK"] == "on"
+    assert warm_env["FORGE_SEED_FROM_ACTIONS"] == "0"
+    assert warm_env["FORGE_SAVE_TO_ACTIONS"] == "0"
+    _assert_cache_gates(github_env, restores=False, saves=False)
+
+
+def test_same_repo_pr_with_writable_zccache_clone_uses_node_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#4618: internal PR with private writable zccache clone."""
+    mod = _load_script()
+    clone = tmp_path / "zccache-clone"
+    clone.mkdir()
+    github_env = tmp_path / "github-env"
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "repository": {"full_name": "forge-ci/soldr"},
+                "pull_request": {"head": {"repo": {"full_name": "forge-ci/soldr"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-4",
+        "RUNNER_LABELS": "self-hosted,lease:abc123",
+        "FORGE_NODE_CACHE_TRUST": "internal",
+        "FORGE_NODE_CACHE_RO_SOLDR": str(tmp_path / "ro-soldr"),
+        "FORGE_NODE_CACHE_RO_CARGO": str(tmp_path / "ro-cargo"),
+        "FORGE_NODE_CACHE_RO_RUSTUP": str(tmp_path / "ro-rustup"),
+        "FORGE_NODE_CACHE_DISABLED_REASON": "readonly:soldr,readonly:cargo,readonly:rustup",
+        "ZCCACHE_CACHE_DIR": str(clone),
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_REPOSITORY": "forge-ci/soldr",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    mod.probe(env, "x86_64-unknown-linux-gnu", rt, ws)
+    assert "::warning::" not in capsys.readouterr().out
+
+    got = _read_kv(github_env)
+    expected_root = (
+        clone.resolve() / "soldr-host-ci" / "x86_64-unknown-linux-gnu" / "host-ci"
+    )
+    assert got["FORGE_CI"] == "1"
+    assert got["FORGE_LEASED"] == "1"
+    assert got["FORGE_TRUST"] == "internal"
+    assert got["FORGE_CACHE_MODE"] == "node"
+    assert got["FORGE_CACHE_ROOT"] == str(expected_root)
+    assert got["FORGE_COOK"] == "on"
+    assert got["FORGE_SEED_FROM_ACTIONS"] == "1"
+    assert got["FORGE_SAVE_TO_ACTIONS"] == "0"
+    assert got["SOLDR_CACHE_DIR"] == str(expected_root)
+    assert got["ZCCACHE_CACHE_DIR"] == str(expected_root / "cache" / "zccache")
+    mod.release(rt, success=True)
+
+
+def test_same_repo_pr_read_only_and_pr_scratch_use_actions_mode(
+    tmp_path: Path,
+) -> None:
+    mod = _load_script()
+    scratch = tmp_path / "pr-scratch"
+    scratch.mkdir()
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-5",
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "internal",
+        "FORGE_NODE_CACHE_PR_SCRATCH": str(scratch),
+        "FORGE_NODE_CACHE_RO_SOLDR": str(tmp_path / "ro-soldr"),
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    mod.probe(env, "x86_64-unknown-linux-gnu", rt, ws)
+    got = _read_kv(github_env)
+    expected_root = scratch.resolve() / ".soldr-host-ci" / "x86_64-unknown-linux-gnu"
+    assert got["FORGE_CI"] == "1"
+    assert got["FORGE_LEASED"] == "1"
+    assert got["FORGE_TRUST"] == "internal"
+    assert got["FORGE_CACHE_MODE"] == "actions"
+    assert got["FORGE_CACHE_ROOT"] == str(expected_root)
+    assert got["FORGE_COOK"] == "off"
+    assert got["FORGE_SEED_FROM_ACTIONS"] == "1"
+    assert got["FORGE_SAVE_TO_ACTIONS"] == "0"
+    # Release removes the fallback domain on scratch.
+    mod.release(rt)
+    assert not expected_root.exists()
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "zccache-missing",
+        "zccache-not-a-dir",
+        "no-trust-class",
+        "unknown-trust-class",
+        "untrusted-class",
+    ],
+)
+def test_pr_without_usable_zccache_clone_falls_back_to_actions(
+    tmp_path: Path, shape: str
+) -> None:
+    mod = _load_script()
+    clone = tmp_path / "zccache-clone"
+    clone.mkdir()
+    github_env = tmp_path / "github-env"
+    env: dict[str, str] = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-dyn-forge-ci-6",
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "internal",
+        "ZCCACHE_CACHE_DIR": str(clone),
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(github_env),
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+    }
+    if shape == "zccache-missing":
+        del env["ZCCACHE_CACHE_DIR"]
+    elif shape == "zccache-not-a-dir":
+        env["ZCCACHE_CACHE_DIR"] = str(tmp_path / "absent")
+    elif shape == "no-trust-class":
+        del env["FORGE_NODE_CACHE_TRUST"]
+    elif shape == "unknown-trust-class":
+        env["FORGE_NODE_CACHE_TRUST"] = "untrusted"
+    else:
+        env["FORGE_NODE_CACHE_TRUST"] = "fork"
+
+    mod.probe(env, "x", tmp_path / "rt", tmp_path / "ws")
+    got = _read_kv(github_env)
+    assert got["FORGE_CACHE_MODE"] == "actions"
+    assert got["FORGE_COOK"] == "off"
+    assert got["FORGE_SEED_FROM_ACTIONS"] == "1"
+    assert got["FORGE_SAVE_TO_ACTIONS"] == "0"
+    assert not (clone / "soldr-host-ci").exists()
+
+
+def test_fork_pr_never_uses_node_cache_or_saves(tmp_path: Path) -> None:
+    mod = _load_script()
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "repository": {"full_name": "forge-ci/soldr"},
+                "pull_request": {"head": {"repo": {"full_name": "outsider/soldr"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_NAME": "GitHub Actions 4",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_REPOSITORY": "forge-ci/soldr",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_ENV": str(github_env),
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+    }
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+    got = _read_kv(github_env)
+    assert got["FORGE_CI"] == "0"
+    assert got["FORGE_LEASED"] == "0"
+    assert got["FORGE_TRUST"] == "fork"
+    assert got["FORGE_CACHE_MODE"] == "actions"
+    assert got["FORGE_COOK"] == "off"
+    assert got["FORGE_SEED_FROM_ACTIONS"] == "1"
+    assert got["FORGE_SAVE_TO_ACTIONS"] == "0"
+    assert got["FORGE_REASON"] == "fork-pr"
+
+
+@pytest.mark.parametrize(
+    "fork_signal",
+    ["dell-fork-flag", "pull-request-target", "corrupt-event-json", "missing-base"],
+)
+def test_fork_signals_fail_closed_even_on_dell_with_node_cache(
+    tmp_path: Path, fork_signal: str
+) -> None:
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-7",
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+        "GITHUB_ENV": str(github_env),
+    }
+    if fork_signal == "dell-fork-flag":
+        env["FORGE_PR_IS_FORK"] = "1"
+    elif fork_signal == "pull-request-target":
+        env["GITHUB_EVENT_NAME"] = "pull_request_target"
+    elif fork_signal == "corrupt-event-json":
+        bad = tmp_path / "bad.json"
+        bad.write_text("{not-json", encoding="utf-8")
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+        env["GITHUB_EVENT_PATH"] = str(bad)
+    else:
+        missing_base = tmp_path / "missing-base.json"
+        missing_base.write_text(
+            json.dumps({"pull_request": {"head": {"repo": {"full_name": "a/b"}}}}),
+            encoding="utf-8",
+        )
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+        env["GITHUB_EVENT_PATH"] = str(missing_base)
+
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+    got = _read_kv(github_env)
+    assert got["FORGE_TRUST"] == "fork"
+    assert got["FORGE_CACHE_MODE"] == "actions"
+    assert got["FORGE_COOK"] == "off"
+    assert got["FORGE_SAVE_TO_ACTIONS"] == "0"
+
+
+def test_cache_disable_sets_mode_none(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "FORGE_CACHE_DISABLE": "1",
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(env, "x", tmp_path / "rt", tmp_path / "ws")
+    assert contract.cache_mode == "none"
+    assert contract.cook == "off"
+    assert contract.seed_from_actions is False
+    assert contract.save_to_actions is False
+    assert contract.reason == "cache-disabled"
+    _assert_contract_domains(_read_kv(github_env))
+
+
+def test_legacy_jit_dell_without_lease_warns_loudly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-10",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "FORGE_REPO_CACHE_SKIPPED": "no-lease",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+    stdout = capsys.readouterr().out
+    assert "::warning::" in stdout
+    assert "legacy-jit-no-lease" in stdout
+
+    got = _read_kv(github_env)
+    assert got["FORGE_CI"] == "1"
+    assert got["FORGE_LEASED"] == "0"
+    assert got["FORGE_TRUST"] == "trusted"
+    assert got["FORGE_CACHE_MODE"] == "node"
+    assert got["FORGE_COOK"] == "on"
+    assert "legacy-jit-no-lease" in got["FORGE_REASON"]
+
+
+def test_hosted_main_push_uses_actions_cache_with_cook_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_NAME": "GitHub Actions 99",
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+    assert "::warning::" not in capsys.readouterr().out
+    expected_root = (
+        tmp_path / "rws" / ".soldr-host-ci" / "x86_64-unknown-linux-gnu"
+    ).resolve()
+    assert github_env.read_text(encoding="utf-8").splitlines() == [
+        "FORGE_ENV_VERSION=1",
+        "FORGE_CI=0",
+        "FORGE_LEASED=0",
+        "FORGE_TRUST=hosted",
+        "FORGE_CACHE_MODE=actions",
+        f"FORGE_CACHE_ROOT={expected_root}",
+        "FORGE_CACHE_WARM=0",
+        "FORGE_COOK=off",
+        "FORGE_SEED_FROM_ACTIONS=1",
+        "FORGE_SAVE_TO_ACTIONS=1",
+        "FORGE_REASON=hosted-github",
+        f"SOLDR_CACHE_DIR={expected_root}",
+        f"ZCCACHE_CACHE_DIR={expected_root / 'cache' / 'zccache'}",
+    ]
+    _assert_cache_gates(github_env, restores=True, saves=True)
+
+
+def test_probe_crash_falls_back_to_hosted_safe_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+
+    def explode(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("boom during probe")
+
+    monkeypatch.setattr(mod, "_acquire_node_slot", explode)
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-1",
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(tmp_path / "node"),
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(
+        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+    )
+    stdout = capsys.readouterr().out
+    assert "::warning::" in stdout
+    assert "boom during probe" in stdout
+    assert contract.forge_ci is False
+    assert contract.leased is False
+    assert contract.trust == "hosted"
+    assert contract.cache_mode == "actions"
+    assert contract.cook == "off"
+    assert contract.save_to_actions is False
+    assert contract.reason == "probe-error:RuntimeError"
+
+    got = _read_kv(github_env)
+    assert got["FORGE_CI"] == "0"
+    assert got["FORGE_CACHE_MODE"] == "actions"
+    assert got["FORGE_COOK"] == "off"
+    assert got["FORGE_REASON"] == "probe-error:RuntimeError"
+    _assert_contract_domains(got)
+
+
+def test_probe_symlinked_fallback_root_degrades_to_none_without_crashing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    rt = tmp_path / "rt"
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    fallback_parent = rt / "soldr-host-ci"
+    fallback_parent.mkdir(parents=True)
+    (fallback_parent / "x").symlink_to(real_dir, target_is_directory=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(env, "x", rt, tmp_path / "ws")
+    assert "::warning::" in capsys.readouterr().out
+    assert contract.cache_mode == "none"
+    assert contract.cache_root == ""
+    assert contract.seed_from_actions is False
+    assert contract.save_to_actions is False
+    assert contract.reason == "probe-error:ValueError"
+    _assert_contract_domains(_read_kv(github_env))
+
+
+def test_unknown_upstream_forge_env_version_emits_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    env = {
+        "FORGE_ENV_VERSION": "99",
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.probe(env, "x", tmp_path / "rt", tmp_path / "ws")
+    stdout = capsys.readouterr().out
+    assert "::warning::" in stdout
+    assert "FORGE_ENV_VERSION='99'" in stdout
+    assert _read_kv(github_env)["FORGE_ENV_VERSION"] == "1"
+
+
+# ---------------------------------------------------------------------------
+# Ported node-cache slot, mountinfo, Dylint (#4661), staging, freshness, scope
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_shared_soldr_root_leases_slots_and_falls_back_when_busy(
+    tmp_path: Path,
+) -> None:
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    shared_node.mkdir()
+    for i in range(mod.SLOTS):
+        gh_env = tmp_path / f"env-{i}"
+        env = {
+            "FORGE_NODE_CACHE": "1",
+            "SOLDR_CACHE_DIR": str(shared_node),
+            "GITHUB_ENV": str(gh_env),
+        }
+        contract = mod.probe(env, "x", tmp_path / f"rt{i}", tmp_path / f"ws{i}")
+        assert contract.cache_mode == "node"
+        assert Path(contract.cache_root).parent.name == f"slot-{i}"
+
+    # All 4 slots busy -> falls back to actions/cache workspace domain.
+    late_env_file = tmp_path / "late-env"
+    late_env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "RUNNER_WORKSPACE": str(tmp_path / "runner-workspace"),
+        "GITHUB_ENV": str(late_env_file),
+    }
+    late = mod.probe(late_env, "x", tmp_path / "late", tmp_path / "wsl")
+    assert late.cache_mode == "actions"
+    assert late.cook == "off"
+    assert "slots-busy" in late.reason
+    root = tmp_path / "runner-workspace" / ".soldr-host-ci" / "x"
+    assert Path(late.cache_root) == root
+    _assert_cache_gates(late_env_file, restores=True, saves=True)
+
+    (root / "cache-object").touch()
+    mod.release(tmp_path / "late")
+    assert not root.exists()
+    assert not (tmp_path / "late" / mod.FALLBACK_STATE_FILE).exists()
+
+    # Releasing slot-0 makes it available again.
+    mod.release(tmp_path / "rt0")
+    reused_env_file = tmp_path / "reused-env"
+    reused = mod.probe(
+        {
+            "FORGE_NODE_CACHE": "1",
+            "SOLDR_CACHE_DIR": str(shared_node),
+            "GITHUB_ENV": str(reused_env_file),
+        },
+        "x",
+        tmp_path / "rt-reused",
+        tmp_path / "ws-reused",
+    )
+    assert reused.cache_mode == "node"
+    assert Path(reused.cache_root).parent.name == "slot-0"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_workspace_fallback_uses_deepest_mount_and_skips_tmpfs(
+    tmp_path: Path,
+) -> None:
+    mod = _load_script()
+    runner_workspace = tmp_path / "runner work"
+    workspace_parent = tmp_path / "workspace"
+    runner_temp = tmp_path / "temp"
+    github_env = tmp_path / "github-env"
+    mountinfo = tmp_path / "mountinfo"
+    mounts = [
+        "1 0 0:1 / / rw - overlay overlay rw",
+        rf"2 1 0:2 / {tmp_path}/runner\040work rw - tmpfs tmpfs rw",
+    ]
+    mountinfo.write_text("\n".join(mounts), encoding="utf-8")
+    env = {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_WORKSPACE": str(runner_workspace),
+        "GITHUB_WORKSPACE": str(workspace_parent / "repo"),
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(
+        env, "x", runner_temp, tmp_path / "ws", mountinfo_path=mountinfo
+    )
+    root = workspace_parent / ".soldr-host-ci" / "x"
+    assert Path(contract.cache_root) == root
+    mod.release(runner_temp)
+    assert not root.exists()
+
+    mounts.append(f"3 1 0:3 / {workspace_parent} rw - tmpfs tmpfs rw")
+    mountinfo.write_text("\n".join(mounts), encoding="utf-8")
+    github_env.write_text("", encoding="utf-8")
+    contract2 = mod.probe(
+        env, "x", runner_temp, tmp_path / "ws", mountinfo_path=mountinfo
+    )
+    assert Path(contract2.cache_root) == runner_temp / "soldr-host-ci" / "x"
+
+
+def test_select_reexports_cache_root_after_setup_soldr(tmp_path: Path) -> None:
+    mod = _load_script()
+    rt, ws = tmp_path / "runner-temp", tmp_path / "workspace"
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(env, "x", rt, ws)
+    root = Path(contract.cache_root)
+    assert root == (node / "zccache" / "soldr-host-ci" / "x" / "host-ci").resolve()
+    assert root.is_dir() and not root.is_symlink()
+
+    # Simulate setup-soldr overwriting SOLDR_CACHE_DIR / ZCCACHE_CACHE_DIR.
+    post_setup_env = {
+        "FORGE_CACHE_ROOT": str(root),
+        "FORGE_CACHE_MODE": "node",
+        "SOLDR_CACHE_DIR": str(rt / "setup-soldr-soldr"),
+        "ZCCACHE_CACHE_DIR": str(rt / "setup-soldr-soldr/cache/zccache"),
+        "GITHUB_ENV": str(github_env),
+    }
+    github_env.write_text("", encoding="utf-8")
+    selected = mod.select(post_setup_env)
+    assert selected == root
+    assert github_env.read_text(encoding="utf-8").splitlines() == [
+        f"SOLDR_CACHE_DIR={root}",
+        f"ZCCACHE_CACHE_DIR={root / 'cache' / 'zccache'}",
+    ]
+
+
+def test_runner_temp_cannot_claim_a_persistent_slot(tmp_path: Path) -> None:
+    mod = _load_script()
+    rt = tmp_path / "runner-temp"
+    github_env = tmp_path / "github-env"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(rt / "setup-soldr-soldr"),
+        "ZCCACHE_CACHE_DIR": str(rt / "setup-soldr-soldr/cache/zccache"),
+        "CARGO_HOME": str(tmp_path / "cargo"),
+        "RUSTUP_HOME": str(tmp_path / "rustup"),
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(env, "x", rt, tmp_path / "ws")
+    assert contract.cache_mode == "actions"
+    assert not (rt / mod.STATE_FILE).exists()
+
+
+@dataclass(frozen=True)
+class RestoredDylint:
+    runner_temp: Path
+    workspace: Path
+    source: Path
+    destination: Path
+
+
+@pytest.fixture
+def restored_dylint(tmp_path: Path) -> RestoredDylint:
+    runner_temp = tmp_path / "rt"
+    runner_temp.mkdir()
+    slot = tmp_path / "slot"
+    (runner_temp / "forge-node-cache-slot").write_text(str(slot), encoding="utf-8")
+    workspace = tmp_path / "ws"
+    restored = workspace / "target" / "dylint" / "libraries"
+    dest = slot / "dylint-trees" / "libraries"
+    for tree in ("libraries", "target"):
+        for base, content in (
+            (workspace / "target" / "dylint" / tree, "new"),
+            (slot / "dylint-trees" / tree, "old"),
+        ):
+            (base / "out").mkdir(parents=True)
+            (base / "out" / "artifact.o").write_text(content, encoding="utf-8")
+    (dest / "stale").touch()
+    return RestoredDylint(runner_temp, workspace, restored, dest)
+
+
+@pytest.mark.parametrize("read_only_dir", [False, True], ids=["file", "directory"])
+def test_attach_replaces_read_only_slot_tree(
+    restored_dylint: RestoredDylint, read_only_dir: bool
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    (dest / "out" / "artifact.o").chmod(0o444)
+    if read_only_dir:
+        (dest / "out").chmod(0o555)
+        dest.chmod(0o555)
+
+    _load_script().attach_dylint(restored_dylint.runner_temp, restored_dylint.workspace)
+
+    assert restored.is_symlink() and restored.resolve() == dest
+    assert (restored / "out" / "artifact.o").read_text(encoding="utf-8") == "new"
+    assert not (dest / "stale").exists()
+    assert {path.name for path in dest.parent.iterdir()} == {"libraries", "target"}
+
+
+@pytest.mark.parametrize("existing_slot", [True, False], ids=["warm", "cold"])
+def test_attach_interrupted_copy_leaves_slot_intact(
+    restored_dylint: RestoredDylint,
+    existing_slot: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    mod = _load_script()
+    if not existing_slot:
+        mod.shutil.rmtree(dest)
+
+    def interrupted_copy(src: Path, staging: Path, **_kwargs: object) -> None:
+        assert src == restored
+        staging.mkdir(exist_ok=True)
+        (staging / "partial").touch()
+        raise InterruptedError("interrupted restore")
+
+    monkeypatch.setattr(mod.shutil, "copytree", interrupted_copy)
+    assert (
+        mod.main(
+            [
+                "attach",
+                "--layer",
+                "dylint-trees",
+                "--runner-temp",
+                str(restored_dylint.runner_temp),
+                "--workspace",
+                str(restored_dylint.workspace),
+            ]
+        )
+        == 0
+    )
+
+    assert "::warning::" in capsys.readouterr().out
+    assert not restored.is_symlink()
+    assert (restored / "out" / "artifact.o").read_text(encoding="utf-8") == "new"
+    assert not any(path.name.startswith(".") for path in dest.parent.iterdir())
+    if existing_slot:
+        assert (dest / "out" / "artifact.o").read_text(encoding="utf-8") == "old"
+        assert not (dest / "partial").exists()
+    else:
+        assert not dest.exists()
+
+
+def test_attach_failed_promotion_restores_old_slot_tree(
+    restored_dylint: RestoredDylint,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    restored, dest = restored_dylint.source, restored_dylint.destination
+    rename = Path.rename
+
+    def fail_promotion(path: Path, target: Path) -> Path:
+        if path.name.endswith(".incoming"):
+            assert not dest.exists()
+            raise PermissionError("could not promote staged tree")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_promotion)
+    _load_script().attach_dylint(restored_dylint.runner_temp, restored_dylint.workspace)
+
+    assert "::warning::" in capsys.readouterr().out
+    assert (dest / "out" / "artifact.o").read_text(encoding="utf-8") == "old"
+    assert (dest / "stale").is_file()
+    assert not restored.is_symlink()
+    mod = _load_script()
+    mod.release(restored_dylint.runner_temp, success=True)
+    assert not (dest.parent.parent / mod.WARM).exists()
+
+
+def test_incomplete_dylint_pair_is_dropped_and_never_sealed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#4661: libraries populated with empty target must never seal or attach."""
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    node = tmp_path / "node"
+    node.mkdir()
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(node),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    contract = mod.probe(env, "x", rt, ws)
+    slot = Path(contract.cache_root).parent
+
+    # Only libraries is populated; target has an empty nested toolchain dir.
+    libs = ws / "target" / "dylint" / "libraries" / "nightly"
+    libs.mkdir(parents=True)
+    (libs / "liblint.so").write_bytes(b"elf")
+    (ws / "target" / "dylint" / "target" / "nightly-2026-08-15-x86_64").mkdir(
+        parents=True
+    )
+
+    assert mod.attach_dylint(rt, ws) is True
+    # Both slot dirs are dropped to empty instead of keeping an asymmetric pair.
+    assert list((slot / "dylint-trees" / "libraries").iterdir()) == []
+    assert list((slot / "dylint-trees" / "target").iterdir()) == []
+
+    # Even if libraries gets populated during the build while target only has
+    # an empty nested directory, release(success=True) refuses to write .warm.
+    (slot / "dylint-trees" / "libraries" / "stale.so").write_bytes(b"elf")
+    (slot / "dylint-trees" / "target" / "empty-subdir").mkdir()
+    mod.release(rt, success=True)
+    assert "::warning::" in capsys.readouterr().out
+    assert not (slot / mod.WARM).exists()
+
+
+def test_release_failure_never_seals_populated_dylint_pair(tmp_path: Path) -> None:
+    mod = _load_script()
+    node = tmp_path / "node"
+    node.mkdir()
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    contract = mod.probe(
+        {
+            "FORGE_NODE_CACHE": "1",
+            "SOLDR_CACHE_DIR": str(node),
+            "GITHUB_ENV": str(tmp_path / "github-env"),
+        },
+        "x",
+        rt,
+        ws,
+    )
+    slot = Path(contract.cache_root).parent
+    _populate_dylint_workspace(ws)
+    assert mod.attach_dylint(rt, ws) is True
+    mod.release(rt, success=False)
+    assert not (slot / mod.WARM).exists()
+
+
+def test_partial_dylint_tree_mutation_is_a_cold_miss(tmp_path: Path) -> None:
+    mod = _load_script()
+    github_env = tmp_path / "github-env"
+    node = tmp_path / "node"
+    node.mkdir()
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(node),
+        "GITHUB_ENV": str(github_env),
+    }
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    contract = mod.probe(env, "x", rt, ws)
+    slot = Path(contract.cache_root).parent
+    _populate_dylint_workspace(ws)
+    mod.attach_dylint(rt, ws)
+    deps = slot / "dylint-trees" / "target" / "debug" / "deps"
+    deps.mkdir(parents=True)
+    dependency = deps / "libonce_cell.rmeta"
+    dependency.write_bytes(b"metadata")
+    sibling = deps / "libproc_macro2.rlib"
+    sibling.write_bytes(b"library")
+    mod.release(rt, success=True)
+    assert (slot / mod.WARM).is_file()
+    dependency.unlink()
+
+    github_env.write_text("", encoding="utf-8")
+    next_ws = tmp_path / "next-ws"
+    next_contract = mod.probe(env, "x", rt, next_ws)
+    assert next_contract.cache_warm is False
+    assert next_contract.seed_from_actions is True
+    assert not (slot / mod.WARM).exists()
+    assert not (next_ws / "target" / "dylint" / "target").is_symlink()
+
+    # If Actions also misses, the compiler must see an empty tree.
+    mod.attach_dylint(rt, next_ws)
+    assert not sibling.exists()
+    assert (next_ws / "target" / "dylint" / "target").is_dir()
+
+
+def test_relative_actions_cache_stage_and_attach_roundtrip(tmp_path: Path) -> None:
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    ws.mkdir()
+    cache_dir.mkdir()
+
+    tier2_stage = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state" / "v1"
+    tier2_stage.mkdir(parents=True)
+    (tier2_stage / "obj.zst").write_text("cached-bytes", encoding="utf-8")
+
+    assert mod.attach_restored(ws, cache_dir, "tier-2") is True
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+    assert not cache_dir.is_symlink()
+    assert (
+        cache_dir / "cache" / "zccache" / "daemon-state" / "v1" / "obj.zst"
+    ).read_text(encoding="utf-8") == "cached-bytes"
+
+    assert mod.stage_save(ws, cache_dir, "tier-2") is True
+    assert (
+        ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state" / "v1" / "obj.zst"
+    ).read_text(encoding="utf-8") == "cached-bytes"
+    assert mod.main(["stage", "--cleanup", "--workspace", str(ws)]) == 0
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+
+    # Dylint driver layer roundtrip (drivers + prepared).
+    for rel, content in (("drivers/bin", "drv"), ("prepared/v1", "ok")):
+        p = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "dylint" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    assert mod.attach_restored(ws, cache_dir, "dylint-driver") is True
+    assert (cache_dir / "dylint" / "drivers" / "bin").read_text("utf-8") == "drv"
+    assert (cache_dir / "dylint" / "prepared" / "v1").read_text("utf-8") == "ok"
+    assert mod.stage_save(ws, cache_dir, "dylint-driver") is True
+    assert (ws / mod.ACTIONS_CACHE_STAGE_ROOT / "dylint" / "drivers" / "bin").read_text(
+        "utf-8"
+    ) == "drv"
+    mod.cleanup_stage(ws)
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+
+    link_cache = tmp_path / "linked-cache"
+    link_cache.symlink_to(cache_dir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        mod.attach_restored(ws, link_cache, "tier-2")
+
+
+def test_dell_main_freshness_probe_reports_missing_exact_entries(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_script()
+    records = mod.check_freshness(
+        {
+            "RUNNER_NAME": "dell-e640-1",
+            "FRESHNESS_DYLINT_TREES_KEY": "dylint-foundation-v2-linux-abc",
+            "FRESHNESS_DYLINT_TREES_HIT": "false",
+            "FRESHNESS_DYLINT_DRIVER_KEY": "dylint-driver-v1-linux-nightly",
+            "FRESHNESS_DYLINT_DRIVER_HIT": "true",
+        }
+    )
+    captured = capsys.readouterr().out
+    assert records[0].layer == "dylint-trees"
+    assert records[0].actions_cache_present is False
+    assert records[1].layer == "dylint-driver"
+    assert records[1].actions_cache_present is True
+    assert (
+        "::warning::actions cache fallback missing on main for dylint-trees" in captured
+    )
+    assert "missing on main for dylint-driver" not in captured
+
+
+def test_scope_version_separates_soldr_generations_on_a_node_cache(
+    tmp_path: Path,
+) -> None:
+    module = _load_script()
+    (tmp_path / "package.json").write_text('{"version": "9.8.7"}', encoding="utf-8")
+    github_env = tmp_path / "github_env"
+    root = tmp_path / "forge-cache" / "soldr"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(root),
+        "GITHUB_ENV": str(github_env),
+        "RUNNER_NAME": "dell-x-dyn forge/9",
+    }
+    module.scope_version(env, tmp_path)
+    scoped = root / "soldr-v9.8.7-dell-x-dyn_forge_9"
+    assert scoped.is_dir()
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+
+    module.scope_version({**env, "SOLDR_CACHE_DIR": str(scoped)}, tmp_path)
+    module.scope_version({"GITHUB_ENV": str(github_env)}, tmp_path)
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+    github_env.write_text("", encoding="utf-8")
+    module.scope_version(
+        {k: v for k, v in env.items() if k != "FORGE_NODE_CACHE"}, tmp_path
+    )
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+
+
+def test_main_scope_version_uses_cwd_not_parent_github_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cook-size-gate.yml runs `scope-version` with working-directory: soldr."""
+    mod = _load_script()
+    parent_ws = tmp_path / "gh-workspace"
+    soldr_dir = parent_ws / "soldr"
+    soldr_dir.mkdir(parents=True)
+    (soldr_dir / "package.json").write_text('{"version": "0.9.66"}', encoding="utf-8")
+    github_env = tmp_path / "github_env"
+    root = tmp_path / "forge-cache" / "soldr"
+    monkeypatch.chdir(soldr_dir)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(parent_ws))
+    monkeypatch.setenv("SOLDR_CACHE_DIR", str(root))
+    monkeypatch.setenv("GITHUB_ENV", str(github_env))
+    monkeypatch.setenv("RUNNER_NAME", "dell-cook-1")
+    assert mod.main(["scope-version", "--runner-temp", str(tmp_path / "rt")]) == 0
+    scoped = root / "soldr-v0.9.66-dell-cook-1"
+    assert scoped.is_dir()
+    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+
+
+# ---------------------------------------------------------------------------
+# Workflow contract guards (Lint + Linux test lane)
+# ---------------------------------------------------------------------------
+
+
+def test_build_and_test_workflow_reads_only_forge_env_contract() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "node_cache_domain.py" not in workflow
+    assert "node_cache_probe.py" not in workflow
+    assert "FORGE_NODE_CACHE_HELD" not in workflow
+    assert "FORGE_NODE_CACHE_WARM" not in workflow
+
+    tier2_restore = _step_body(workflow, ACTIONS_CACHE_STEPS[0])
+    tier2_save = _step_body(workflow, ACTIONS_CACHE_STEPS[5])
+    assert "path: .soldr-actions-cache/zccache-daemon-state" in tier2_restore
+    assert "path: .soldr-actions-cache/zccache-daemon-state" in tier2_save
+    assert HOST_CI not in tier2_restore and HOST_CI not in tier2_save
+
+    driver_restore = _step_body(workflow, ACTIONS_CACHE_STEPS[2])
+    driver_save = _step_body(workflow, ACTIONS_CACHE_STEPS[3])
+    for body in (driver_restore, driver_save):
+        assert ".soldr-actions-cache/dylint/drivers" in body
+        assert ".soldr-actions-cache/dylint/prepared" in body
+        assert HOST_CI not in body
+
+    trees = _step_body(workflow, ACTIONS_CACHE_STEPS[1])
+    assert "target/dylint/libraries" in trees and "target/dylint/target" in trees
+
+    probe_step = _step_body(workflow, "Probe forge environment")
+    domain = _step_body(workflow, "Select canonical host CI cache domain")
+    attach = _step_body(workflow, "Attach restored Dylint trees to the node cache slot")
+    release_step = _step_body(workflow, "Release forge environment (soldr#4653)")
+    trim_step = _step_body(
+        workflow,
+        "Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)",
+    )
+
+    assert "forge_env.py probe" in probe_step
+    assert "forge_env.py select" in domain
+    assert workflow.index(probe_step) < workflow.index("Setup pinned soldr toolchain")
+    assert workflow.index("Setup pinned soldr toolchain") < workflow.index(domain)
+    assert (
+        "if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_FROM_ACTIONS == '1'"
+        in attach
+    )
+    assert "forge_env.py attach --layer dylint-trees" in attach
+    assert workflow.index(ACTIONS_CACHE_STEPS[2]) < workflow.index(attach)
+    assert workflow.index(attach) < workflow.index("Snapshot Dylint library")
+    assert "if: always()" in release_step
+    assert "forge_env.py release" in release_step
+    assert "FORGE_JOB_STATUS: ${{ job.status }}" in release_step
+    assert workflow.index(trim_step) < workflow.index(release_step)
+    assert "FORGE_SAVE_TO_ACTIONS" not in trim_step
+    assert "--trim" in trim_step
+
+
+def test_lint_job_uses_forge_env_probe_and_cook_contract() -> None:
+    ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    lint_job = ci_text.split("  lint:\n", 1)[1].split("  signed-lint:\n", 1)[0]
+    assert "node_cache_domain.py" not in lint_job
+    assert "FORGE_NODE_CACHE_HELD" not in lint_job
+    assert "forge_env.py probe" in lint_job
+    assert "forge_env.py select" in lint_job
+    assert "forge_env.py release" in lint_job
+    assert "cache: ${{ env.FORGE_COOK == 'on' }}" in lint_job
+    assert (
+        "prebuild-deps: ${{ env.FORGE_COOK == 'on' && 'soldr-cook' || 'none' }}"
+        in lint_job
+    )
+    assert lint_job.index("forge_env.py probe") < lint_job.index("zackees/setup-soldr@")
+    assert lint_job.index("zackees/setup-soldr@") < lint_job.index(
+        "forge_env.py select"
+    )

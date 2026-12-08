@@ -335,15 +335,15 @@ jobs:
       # standalone gate in sync.
       # The checks' history and rationale (soldr#1966, #2013, #2102, #2763,
       # #2945, #3024, #3284, ...) moved with them into ci/local_gate.py.
-      # soldr#4649: Lint compiles every declared target on main pushes
-      # (#4514). Back it with the persistent forge node cache slot, as the
-      # Linux x64 test lane does, instead of a fresh $RUNNER_TEMP domain.
-      # Record the slot before setup-soldr changes the cache env.
-      - name: Acquire forge node cache slot
+      # soldr#4653: probe the runner once and write the versioned FORGE_*
+      # contract (including SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR under one
+      # domain root) before setup-soldr runs.
+      - name: Probe forge environment
+        id: forge
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
         run: |
-          uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py acquire \
+          uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe \
             --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
 
@@ -351,12 +351,11 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
         with:
-          # Forge-ci first (soldr#4649): on a Dell node-cache slot, cook the
-          # dependency layer into the persistent node cache. Hosted fallback
-          # keeps every reuse layer off, as before. A prebuilt soldr is never
-          # restored (soldr#2451): soldr-mini/solo-toolchain stay off.
-          cache: ${{ env.FORGE_NODE_CACHE_HELD == '1' }}
-          prebuild-deps: ${{ env.FORGE_NODE_CACHE_HELD == '1' && 'soldr-cook' || 'none' }}
+          # Forge-ci first (soldr#4649, #4653): cook is on iff FORGE_COOK == 'on'
+          # (persistent node cache). Hosted fallback keeps every reuse layer off.
+          # A prebuilt soldr is never restored (soldr#2451).
+          cache: ${{ env.FORGE_COOK == 'on' }}
+          prebuild-deps: ${{ env.FORGE_COOK == 'on' && 'soldr-cook' || 'none' }}
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
@@ -368,8 +367,7 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
         run: |
-          uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py select \
-            --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}"
+          uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
 
       # The bootstrap release predates the cross-Clippy compiler fixes.
       # Use the checked-out Soldr for the hosted attestation, as Linux x64
@@ -398,14 +396,14 @@ jobs:
           SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
 
-      - name: Release forge node cache slot
+      - name: Release forge environment
         if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
         env:
-          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
-        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
+          FORGE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py release --runner-temp "${{ runner.temp }}"
 
       # Linux x64 runs the host test gate through `soldr ci-test`.
       # An unattested owner PR also needs the all-target lint gate above.
@@ -1248,7 +1246,7 @@ jobs:
       # node-cache root with the setup-soldr daemon of another version.
       - name: Scope node cache root to this soldr version
         shell: bash
-        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py scope-version --runner-temp "${{ runner.temp }}"
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
 
       - name: Prepare Rust toolchain and target through Soldr
         shell: bash

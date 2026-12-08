@@ -385,7 +385,7 @@ jobs:
       # node-cache root with the setup-soldr daemon of another version.
       - name: Scope node cache root to this soldr version
         shell: bash
-        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py scope-version --runner-temp "${{ runner.temp }}"
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
 
       - name: Restore cached bootstrap soldr binaries
         id: bootstrap_cache

@@ -216,11 +216,13 @@ jobs:
       # hit. Its key prefix is retired in check_cache_budget.py, so a re-added
       # step fails the budget guard as an unregistered producer.
 
-      # Record the runner's persistent slot before setup-soldr changes the cache env.
-      - name: Acquire forge node cache slot
+      # soldr#4653: probe the runner once before setup-soldr can replace cache
+      # env vars, and emit the normalized FORGE_* contract for all later steps.
+      - name: Probe forge environment
+        id: forge
         shell: bash
         run: |
-          python3 .github/scripts/node_cache_domain.py acquire \
+          python3 .github/scripts/forge_env.py probe \
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
 
@@ -278,14 +280,12 @@ jobs:
       # lockfile, not from this log). Nested cargo fixtures under nextest
       # inherit the variable, so their dirty lines land in the same capture
       # — report-only contamination, named deliberately.
-      # The daemon needs the real slot path. Actions/cache seeds cold slots
-      # and handles jobs without a slot.
+      # Re-apply the contract's FORGE_CACHE_ROOT after setup-soldr's env writes.
       - name: Select canonical host CI cache domain
         id: host_ci_cache
         shell: bash
         run: |
-          python3 .github/scripts/node_cache_domain.py select \
-            --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}"
+          python3 .github/scripts/forge_env.py select
           echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
@@ -329,19 +329,8 @@ jobs:
       # (ci-lint `attest` `resolve --require-gate .../test`, zackees/ci.yml#198
       # phase 4) is retired: prooft pushes attest only rust/all/lint, so it
       # never matched and always fell back to these same restore-keys.
-      - name: Probe node-local cache decisions (report only)
-        id: node_cache_probe
-        continue-on-error: true
-        shell: bash
-        env:
-          PROBE_TIER_2_KEY: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-${{ github.run_id }}
-          PROBE_TIER_2_FAMILY: zccache-unit-v1-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
-          PROBE_DYLINT_TREES_KEY: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
-          PROBE_DYLINT_DRIVER_KEY: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
-        run: python3 .github/scripts/node_cache_probe.py probe
-
       - name: Restore Tier-2 zccache object store (soldr#3039)
-        if: env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_SEED_FROM_ACTIONS == '1'
         id: zccache_unit_store
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -355,25 +344,15 @@ jobs:
             zccache-unit-v1-${{ inputs.target }}-
 
       - name: Attach restored Tier-2 zccache object store (soldr#4442)
-        if: env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_SEED_FROM_ACTIONS == '1'
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py attach-restored --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        run: python3 .github/scripts/forge_env.py attach --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       # soldr#3120: the cutoff for measure_zccache_working_set.py. Store files
       # whose atime/ctime/mtime are later than this were used by this run.
       - name: Mark Tier-2 zccache store restore time
         shell: bash
         run: date +%s > "${{ runner.temp }}/zccache-unit-restored-at"
-
-      - name: Report cache restore outcome (tier-2)
-        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        env:
-          PROBE_OUTCOME: ${{ steps.zccache_unit_store.outcome }}
-          PROBE_CACHE_HIT: ${{ steps.zccache_unit_store.outputs.cache-hit }}
-          PROBE_MATCHED_KEY: ${{ steps.zccache_unit_store.outputs.cache-matched-key }}
-        run: python3 .github/scripts/node_cache_probe.py tier-2
 
       # soldr#1335 — removed `Enable Windows line-table debug symbols`
       # + `Upload Windows test PDBs on failure`. Both gated on
@@ -432,7 +411,7 @@ jobs:
       # instead of invalidating it). Bumped to v2 because the key's semantics
       # changed (two more hashed globs), not just its inputs.
       - name: Restore Dylint libraries and analysis trees
-        if: env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_SEED_FROM_ACTIONS == '1'
         id: dylint_trees
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -440,16 +419,6 @@ jobs:
             target/dylint/libraries
             target/dylint/target
           key: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
-
-      - name: Report cache restore outcome (dylint-trees)
-        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        env:
-          PROBE_OUTCOME: ${{ steps.dylint_trees.outcome }}
-          PROBE_CACHE_HIT: ${{ steps.dylint_trees.outputs.cache-hit }}
-          PROBE_MATCHED_KEY: ${{ steps.dylint_trees.outputs.cache-matched-key }}
-        run: python3 .github/scripts/node_cache_probe.py dylint-trees
 
       # soldr#2349: the dylint driver (`<SOLDR_CACHE_DIR>/dylint/drivers/
       # <nightly>-<host>/`) and the warm-run prepared-plan TTL marker
@@ -470,7 +439,7 @@ jobs:
       # step above already resolved) — not on lint sources, since the driver
       # and the prepared marker depend only on toolchain/tool identity.
       - name: Restore Dylint driver and prepared-plan marker
-        if: env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_SEED_FROM_ACTIONS == '1'
         id: dylint_driver_cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -481,25 +450,15 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Attach restored Dylint driver and prepared-plan marker (soldr#4442)
-        if: env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_SEED_FROM_ACTIONS == '1'
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py attach-restored --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
-
-      - name: Report cache restore outcome (dylint-driver)
-        if: ${{ !cancelled() && steps.node_cache_probe.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        env:
-          PROBE_OUTCOME: ${{ steps.dylint_driver_cache.outcome }}
-          PROBE_CACHE_HIT: ${{ steps.dylint_driver_cache.outputs.cache-hit }}
-          PROBE_MATCHED_KEY: ${{ steps.dylint_driver_cache.outputs.cache-matched-key }}
-        run: python3 .github/scripts/node_cache_probe.py dylint-driver
+        run: python3 .github/scripts/forge_env.py attach --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       # soldr#4442 (decision 4 default): trusted Dell main jobs do not upload to
       # Actions cache, so run fast lookup-only checks for exact main keys and
       # emit a visible report whenever a hosted main fallback entry is missing.
       - name: Check Actions cache freshness (dylint-trees, soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD == '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_CACHE_MODE == 'node' && github.ref == 'refs/heads/main' }}
         id: freshness_dylint_trees
         continue-on-error: true
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -511,7 +470,7 @@ jobs:
           key: dylint-foundation-v2-${{ inputs.target }}-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
 
       - name: Check Actions cache freshness (dylint-driver, soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD == '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_CACHE_MODE == 'node' && github.ref == 'refs/heads/main' }}
         id: freshness_dylint_driver
         continue-on-error: true
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -523,7 +482,7 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Report missing Actions cache entries on main (soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD == '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_CACHE_MODE == 'node' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         shell: bash
         env:
@@ -531,12 +490,12 @@ jobs:
           FRESHNESS_DYLINT_TREES_HIT: ${{ steps.freshness_dylint_trees.outputs.cache-hit }}
           FRESHNESS_DYLINT_DRIVER_KEY: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
           FRESHNESS_DYLINT_DRIVER_HIT: ${{ steps.freshness_dylint_driver.outputs.cache-hit }}
-        run: python3 .github/scripts/node_cache_probe.py check-freshness
+        run: python3 .github/scripts/forge_env.py check-freshness
 
       - name: Attach restored Dylint trees to the node cache slot
-        if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'
+        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_FROM_ACTIONS == '1'
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py attach-dylint --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        run: python3 .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       # soldr#2349: snapshot the per-library stage-skip marker's state
       # *before* `ci-test` runs (`crates/soldr-cli/src/ci_test/
@@ -822,12 +781,12 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Stage Dylint driver for Actions cache save (soldr#4442)
-        if: env.FORGE_NODE_CACHE_HELD != '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py stage-save --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        run: python3 .github/scripts/forge_env.py stage --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Dylint driver and prepared-plan marker
-        if: env.FORGE_NODE_CACHE_HELD != '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -836,7 +795,7 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Save Dylint libraries and analysis trees (soldr#3047)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
+        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -885,7 +844,7 @@ jobs:
       # absence. The daemon is stopped by the step above, and this reports
       # rather than fails so it can never redden the lane.
       - name: Scrub runtime coordination state from the object store (soldr#3039)
-        if: always() && steps.host_ci_cache_stop.outcome == 'success' && env.FORGE_NODE_CACHE_HELD != '1'
+        if: always() && steps.host_ci_cache_stop.outcome == 'success' && env.FORGE_SAVE_TO_ACTIONS == '1'
         timeout-minutes: 2
         continue-on-error: true
         shell: bash
@@ -950,12 +909,12 @@ jobs:
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' }}
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py stage-save --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        run: python3 .github/scripts/forge_env.py stage --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ env.FORGE_NODE_CACHE_HELD != '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' }}
+        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-actions-cache/zccache-daemon-state
@@ -964,7 +923,7 @@ jobs:
       - name: Clean up Actions cache staging directory (soldr#4442)
         if: always()
         shell: bash
-        run: python3 .github/scripts/node_cache_domain.py cleanup-stage --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        run: python3 .github/scripts/forge_env.py stage --cleanup --workspace "$GITHUB_WORKSPACE"
 
       - name: Index build logs
         if: always()
@@ -1057,11 +1016,11 @@ jobs:
             --max-dirty-third-party 100000
 
       # Release the node slot or remove the workspace fallback after the last reader.
-      - name: Release forge node cache slot (gh-runner#405)
+      - name: Release forge environment (soldr#4653)
         if: always()
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
         env:
-          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
-        run: python3 .github/scripts/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
+          FORGE_JOB_STATUS: ${{ job.status }}
+        run: python3 .github/scripts/forge_env.py release --runner-temp "${{ runner.temp }}"

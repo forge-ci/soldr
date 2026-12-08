@@ -156,7 +156,7 @@ jobs:
       - name: Scope node cache root to this soldr version
         shell: bash
         working-directory: soldr
-        run: uv run --no-project --python 3.13 python .github/scripts/node_cache_domain.py scope-version --runner-temp "${{ runner.temp }}"
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
 
       - name: Prepare zccache fixture path dependencies
         run: >-
