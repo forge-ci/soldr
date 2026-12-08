@@ -131,7 +131,7 @@ jobs:
       - id: setup
         # This is zackees/setup-soldr@v0 pinned to a full SHA
         # because this repository's ruleset requires SHA-pinned actions.
-        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -214,7 +214,7 @@ jobs:
         run: date +%s > "${{ runner.temp }}/dogfood-zccache-restored-at"
 
       - name: Stop setup-soldr builder cache before dogfood build
-        uses: zackees/setup-soldr/cleanup@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr/cleanup@4cdeb7a54477924f1455be810e50b3571fe1a75a
 
       - name: Build through soldr
         shell: pwsh
