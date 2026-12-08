@@ -33,7 +33,7 @@ env:
   SOLDR_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
-  fleet:
+  route:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
@@ -51,9 +51,9 @@ jobs:
   # Net: one benchmark per active day, zero on quiet days, and no
   # benchmark runner on an ordinary main push.
   gate:
-    needs: fleet
+    needs: route
     name: Decide whether to run
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1978 item 8 burn-down: a fetch-depth-250 checkout plus perf_gate.py
     # is a seconds-to-minutes job; 10 min is deep headroom, well under the
     # 360-min default this replaces.
@@ -96,9 +96,9 @@ jobs:
 
   benchmark:
     name: Generate + publish benchmark stats
-    needs: [fleet, gate]
+    needs: [route, gate]
     if: needs.gate.outputs.should_run == 'true'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 60
     env:
       # Single definition of "this run may publish". It was previously
@@ -264,14 +264,14 @@ jobs:
 
   deploy-pages:
     name: Deploy benchmark page
-    needs: [fleet, benchmark]
+    needs: [route, benchmark]
     # soldr#1213 — allow nightly schedule to deploy pages too. On
     # `schedule` GitHub does not populate `github.ref` from a branch push;
     # scheduled workflows always run against the default branch, so the
     # ref check still holds implicitly. Skip the branch-format check on
     # schedule to avoid a false negative.
     if: ${{ needs.benchmark.result == 'success' && (github.event_name == 'schedule' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1978 item 8 burn-down: a single actions/deploy-pages step; 15 min
     # covers a slow Pages deploy/queue with room to spare.
     timeout-minutes: 15

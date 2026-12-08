@@ -101,7 +101,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  fleet:
+  route:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -122,11 +122,11 @@ jobs:
   # Net: one perf sweep per active day, plus every dispatch and every
   # feature-branch push. Zero on an ordinary main push or a quiet day.
   gate:
-    needs: fleet
+    needs: route
     # Coordination only; observed 0.1 min across 20 runs. soldr#1978 item 8.
     timeout-minutes: 15
     name: Decide whether to run
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
       reason:     ${{ steps.check.outputs.reason }}
@@ -190,9 +190,9 @@ jobs:
     #    `::notice::` so the dev still gets useful data while
     #    iterating on a feature branch.
     name: setup
-    needs: [fleet, gate]
+    needs: [route, gate]
     if: needs.gate.outputs.should_run == 'true'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     outputs:
       platforms: ${{ steps.parse.outputs.platforms }}
       fixtures:  ${{ steps.parse.outputs.fixtures }}
@@ -286,7 +286,7 @@ jobs:
   build-soldr:
     # Observed max 6.0 min across 20 runs, so ~7x headroom. soldr#1978 item 8.
     timeout-minutes: 45
-    needs: [fleet, setup]
+    needs: [route, setup]
     name: build-soldr (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -298,7 +298,7 @@ jobs:
         include:
           - platform: linux
             runs_on: ubuntu-24.04
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runs_on }}
+    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
     steps:
       # Platform gate is a step (not job-level `if:`) because GHA
       # rejects `matrix.X` references in job-level `if:` expressions
@@ -418,7 +418,7 @@ jobs:
     # performance target. soldr#1978 item 8.
     timeout-minutes: 120
     name: bench (${{ matrix.platform }} / ${{ matrix.fixture }})
-    needs: [fleet, setup, build-soldr]
+    needs: [route, setup, build-soldr]
     strategy:
       fail-fast: false
       matrix:
@@ -432,7 +432,7 @@ jobs:
           - platform: linux
             fixture: sqlite-link
             runs_on: ubuntu-24.04
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runs_on }}
+    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
     steps:
       - name: Gate cell against resolved scope
         id: gate
@@ -612,7 +612,7 @@ jobs:
     # cold-tar-untar-warm's demotion is tracked in soldr#1148 and
     # gets re-promoted when soldr#1146's root cause lands.
     name: Evaluate ${{ matrix.platform }}
-    needs: [fleet, setup, bench]
+    needs: [route, setup, bench]
     strategy:
       fail-fast: false
       matrix:
@@ -620,7 +620,7 @@ jobs:
           - platform: linux
             runs_on: ubuntu-24.04
             min_speedup: "3.0"
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runs_on }}
+    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
     steps:
       - name: Gate cell against resolved scope
         id: gate

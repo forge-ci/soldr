@@ -69,7 +69,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fleet:
+  route:
     name: Select runner fleet
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
@@ -77,9 +77,9 @@ jobs:
 
   prepare:
     name: Detect explicit release candidate
-    needs: fleet
+    needs: route
     if: inputs.npm_release_ref == '' && inputs.channel != 'dev'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Version/tag lookups only; observed max 0.2 min over 10 runs.
     timeout-minutes: 15
     outputs:
@@ -140,9 +140,9 @@ jobs:
 
   full_ci_gate:
     name: Verify exact-SHA full CI
-    needs: [fleet, prepare]
+    needs: [route, prepare]
     if: always() && (needs.prepare.outputs.should_release == 'true' || inputs.npm_release_ref != '')
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -178,11 +178,11 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs:
-      - fleet
+      - route
       - prepare
       - full_ci_gate
     if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && inputs.promote_run_id == ''
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runner }}
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Azure Artifact Signing trusts this repo's OIDC subject for
     # refs/heads/main, tags, or a GitHub environment. Releases are dispatched
     # with `--ref main` (RELEASE.md), so the Windows signing steps get a
@@ -942,11 +942,11 @@ jobs:
   # independently tested by the hosted native macOS smoke jobs above.
   e2e_macos_x64_build:
     name: cross-build x86_64-apple-darwin for replay (linux host)
-    needs: [fleet, prepare, full_ci_gate]
+    needs: [route, prepare, full_ci_gate]
     if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success'
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-apple-darwin
       artifact_name: soldr-release-e2e-macos-x64
       source_ref: ${{ needs.prepare.outputs.commit_sha }}
@@ -959,13 +959,13 @@ jobs:
   e2e_macos_x64_replay:
     name: target-run x86_64-apple-darwin (release gate)
     needs:
-      - fleet
+      - route
       - prepare
       - e2e_macos_x64_build
     if: needs.prepare.outputs.should_release == 'true'
     uses: ./.github/workflows/_ci-target-run.yml
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      pool_runs_on: ${{ needs.route.outputs.runs-on }}
       use_forge_pool: true
       runs_on: ubuntu-24.04
       target: x86_64-apple-darwin
@@ -982,7 +982,7 @@ jobs:
   # execution route. Hosted Apple Silicon is available in opt-in full/release.
   release_execution_contract:
     name: Require execution for release-blocking targets
-    needs: [fleet, prepare]
+    needs: [route, prepare]
     if: >-
       always() && (
         needs.prepare.outputs.dry_run == 'true' ||
@@ -990,7 +990,7 @@ jobs:
         needs.prepare.outputs.should_publish_pypi == 'true' ||
         needs.prepare.outputs.should_publish_npm == 'true'
       )
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -1006,7 +1006,7 @@ jobs:
   publish:
     name: Attest and publish release assets
     needs:
-      - fleet
+      - route
       - prepare
       - build
       - smoke_macos_x64
@@ -1016,7 +1016,7 @@ jobs:
     # The separate Recovery replay remains advisory (soldr#3088). Both native
     # macOS release smoke jobs above gate publication of shipped artifacts.
     if: always() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.should_publish_github_release == 'true' && needs.smoke_macos_x64.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.smoke_windows.result == 'success' && needs.release_execution_contract.result == 'success'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
 
@@ -1139,12 +1139,12 @@ jobs:
   verify_github_release:
     name: Verify GitHub Release assets
     needs:
-      - fleet
+      - route
       - prepare
       - build
       - publish
     if: always() && needs.prepare.outputs.should_release == 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.github_release_immutable != 'true' && needs.prepare.outputs.dry_run != 'true'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Asset-set assertion against the GitHub API; observed max 0.1 min.
     timeout-minutes: 15
 
@@ -1174,7 +1174,7 @@ jobs:
   publish-pypi:
     name: Publish hardened PyPI wheels
     needs:
-      - fleet
+      - route
       - prepare
       - build
       - verify_github_release
@@ -1189,7 +1189,7 @@ jobs:
     # Explicit recovery can add missing PyPI files when an earlier partial
     # publish made the corresponding GitHub Release immutable.
     if: always() && needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_pypi == 'true' && (needs.verify_github_release.result == 'success' || (needs.prepare.outputs.github_release_immutable == 'true' && github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish))
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
 
@@ -1276,7 +1276,7 @@ jobs:
   publish-npm:
     name: Publish npm package
     needs:
-      - fleet
+      - route
       - prepare
       - full_ci_gate
       - build
@@ -1285,7 +1285,7 @@ jobs:
       - smoke_macos_arm64
       - release_execution_contract
     if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && needs.verify_github_release.result == 'success' && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     environment: release
     permissions:
@@ -1365,7 +1365,7 @@ jobs:
   release-completeness:
     name: Release surface completeness gate
     needs:
-      - fleet
+      - route
       - prepare
       - publish
       - verify_github_release
@@ -1373,7 +1373,7 @@ jobs:
       - smoke-published-dylint
       - publish-npm
     if: always() && needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.dry_run != 'true'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     steps:
       - name: Require published Dylint smoke
@@ -1406,16 +1406,14 @@ jobs:
   # candidate_sha; gh-runner then pins that archive by commit + sha256.
   # Logic lives in .github/scripts/dev_build_gate.py (tests/test_dev_build_gate.py).
   dev_gate:
-    name: Dev build gate and runner fleet
-    needs: fleet
+    name: Dev build gate
+    needs: route
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
-    outputs:
-      runs-on: ${{ steps.route.outputs.runs-on }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -1428,33 +1426,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
-      # The same forge-pool selector as ci.yml's `fleet` job (soldr#4410).
-      - name: Ask signal whether forge-pool has room
-        id: select
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_MODE != 'pool' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
-        with:
-          labels: ${{ vars.FORGE_POOL_LABELS }}
-          fallback: ubuntu-24.04
-          source: signal
-          count-room: "true"
-      - name: Route
-        id: route
-        continue-on-error: true
-        env:
-          FLEET_MODE: ${{ vars.FORGE_POOL_MODE }}
-          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
-          FLEET_SELECTED: ${{ steps.select.outputs.runs-on }}
-          FLEET_SAME_REPO: "true"
-        run: uv run --no-project --python 3.13 .github/scripts/fleet_route.py
 
   dev_build:
     name: Dev build ${{ matrix.target }}
-    needs: dev_gate
+    needs: [route, dev_gate]
     if: inputs.channel == 'dev' && needs.dev_gate.result == 'success'
-    runs-on: ${{ needs.dev_gate.outputs.runs-on != '' && fromJSON(needs.dev_gate.outputs.runs-on) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -1522,9 +1499,9 @@ jobs:
 
   dev_publish:
     name: Publish dev-<sha> prerelease
-    needs: [fleet, dev_gate, dev_build]
+    needs: [route, dev_gate, dev_build]
     if: inputs.channel == 'dev' && needs.dev_build.result == 'success'
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     permissions:
       contents: write

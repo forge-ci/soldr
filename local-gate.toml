@@ -12,10 +12,10 @@ verify = "ci.yml:ci-mode"
 # ci-pre must not wait on anything (zackees/ci.yml#23); path-selection only
 # computes outputs and runs beside ci-mode rather than after it.
 # cancel-superseded (GEN-022, ci.yml#409) runs only on merge_group and must
-# run first, needing only `fleet`. `fleet` (the Dell-outage pool-select,
-# .github/scripts/fleet_route.py) must run first: every pool job, ci-mode
-# included, takes its runner from it.
-verify-exempt = ["ci-pre", "owner-attestation", "path-selection", "cancel-superseded", "fleet", "lint-pool"]
+# run first, needing only `route`. `route` (the unified runner router,
+# .github/scripts/forge_route.py + actions/pool-select) must run first: every
+# pool job, ci-mode included, takes its runner from it.
+verify-exempt = ["ci-pre", "owner-attestation", "path-selection", "cancel-superseded", "route"]
 mode = "enforce"
 
 # zackees/ci.yml#168 (GATE-005), soldr#3516: soldr's tests start soldr

@@ -98,19 +98,52 @@ jobs:
       contents: read
       actions: write
 
-  # Query Signal once for the x64 Linux jobs in this workflow.
-  # `id-token: write` is required statically by GitHub Actions because
-  # `_ci-cross-build-linux.yml`'s `cross-build` job requests OIDC; `fleet`
-  # itself runs `route_only: true` and never touches OIDC.
-  fleet:
-    name: Select runner fleet
+  # soldr#4653: one forge-quick route job per workflow replaces both `fleet`
+  # and `lint-pool` plus the duplicated `runs-on` kill-switch expressions.
+  # `.github/scripts/forge_route.py` owns fork/mode/outage fallback policy,
+  # and `actions/pool-select` reserves a Signal lease for Lint.
+  route:
+    name: Route runners
     if: ${{ !cancelled() }}
-    uses: ./.github/workflows/_ci-cross-build-linux.yml
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    continue-on-error: true
     permissions:
       contents: read
       id-token: write
-    with:
-      route_only: true
+    outputs:
+      runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      lint: ${{ steps.lint.outputs.runs-on || steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/forge_route.py
+          sparse-checkout-cone-mode: false
+      - name: Decide runner routing policy
+        id: policy
+        continue-on-error: true
+        env:
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+        run: python3 .github/scripts/forge_route.py
+      - name: Reserve a leased Dell runner for Lint
+        id: lint
+        if: ${{ steps.policy.outputs.lease-eligible == 'true' }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: lint
+          # Forge-ci first (#4654): a declined lease falls back to the Dell
+          # pool when eligible, and hosted otherwise (owned by forge_route.py).
+          fallback: ${{ steps.policy.outputs.lease-fallback }}
 
   # GEN-022 / forge-ci/ci.yml#409: a queue ref carries the base commit
   # (gh-readonly-queue/main/pr-<N>-<sha>), so the concurrency group above never
@@ -138,8 +171,8 @@ jobs:
 
   ci-mode:
     name: CI mode
-    needs: [fleet, owner-attestation]
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    needs: [route, owner-attestation]
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
     # commit, the compare to the base, and the queued PR over the API.
@@ -210,8 +243,8 @@ jobs:
 
   path-selection:
     name: CI path selection
-    needs: fleet
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
@@ -262,43 +295,11 @@ jobs:
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
-  # soldr#4649: a plain forge-pool `runs-on` takes gh-runner's legacy JIT
-  # path, which carries no Signal lease. A lease-less slot fails closed to
-  # trust `internal` (read-only tenant caches) and gets no per-ref repo-cache
-  # snapshot (`missing:zccache`), so every Clippy/Dylint compile was cold.
-  # Reserve a leased runner instead: the lease carries the verified trust
-  # class and the repo-cache snapshot. Hosted fallback is unchanged.
-  lint-pool:
-    name: Select Lint runner
-    needs: [fleet]
-    if: ${{ !cancelled() }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
-    permissions:
-      id-token: write
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
-    steps:
-      - name: Reserve a leased Dell runner or fall back to hosted
-        id: select
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LEASE_CLASS != '' && needs.fleet.outputs.pool-unavailable != 'true' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
-        with:
-          labels: ${{ vars.FORGE_POOL_LABELS }}
-          source: lease
-          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          lease-job: lint
-          # Forge-ci first: a lease that does not come online falls back to
-          # the Dell pool (legacy JIT, still a Dell), not to a hosted runner.
-          # Forks and an unavailable pool skip this step and stay hosted.
-          fallback: ${{ vars.FORGE_POOL_LABELS }}
-
   lint:
     name: Lint
-    needs: [fleet, ci-mode, path-selection, lint-pool]
+    needs: [route, ci-mode, path-selection]
     if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
-    runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on) }}
+    runs-on: ${{ fromJSON(needs.route.outputs.lint || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
     steps:
@@ -410,9 +411,9 @@ jobs:
 
   signed-lint:
     name: Signed lint attestations
-    needs: [fleet, lint]
+    needs: [route, lint]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -434,8 +435,8 @@ jobs:
 
   python-tests:
     name: Python tests
-    needs: [fleet, ci-mode]
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    needs: [route, ci-mode]
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -481,7 +482,7 @@ jobs:
     # canonical targets independently replay their complete archives.
     # An attested non-full run skips Lint. Use an explicit status check here
     # and in its test-tier descendants so that skip cannot suppress them.
-    needs: [fleet, ci-mode, path-selection, lint]
+    needs: [route, ci-mode, path-selection, lint]
     if: ${{ !cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
@@ -490,7 +491,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/_build-and-test.yml
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -628,11 +629,11 @@ jobs:
   # older path policies, which cannot silently skip a full-mode target.
   e2e-linux-x64:
     name: build
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
     uses: ./.github/workflows/_bootstrap-e2e.yml
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
       binary_name: soldr
@@ -642,9 +643,9 @@ jobs:
   # both outputs true, including on a PR with the older fast-build label.
   windows-e2e-policy:
     name: Windows E2E policy
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     outputs:
       run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
@@ -673,9 +674,9 @@ jobs:
   # resulting artifact to those lanes.
   e2e-cross-bootstrap-soldr:
     name: bootstrap soldr for darwin/msvc cross-builds
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     # Cold Dell runners: the build finishes near 14 min and the post-step
     # cache save then crossed 15 (release full CI 47574616657, 3 attempts).
@@ -798,7 +799,7 @@ jobs:
   # build/run split soldr#1978 item 3 is about.
   e2e-linux-x64-gnu-build:
     name: native-build x86_64-unknown-linux-gnu (glibc floor)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -807,7 +808,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-unknown-linux-gnu
       artifact_name: soldr-ci-e2e-linux-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -820,7 +821,7 @@ jobs:
   # ---------- Linux ARM64 (gnu) ----------
   e2e-linux-arm64-build:
     name: cross-build aarch64-unknown-linux-gnu (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -829,7 +830,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: aarch64-unknown-linux-gnu
       artifact_name: soldr-ci-e2e-linux-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -863,7 +864,7 @@ jobs:
   # musl archive selects and executes a non-empty target-specific partition.
   e2e-linux-x64-musl-build:
     name: cross-build x86_64-unknown-linux-musl (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -872,7 +873,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-unknown-linux-musl
       artifact_name: soldr-ci-e2e-linux-x64-musl
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -880,7 +881,7 @@ jobs:
 
   e2e-linux-x64-musl:
     name: target-run x86_64-unknown-linux-musl
-    needs: [fleet, ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
@@ -889,7 +890,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      pool_runs_on: ${{ needs.route.outputs.runs-on }}
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       runs_on: ubuntu-24.04
       use_forge_pool: true
@@ -906,7 +907,7 @@ jobs:
   # ---------- Linux ARM64 (musl) ----------
   e2e-linux-arm64-musl-build:
     name: cross-build aarch64-unknown-linux-musl (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -915,7 +916,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: aarch64-unknown-linux-musl
       artifact_name: soldr-ci-e2e-linux-arm64-musl
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -943,7 +944,7 @@ jobs:
   # Routine PR/main runs remain Linux-only; this lane runs only in full mode.
   e2e-macos-x64-build:
     name: cross-build x86_64-apple-darwin (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -952,7 +953,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-apple-darwin
       artifact_name: soldr-ci-e2e-macos-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -982,7 +983,7 @@ jobs:
   # dispatch, ci-full) replays the archive on a hosted ARM Mac (soldr#4395).
   e2e-macos-arm64-build:
     name: cross-build aarch64-apple-darwin (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -991,7 +992,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: aarch64-apple-darwin
       artifact_name: soldr-ci-e2e-macos-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1019,7 +1020,7 @@ jobs:
   # ---------- Windows x64 ----------
   e2e-windows-x64-build:
     name: cross-build x86_64-pc-windows-msvc (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -1028,7 +1029,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-x64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1064,7 +1065,7 @@ jobs:
   # as MSVC; the ABI is a build-toolchain choice, not a separate host class.
   e2e-windows-x64-gnu-build:
     name: cross-build x86_64-pc-windows-gnu (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -1073,7 +1074,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: x86_64-pc-windows-gnu
       artifact_name: soldr-ci-e2e-windows-x64-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1109,7 +1110,7 @@ jobs:
   # make this the same blessed build + nextest archive path as x64 MSVC.
   e2e-windows-arm64-build:
     name: cross-build aarch64-pc-windows-msvc (linux host)
-    needs: [fleet, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
+    needs: [route, ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
@@ -1118,7 +1119,7 @@ jobs:
     secrets:
       FORGE_ARTIFACT_UPLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_UPLOAD_TOKEN }}
     with:
-      pool_unavailable: ${{ needs.fleet.outputs.pool-unavailable }}
+      runs_on: ${{ needs.route.outputs.runs-on }}
       target: aarch64-pc-windows-msvc
       artifact_name: soldr-ci-e2e-windows-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1164,9 +1165,9 @@ jobs:
   # skips the policy job and the build job before allocating either runner.
   wheel-cross-policy:
     name: wheel lane policy
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.policy.outputs.matrix }}
@@ -1189,10 +1190,10 @@ jobs:
 
   wheel-cross-verify:
     name: soldr wheel --target ${{ matrix.target }} (tag vs bytes)
-    needs: [fleet, ci-mode, wheel-cross-policy, e2e-cross-bootstrap-soldr]
+    needs: [route, ci-mode, wheel-cross-policy, e2e-cross-bootstrap-soldr]
     # An empty matrix schedules zero jobs. See wheel_lane_policy.py.
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.wheel-cross-policy.outputs.matrix != '[]' }}
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || matrix.runner }}
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Cross-compiling the whole workspace cold, plus catalogue sysroot download.
     timeout-minutes: 45
     strategy:
@@ -1390,9 +1391,9 @@ jobs:
   # merges on top of the real build-linux-x64 signal.
   reld-dogfood-proof-linux:
     name: reld dogfood proof (linux x64)
-    needs: [fleet, ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Cold Dell runners: the driver build alone took 10.5 min and the proof
     # build crossed 20 (release full CI 47574616657, 3 attempts).
     timeout-minutes: 40
@@ -1654,9 +1655,9 @@ jobs:
 
   full-coverage:
     name: Full coverage
-    needs: [fleet, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
+    needs: [route, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1689,7 +1690,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [fleet, ci-mode, owner-attestation, python-tests, lint-pool, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [route, ci-mode, owner-attestation, python-tests, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -1699,7 +1700,7 @@ jobs:
       contents: read
       actions: write
       id-token: write
-    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.fleet.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1804,7 +1805,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [fleet, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [route, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2

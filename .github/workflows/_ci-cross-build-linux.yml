@@ -25,11 +25,11 @@ on:
       route_only:
         type: boolean
         default: false
-        description: Return the pool availability without building an archive.
-      pool_unavailable:
+        description: Return the routed runner outputs without building an archive.
+      runs_on:
         type: string
         default: ""
-        description: Dispatcher availability already checked by the caller.
+        description: Pre-routed JSON runs-on value from the caller's route job.
       use_forge_pool:
         type: boolean
         default: true
@@ -82,8 +82,10 @@ on:
         description: Optional Bearer upload token for artifacts.forge-ci.com (gh-runner#568).
 
     outputs:
+      runs-on:
+        value: ${{ jobs.route.outputs.runs-on || '"ubuntu-24.04"' }}
       pool-unavailable:
-        value: ${{ jobs.fleet.outputs.pool-unavailable || 'false' }}
+        value: ${{ jobs.route.outputs.pool-unavailable || 'false' }}
 
 permissions:
   contents: read
@@ -96,35 +98,36 @@ env:
   PR_CACHE_TAG: ${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
-  fleet:
-    name: Check Dell dispatcher availability
-    if: ${{ inputs.use_forge_pool && inputs.pool_unavailable == '' }}
+  route:
+    name: Route runners
+    if: ${{ inputs.use_forge_pool && inputs.runs_on == '' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     continue-on-error: true
     outputs:
-      pool-unavailable: ${{ steps.route.outputs.pool-unavailable }}
+      runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          sparse-checkout: .github/scripts/fleet_route.py
+          sparse-checkout: .github/scripts/forge_route.py
           sparse-checkout-cone-mode: false
-      - name: Check Signal
-        id: route
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - name: Decide runner routing policy
+        id: policy
         env:
-          FLEET_ORG: ${{ github.repository_owner }}
-          FLEET_LABELS: ${{ vars.FORGE_POOL_LABELS }}
-        run: python3 .github/scripts/fleet_route.py
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+        run: python3 .github/scripts/forge_route.py
 
   cross-build:
-    needs: fleet
+    needs: route
     if: ${{ !cancelled() && !inputs.route_only }}
     name: cross-build ${{ inputs.target }} (linux host)
-    runs-on: ${{ inputs.use_forge_pool && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.pool_unavailable || needs.fleet.outputs.pool-unavailable) != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.use_forge_pool && fromJSON(inputs.runs_on || needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read

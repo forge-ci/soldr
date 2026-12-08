@@ -270,10 +270,10 @@ def test_pull_requests_run_the_tests_on_the_pool() -> None:
     workflow = (ROOT / ".github" / "workflows" / "_build-and-test.yml").read_text(
         encoding="utf-8"
     )
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "github.event_name == 'pull_request'" in workflow
-    assert (
-        "github.event.pull_request.head.repo.full_name == github.repository" in workflow
-    )
+    assert "fromJSON(inputs.runs_on)" in workflow
+    assert "runs_on: ${{ needs.route.outputs.runs-on }}" in ci
 
 
 def test_the_isolated_test_run_proves_its_tree() -> None:

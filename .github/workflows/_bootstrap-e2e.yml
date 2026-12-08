@@ -3,10 +3,10 @@ name: _Bootstrap E2E
 on:
   workflow_call:
     inputs:
-      pool_unavailable:
+      runs_on:
         type: string
-        default: "true"
-        description: Whether Signal confirmed the Dell pool unavailable.
+        default: ""
+        description: Pre-routed JSON runs-on value from the caller's route job.
       runner:
         required: true
         type: string
@@ -49,7 +49,7 @@ env:
 jobs:
   bootstrap-e2e:
     name: Build soldr and bootstrap third-party app (${{ inputs.target }})
-    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pool_unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || inputs.runner }}
+    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && inputs.runs_on != '' && fromJSON(inputs.runs_on) || inputs.runner }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 30
     env:
