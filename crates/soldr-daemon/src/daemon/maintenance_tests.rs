@@ -495,6 +495,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         registry.upsert_with_time(&target, 0).unwrap();
     }
 
+    let shutdown = ShutdownSignal::default();
     let outcomes = run_local_components(
         &paths,
         &db_path,
@@ -502,6 +503,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         SystemTime::now(),
         true,
         false,
+        &shutdown,
     );
     assert_eq!(outcomes.workspace_targets, ComponentOutcome::default());
     assert!(target.join("artifact").is_file());
@@ -520,6 +522,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
     TargetRegistry::open(&db_path).unwrap();
     db::ensure_initialized(&db_path).unwrap();
 
+    let shutdown = ShutdownSignal::default();
     let outcomes = run_local_components(
         &paths,
         &db_path,
@@ -527,6 +530,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
         SystemTime::now(),
         true,
         false,
+        &shutdown,
     );
     assert!(outcomes
         .cook
@@ -1195,7 +1199,7 @@ fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() 
     assert!(toolchain_backfill::is_due(&paths, t0));
 
     // Pass 1: initial backfill links duplicates and writes the throttle marker.
-    let first = toolchain_backfill::run_if_due(&paths, t0, false);
+    let first = toolchain_backfill::run_if_due(&paths, t0, false, &|| false);
     assert_eq!(first.error, None);
     assert_eq!(first.items_removed, 1);
     assert_eq!(first.bytes_reclaimed, shared_payload.len() as u64);
@@ -1208,13 +1212,13 @@ fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() 
     let t1 = t0 + Duration::from_secs(60 * 60);
     let tc_c_shared = write_toolchain_file(&managed, "tc-c", "bin/rustc", &shared_payload);
     assert!(!toolchain_backfill::is_due(&paths, t1));
-    let throttled = toolchain_backfill::run_if_due(&paths, t1, false);
+    let throttled = toolchain_backfill::run_if_due(&paths, t1, false, &|| false);
     assert_eq!(throttled, ComponentOutcome::default());
     assert!(!same_inode(&tc_b_shared, &tc_c_shared));
     assert_eq!(toolchain_backfill::read_last_backfill(&paths), Some(t0));
 
     // Pass 3: forced run (manual maintenance) bypasses the throttle window.
-    let forced = toolchain_backfill::run_if_due(&paths, t1, true);
+    let forced = toolchain_backfill::run_if_due(&paths, t1, true, &|| false);
     assert_eq!(forced.error, None);
     assert_eq!(forced.items_removed, 1);
     assert_eq!(forced.bytes_reclaimed, shared_payload.len() as u64);
@@ -1226,13 +1230,27 @@ fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() 
     std::fs::remove_dir_all(managed.join("toolchains/tc-a")).expect("delete tc-a");
     let t2 = t1 + toolchain_backfill::TOOLCHAIN_BACKFILL_INTERVAL;
     assert!(toolchain_backfill::is_due(&paths, t2));
-    let gc = toolchain_backfill::run_if_due(&paths, t2, false);
+    let gc = toolchain_backfill::run_if_due(&paths, t2, false, &|| false);
     assert_eq!(gc.error, None);
     assert_eq!(gc.items_removed, 1);
     assert_eq!(gc.bytes_reclaimed, unique_payload.len() as u64);
     assert_eq!(count_store_objects(&paths.toolchain_store), 1);
     assert!(same_inode(&tc_b_shared, &tc_c_shared));
     assert_eq!(toolchain_backfill::read_last_backfill(&paths), Some(t2));
+}
+
+#[test]
+fn toolchain_backfill_stops_cooperatively_on_shutdown_without_recording_marker() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    let managed = paths.root.join("rustup");
+    write_toolchain_file(&managed, "tc-a", "bin/rustc", b"rustc-payload");
+    let t0 = UNIX_EPOCH + Duration::from_secs(10 * 24 * 60 * 60);
+
+    let outcome = toolchain_backfill::run_if_due(&paths, t0, false, &|| true);
+    assert_eq!(outcome, ComponentOutcome::default());
+    assert_eq!(count_store_objects(&paths.toolchain_store), 0);
+    assert_eq!(toolchain_backfill::read_last_backfill(&paths), None);
 }
 
 /// soldr#4518: cross-home backfill deduplicates identical files shared between

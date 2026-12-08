@@ -10,6 +10,10 @@ pub(crate) fn isolated_daemon_command(source: &Path, root: &Path) -> Command {
     let executable = isolated_daemon_executable(source, root);
     let mut command = Command::new(&executable);
     super::scrub_outer_soldr_env(&mut command);
+    // soldr#4663: anchor the toolchain store inside the fixture root so
+    // daemon maintenance never scans or hardlinks the host's real RUSTUP_HOME
+    // (which otherwise blocks daemon stop/shutdown for 30-120 s on CI).
+    command.env("SOLDR_TOOLCHAIN_STORE", root.join("toolchain-store"));
     configure_direct_daemon_endpoints(&mut command, &executable);
     command
 }
@@ -17,6 +21,7 @@ pub(crate) fn isolated_daemon_command(source: &Path, root: &Path) -> Command {
 pub(crate) fn configure_isolated_daemon_client(command: &mut Command, source: &Path, root: &Path) {
     let executable = isolated_daemon_executable(source, root);
     super::scrub_outer_soldr_env(command);
+    command.env("SOLDR_TOOLCHAIN_STORE", root.join("toolchain-store"));
     configure_direct_daemon_endpoints(command, &executable);
 }
 

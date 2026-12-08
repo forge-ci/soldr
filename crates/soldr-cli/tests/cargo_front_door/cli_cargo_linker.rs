@@ -400,6 +400,7 @@ fn cargo_front_door_respects_project_target_linker_config() {
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let reld_dir = install_fake_reld();
+    let fake_reld = reld_dir.join(format!("reld{}", std::env::consts::EXE_SUFFIX));
     let daemon = common::isolated_daemon::IsolatedDaemon::spawn(
         &common::soldr_daemon_bin(),
         &cache_root,
@@ -429,8 +430,15 @@ fn cargo_front_door_respects_project_target_linker_config() {
             .env_remove("SOLDR_BUILD_CACHE_MODE");
         if let Some(value) = linker_env {
             command.env("SOLDR_LINKER", value);
+            if value == "reld" {
+                // soldr#4663: explicit `SOLDR_LINKER=reld` bypasses PATH and
+                // invokes `ensure_reld`, which otherwise downloads the 25+ MB
+                // managed release archive from GitHub on every test run.
+                command.env("SOLDR_RELD_BIN", &fake_reld);
+            }
         } else {
             command.env_remove("SOLDR_LINKER");
+            command.env_remove("SOLDR_RELD_BIN");
         }
         let output = command
             .output()

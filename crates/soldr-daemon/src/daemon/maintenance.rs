@@ -367,6 +367,7 @@ async fn run_once_with_lease_state(
 
     let paths = context.paths.clone();
     let db_path = context.db_path.clone();
+    let shutdown = Arc::clone(&context.shutdown);
     let local = context
         .activity
         .worker(Some(maintenance_lease), move || {
@@ -377,6 +378,7 @@ async fn run_once_with_lease_state(
                 now,
                 do_pressure_cleanup,
                 force_toolchain_backfill,
+                &shutdown,
             )
         })
         .await;
@@ -571,13 +573,17 @@ async fn run_store_pass(
         measure_store(context, false, now, status).await;
     }
     let paths = context.paths.clone();
+    let shutdown = Arc::clone(&context.shutdown);
     let work = context
         .activity
         .worker(None, move || {
             let config = paths.load_config().unwrap_or_default();
             let legacy =
                 legacy_zccache_outcome(&paths, kind, now, &daemon_policy_actions(config, kind));
-            let toolchain = toolchain_backfill::run_if_due(&paths, now, force_toolchain_backfill);
+            let toolchain =
+                toolchain_backfill::run_if_due(&paths, now, force_toolchain_backfill, &|| {
+                    shutdown.is_requested()
+                });
             (legacy, toolchain)
         })
         .await;
@@ -664,6 +670,7 @@ fn run_local_components(
     now: SystemTime,
     _pressure: bool,
     force_toolchain_backfill: bool,
+    shutdown: &ShutdownSignal,
 ) -> LocalOutcomes {
     let mut out = LocalOutcomes::default();
     let config = paths.load_config();
@@ -675,7 +682,10 @@ fn run_local_components(
         out.legacy_zccache = legacy;
     }
     // soldr#4518: throttled, build-safe toolchain dedupe backfill + GC.
-    out.toolchain_store = toolchain_backfill::run_if_due(paths, now, force_toolchain_backfill);
+    out.toolchain_store =
+        toolchain_backfill::run_if_due(paths, now, force_toolchain_backfill, &|| {
+            shutdown.is_requested()
+        });
     match &config {
         Ok(config) if has_action("cook") => {
             let cook = crate::cache_lib::cook_gc::cook_evict_pass_with_absolute_age(

@@ -599,6 +599,16 @@ fn scan_standalone_daemon_processes() -> Vec<String> {
 }
 
 fn real_process_scan() -> Option<Vec<String>> {
+    // Prefer the in-process OS snapshot over shelling out to `tasklist`/`ps`:
+    // on Windows ARM64 runners, `tasklist /FO CSV /NH` regularly takes 18-57 s
+    // and times out `soldr doctor --json`.
+    if let Some(rows) = crate::platform::host::resources::process_table() {
+        return Some(
+            rows.into_iter()
+                .filter_map(|(pid, name)| daemon_process_entry(&pid.to_string(), &name))
+                .collect(),
+        );
+    }
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         let mut command = std::process::Command::new("tasklist");
         command.args(["/FO", "CSV", "/NH"]);

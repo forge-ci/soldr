@@ -77,33 +77,78 @@ pub fn link_rustup_home(store: &Path, rustup_home: &Path) -> LinkStats {
     link_rustup_home_with_hasher(store, rustup_home, hash_file)
 }
 
-fn link_rustup_home_with_hasher<F>(store: &Path, rustup_home: &Path, mut hasher: F) -> LinkStats
+/// Like [`link_rustup_home`], but stops cooperatively as soon as `should_stop`
+/// returns `true`. Returns `(stats, completed)` where `completed` is `false`
+/// when interrupted early (for example by daemon shutdown).
+pub fn link_rustup_home_until(
+    store: &Path,
+    rustup_home: &Path,
+    should_stop: &dyn Fn() -> bool,
+) -> (LinkStats, bool) {
+    link_rustup_home_with_hasher_until(store, rustup_home, hash_file, should_stop)
+}
+
+fn link_rustup_home_with_hasher<F>(store: &Path, rustup_home: &Path, hasher: F) -> LinkStats
+where
+    F: FnMut(&Path) -> io::Result<String>,
+{
+    link_rustup_home_with_hasher_until(store, rustup_home, hasher, &|| false).0
+}
+
+fn link_rustup_home_with_hasher_until<F>(
+    store: &Path,
+    rustup_home: &Path,
+    mut hasher: F,
+    should_stop: &dyn Fn() -> bool,
+) -> (LinkStats, bool)
 where
     F: FnMut(&Path) -> io::Result<String>,
 {
     let mut stats = LinkStats::default();
-    let Ok(entries) = std::fs::read_dir(rustup_home.join("toolchains")) else {
-        return stats;
+    if should_stop() {
+        return (stats, false);
+    }
+    let toolchains = rustup_home.join("toolchains");
+    let Ok(entries) = std::fs::read_dir(&toolchains) else {
+        return (stats, true);
     };
+    if !may_share_hardlink_volume(store, &toolchains) {
+        return (stats, true);
+    }
     let mut known_inodes = collect_store_inodes(store);
     for entry in entries.flatten() {
+        if should_stop() {
+            return (stats, false);
+        }
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            stats.add(&link_toolchain_dir_with_inodes(
+            let (dir_stats, completed) = link_toolchain_dir_with_inodes(
                 store,
                 &entry.path(),
                 &mut known_inodes,
                 &mut hasher,
-            ));
+                should_stop,
+            );
+            stats.add(&dir_stats);
+            if !completed {
+                return (stats, false);
+            }
         }
     }
-    stats
+    (stats, true)
 }
 
 /// Link every regular file under `toolchain_dir` into the store.
 pub fn link_toolchain_dir(store: &Path, toolchain_dir: &Path) -> LinkStats {
     let mut known_inodes = collect_store_inodes(store);
     let mut hasher = hash_file;
-    link_toolchain_dir_with_inodes(store, toolchain_dir, &mut known_inodes, &mut hasher)
+    link_toolchain_dir_with_inodes(
+        store,
+        toolchain_dir,
+        &mut known_inodes,
+        &mut hasher,
+        &|| false,
+    )
+    .0
 }
 
 fn link_toolchain_dir_with_inodes<F>(
@@ -111,7 +156,8 @@ fn link_toolchain_dir_with_inodes<F>(
     toolchain_dir: &Path,
     known_inodes: &mut HashSet<InodeKey>,
     hasher: &mut F,
-) -> LinkStats
+    should_stop: &dyn Fn() -> bool,
+) -> (LinkStats, bool)
 where
     F: FnMut(&Path) -> io::Result<String>,
 {
@@ -122,15 +168,22 @@ where
         || toolchain_dir
             .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
             .is_file()
+        || !may_share_hardlink_volume(store, toolchain_dir)
     {
-        return stats;
+        return (stats, true);
     }
     let mut pending = vec![toolchain_dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        if should_stop() {
+            return (stats, false);
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
+            if should_stop() {
+                return (stats, false);
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -146,12 +199,60 @@ where
                     }
                     Ok(LinkOutcome::NewObject) => stats.new_objects += 1,
                     Ok(LinkOutcome::AlreadyLinked) => {}
+                    Err(error) if is_cross_device_error(&error) => {
+                        stats.skipped_files += 1;
+                        // Hardlinks cannot cross filesystems/drives; stop
+                        // walking this toolchain rather than hashing thousands
+                        // of files that will all fail with EXDEV/ERROR_NOT_SAME_DEVICE.
+                        return (stats, true);
+                    }
                     Err(_) => stats.skipped_files += 1,
                 }
             }
         }
     }
-    stats
+    (stats, true)
+}
+
+fn is_cross_device_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::CrossesDevices
+        || (crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
+            && error.raw_os_error() == Some(17))
+}
+
+/// Fast pre-check so a toolchain on a different volume/filesystem (for example
+/// `C:\Users\...\.rustup` vs a `D:\...` store on Windows) is skipped before
+/// hashing gigabytes of files that can never be hardlinked.
+fn may_share_hardlink_volume(store: &Path, target: &Path) -> bool {
+    if let (Ok(store_abs), Ok(target_abs)) =
+        (std::path::absolute(store), std::path::absolute(target))
+    {
+        if let (Some(std::path::Component::Prefix(a)), Some(std::path::Component::Prefix(b))) = (
+            store_abs.components().next(),
+            target_abs.components().next(),
+        ) {
+            if !a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) {
+                return false;
+            }
+        }
+    }
+    let store_dev = existing_ancestor_dev(store);
+    let target_dev = existing_ancestor_dev(target);
+    match (store_dev, target_dev) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+fn existing_ancestor_dev(path: &Path) -> Option<u64> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        if let Ok(meta) = std::fs::metadata(candidate) {
+            return inode_key(&meta).map(|(dev, _)| dev);
+        }
+        current = candidate.parent();
+    }
+    None
 }
 
 #[derive(Debug, PartialEq, Eq)]
