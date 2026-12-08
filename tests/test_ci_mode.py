@@ -187,8 +187,11 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "owner-attestation",
         "python-tests",
         "signed-lint",
-        # Unified runner router (#4653: forge_route.py + actions/pool-select).
+        # Unified runner router (#4653: forge_route.py) and just-in-time Lint
+        # lease selector (runs after ci-mode + path-selection so the short-lived
+        # Signal lease does not expire before Lint starts).
         "route",
+        "lint-pool",
         # GEN-022 (forge-ci/ci.yml#405/#409): merge-queue housekeeping,
         # event-scoped and independent of CI mode.
         "cancel-superseded",

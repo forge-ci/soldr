@@ -98,10 +98,10 @@ jobs:
       contents: read
       actions: write
 
-  # soldr#4653: one forge-quick route job per workflow replaces both `fleet`
-  # and `lint-pool` plus the duplicated `runs-on` kill-switch expressions.
-  # `.github/scripts/forge_route.py` owns fork/mode/outage fallback policy,
-  # and `actions/pool-select` reserves a Signal lease for Lint.
+  # soldr#4653: one forge-quick route job per workflow owns fork/mode/outage
+  # fallback policy via `.github/scripts/forge_route.py`. Lint's leased runner
+  # is reserved just-in-time by `lint-pool` after `ci-mode` + `path-selection`
+  # so the short-lived Signal lease cannot expire while those jobs run.
   route:
     name: Route runners
     if: ${{ !cancelled() }}
@@ -110,10 +110,10 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-      id-token: write
     outputs:
       runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
-      lint: ${{ steps.lint.outputs.runs-on || steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      lease-eligible: ${{ steps.policy.outputs.lease-eligible || 'false' }}
+      lease-fallback: ${{ steps.policy.outputs.lease-fallback || '"ubuntu-24.04"' }}
       pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,19 +131,6 @@ jobs:
           FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
           FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
         run: python3 .github/scripts/forge_route.py
-      - name: Reserve a leased Dell runner for Lint
-        id: lint
-        if: ${{ steps.policy.outputs.lease-eligible == 'true' }}
-        continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
-        with:
-          labels: ${{ vars.FORGE_POOL_LABELS }}
-          source: lease
-          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          lease-job: lint
-          # Forge-ci first (#4654): a declined lease falls back to the Dell
-          # pool when eligible, and hosted otherwise (owned by forge_route.py).
-          fallback: ${{ steps.policy.outputs.lease-fallback }}
 
   # GEN-022 / forge-ci/ci.yml#409: a queue ref carries the base commit
   # (gh-readonly-queue/main/pr-<N>-<sha>), so the concurrency group above never
@@ -295,11 +282,42 @@ jobs:
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
-  lint:
-    name: Lint
+  # Reserve Lint's leased Dell runner just-in-time after `ci-mode` and
+  # `path-selection`, and only when Lint will actually run. Reserving it
+  # earlier in `route` let the ~120 s lease expire while `ci-mode` +
+  # `path-selection` ran on full CI, deadlocking Lint indefinitely.
+  lint-pool:
+    name: Select Lint runner
     needs: [route, ci-mode, path-selection]
     if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
-    runs-on: ${{ fromJSON(needs.route.outputs.lint || '"ubuntu-24.04"') }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.lint.outputs.runs-on || needs.route.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner for Lint
+        id: lint
+        if: ${{ needs.route.outputs.lease-eligible == 'true' }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: lint
+          # Forge-ci first (#4654): a declined lease falls back to the Dell
+          # pool when eligible, and hosted otherwise (owned by forge_route.py).
+          fallback: ${{ needs.route.outputs.lease-fallback }}
+
+  lint:
+    name: Lint
+    needs: [route, ci-mode, path-selection, lint-pool]
+    if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
+    runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
     steps:
@@ -1479,7 +1497,7 @@ jobs:
           set -euo pipefail
           key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/soldr-ci-e2e-windows-x64.tar"
           if uv run --no-project --python 3.13 python .github/scripts/forge_artifact_transfer.py fetch \
-            --key "$key" --out dist --extract --oidc; then
+            --key "$key" --out dist --extract --prior-attempts --oidc; then
             echo "fetched=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
@@ -1537,7 +1555,7 @@ jobs:
           set -euo pipefail
           key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/soldr-ci-e2e-macos-arm64.tar"
           if uv run --no-project --python 3.13 python .github/scripts/forge_artifact_transfer.py fetch \
-            --key "$key" --out dist --extract --oidc; then
+            --key "$key" --out dist --extract --prior-attempts --oidc; then
             echo "fetched=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
@@ -1656,8 +1674,13 @@ jobs:
   full-coverage:
     name: Full coverage
     needs: [route, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
+    # soldr#4624: the sentinel still runs `always()` so a failed full run
+    # gets an explicit red verdict, but once any need failed or was cancelled
+    # it goes to a hosted runner: a forge-pool job queued on a dead run can sit
+    # forever (timeout-minutes does not bound queue time) and keeps the run
+    # out of `completed`, which blocked ci/release.py.
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1690,7 +1713,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [route, ci-mode, owner-attestation, python-tests, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [route, ci-mode, owner-attestation, python-tests, lint-pool, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
