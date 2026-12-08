@@ -95,34 +95,154 @@ pub(crate) fn rustup_target_add(channel: &str, target: &str) -> Result<i32, Sold
 /// requests into a single rustup invocation so rustup downloads and unpacks
 /// all missing targets concurrently (soldr#4519).
 pub(crate) fn rustup_targets_add(channel: &str, targets: &[String]) -> Result<i32, SoldrError> {
+    let home = crate::toolchain::effective_rustup_home();
+    rustup_targets_add_at(
+        home.as_deref(),
+        channel,
+        targets,
+        crate::core::scope::lower_toolchain_has_target,
+    )
+}
+
+/// Like [`rustup_targets_add`], pinned to the exact Dylint `home` whose
+/// toolchain directory [`crate::dylint_target`] probes (soldr#4612).
+///
+/// Only short-circuits against `SOLDR_TOOLCHAIN_LOWER` when `home`'s ready
+/// toolchain actually resolves to that lower (so a separate writable toolchain
+/// in `home` still receives the target install), and checks for a real
+/// `libcore-*.rlib` rather than an empty target directory.
+pub(crate) fn rustup_targets_add_for_dylint(
+    home: &Path,
+    channel: &str,
+    targets: &[String],
+) -> Result<i32, SoldrError> {
+    rustup_targets_add_at(
+        Some(home),
+        channel,
+        targets,
+        crate::dylint_target::target_std_installed,
+    )
+}
+
+fn same_canonical_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+fn home_has_distinct_toolchain(home: &Path, channel: &str, lower_dir: &Path) -> bool {
+    match crate::dylint_toolchain_readiness::dylint_toolchain_readiness_at(home, channel) {
+        crate::dylint_toolchain_readiness::DylintToolchainReadiness::Ready {
+            directory, ..
+        } => !same_canonical_dir(&directory, lower_dir),
+        _ => false,
+    }
+}
+
+fn build_rustup_targets_add_command(
+    home: Option<&Path>,
+    channel: &str,
+    targets: &[String],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(rustup_binary());
+    command.args(["target", "add", "--toolchain", channel]);
+    command.args(targets);
+    apply_implicit_toolchain_homes(&mut command);
+    if let Some(home) = home {
+        command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+    }
+    suppress_windows_console_window(&mut command);
+    command
+}
+
+fn rustup_targets_add_at(
+    home: Option<&Path>,
+    channel: &str,
+    targets: &[String],
+    lower_has_target: impl Fn(&Path, &str) -> bool,
+) -> Result<i32, SoldrError> {
     if targets.is_empty() {
         return Ok(0);
     }
-    for target in targets {
-        if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
-            crate::core::scope::lower_toolchain_has_target(dir, target)
-        }) {
-            let code = result?;
-            if code != 0 {
-                return Ok(code);
+    let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
+        !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
+    });
+    if use_lower.is_some() {
+        for target in targets {
+            if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
+                lower_has_target(dir, target)
+            }) {
+                let code = result?;
+                if code != 0 {
+                    return Ok(code);
+                }
             }
         }
-    }
-    if lower_toolchain_dir(channel).is_some() {
         return Ok(0);
     }
     let joined = targets.join(" ");
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup target add {joined} --toolchain {channel}"
     ))?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["target", "add", "--toolchain", channel]);
-    command.args(targets);
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
+    let mut command = build_rustup_targets_add_command(home, channel, targets);
     let status = run_toolchain_command(
         &mut command,
         &format!("rustup target add {joined} --toolchain {channel}"),
     )?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_stub_toolchain(dir: &Path) {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("lib/rustlib")).unwrap();
+        std::fs::write(dir.join("lib/rustlib/multirust-channel-manifest.toml"), "").unwrap();
+        std::fs::write(
+            dir.join("bin")
+                .join(crate::platform::executable::name::native("rustc")),
+            "",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn build_rustup_targets_add_command_pins_explicit_rustup_home() {
+        let home = Path::new("/tmp/soldr-test-rustup-overlay");
+        let cmd = build_rustup_targets_add_command(
+            Some(home),
+            "nightly-2026-08-15",
+            &["x86_64-apple-darwin".to_string()],
+        );
+        let rustup_home = cmd
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case(crate::core::RUSTUP_HOME_ENV_VAR))
+            .and_then(|(_, v)| v);
+        assert_eq!(rustup_home, Some(home.as_os_str()));
+    }
+
+    #[test]
+    fn home_has_distinct_toolchain_distinguishes_overlay_copy_from_lower_link() {
+        let root = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-08-15";
+        let lower_dir = root.path().join("lower/toolchains").join(channel);
+        write_stub_toolchain(&lower_dir);
+
+        // Separate directory in home: distinct from lower_dir.
+        let copy_home = root.path().join("copy-home");
+        write_stub_toolchain(&copy_home.join("toolchains").join(channel));
+        assert!(home_has_distinct_toolchain(&copy_home, channel, &lower_dir));
+
+        // Linked to lower_dir: same canonical directory, not distinct.
+        let linked_home = root.path().join("linked-home");
+        link_lower_into_rustup_home(&linked_home, &lower_dir).unwrap();
+        assert!(!home_has_distinct_toolchain(
+            &linked_home,
+            channel,
+            &lower_dir
+        ));
+    }
 }

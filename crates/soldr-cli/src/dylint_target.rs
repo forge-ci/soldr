@@ -63,10 +63,10 @@ pub(crate) fn ensure_targets(channel: &str, targets: &[String]) -> Result<(), So
     if targets.is_empty() {
         return Ok(());
     }
-    // The Dylint child is pinned to this same home (soldr#3567).
+    // The Dylint child is pinned to this same home (soldr#3567, soldr#4612).
     let home = crate::dylint_rustup_home::dylint_rustup_home()?;
     ensure_targets_at(&home, channel, targets, |missing| {
-        crate::toolchain_lower::rustup_targets_add(channel, missing)
+        crate::toolchain_lower::rustup_targets_add_for_dylint(&home, channel, missing)
     })
 }
 
@@ -148,7 +148,7 @@ where
     result
 }
 
-fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
+pub(crate) fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
     let lib_dir = toolchain_dir.join("lib/rustlib").join(target).join("lib");
     std::fs::read_dir(lib_dir).is_ok_and(|entries| {
         entries.filter_map(Result::ok).any(|entry| {
@@ -158,10 +158,20 @@ fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
     })
 }
 
+/// A stamped lower toolchain (`SOLDR_TOOLCHAIN_LOWER`) is published atomically
+/// and mounted read-only (soldr#4308, soldr#4612): never write a per-target
+/// completion marker into it, and trust its stamp on the lock-free fast path.
+fn is_stamped_lower_toolchain(toolchain_dir: &Path) -> bool {
+    toolchain_dir
+        .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+        .is_file()
+}
+
 /// Soldr's own completion marker, written atomically only after rustup
 /// returned success and libcore was verified under the per-target lock. The
-/// lock-free fast path trusts only this marker, so it can never observe a
-/// partially extracted rust-std as warm (soldr#4317).
+/// lock-free fast path trusts only this marker (or a stamped read-only lower),
+/// so it can never observe a partially extracted rust-std as warm (soldr#4317,
+/// soldr#4612).
 fn complete_marker(toolchain_dir: &Path, target: &str) -> std::path::PathBuf {
     toolchain_dir
         .join("lib/rustlib")
@@ -170,14 +180,37 @@ fn complete_marker(toolchain_dir: &Path, target: &str) -> std::path::PathBuf {
 }
 
 fn target_std_complete(toolchain_dir: &Path, target: &str) -> bool {
-    complete_marker(toolchain_dir, target).is_file() && target_std_installed(toolchain_dir, target)
+    (complete_marker(toolchain_dir, target).is_file() || is_stamped_lower_toolchain(toolchain_dir))
+        && target_std_installed(toolchain_dir, target)
+}
+
+fn is_readonly_marker_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied
+    )
 }
 
 fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Result<()> {
+    if is_stamped_lower_toolchain(toolchain_dir) {
+        return Ok(());
+    }
     let marker = complete_marker(toolchain_dir, target);
     let tmp = marker.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, [])?;
-    std::fs::rename(&tmp, &marker)
+    if let Err(err) = std::fs::write(&tmp, []) {
+        if is_readonly_marker_error(&err) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, &marker) {
+        let _ = std::fs::remove_file(&tmp);
+        if is_readonly_marker_error(&err) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn ready_toolchain_dir(
@@ -531,5 +564,71 @@ mod tests {
             panic!("warm targets must not invoke installer")
         })
         .unwrap();
+    }
+
+    /// soldr#4612: a stamped read-only lower toolchain has `.soldr-toolchain-complete`
+    /// at its root rather than per-target `.soldr-dylint-std-complete` markers.
+    /// It must hit the lock-free fast path and never write into the toolchain dir.
+    #[test]
+    fn stamped_lower_toolchain_is_warm_without_writing_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-08-15";
+        let target = "x86_64-pc-windows-msvc";
+        let toolchain = stub_toolchain(home.path(), channel);
+        fake_install(&toolchain, target);
+        std::fs::write(
+            toolchain.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+            b"complete",
+        )
+        .unwrap();
+
+        assert!(target_std_complete(&toolchain, target));
+        assert!(!complete_marker(&toolchain, target).exists());
+
+        ensure_target_at(home.path(), channel, target, || {
+            panic!("stamped lower with target std must not invoke installer")
+        })
+        .unwrap();
+        ensure_targets_at(home.path(), channel, &args(&[target]), |_| {
+            panic!("stamped lower batch must not invoke installer")
+        })
+        .unwrap();
+        publish_complete_marker(&toolchain, target).unwrap();
+        assert!(!complete_marker(&toolchain, target).exists());
+    }
+
+    /// soldr#4612: an unstamped read-only target directory that already has
+    /// `libcore-*.rlib` must not fail the build when publishing the marker.
+    #[test]
+    fn publish_complete_marker_tolerates_readonly_target_dir() {
+        assert!(is_readonly_marker_error(&std::io::Error::from(
+            std::io::ErrorKind::ReadOnlyFilesystem
+        )));
+        assert!(is_readonly_marker_error(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!is_readonly_marker_error(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+
+        let home = tempfile::tempdir().unwrap();
+        let channel = "nightly-2026-08-15";
+        let target = "x86_64-pc-windows-msvc";
+        let toolchain = stub_toolchain(home.path(), channel);
+        fake_install(&toolchain, target);
+
+        let target_dir = toolchain.join("lib/rustlib").join(target);
+        let original = std::fs::metadata(&target_dir).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&target_dir, readonly).unwrap();
+
+        let result = ensure_target_at(home.path(), channel, target, || {
+            panic!("present libcore must not reinstall")
+        });
+
+        // Restore permissions so TempDir cleanup always succeeds.
+        let _ = std::fs::set_permissions(&target_dir, original);
+        result.expect("read-only target dir must not crash on marker write");
     }
 }
