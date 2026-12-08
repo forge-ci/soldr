@@ -21,7 +21,13 @@ def fleet_runs_on(var: str) -> str:
 
 QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
 ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
-ROUTED_LINT = "${{ fromJSON(needs.route.outputs.lint || '\"ubuntu-24.04\"') }}"
+# soldr#4624: full-coverage falls back to hosted ubuntu-24.04 once any need
+# failed or was cancelled so a dead run cannot stall in the forge pool queue.
+ROUTED_WHEN_GREEN = (
+    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    " && fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
+)
+ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 
 EXPECTED = {
     "ci.yml": {
@@ -30,6 +36,7 @@ EXPECTED = {
         "ci-mode": ROUTED,
         "path-selection": ROUTED,
         "lint-docs": QUICK,
+        "lint-pool": QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": ROUTED,
         "python-tests": ROUTED,
@@ -37,7 +44,7 @@ EXPECTED = {
         "e2e-cross-bootstrap-soldr": ROUTED,
         "wheel-cross-policy": ROUTED,
         "reld-dogfood-proof-linux": ROUTED,
-        "full-coverage": ROUTED,
+        "full-coverage": ROUTED_WHEN_GREEN,
         "ci-summary": ROUTED,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
@@ -145,16 +152,14 @@ def test_reusable_router_runs_forge_route_on_forge_quick() -> None:
     assert "forge_route.py" in policy["run"]
 
 
-def test_ci_yml_route_job_unifies_policy_and_lint_lease() -> None:
+def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     jobs = _jobs("ci.yml")
     assert "fleet" not in jobs
-    assert "lint-pool" not in jobs
     router = jobs["route"]
     assert router["runs-on"] == QUICK
     assert router["timeout-minutes"] <= 2
     assert router["continue-on-error"] is True
     assert "container" not in router and "services" not in router
-    assert router["permissions"]["id-token"] == "write"
     checkout = next(
         step
         for step in router["steps"]
@@ -165,12 +170,22 @@ def test_ci_yml_route_job_unifies_policy_and_lint_lease() -> None:
     )
     policy = next(step for step in router["steps"] if step.get("id") == "policy")
     assert "forge_route.py" in policy["run"]
-    lint_step = next(step for step in router["steps"] if step.get("id") == "lint")
+    # Lint's short-lived Signal lease must be reserved just-in-time after
+    # ci-mode + path-selection, not in `route`, or it expires before Lint starts.
+    assert not any(step.get("id") == "lint" for step in router["steps"])
+    lint_pool = jobs["lint-pool"]
+    assert lint_pool["runs-on"] == QUICK
+    assert lint_pool["timeout-minutes"] <= 2
+    assert lint_pool["continue-on-error"] is True
+    assert lint_pool["permissions"]["id-token"] == "write"
+    assert {"route", "ci-mode", "path-selection"} <= set(_needs(lint_pool))
+    lint_step = next(step for step in lint_pool["steps"] if step.get("id") == "lint")
     assert (
         lint_step["uses"]
         == "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
     )
-    assert lint_step["if"] == "${{ steps.policy.outputs.lease-eligible == 'true' }}"
+    assert lint_step["if"] == "${{ needs.route.outputs.lease-eligible == 'true' }}"
+    assert "lint-pool" in _needs(jobs["lint"])
 
 
 def test_no_workflow_has_inline_forge_pool_labels_runs_on_expressions() -> None:
