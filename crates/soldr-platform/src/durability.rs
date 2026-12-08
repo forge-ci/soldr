@@ -240,6 +240,25 @@ pub fn sync_before_publish(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Flush a file barrier unless `SOLDR_DURABILITY=none` disables disk syncs
+/// (for disposable CI runners whose state does not outlive host power loss).
+pub fn sync_file_unless_none(file: &File) -> io::Result<()> {
+    if DurabilityMode::current() != DurabilityMode::None {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Best-effort directory barrier unless `SOLDR_DURABILITY=none` disables disk syncs.
+pub fn sync_parent_dir_unless_none(path: &Path) {
+    if DurabilityMode::current() == DurabilityMode::None {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = sync_directory(parent);
+    }
+}
+
 /// Drain this process’s queued file and directory barriers.
 pub fn flush_process_blocking() -> io::Result<()> {
     PROCESS_FLUSH

@@ -47,4 +47,15 @@ mod pid_liveness_tests {
              pid {pid} still looked live after 10s"
         );
     }
+
+    #[test]
+    fn current_process_pid_is_never_displaced_or_signaled() {
+        let self_pid = std::process::id();
+        assert!(
+            !pid_is_soldr_daemon(self_pid),
+            "current process pid {self_pid} must never match pid_is_soldr_daemon"
+        );
+        // Must return immediately without delivering SIGTERM to the caller.
+        terminate_pid(self_pid, Some(Instant::now()));
+    }
 }

@@ -431,11 +431,12 @@ fn force_terminable_claimed_daemon(paths: &SoldrPaths) -> Option<u32> {
 }
 
 /// PID-recycling-safe identity gate for a signalled kill: the PID must be
-/// alive and its running image must look like one of soldr's own daemon
-/// process names. A recycled PID running an unrelated program fails the
-/// stem check, so we never signal a stranger.
+/// alive, not the current process (container PID-namespace collisions on
+/// persisted node caches can hand our CLI the stale route-claim PID), and its
+/// running image must look like one of soldr's own daemon process names.
 fn pid_is_soldr_daemon(pid: u32) -> bool {
-    pid_is_alive(pid)
+    pid != std::process::id()
+        && pid_is_alive(pid)
         && (pid_exe_stem_matches(
             pid,
             crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_NAME,
@@ -712,6 +713,9 @@ pub fn wait_for_daemon_exit(pid: u32, timeout: Duration) -> bool {
 }
 
 fn terminate_pid(pid: u32, deadline: Option<Instant>) {
+    if pid == std::process::id() {
+        return;
+    }
     // SIGTERM (Windows: the daemon's named terminate event, soldr#3096,
     // falling back to TerminateProcess when the target has none), wait a
     // short grace, then escalate to SIGKILL. The deadline

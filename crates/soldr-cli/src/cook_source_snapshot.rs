@@ -153,5 +153,5 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    soldr_platform::durability::sync_file_unless_none(&file)
 }

@@ -297,7 +297,7 @@ fn write_journal(
     {
         let mut file = File::create(&tmp).map_err(|e| io_err("create cook journal", &tmp, e))?;
         file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| soldr_platform::durability::sync_file_unless_none(&file))
             .map_err(|e| io_err("write cook journal", &tmp, e))?;
     }
     std::fs::rename(&tmp, journal).map_err(|e| io_err("commit cook journal", journal, e))?;
@@ -319,11 +319,7 @@ fn remove_journal(journal: &Path) -> Result<(), SoldrError> {
 /// Best-effort directory fsync so the rename/unlink is durable. Opening a
 /// directory fails harmlessly where the OS does not support it.
 fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-    }
+    soldr_platform::durability::sync_parent_dir_unless_none(path);
 }
 
 fn io_err(what: &str, path: &Path, error: std::io::Error) -> SoldrError {

@@ -208,12 +208,16 @@ fn connection_failure_message(
 }
 
 /// Did the relay close before the terminal `Exit` frame and before any
-/// compiler output reached this process? Only then is a single retry safe.
+/// compiler output reached this process? Only then is a single retry safe
+/// (soldr#3377, soldr#4603).
 fn relay_lost_before_output(err: &SessionError) -> bool {
     !err.output_started
         && !err.broker_unreachable
-        && err.source.kind() == io::ErrorKind::UnexpectedEof
-        && err.source.to_string().contains("relay closed before Exit")
+        && (matches!(
+            err.source.kind(),
+            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+        ) || (err.source.kind() == io::ErrorKind::UnexpectedEof
+            && err.source.to_string().contains("relay closed before Exit")))
 }
 
 /// Ask the stable broker to materialize one route without starting a SESSION.
