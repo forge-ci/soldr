@@ -172,7 +172,7 @@ mod sweep_reporting_tests {
     fn trash_lock_does_not_create_a_dangling_link_target() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("soldr");
-        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         let outside = temp.path().join("outside");
         let link = root.join("trash-reclaim.lock");
         if crate::platform::fs::links::create(&outside.to_string_lossy(), &link, false).is_err() {

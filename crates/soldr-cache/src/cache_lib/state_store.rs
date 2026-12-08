@@ -60,6 +60,8 @@
 //! cook artifacts are unaffected and re-index on the next `soldr cook`),
 //! matching the precedent of the #580/#603 row-format migrations.
 
+use super::sqlite_open;
+pub use super::sqlite_open::{describe_sqlite_error, is_busy};
 use rusqlite::{Connection, TransactionBehavior};
 use std::ops::Deref;
 use std::path::Path;
@@ -67,7 +69,7 @@ use std::time::Duration;
 
 /// Busy timeout for correctness-critical openers: a writer waits up to
 /// this long for a concurrent writer's transaction to finish.
-pub const REQUIRED_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const REQUIRED_BUSY_TIMEOUT: Duration = sqlite_open::DEFAULT_BUSY_TIMEOUT;
 
 /// Busy timeout for latency-critical, losable writes (issue #1814): the
 /// wrapper's per-rustc `target/` touch would rather skip its GC
@@ -106,49 +108,6 @@ fn sqlite_io(error: rusqlite::Error) -> std::io::Error {
     std::io::Error::other(format!("sqlite: {}", describe_sqlite_error(&error)))
 }
 
-/// True for the two `rusqlite::Error` shapes SQLite uses for write
-/// contention: busy — which covers both a timed-out wait (extended code 5)
-/// and the instant WAL snapshot conflict (517) that never waits at all —
-/// and locked (a same-connection conflict, e.g. a table locked by an open
-/// statement).
-///
-/// The single busy-detection implementation for this codebase (soldr#3290):
-/// `crates/soldr-cli/src/broker_lease.rs` used to carry its own private
-/// copy against a different database (`lease.sqlite3`) — a soldr#2741-shaped
-/// divergence where two call sites answer "is this contention?" and could
-/// silently disagree. Callers needing the retry behavior that copy also had
-/// build it on top of this predicate rather than re-matching error codes.
-pub fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(code, _)
-            if matches!(
-                code.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
-    )
-}
-
-/// `error.to_string()` plus, for a `SqliteFailure`, the numeric SQLite
-/// extended code and its name when recognized (soldr#3288's missing
-/// diagnostic: `517` (`SQLITE_BUSY_SNAPSHOT`, an instant, unwaitable
-/// upgrade conflict) reads identically to `5` (plain `SQLITE_BUSY`, a
-/// genuine timed-out wait) unless the extended code is logged).
-pub fn describe_sqlite_error(error: &rusqlite::Error) -> String {
-    let text = error.to_string();
-    let rusqlite::Error::SqliteFailure(code, _) = error else {
-        return text;
-    };
-    let name = match code.extended_code {
-        517 => " SQLITE_BUSY_SNAPSHOT",
-        261 => " SQLITE_BUSY_RECOVERY",
-        773 => " SQLITE_BUSY_TIMEOUT",
-        5 => " SQLITE_BUSY",
-        _ => "",
-    };
-    format!("{text} (sqlite extended code {}{name})", code.extended_code)
-}
-
 /// Open the shared state store with the correctness-critical busy budget.
 /// Parent directories are created; the full schema is ensured.
 pub fn open_state_db(path: &Path) -> std::io::Result<StateDbHandle> {
@@ -172,68 +131,32 @@ pub fn open_state_db_in_memory() -> std::io::Result<StateDbHandle> {
     Ok(StateDbHandle { conn })
 }
 
-/// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
-/// `SQLITE_LOCKED` within `busy` (soldr#4684).
-///
-/// On a brand-new database still in rollback-journal mode, concurrent openers
-/// running `PRAGMA journal_mode=WAL` or `CREATE TABLE IF NOT EXISTS` can both
-/// hold `SHARED` and attempt to upgrade to `RESERVED`/`EXCLUSIVE`; SQLite
-/// returns `SQLITE_BUSY` (extended code 5) *immediately* without invoking the
-/// busy handler on a lock-upgrade deadlock. Retrying with a short backoff lets
-/// one opener complete WAL transition and schema creation while peers succeed
-/// immediately after.
-fn retry_on_busy<T>(
-    busy: Duration,
-    mut op: impl FnMut() -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    let started = std::time::Instant::now();
-    let mut backoff = Duration::from_millis(1);
-    loop {
-        match op() {
-            Ok(value) => return Ok(value),
-            Err(error) if is_busy(&error) && started.elapsed() < busy => {
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_millis(25));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     remove_legacy_redb_sibling(path);
-    let mut conn = Connection::open(path).map_err(sqlite_io)?;
-    // BEGIN IMMEDIATE for every transaction on this handle — see the
-    // module docs above (soldr#3288/#3290). This is the one place that
-    // matters: `StateDbHandle` has no `DerefMut`, so nothing downstream
-    // can flip it back to the default deferred behavior.
-    conn.set_transaction_behavior(TransactionBehavior::Immediate);
-    conn.busy_timeout(busy).map_err(sqlite_io)?;
-    // WAL lets readers and writers overlap. Defer disk barriers and
-    // checkpoints to the daemon’s explicit persistence boundaries.
-    let _mode: String = retry_on_busy(busy, || {
-        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+    // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup live in
+    // `sqlite_open::open_with_setup` (soldr#3288/#3290/#4684/#4694).
+    // `StateDbHandle` has no `DerefMut`, so nothing downstream can flip
+    // transaction behavior back to deferred.
+    let conn = sqlite_open::open_with_setup(path, busy, |conn| {
+        // WAL lets readers and writers overlap. Defer disk barriers and
+        // checkpoints to the daemon’s explicit persistence boundaries.
+        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        use soldr_platform::durability::DurabilityMode;
+        if DurabilityMode::current() == DurabilityMode::Strict {
+            conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        } else {
+            conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")?;
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+        }
+        ensure_schema(conn)
     })
     .map_err(sqlite_io)?;
-    use soldr_platform::durability::DurabilityMode;
-    if DurabilityMode::current() == DurabilityMode::Strict {
-        retry_on_busy(busy, || conn.execute_batch("PRAGMA synchronous=NORMAL;"))
-            .map_err(sqlite_io)?;
-    } else {
-        retry_on_busy(busy, || {
-            conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")
-        })
-        .map_err(sqlite_io)?;
-        conn.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )
-        .map_err(sqlite_io)?;
-    }
-    retry_on_busy(busy, || ensure_schema(&conn)).map_err(sqlite_io)?;
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     Ok(StateDbHandle { conn })
 }

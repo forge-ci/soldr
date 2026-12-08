@@ -136,7 +136,7 @@ fn copy_tree(
         {
             copy_link(&entry.path(), &destination, source_root, final_root)?;
         } else if kind.is_dir() {
-            std::fs::create_dir(&destination)?;
+            std::fs::create_dir_all(&destination)?;
             copy_tree(&entry.path(), &destination, source_root, final_root)?;
         } else if kind.is_file() {
             if soldr_platform::fs::reflink::reflink_file(&entry.path(), &destination).is_err() {

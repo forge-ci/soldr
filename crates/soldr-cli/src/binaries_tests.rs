@@ -799,7 +799,7 @@ fn cargo_home_is_independent_of_checkout() {
     {
         let checkout = fixture.checkout(name);
         if index % 2 == 0 {
-            std::fs::create_dir(checkout.join(".cargo")).expect("project config dir");
+            std::fs::create_dir_all(checkout.join(".cargo")).expect("project config dir");
         }
         assert_eq!(
             CargoHomeFixture::command_home(&fixture.managed, &checkout),
@@ -891,7 +891,7 @@ fn project_local_dot_cargo_still_respected() {
     let fixture = CargoHomeFixture::new();
     let checkout = fixture.checkout("project");
     let config = checkout.join(".cargo");
-    std::fs::create_dir(&config).expect("project config dir");
+    std::fs::create_dir_all(&config).expect("project config dir");
     std::fs::write(
         config.join("config.toml"),
         "[alias]
@@ -904,7 +904,7 @@ xtask = 'run'
         Some((fixture.home.join(".cargo"), "host")),
     );
 
-    std::fs::create_dir(config.join("bin")).expect("project Cargo bin");
+    std::fs::create_dir_all(config.join("bin")).expect("project Cargo bin");
     let project_home = std::fs::canonicalize(config).expect("project Cargo home");
     assert_eq!(
         build_cargo_home(Some(&checkout)),

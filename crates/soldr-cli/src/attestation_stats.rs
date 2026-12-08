@@ -204,38 +204,41 @@ pub(crate) fn write_explicit_client_receipt(
 }
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let database = Connection::open(path)?;
-    database.busy_timeout(std::time::Duration::from_secs(2))?;
-    database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-    database.execute_batch(
-        "CREATE TABLE IF NOT EXISTS completions (
-             worker TEXT NOT NULL, session TEXT NOT NULL,
-             started_ms INTEGER NOT NULL, exit_code INTEGER NOT NULL,
-             action TEXT NOT NULL, target TEXT,
-             worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
-             publication_ms INTEGER NOT NULL,
-             lock_ms INTEGER, preparation_ms INTEGER, postprocessing_ms INTEGER,
-             repo TEXT, branch TEXT, commit_sha TEXT,
-             PRIMARY KEY(worker, session)
-         );
-         CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
-    )?;
-    for (column, ty) in [
-        ("lock_ms", "INTEGER"),
-        ("preparation_ms", "INTEGER"),
-        ("postprocessing_ms", "INTEGER"),
-        ("repo", "TEXT"),
-        ("branch", "TEXT"),
-        ("commit_sha", "TEXT"),
-    ] {
-        let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
-        if let Err(error) = database.execute(&sql, []) {
-            if !error.to_string().contains("duplicate column name") {
-                return Err(error);
+    crate::cache_lib::sqlite_open::open_wal_with_setup(
+        path,
+        std::time::Duration::from_secs(2),
+        |database| {
+            database.execute_batch(
+                "CREATE TABLE IF NOT EXISTS completions (
+                     worker TEXT NOT NULL, session TEXT NOT NULL,
+                     started_ms INTEGER NOT NULL, exit_code INTEGER NOT NULL,
+                     action TEXT NOT NULL, target TEXT,
+                     worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
+                     publication_ms INTEGER NOT NULL,
+                     lock_ms INTEGER, preparation_ms INTEGER, postprocessing_ms INTEGER,
+                     repo TEXT, branch TEXT, commit_sha TEXT,
+                     PRIMARY KEY(worker, session)
+                 );
+                 CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
+            )?;
+            for (column, ty) in [
+                ("lock_ms", "INTEGER"),
+                ("preparation_ms", "INTEGER"),
+                ("postprocessing_ms", "INTEGER"),
+                ("repo", "TEXT"),
+                ("branch", "TEXT"),
+                ("commit_sha", "TEXT"),
+            ] {
+                let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
+                if let Err(error) = database.execute(&sql, []) {
+                    if !error.to_string().contains("duplicate column name") {
+                        return Err(error);
+                    }
+                }
             }
-        }
-    }
-    Ok(database)
+            Ok(())
+        },
+    )
 }
 
 fn prune(database: &Connection, now: u64) -> rusqlite::Result<()> {
@@ -436,7 +439,11 @@ mod tests {
         let path = scratch.path().join("legacy.sqlite");
         let now = unix_ms();
         {
-            let legacy = Connection::open(&path).unwrap();
+            let legacy = crate::cache_lib::sqlite_open::open_read_write(
+                &path,
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            )
+            .unwrap();
             legacy
                 .execute_batch(
                     "CREATE TABLE completions (
@@ -489,5 +496,41 @@ mod tests {
         assert_eq!(stats.recent[0].lock_ms, Some(4));
         assert_eq!(stats.recent[1].session, "a".repeat(32));
         assert_eq!(stats.recent[1].lock_ms, None);
+    }
+
+    #[test]
+    fn concurrent_cold_opens_on_fresh_stats_db_never_fail_with_sqlite_busy() {
+        use std::sync::Arc;
+
+        const ROUNDS: usize = 6;
+        const THREADS: usize = 10;
+
+        for round in 0..ROUNDS {
+            let scratch = tempfile::tempdir().unwrap();
+            let path = scratch.path().join("completions.sqlite3");
+            let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+            let mut handles = Vec::with_capacity(THREADS);
+            for thread_idx in 0..THREADS {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier
+                        .wait_for(crate::platform::wait::HELPER_JOIN)
+                        .expect("barrier wait");
+                    open(&path).map_err(|error| (round, thread_idx, error))
+                }));
+            }
+            for handle in handles {
+                if let Err((round, thread_idx, error)) =
+                    crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                        .expect("opener thread must join within budget")
+                {
+                    panic!(
+                        "concurrent attestation_stats::open failed \
+                         (round {round}, thread {thread_idx}): {error}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -280,7 +280,7 @@ mod tests {
                        "command_ms": 8, "postprocessing_ms": 0, "worker_ms": 10, "publication_ms": 2},
         });
         let outbox = scratch.path().join("outbox");
-        std::fs::create_dir(&outbox).unwrap();
+        std::fs::create_dir_all(&outbox).unwrap();
         let worker = soldr_fetch::fetch::RemoteBuildHttpClient::new(address).unwrap();
         let pending = serde_json::from_value(event.clone()).unwrap();
         super::super::outbox::enqueue(&outbox, &pending).unwrap();

@@ -235,11 +235,7 @@ pub fn mount_lower_toolchains(
         let is_link = std::fs::symlink_metadata(&path)
             .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta));
         if is_link && !resolves_under(&path, &allowed) {
-            match crate::platform::fs::links::remove(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            crate::platform::fs::links::remove_if_exists(&path)?;
         }
     }
 
@@ -258,7 +254,11 @@ pub fn mount_lower_toolchains(
         // Relative only: with no common prefix (another Windows drive) the
         // toolchain is not mounted rather than linked absolutely.
         if let Some(target) = relative_link_target(&link, &source) {
-            match crate::platform::fs::links::create(&target.to_string_lossy(), &link, true) {
+            match crate::platform::fs::links::create_idempotent(
+                &target.to_string_lossy(),
+                &link,
+                true,
+            ) {
                 Ok(()) => {}
                 Err(error)
                     if error.kind() == std::io::ErrorKind::AlreadyExists

@@ -19,9 +19,11 @@
 //! Schema documented inline in cargo's source:
 //! <https://github.com/rust-lang/cargo/blob/master/src/cargo/core/global_cache_tracker.rs>
 
-use rusqlite::{Connection, OpenFlags, Result as SqlResult};
+use super::sqlite_open;
+use rusqlite::{Connection, Result as SqlResult};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Path of the SQLite database cargo writes to.
 pub const GLOBAL_CACHE_DB_FILENAME: &str = ".global-cache";
@@ -118,16 +120,9 @@ fn read_git_checkout_last_used_from_path(path: &Path) -> SqlResult<HashMap<GitCh
 
 /// Shared read-only open used by every `.global-cache` reader.
 fn open_read_only(path: &Path) -> SqlResult<Connection> {
-    // Read-only open: never mutates cargo's database. `NO_MUTEX` lets
-    // multiple soldr invocations open the DB concurrently — cargo's
-    // own writes coordinate through its package-cache lock above the
-    // SQLite layer.
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
-    // Read-only busy-timeout: a brief wait while cargo finishes a
-    // write is preferable to an immediate SQLITE_BUSY error.
-    conn.busy_timeout(std::time::Duration::from_millis(500))?;
-    Ok(conn)
+    // Read-only open: never mutates cargo's database, with a brief busy
+    // timeout while cargo finishes a write.
+    sqlite_open::open_read_only(path, Duration::from_millis(500))
 }
 
 fn read_registry_src_last_used_from_path(path: &Path) -> SqlResult<HashMap<RegistrySrcKey, i64>> {
@@ -170,7 +165,7 @@ mod tests {
     /// invented one and hid the schema mismatch).
     fn make_global_cache_db(cargo_home: &Path) -> PathBuf {
         let path = global_cache_db_path(cargo_home);
-        let conn = Connection::open(&path).unwrap();
+        let conn = sqlite_open::open_read_write(&path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         conn.execute_batch(
             r#"
             CREATE TABLE registry_index (
@@ -226,7 +221,7 @@ mod tests {
     fn returns_none_when_schema_is_unrelated() {
         let tmp = tempdir().unwrap();
         let path = global_cache_db_path(tmp.path());
-        let conn = Connection::open(&path).unwrap();
+        let conn = sqlite_open::open_read_write(&path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         // No `registry_src` / `registry_index` — cargo schema drift
         // (or someone else's DB at the same path). Falling back to
         // mtime is correct here.
@@ -239,7 +234,8 @@ mod tests {
     fn returns_joined_map_for_well_formed_db() {
         let tmp = tempdir().unwrap();
         let db_path = make_global_cache_db(tmp.path());
-        let conn = Connection::open(&db_path).unwrap();
+        let conn =
+            sqlite_open::open_read_write(&db_path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-6f17d22bba15001f", 1700);
         let alt = insert_registry(&conn, "alt-registry-deadbeef", 1800);
         insert_registry_src(&conn, crates_io, "serde-1.0.0", 1000);
@@ -278,7 +274,8 @@ mod tests {
         // file bytes before and after a successful read.
         let tmp = tempdir().unwrap();
         let db_path = make_global_cache_db(tmp.path());
-        let conn = Connection::open(&db_path).unwrap();
+        let conn =
+            sqlite_open::open_read_write(&db_path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-6f17d22bba15001f", 1700);
         insert_registry_src(&conn, crates_io, "serde-1.0.0", 1000);
         drop(conn);
@@ -299,7 +296,7 @@ mod tests {
     /// `.global-cache`).
     fn make_git_global_cache_db(cargo_home: &Path) -> PathBuf {
         let path = global_cache_db_path(cargo_home);
-        let conn = Connection::open(&path).unwrap();
+        let conn = sqlite_open::open_read_write(&path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         conn.execute_batch(
             r#"
             CREATE TABLE git_db (
@@ -355,7 +352,7 @@ mod tests {
     fn git_checkout_returns_none_when_schema_is_unrelated() {
         let tmp = tempdir().unwrap();
         let path = global_cache_db_path(tmp.path());
-        let conn = Connection::open(&path).unwrap();
+        let conn = sqlite_open::open_read_write(&path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         // No `git_db` / `git_checkout` — cargo schema drift. Falling
         // back to mtime is correct here.
         conn.execute("CREATE TABLE unrelated (id INTEGER)", [])
@@ -367,7 +364,8 @@ mod tests {
     fn git_checkout_returns_joined_map_for_well_formed_db() {
         let tmp = tempdir().unwrap();
         let db_path = make_git_global_cache_db(tmp.path());
-        let conn = Connection::open(&db_path).unwrap();
+        let conn =
+            sqlite_open::open_read_write(&db_path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         let dep = insert_git_db(&conn, "dep-76b10f3504cf35a4", 1700);
         let other = insert_git_db(&conn, "other-1122334455667788", 1800);
         insert_git_checkout(&conn, dep, "3381ba4", 1000);
@@ -401,7 +399,8 @@ mod tests {
         // successful read.
         let tmp = tempdir().unwrap();
         let db_path = make_git_global_cache_db(tmp.path());
-        let conn = Connection::open(&db_path).unwrap();
+        let conn =
+            sqlite_open::open_read_write(&db_path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         let dep = insert_git_db(&conn, "dep-76b10f3504cf35a4", 1700);
         insert_git_checkout(&conn, dep, "3381ba4", 1000);
         drop(conn);
@@ -424,7 +423,8 @@ mod tests {
         // also pass an Ok-with-empty-map bug, so assert the row too.
         let tmp = tempdir().unwrap();
         let db_path = make_global_cache_db(tmp.path());
-        let conn = Connection::open(&db_path).unwrap();
+        let conn =
+            sqlite_open::open_read_write(&db_path, sqlite_open::DEFAULT_BUSY_TIMEOUT).unwrap();
         let crates_io = insert_registry(&conn, "index.crates.io-1949cf8c6b5b557f", 1_783_723_771);
         insert_registry_src(&conn, crates_io, "serde-1.0.219", 1_783_723_771);
         drop(conn);

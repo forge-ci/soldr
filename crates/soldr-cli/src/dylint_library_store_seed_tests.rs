@@ -10,7 +10,7 @@ fn candidate(root: &Path, key: &str, names: &[&str], bytes: &str) -> PathBuf {
     let paths: Vec<_> = names.iter().map(PathBuf::from).collect();
     record_libraries(&store, &paths).unwrap();
     std::fs::write(store.join(".last-used"), []).unwrap();
-    std::fs::create_dir(store.join(".soldr-links")).unwrap();
+    std::fs::create_dir_all(store.join(".soldr-links")).unwrap();
     store
 }
 
@@ -67,7 +67,7 @@ fn seed_skips_busy_stores_and_other_toolchains_and_keeps_existing_destination() 
     let _guard = kernal_api::platform::fs::try_lock_exclusive(&lock).unwrap();
     candidate(tmp.path(), "ready", &["one"], "ready");
     let other = tmp.path().join("nightly-other-host-other");
-    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
     let new = tmp.path().join("nightly-host-new");
     seed_store(
         tmp.path(),
@@ -111,7 +111,7 @@ fn seeded_store_has_its_own_gc_lifetime() {
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("stores");
-    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
     let source = candidate(&root, "source", &["one"], "source");
     let new = root.join("nightly-host-new");
     seed_store(&root, &new, "nightly", "host", &["one".into()]).unwrap();
@@ -250,6 +250,6 @@ fn seed_preserves_internal_output_links_and_rejects_external_links() {
     crate::platform::fs::links::create(&outside.to_string_lossy(), &source.join("external"), false)
         .unwrap();
     let staging = tmp.path().join("staging");
-    std::fs::create_dir(&staging).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
     assert!(copy_tree(&source, &staging, &source, &tmp.path().join("final")).is_err());
 }

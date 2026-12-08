@@ -683,8 +683,8 @@ fn python_lint_checks_and_repairs_real_fixtures() {
 fn python_lint_detects_the_root_and_honors_opt_outs() {
     let root = tempfile::tempdir().expect("fixture root");
     let nested = root.path().join("python");
-    fs::create_dir(&nested).expect("nested directory");
-    fs::create_dir(root.path().join(".git")).expect("Git worktree marker");
+    fs::create_dir_all(&nested).expect("nested directory");
+    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
     fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
     fs::write(nested.join("pyproject.toml"), "").expect("nested pyproject");
     let uv = fake_script_path(root.path(), "uv");

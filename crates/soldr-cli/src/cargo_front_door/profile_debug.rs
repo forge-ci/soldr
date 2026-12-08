@@ -838,7 +838,7 @@ mod tests {
     fn command_line_array_merges_with_discovered_array() {
         let dir = tempfile::tempdir().expect("temp dir");
         let cargo_dir = dir.path().join(".cargo");
-        std::fs::create_dir(&cargo_dir).expect("create .cargo");
+        std::fs::create_dir_all(&cargo_dir).expect("create .cargo");
         std::fs::write(
             cargo_dir.join("config.toml"),
             "[build]\ntarget = ['aarch64-pc-windows-msvc']\n",
@@ -861,7 +861,7 @@ mod tests {
     fn legacy_config_wins_when_both_config_names_exist() {
         let dir = tempfile::tempdir().expect("temp dir");
         let cargo_dir = dir.path().join(".cargo");
-        std::fs::create_dir(&cargo_dir).expect("create .cargo");
+        std::fs::create_dir_all(&cargo_dir).expect("create .cargo");
 
         std::fs::write(
             cargo_dir.join("config"),

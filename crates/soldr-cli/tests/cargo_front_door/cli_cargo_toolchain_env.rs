@@ -153,7 +153,7 @@ fn absolute_toolchain_uses_its_binaries_without_rustup() {
     let bin = toolchain.join("bin");
     let rustup_home = workspace.join("empty-rustup-home");
     fs::create_dir_all(&bin).expect("create toolchain bin directory");
-    fs::create_dir(&rustup_home).expect("create empty rustup home");
+    fs::create_dir_all(&rustup_home).expect("create empty rustup home");
     seed_rust_toolchain_toml(&workspace, "[toolchain]\nchannel = \"1.94.1\"\n");
 
     let rustup_log = workspace.join("rustup.log");

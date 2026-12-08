@@ -140,7 +140,7 @@ impl RustupImage {
                     return Ok(None);
                 }
                 let toolchains = staging.path().join("tree/toolchains");
-                fs::create_dir(&toolchains)?;
+                fs::create_dir_all(&toolchains)?;
                 fs::write(source.join(LOWER_TOOLCHAIN_STAMP), b"")?;
                 fs::rename(source, toolchains.join(name))?;
                 rustup.close()?;
@@ -217,7 +217,7 @@ fn copy_private(source: &Path, destination: &Path) -> Result<(), SoldrError> {
             return Err(invalid("unexpected link in cached Rustup image").into());
         }
         if metadata.is_dir() {
-            fs::create_dir(target)?;
+            fs::create_dir_all(&target)?;
         } else {
             kernal_api::platform::fs::copy_file(path, &target)?;
             if os() == HostOs::Windows {

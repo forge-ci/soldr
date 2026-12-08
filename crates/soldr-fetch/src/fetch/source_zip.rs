@@ -222,8 +222,8 @@ mod tests {
     #[test]
     fn single_top_level_dir_requires_exactly_one() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("a")).unwrap();
-        std::fs::create_dir(tmp.path().join("b")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("a")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("b")).unwrap();
         assert!(single_top_level_dir(tmp.path()).is_err());
     }
 }

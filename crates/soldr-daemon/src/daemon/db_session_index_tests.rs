@@ -94,7 +94,11 @@ fn a_store_without_the_column_is_migrated_on_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("state.sqlite3");
     {
-        let conn = Connection::open(&path).expect("raw open");
+        let conn = crate::cache_lib::sqlite_open::open_read_write(
+            &path,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        )
+        .expect("raw open");
         conn.execute_batch(
             "CREATE TABLE daemon_events (key INTEGER PRIMARY KEY, value BLOB NOT NULL);",
         )

@@ -18,6 +18,7 @@ mod cli_startup_smoke;
 mod color_predicate_guard;
 mod daemon_console_policy_guard;
 mod daemon_env_docs_guard;
+mod daemon_startup_order_lint;
 mod daemon_state_db_ownership_guard;
 mod env_lock_lint;
 mod env_registry_guard;

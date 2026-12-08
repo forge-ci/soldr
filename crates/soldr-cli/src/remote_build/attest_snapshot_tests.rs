@@ -311,3 +311,39 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
         vec![b'C'; 2048]
     );
 }
+
+#[test]
+fn concurrent_cold_opens_on_fresh_snapshot_store_never_fail_with_sqlite_busy() {
+    use std::sync::Arc;
+
+    const ROUNDS: usize = 6;
+    const THREADS: usize = 10;
+
+    for round in 0..ROUNDS {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("snapshots");
+        let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for thread_idx in 0..THREADS {
+            let root = root.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier
+                    .wait_for(crate::platform::wait::HELPER_JOIN)
+                    .expect("barrier wait");
+                SnapshotStore::open(root).map_err(|error| (round, thread_idx, error))
+            }));
+        }
+        for handle in handles {
+            if let Err((round, thread_idx, error)) =
+                crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                    .expect("snapshot store opener must join within budget")
+            {
+                panic!(
+                    "concurrent SnapshotStore::open failed \
+                     (round {round}, thread {thread_idx}): {error}"
+                );
+            }
+        }
+    }
+}

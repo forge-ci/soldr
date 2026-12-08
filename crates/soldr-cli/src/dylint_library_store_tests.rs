@@ -29,7 +29,7 @@ fn standalone_closure_fingerprint_ignores_source_but_tracks_dependency_inputs() 
     )
     .unwrap();
     assert_ne!(Some(before), closure_fingerprint(root, &libraries));
-    std::fs::create_dir(root.join(".cargo")).unwrap();
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
     std::fs::write(
         root.join(".cargo/config.toml"),
         "include = ['extra.toml']\n",
@@ -246,7 +246,7 @@ fn closure_fingerprint_ignores_target_specific_env_vars() {
 #[test]
 fn config_targets_are_used_unless_cli_overrides_them() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tmp.path().join(".cargo")).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
     std::fs::write(
         tmp.path().join(".cargo/config.toml"),
         "[build]\ntarget = [\"aarch64-unknown-linux-gnu\", \"x86_64-unknown-linux-musl\"]\n",
@@ -320,7 +320,7 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
         )
         .unwrap();
     }
-    std::fs::create_dir(root.join("legacy")).unwrap();
+    std::fs::create_dir_all(root.join("legacy")).unwrap();
     assert_eq!(
         gc::prune(&root, 0, false).unwrap().unwrap(),
         [root.join("old")]

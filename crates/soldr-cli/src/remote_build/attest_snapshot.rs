@@ -221,41 +221,47 @@ impl SnapshotStore {
     }
 
     fn db(&self) -> io::Result<Connection> {
-        let conn =
-            Connection::open(self.root.join("snapshots.sqlite3")).map_err(io::Error::other)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(io::Error::other)?;
-        Ok(conn)
+        crate::cache_lib::sqlite_open::open_wal(
+            &self.root.join("snapshots.sqlite3"),
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        )
+        .map_err(io::Error::other)
     }
 
     fn init_db(&self) -> io::Result<()> {
-        let conn = self.db()?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS snapshots (
-                key_id TEXT PRIMARY KEY,
-                compat_key TEXT NOT NULL,
-                repo TEXT NOT NULL,
-                branch TEXT NOT NULL,
-                tree_hash TEXT NOT NULL,
-                toolchain_hash TEXT NOT NULL,
-                target_triple TEXT NOT NULL,
-                lockfile_hash TEXT NOT NULL,
-                created_unix_ms INTEGER NOT NULL,
-                last_used_unix_ms INTEGER NOT NULL,
-                total_bytes INTEGER NOT NULL,
-                file_count INTEGER NOT NULL,
-                backend TEXT NOT NULL,
-                path TEXT NOT NULL,
-                superseded_by TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_snapshots_compat_tree
-                ON snapshots(compat_key, tree_hash);
-            CREATE INDEX IF NOT EXISTS idx_snapshots_branch
-                ON snapshots(repo, branch, compat_key);
-            CREATE INDEX IF NOT EXISTS idx_snapshots_lru
-                ON snapshots(last_used_unix_ms);",
+        let _conn = crate::cache_lib::sqlite_open::open_wal_with_setup(
+            &self.root.join("snapshots.sqlite3"),
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |conn| {
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS snapshots (
+                        key_id TEXT PRIMARY KEY,
+                        compat_key TEXT NOT NULL,
+                        repo TEXT NOT NULL,
+                        branch TEXT NOT NULL,
+                        tree_hash TEXT NOT NULL,
+                        toolchain_hash TEXT NOT NULL,
+                        target_triple TEXT NOT NULL,
+                        lockfile_hash TEXT NOT NULL,
+                        created_unix_ms INTEGER NOT NULL,
+                        last_used_unix_ms INTEGER NOT NULL,
+                        total_bytes INTEGER NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        backend TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        superseded_by TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_snapshots_compat_tree
+                        ON snapshots(compat_key, tree_hash);
+                    CREATE INDEX IF NOT EXISTS idx_snapshots_branch
+                        ON snapshots(repo, branch, compat_key);
+                    CREATE INDEX IF NOT EXISTS idx_snapshots_lru
+                        ON snapshots(last_used_unix_ms);",
+                )
+            },
         )
-        .map_err(io::Error::other)
+        .map_err(io::Error::other)?;
+        Ok(())
     }
 
     /// Freeze a passing gate `target/` directory into an immutable base snapshot.

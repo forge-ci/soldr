@@ -332,6 +332,10 @@ impl CgroupCeiling {
             } else {
                 format!("snt-{owner_pid}-{attempt}")
             });
+            #[expect(
+                clippy::create_dir,
+                reason = "atomic unique cgroup v2 leaf allocation retries on AlreadyExists"
+            )]
             match std::fs::create_dir(&leaf) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -391,6 +395,10 @@ impl CgroupCeiling {
             return;
         };
         let orphans = parent.join("snt-orphans");
+        #[expect(
+            clippy::create_dir,
+            reason = "cgroupfs orphan sibling creation under an existing cgroup root tolerates existing directory"
+        )]
         if std::fs::create_dir(&orphans).is_err() && !orphans.is_dir() {
             return;
         }

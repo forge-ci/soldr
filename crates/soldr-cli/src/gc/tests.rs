@@ -143,7 +143,11 @@ fn make_git_checkout_dir(
 /// 1.94 writes for the git tables (verified against a live
 /// cargo-produced DB; see cargo's `global_cache_tracker.rs`).
 fn make_global_cache_git_db(cargo_home: &std::path::Path) -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open(cargo_home.join(".global-cache")).unwrap();
+    let conn = crate::cache_lib::sqlite_open::open_read_write(
+        &cargo_home.join(".global-cache"),
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+    )
+    .unwrap();
     conn.execute_batch(
         r#"
         CREATE TABLE git_db (
@@ -362,7 +366,11 @@ fn make_registry_src_dir(
 /// live cargo-produced DB): `registry_src.name` is the
 /// `<crate>-<version>` dirname; there is no `version` column.
 fn make_global_cache_registry_db(cargo_home: &std::path::Path) -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open(cargo_home.join(".global-cache")).unwrap();
+    let conn = crate::cache_lib::sqlite_open::open_read_write(
+        &cargo_home.join(".global-cache"),
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+    )
+    .unwrap();
     conn.execute_batch(
         r#"
         CREATE TABLE registry_index (

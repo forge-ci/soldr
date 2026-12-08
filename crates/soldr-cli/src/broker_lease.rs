@@ -331,7 +331,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
-    let connection = Connection::open(path)?;
+    let connection = crate::cache_lib::sqlite_open::open_read_write(path, busy_timeout)?;
     // Owner-only lease file. Windows ignores mode bits, so the facade
     // applies them only where they carry meaning.
     crate::platform::fs::permissions::restore_mode(path, Some(0o600)).map_err(|error| {
@@ -340,36 +340,38 @@ fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::
             Some(error.to_string()),
         )
     })?;
-    connection.busy_timeout(busy_timeout)?;
-    connection.pragma_update(None, "journal_mode", "DELETE")?;
-    connection.pragma_update(None, "synchronous", "OFF")?;
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS broker_lease (
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            generation INTEGER NOT NULL,
-            nonce BLOB NOT NULL,
-            owner_pid INTEGER NOT NULL,
-            owner_start_token INTEGER NOT NULL,
-            boot_id TEXT NOT NULL,
-            acquired_ms INTEGER NOT NULL,
-            renewed_ms INTEGER NOT NULL,
-            expires_ms INTEGER NOT NULL,
-            attempt INTEGER NOT NULL,
-            retry_after_ms INTEGER NOT NULL
-        );",
-    )?;
-    // CREATE TABLE IF NOT EXISTS deliberately leaves an incompatible table
-    // untouched. Preparing this read turns schema drift into a recoverable
-    // open failure before a contender mutates the disposable database.
-    connection
-        .query_row(
-            "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
-             boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
-             FROM broker_lease LIMIT 1",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?;
+    crate::cache_lib::sqlite_open::retry_on_busy(busy_timeout, || {
+        connection.pragma_update(None, "journal_mode", "DELETE")?;
+        connection.pragma_update(None, "synchronous", "OFF")?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS broker_lease (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                generation INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                owner_pid INTEGER NOT NULL,
+                owner_start_token INTEGER NOT NULL,
+                boot_id TEXT NOT NULL,
+                acquired_ms INTEGER NOT NULL,
+                renewed_ms INTEGER NOT NULL,
+                expires_ms INTEGER NOT NULL,
+                attempt INTEGER NOT NULL,
+                retry_after_ms INTEGER NOT NULL
+            );",
+        )?;
+        // CREATE TABLE IF NOT EXISTS deliberately leaves an incompatible table
+        // untouched. Preparing this read turns schema drift into a recoverable
+        // open failure before a contender mutates the disposable database.
+        connection
+            .query_row(
+                "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
+                 boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
+                 FROM broker_lease LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(())
+    })?;
     Ok(connection)
 }
 
@@ -550,8 +552,8 @@ mod tests {
 
         lease
             .publish_image(|| {
-                let mut contender = Connection::open(&path).unwrap();
-                contender.busy_timeout(Duration::ZERO).unwrap();
+                let mut contender =
+                    crate::cache_lib::sqlite_open::open_read_write(&path, Duration::ZERO).unwrap();
                 let transaction =
                     contender.transaction_with_behavior(TransactionBehavior::Immediate);
                 assert!(matches!(
@@ -744,7 +746,11 @@ mod tests {
     fn incompatible_schema_is_deleted_and_recreated() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("lease.sqlite3");
-        let connection = Connection::open(&path).unwrap();
+        let connection = crate::cache_lib::sqlite_open::open_read_write(
+            &path,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        )
+        .unwrap();
         connection
             .execute_batch("CREATE TABLE broker_lease(singleton INTEGER PRIMARY KEY);")
             .unwrap();

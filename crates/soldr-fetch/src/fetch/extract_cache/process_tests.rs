@@ -179,3 +179,53 @@ fn cross_device_cache_publication_falls_back() {
         b"complete"
     );
 }
+
+/// RED -> GREEN for soldr#4694 (#4686 TOCTOU twin in `copy_tree`):
+/// concurrent `copy_tree` overlays into a shared destination containing
+/// directories, files, and symlinks must not fail with `NotFound` or
+/// `AlreadyExists`, and must never truncate hardlinked source files.
+#[test]
+fn copy_tree_is_idempotent_under_concurrent_symlink_and_file_overlays() {
+    use std::sync::Arc;
+
+    const ROUNDS: usize = 8;
+    const THREADS: usize = 8;
+
+    for round in 0..ROUNDS {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(tree.join("bin")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(tree.join("bin/tool"), b"payload").unwrap();
+        crate::platform::fs::links::create("tool", &tree.join("bin/alias"), false).unwrap();
+
+        let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for thread_idx in 0..THREADS {
+            let tree = tree.clone();
+            let dest = dest.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier
+                    .wait_for(crate::platform::wait::HELPER_JOIN)
+                    .expect("barrier wait");
+                super::copy_tree(&tree, &dest, false).map_err(|error| (round, thread_idx, error))
+            }));
+        }
+        for handle in handles {
+            if let Err((round, thread_idx, error)) =
+                crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                    .expect("copy_tree worker must join within budget")
+            {
+                panic!("concurrent copy_tree failed (round {round}, thread {thread_idx}): {error}");
+            }
+        }
+        assert_eq!(fs::read(tree.join("bin/tool")).unwrap(), b"payload");
+        assert_eq!(fs::read(dest.join("bin/tool")).unwrap(), b"payload");
+        assert_eq!(
+            fs::read_link(dest.join("bin/alias")).unwrap(),
+            std::path::PathBuf::from("tool")
+        );
+    }
+}

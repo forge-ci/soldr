@@ -24,6 +24,7 @@ pub mod path_safety;
 pub mod pep517_gc;
 pub mod prune_target;
 pub mod save;
+pub mod sqlite_open;
 pub mod state_db;
 pub mod state_store;
 pub mod strip_target;

@@ -163,6 +163,10 @@ pub(in crate::remote_build) async fn run_test_program(
     let mut random = [0; 16];
     kernal_api::random::SecureRandom::fill(&mut random).map_err(io::Error::other)?;
     let directory = requests.join(crate::core::hex_lower(&random));
+    #[expect(
+        clippy::create_dir,
+        reason = "atomic unique random test-request directory must fail if the random slot collides"
+    )]
     fs::create_dir(&directory)?;
     let staged = directory.join("executable");
     fs::copy(executable, &staged)?;

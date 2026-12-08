@@ -327,14 +327,14 @@ fn cargo_home_is_independent_of_path_order() {
         let bin = toolchain_home.join("toolchains/fixture/bin");
         fs::create_dir_all(&bin).expect("fake toolchain bin");
         install_fake_version_toolchain(&bin, &tool_log);
-        fs::create_dir(path).expect("fake rustup PATH directory");
+        fs::create_dir_all(path).expect("fake rustup PATH directory");
         write_fake_script(
             &path.join("rustup"),
             &fake_rustup_script(&path.join("rustup.log"), &bin),
         );
     }
     let checkout = home.join("checkout");
-    fs::create_dir(&checkout).expect("checkout");
+    fs::create_dir_all(&checkout).expect("checkout");
     for (first, second) in [(&host_path, &managed_path), (&managed_path, &host_path)] {
         fs::write(&tool_log, "").expect("clear tool log");
         fs::write(first.join("rustup.log"), "").expect("clear rustup log");

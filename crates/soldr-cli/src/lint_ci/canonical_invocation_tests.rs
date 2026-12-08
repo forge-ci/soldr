@@ -17,7 +17,7 @@ fn fixture(profile: bool) -> tempfile::TempDir {
         )
         .unwrap();
     }
-    std::fs::create_dir(dir.path().join("ci")).unwrap();
+    std::fs::create_dir_all(dir.path().join("ci")).unwrap();
     dir
 }
 

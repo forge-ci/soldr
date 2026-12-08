@@ -160,7 +160,7 @@ impl Fixture {
                 send_json(&mut socket, reply).await.unwrap();
             }
         });
-        fs::create_dir(store.path().join("actions-jobs")).unwrap();
+        fs::create_dir_all(store.path().join("actions-jobs")).unwrap();
         fs::write(
             store.path().join("actions-policy.json"),
             r#"{"enabled":true,"org_class":{"forge-ci":"house","other":"third_party"}}"#,
@@ -451,7 +451,7 @@ async fn cache_v2_unavailable_store_and_non_cache_twirp_relay() {
         true
     );
     fs::remove_file(fixture.store.path().join("quota.lock")).unwrap();
-    fs::create_dir(fixture.store.path().join("quota.lock")).unwrap();
+    fs::create_dir_all(fixture.store.path().join("quota.lock")).unwrap();
     assert_eq!(
         fixture
             .rpc(
@@ -933,7 +933,7 @@ async fn delegated_origin_is_pinned_and_saves_stay_on_github() {
 #[tokio::test]
 async fn delegated_unavailable_mirror_leaves_github_download_url() {
     let f = DelegatedFixture::start().await;
-    fs::create_dir(f.proxy.store.path().join("quota.lock")).unwrap();
+    fs::create_dir_all(f.proxy.store.path().join("quota.lock")).unwrap();
     let response = f
         .proxy
         .restore("base-reader", "base-cache", VERSION, &[])

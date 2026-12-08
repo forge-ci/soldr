@@ -100,6 +100,10 @@ fn prepare_root_in_mount(
 }
 
 fn ensure_owned_dir(boundary: &Path, dir: &Path) -> io::Result<()> {
+    #[expect(
+        clippy::create_dir,
+        reason = "anti-symlink single-component mkdir; parent boundary is validated before each step and AlreadyExists is handled explicitly"
+    )]
     match std::fs::create_dir(dir) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}

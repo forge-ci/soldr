@@ -708,7 +708,7 @@ mod tests {
         let clang = bin.join("clang");
         std::fs::write(&clang, b"tool").unwrap();
         std::fs::hard_link(&clang, bin.join("clang++")).unwrap();
-        std::fs::create_dir(bin.join("nested")).unwrap();
+        std::fs::create_dir_all(bin.join("nested")).unwrap();
         // The linux-arm64 archive's mode: no exec bit anywhere.
         crate::platform::fs::permissions::restore_mode(&clang, Some(0o666)).unwrap();
         restore_bin_exec_bits(&bin).expect("restore exec bits");

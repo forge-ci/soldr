@@ -41,6 +41,10 @@ pub fn received_termination() -> Option<TestSignal> {
 }
 
 /// Create a private directory.
+#[expect(
+    clippy::create_dir,
+    reason = "atomic single-level private directory creation matching Unix DirBuilder::create"
+)]
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir(path)
 }
