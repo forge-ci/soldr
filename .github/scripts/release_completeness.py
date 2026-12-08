@@ -290,9 +290,19 @@ def expected_github_assets(tag: str, triples: list[str]) -> list[str]:
     return assets
 
 
-def expected_pypi_files(tag: str, triples: list[str]) -> list[str]:
+def expected_pypi_wheels(tag: str, triples: list[str]) -> list[str]:
     version = tag.lstrip("v")
     return [f"soldr-{version}-py3-none-{WHEEL_TAGS[triple]}.whl" for triple in triples]
+
+
+def expected_pypi_sdist(tag: str) -> str:
+    version = tag.lstrip("v")
+    return f"soldr-{version}.tar.gz"
+
+
+def expected_pypi_files(tag: str, triples: list[str]) -> list[str]:
+    """Every file a release must publish to PyPI: all platform wheels + sdist (soldr#4202)."""
+    return [*expected_pypi_wheels(tag, triples), expected_pypi_sdist(tag)]
 
 
 def verify_surfaces(

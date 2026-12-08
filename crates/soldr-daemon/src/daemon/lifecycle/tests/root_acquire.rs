@@ -10,27 +10,38 @@ use std::time::Duration;
 const POLL: Duration = Duration::from_millis(20);
 
 #[test]
-fn different_broker_generations_can_hold_the_same_product_root() {
+fn different_broker_generations_cannot_hold_the_same_product_root() {
     let temp = tempfile::tempdir().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
-    let global = RootOwnershipGuard::try_acquire(&paths)
-        .unwrap()
-        .expect("legacy generation owns the old global lock");
     set_generation_override(Some("soldr-daemon-generation-a".into()));
     let a = RootOwnershipGuard::try_acquire(&paths)
         .unwrap()
-        .expect("generation A coexists with the legacy daemon");
-    assert!(RootOwnershipGuard::try_acquire(&paths).unwrap().is_none());
+        .expect("generation A acquires the single per-root lock");
+    assert!(
+        RootOwnershipGuard::try_acquire(&paths).unwrap().is_none(),
+        "same generation must not acquire a held root"
+    );
+    set_generation_override(Some("soldr-daemon-generation-b".into()));
+    assert!(
+        RootOwnershipGuard::try_acquire(&paths).unwrap().is_none(),
+        "generation B must not coexist with generation A on the same SOLDR_CACHE_DIR (soldr#4339)"
+    );
+    set_generation_override(None);
+    assert!(
+        RootOwnershipGuard::try_acquire(&paths).unwrap().is_none(),
+        "unkeyed/legacy generation must not coexist with generation A either"
+    );
+    drop(a);
     set_generation_override(Some("soldr-daemon-generation-b".into()));
     let b = RootOwnershipGuard::try_acquire(&paths)
         .unwrap()
-        .expect("generation B coexists with generation A");
+        .expect("generation B acquires once generation A releases the root");
     set_generation_override(None);
-    drop((global, a, b));
+    drop(b);
 }
 
-/// The guard locks, and diagnostics name, one path: the per-generation
-/// `root-owner.lock` returned by `root_owner_lock_path`.
+/// The guard locks, and diagnostics name, one path: the per-root
+/// `root-owner.lock` returned by `root_owner_lock_path` (soldr#4339).
 #[test]
 fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -39,15 +50,61 @@ fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
     let lock = crate::daemon::lifecycle::root_owner_lock_path(&paths);
     assert_eq!(
         lock,
-        crate::daemon::generation_key::generation_state_dir(&paths).join("root-owner.lock")
+        crate::cache_lib::soldr_daemon_dir(&paths).join("root-owner.lock")
     );
     assert!(!lock.exists());
     let guard = RootOwnershipGuard::try_acquire(&paths)
         .unwrap()
-        .expect("free generation lock");
+        .expect("free per-root lock");
     assert!(lock.is_file(), "the guard must hold {}", lock.display());
     set_generation_override(None);
     drop(guard);
+}
+
+/// When another generation holds the per-root lock with a live recorded
+/// claim, `acquire_with_grace` fails immediately instead of sitting out the
+/// full exit-grace timeout (soldr#4339).
+#[test]
+fn busy_lock_with_live_other_generation_fails_fast() {
+    use prost::Message as _;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    set_generation_override(Some("soldr-daemon-generation-holder".into()));
+    let _held = RootOwnershipGuard::try_acquire(&paths)
+        .expect("io ok")
+        .expect("holder owns root");
+    let claim = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
+        .expect("claim");
+    let gen_dir = crate::cache_lib::soldr_daemon_dir(&paths)
+        .join("generations")
+        .join("soldr-daemon-generation-holder");
+    std::fs::create_dir_all(&gen_dir).expect("gen dir");
+    let mut encoded = Vec::new();
+    claim.to_proto().encode(&mut encoded).expect("encode");
+    std::fs::write(
+        gen_dir.join(crate::daemon::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE),
+        encoded,
+    )
+    .expect("write claim");
+
+    set_generation_override(Some("soldr-daemon-generation-challenger".into()));
+    let start = std::time::Instant::now();
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(30), POLL, || None)
+            .expect("io ok");
+    set_generation_override(None);
+    match outcome {
+        RootAcquireOutcome::HeldByOtherGeneration(owner) => {
+            assert_eq!(owner.generation, "soldr-daemon-generation-holder");
+            assert_eq!(owner.pid, std::process::id());
+        }
+        _ => panic!("expected HeldByOtherGeneration"),
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "must fail fast when another generation is live; waited {:?}",
+        start.elapsed()
+    );
 }
 
 #[test]

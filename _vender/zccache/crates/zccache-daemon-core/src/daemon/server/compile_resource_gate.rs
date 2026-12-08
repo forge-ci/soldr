@@ -139,6 +139,20 @@ pub trait HostAdmissionClassifier: Send + Sync + 'static {
         request: &HostCompilerRequest<'_>,
     ) -> Result<bool, HostAdmissionError>;
 
+    /// Optionally override zccache's combined exclusive decision (soldr#4452).
+    ///
+    /// Returning `Ok(Some(decision))` replaces `built_in || requires_exclusive`,
+    /// allowing an embedded host to restrict exclusive admission to C/C++
+    /// amalgamations under memory pressure or honor an emergency off switch.
+    /// Returning `Ok(None)` preserves the default additive behavior.
+    fn decide_exclusive(
+        &self,
+        _request: &HostCompilerRequest<'_>,
+        _built_in: bool,
+    ) -> Result<Option<bool>, HostAdmissionError> {
+        Ok(None)
+    }
+
     /// Acquire host-owned admission after the resource gate and before
     /// zccache's compiler capacity permit. The returned permit is retained
     /// through compiler exit. Existing classifiers remain no-op by default.
@@ -208,8 +222,10 @@ impl CompilerAdmission {
         )
     }
 
-    /// Return scarce compiler capacity while preserving build-wide resource
-    /// ownership for the request's hashing and publication phases.
+    /// Return scarce compiler capacity while preserving shared resource
+    /// ownership for post-compiler hashing/publication. An exclusive write
+    /// lock is released immediately on compiler exit (soldr#4452) so waiting
+    /// shared compiles do not stall behind cache publication.
     pub(super) fn release_compiler_slot(self) -> CompileResourcePermit {
         let Self {
             _compile: compile,
@@ -217,7 +233,10 @@ impl CompilerAdmission {
         } = self;
         drop(compile);
         drop(host);
-        resource
+        match resource {
+            CompileResourcePermit::Exclusive { .. } => CompileResourcePermit::Remote,
+            shared_or_remote => shared_or_remote,
+        }
     }
 }
 
@@ -442,11 +461,14 @@ fn combines_exclusive_admission(
     classifier: Option<&dyn HostAdmissionClassifier>,
     request: HostCompilerRequest<'_>,
 ) -> Result<bool, HostAdmissionError> {
-    let host = classifier
-        .map(|classifier| classifier.requires_exclusive(&request))
-        .transpose()?
-        .unwrap_or(false);
-    Ok(built_in || host)
+    if let Some(classifier) = classifier {
+        if let Some(decision) = classifier.decide_exclusive(&request, built_in)? {
+            return Ok(decision);
+        }
+        let host = classifier.requires_exclusive(&request)?;
+        return Ok(built_in || host);
+    }
+    Ok(built_in)
 }
 
 #[cfg(test)]
@@ -1020,5 +1042,66 @@ mod tests {
         })
         .await
         .expect("mixed admission should finish within the test budget");
+    }
+
+    #[test]
+    fn host_decide_exclusive_can_override_built_in_to_shared() {
+        struct AlwaysShared;
+        impl HostAdmissionClassifier for AlwaysShared {
+            fn requires_exclusive(
+                &self,
+                _request: &HostCompilerRequest<'_>,
+            ) -> Result<bool, HostAdmissionError> {
+                Ok(false)
+            }
+
+            fn decide_exclusive(
+                &self,
+                _request: &HostCompilerRequest<'_>,
+                _built_in: bool,
+            ) -> Result<Option<bool>, HostAdmissionError> {
+                Ok(Some(false))
+            }
+        }
+
+        let args = vec!["--crate-name=zccache".into(), "--crate-type=lib".into()];
+        let request = HostCompilerRequest::new(CompilerFamily::Rustc, &args, None);
+        assert!(
+            !combines_exclusive_admission(true, Some(&AlwaysShared), request).unwrap(),
+            "decide_exclusive(Some(false)) must override built_in=true (soldr#4452)"
+        );
+    }
+
+    #[tokio::test]
+    async fn exclusive_permit_is_released_at_compiler_exit_before_publication() {
+        use std::time::Duration;
+
+        let semaphore = Arc::new(kernal_api::async_engine::Semaphore::new(1));
+        let queue = Arc::new(crate::daemon::server::compile_progress::CompileQueueGauge::default());
+        let resource_gate = CompileResourceGate::default();
+        let (compile, _) = crate::daemon::server::compile_progress::acquire_compile_gate(
+            Some(&semaphore),
+            &queue,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("compile gate admission");
+        let admission = CompilerAdmission {
+            _compile: compile,
+            admission: ResourceAdmission {
+                exclusive_requested: true,
+                host: HostAdmissionPermit::default(),
+                resource: resource_gate.acquire(true).await,
+            },
+        };
+        assert!(admission.is_exclusive());
+
+        // Dropping compiler slot releases the exclusive write lock immediately
+        // even while `_post_compile` stays alive through hashing/publication.
+        let _post_compile = admission.release_compiler_slot();
+        let shared = tokio::time::timeout(Duration::from_secs(1), resource_gate.acquire(false))
+            .await
+            .expect("waiting shared compile must unblock on compiler exit (soldr#4452)");
+        assert!(matches!(shared, CompileResourcePermit::Shared { .. }));
     }
 }
