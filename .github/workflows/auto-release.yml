@@ -251,7 +251,7 @@ jobs:
       - name: Install pinned Soldr and prepare target environment
         id: setup_soldr
         continue-on-error: ${{ matrix.setup_target != '' }}
-        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -823,7 +823,7 @@ jobs:
           enable-cache: false
 
       - name: Install pinned Soldr and Rust toolchain
-        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
         with:
           cook-delta: false
           enable: true
@@ -1519,7 +1519,7 @@ jobs:
           enable-cache: false
       # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
       - name: Install pinned release Soldr (the builder)
-        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
         with:
           cook-delta: false
           enable: true

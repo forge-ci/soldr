@@ -149,7 +149,7 @@ jobs:
       # install only.
       # The setup action prepares the requested toolchain through Soldr.
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
         with:
@@ -249,7 +249,7 @@ jobs:
           & "${{ steps.soldr_binary.outputs.path }}" --version
 
       - name: Stop setup-soldr builder cache before bootstrap test
-        uses: zackees/setup-soldr/cleanup@df6d448b989fcf2af574eb936e902c085b47c093
+        uses: zackees/setup-soldr/cleanup@4cdeb7a54477924f1455be810e50b3571fe1a75a
 
       - name: Build third-party app through soldr
         shell: pwsh
