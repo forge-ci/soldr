@@ -172,6 +172,34 @@ pub fn open_state_db_in_memory() -> std::io::Result<StateDbHandle> {
     Ok(StateDbHandle { conn })
 }
 
+/// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
+/// `SQLITE_LOCKED` within `busy` (soldr#4684).
+///
+/// On a brand-new database still in rollback-journal mode, concurrent openers
+/// running `PRAGMA journal_mode=WAL` or `CREATE TABLE IF NOT EXISTS` can both
+/// hold `SHARED` and attempt to upgrade to `RESERVED`/`EXCLUSIVE`; SQLite
+/// returns `SQLITE_BUSY` (extended code 5) *immediately* without invoking the
+/// busy handler on a lock-upgrade deadlock. Retrying with a short backoff lets
+/// one opener complete WAL transition and schema creation while peers succeed
+/// immediately after.
+fn retry_on_busy<T>(
+    busy: Duration,
+    mut op: impl FnMut() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let started = std::time::Instant::now();
+    let mut backoff = Duration::from_millis(1);
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_busy(&error) && started.elapsed() < busy => {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -186,23 +214,26 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     conn.busy_timeout(busy).map_err(sqlite_io)?;
     // WAL lets readers and writers overlap. Defer disk barriers and
     // checkpoints to the daemon’s explicit persistence boundaries.
-    let _mode: String = conn
-        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
-        .map_err(sqlite_io)?;
+    let _mode: String = retry_on_busy(busy, || {
+        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+    })
+    .map_err(sqlite_io)?;
     use soldr_platform::durability::DurabilityMode;
     if DurabilityMode::current() == DurabilityMode::Strict {
-        conn.execute_batch("PRAGMA synchronous=NORMAL;")
+        retry_on_busy(busy, || conn.execute_batch("PRAGMA synchronous=NORMAL;"))
             .map_err(sqlite_io)?;
     } else {
-        conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")
-            .map_err(sqlite_io)?;
+        retry_on_busy(busy, || {
+            conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")
+        })
+        .map_err(sqlite_io)?;
         conn.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,
         )
         .map_err(sqlite_io)?;
     }
-    ensure_schema(&conn).map_err(sqlite_io)?;
+    retry_on_busy(busy, || ensure_schema(&conn)).map_err(sqlite_io)?;
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     Ok(StateDbHandle { conn })
 }
@@ -498,5 +529,47 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM daemon_meta", [], |row| row.get(0))
             .expect("count rows");
         assert_eq!(count, 2, "both a's and b's rows must be present");
+    }
+
+    /// RED -> GREEN for soldr#4684: concurrent cold opens on a brand-new
+    /// `state.sqlite3` (e.g. daemon startup racing `TargetRegistry::open`
+    /// against `UnitMemoryHistory::load_stored` or `EventBatcher`) must never
+    /// fail with `SQLITE_BUSY` while transitioning journal_mode=WAL and
+    /// creating the initial schema.
+    #[test]
+    fn concurrent_cold_opens_on_fresh_store_never_fail_with_sqlite_busy() {
+        use std::sync::Arc;
+
+        const ROUNDS: usize = 8;
+        const THREADS: usize = 12;
+
+        for round in 0..ROUNDS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db_path = dir.path().join("state.sqlite3");
+            let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+            let mut handles = Vec::with_capacity(THREADS);
+            for thread_idx in 0..THREADS {
+                let db_path = db_path.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier
+                        .wait_for(crate::platform::wait::HELPER_JOIN)
+                        .expect("barrier wait");
+                    open_state_db(&db_path).map_err(|error| (round, thread_idx, error))
+                }));
+            }
+            for handle in handles {
+                match crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                    .expect("opener thread must join within budget")
+                {
+                    Ok(_db) => {}
+                    Err((round, thread_idx, error)) => {
+                        panic!(
+                            "concurrent cold open failed (round {round}, thread {thread_idx}): {error}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

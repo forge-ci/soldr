@@ -181,20 +181,10 @@ async fn run_async_recording(
         return Err(ServerError::AlreadyRunning(existing));
     }
     // Claim the control endpoint immediately after the version-blind
-    // occupancy check. Delaying bind until a detached accept task used to
-    // leave a large initialization window in which an older daemon could bind
-    // and then have its live socket unlinked by this process. Unix hosts
-    // claim a filesystem socket (with the identity fencing the retirement
-    // fence); Windows hosts serve a named-pipe pool and take the None branch.
-    let control_listener =
-        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-            None
-        } else {
-            let sock = crate::daemon::session_endpoint::resolved_control_endpoint_path(&paths)?;
-            Some(crate::platform::ipc::listener::claim_control_endpoint_at(
-                &sock,
-            )?)
-        };
+    // occupancy check. Unix binds a filesystem socket; Windows creates the
+    // first owner-only named-pipe instance before the route claim is
+    // published (soldr#4688).
+    let control_listener = claim_control_endpoint(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::CONTROL_ENDPOINT);
 
     let db_path = data_db_path(&paths);
@@ -213,17 +203,7 @@ async fn run_async_recording(
     let shutdown = Arc::new(crate::daemon::maintenance::ShutdownSignal::default());
     let (state_publisher, state_source) = tokio::sync::watch::channel(None);
     let control = ControlContext::new(daemon_identity.clone(), Arc::clone(&shutdown), state_source);
-    let accept_handle = AcceptTask(match control_listener {
-        Some((listener, _identity)) => tokio::spawn(async move {
-            let _ = run_accept_loop_unix(listener, control).await;
-        }),
-        None => {
-            let paths_for_accept = paths.clone();
-            tokio::spawn(async move {
-                let _ = run_accept_loop_windows(paths_for_accept, control).await;
-            })
-        }
-    });
+    let accept_handle = AcceptTask(spawn_control_accept_loop(control_listener, control));
 
     // Bind before heavyweight startup; SESSION payloads await compile-service publication.
     let session_listener = crate::daemon::session_endpoint::resolve_session_listener(&paths)?

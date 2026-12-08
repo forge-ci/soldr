@@ -222,7 +222,7 @@ mod status_retry_tests {
     use crate::daemon::client::ClientError;
     use crate::daemon::lifecycle::{
         append_lifecycle_event_with, latest_shutdown_phase, status_with_retiring_retry,
-        LifecycleDetails,
+        status_with_retiring_retry_and_liveness, LifecycleDetails,
     };
     use crate::daemon::protocol::StatusInfo;
     use std::io::{Error, ErrorKind};
@@ -417,6 +417,55 @@ mod status_retry_tests {
         assert!(
             attempts > 1,
             "the budget must be spent on retries; attempts={attempts}"
+        );
+    }
+
+    // soldr#4688: on a negotiated start, a transient `ClientError::NotRunning`
+    // (e.g. Windows named pipe transiently unavailable while the pool warms up)
+    // must be retried while the claimed daemon PID is still alive, rather than
+    // aborting the 120 s readiness budget on probe 1.
+    #[test]
+    fn a_negotiated_start_retries_not_running_while_claimed_pid_is_alive() {
+        let live_pid = std::process::id();
+        let mut attempts = 0;
+        let result = status_with_retiring_retry(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(ClientError::NotRunning)
+                } else {
+                    Ok(status(live_pid))
+                }
+            },
+            || Some((live_pid, 7)),
+            Duration::from_secs(5),
+            true,
+        )
+        .expect("transient NotRunning from a live claimed daemon must be retried");
+        assert_eq!(result.pid, live_pid);
+        assert_eq!(attempts, 2);
+    }
+
+    // Companion negative contract for soldr#4688: if the claimed daemon PID
+    // has already exited, `ClientError::NotRunning` must fail fast on the
+    // first probe rather than spending the full 120 s readiness budget.
+    #[test]
+    fn a_negotiated_start_fails_fast_on_not_running_when_claimed_pid_exited() {
+        let mut attempts = 0;
+        let result = status_with_retiring_retry_and_liveness(
+            || {
+                attempts += 1;
+                Err(ClientError::NotRunning)
+            },
+            || Some((4242, 7)),
+            |_pid| false,
+            Duration::from_secs(5),
+            true,
+        );
+        assert!(matches!(result, Err(ClientError::NotRunning)));
+        assert_eq!(
+            attempts, 1,
+            "exited daemon must fail fast instead of burning readiness budget"
         );
     }
 

@@ -29,11 +29,23 @@ pub(crate) fn start_fixture_broker_daemon(cache_root: &Path, home_root: &Path) -
         .expect("start broker-owned daemon for a fixture");
     assert!(
         daemon_start.status.success(),
-        "broker-owned fixture daemon start failed\nstdout:\n{}\nstderr:\n{}",
+        "broker-owned fixture daemon start failed\nstdout:\n{}\nstderr:\n{}{}",
         String::from_utf8_lossy(&daemon_start.stdout),
-        String::from_utf8_lossy(&daemon_start.stderr)
+        String::from_utf8_lossy(&daemon_start.stderr),
+        fixture_daemon_logs(cache_root),
     );
     daemon_executable
+}
+
+fn fixture_daemon_logs(cache_root: &Path) -> String {
+    let mut out = String::new();
+    for name in ["daemon-spawn.log", "daemon-bringup.log"] {
+        let path = cache_root.join(name);
+        if let Ok(text) = fs::read_to_string(&path) {
+            out.push_str(&format!("\n--- {} ---\n{}", path.display(), text));
+        }
+    }
+    out
 }
 
 /// Read one variable from a live process's environment through procfs.

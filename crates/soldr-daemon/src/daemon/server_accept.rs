@@ -98,43 +98,89 @@ async fn run_accept_loop_unix(
     }
 }
 
+/// Claimed control endpoint ready to be handed to the accept loop.
+enum ClaimedControlEndpoint {
+    Unix(crate::platform::ipc::listener::BoxedControlListener),
+    Windows {
+        pipe_name: String,
+        first: crate::platform::ipc::peer::PipeServer,
+    },
+}
+
+/// Claim the private daemon control endpoint synchronously before publishing
+/// the broker route claim.
+///
+/// Unix binds and tightens its filesystem socket; Windows creates the first
+/// owner-only named-pipe instance (`first_pipe_instance = true`) so the pipe
+/// already exists before any client dials after route publication and before
+/// the rest of the pool creates non-first instances (soldr#4688).
+fn claim_control_endpoint(paths: &SoldrPaths) -> std::io::Result<ClaimedControlEndpoint> {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        let pipe_name = crate::daemon::session_endpoint::resolved_control_endpoint_path(paths)?
+            .to_string_lossy()
+            .into_owned();
+        let first = crate::platform::ipc::peer::create_owner_only_windows_pipe(&pipe_name, true)?;
+        Ok(ClaimedControlEndpoint::Windows { pipe_name, first })
+    } else {
+        let sock = crate::daemon::session_endpoint::resolved_control_endpoint_path(paths)?;
+        let (listener, _identity) =
+            crate::platform::ipc::listener::claim_control_endpoint_at(&sock)?;
+        Ok(ClaimedControlEndpoint::Unix(listener))
+    }
+}
+
+fn spawn_control_accept_loop(
+    claimed: ClaimedControlEndpoint,
+    control: ControlContext,
+) -> tokio::task::JoinHandle<()> {
+    match claimed {
+        ClaimedControlEndpoint::Unix(listener) => tokio::spawn(async move {
+            let _ = run_accept_loop_unix(listener, control).await;
+        }),
+        ClaimedControlEndpoint::Windows { pipe_name, first } => tokio::spawn(async move {
+            run_accept_loop_windows(pipe_name, first, control).await;
+        }),
+    }
+}
+
 /// Accept loop for the Windows control endpoint: a self-replenishing
 /// named-pipe instance pool (see [`accept_windows_pipe_instance`]).
-async fn run_accept_loop_windows(paths: SoldrPaths, control: ControlContext) -> std::io::Result<()> {
-    // soldr#1808: identity failure is fatal here — this loop *is* the
-    // endpoint. Propagating beats a fallback name no client would dial.
-    let pipe_name = crate::daemon::session_endpoint::resolved_control_endpoint_path(&paths)?
-        .to_string_lossy()
-        .into_owned();
+async fn run_accept_loop_windows(
+    pipe_name: String,
+    first: crate::platform::ipc::peer::PipeServer,
+    control: ControlContext,
+) {
     let pool_size = windows_listener_pool_size();
     tracing::info!(
         pool_size,
         "soldr-daemon Windows named-pipe listener pool ready"
     );
-    for index in 0..pool_size {
-        spawn_windows_pipe_instance(pipe_name.clone(), control.clone(), index == 0);
+    let first_pipe_name = pipe_name.clone();
+    let first_control = control.clone();
+    tokio::spawn(async move {
+        if let Err(error) =
+            serve_windows_pipe_instance(first_pipe_name, first, first_control).await
+        {
+            tracing::debug!(%error, "Windows named-pipe listener exited");
+        }
+    });
+    for _ in 1..pool_size {
+        spawn_windows_pipe_instance(pipe_name.clone(), control.clone());
     }
     // Park until shutdown rather than forever. The pool instances are
     // detached and self-replenishing, so aborting this task cannot stop
     // them — each instance observes the same signal and drops its own pipe
     // handle. Returning here is what lets the caller's `.await` complete.
     control.shutdown.wait().await;
-    Ok(())
 }
 
-fn spawn_windows_pipe_instance(
-    pipe_name: String,
-    control: ControlContext,
-    first_pipe_instance: bool,
-) {
+fn spawn_windows_pipe_instance(pipe_name: String, control: ControlContext) {
     // Keep this launcher synchronous. Calling `tokio::spawn` directly from
     // `accept_windows_pipe_instance` would make the async function's opaque
     // future recursively depend on itself, which Windows rejects because its
     // `Send` bound cannot be inferred.
     tokio::spawn(async move {
-        if let Err(error) =
-            accept_windows_pipe_instance(pipe_name, control, first_pipe_instance).await
-        {
+        if let Err(error) = accept_windows_pipe_instance(pipe_name, control).await {
             tracing::debug!(%error, "Windows named-pipe listener exited");
         }
     });
@@ -143,17 +189,24 @@ fn spawn_windows_pipe_instance(
 async fn accept_windows_pipe_instance(
     pipe_name: String,
     control: ControlContext,
-    first_pipe_instance: bool,
 ) -> std::io::Result<()> {
     // Never open a fresh instance once teardown has begun; that would
     // re-arm the endpoint the shutdown path is trying to retire.
     if control.shutdown.is_requested() {
         return Ok(());
     }
-    let mut server = crate::platform::ipc::peer::create_owner_only_windows_pipe(
-        &pipe_name,
-        first_pipe_instance,
-    )?;
+    let server = crate::platform::ipc::peer::create_owner_only_windows_pipe(&pipe_name, false)?;
+    serve_windows_pipe_instance(pipe_name, server, control).await
+}
+
+async fn serve_windows_pipe_instance(
+    pipe_name: String,
+    mut server: crate::platform::ipc::peer::PipeServer,
+    control: ControlContext,
+) -> std::io::Result<()> {
+    if control.shutdown.is_requested() {
+        return Ok(());
+    }
 
     // Drop the instance as soon as shutdown starts. Otherwise a wrapper can
     // connect after the compile service has latched shut. Unix drops its
@@ -169,11 +222,11 @@ async fn accept_windows_pipe_instance(
     if connected {
         // Replenish before parsing the connected request, keeping the pool
         // admission capacity independent from compile execution throughput.
-        spawn_windows_pipe_instance(pipe_name, control.clone(), false);
+        spawn_windows_pipe_instance(pipe_name, control.clone());
         let peer = PeerIdentity::from_windows_pipe_server(&mut server);
         let _ = handle_connection(server, control, peer).await;
     } else {
-        spawn_windows_pipe_instance(pipe_name, control, false);
+        spawn_windows_pipe_instance(pipe_name, control);
     }
     Ok(())
 }

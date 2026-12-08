@@ -235,7 +235,11 @@ pub fn mount_lower_toolchains(
         let is_link = std::fs::symlink_metadata(&path)
             .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta));
         if is_link && !resolves_under(&path, &allowed) {
-            crate::platform::fs::links::remove(&path)?;
+            match crate::platform::fs::links::remove(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -254,7 +258,13 @@ pub fn mount_lower_toolchains(
         // Relative only: with no common prefix (another Windows drive) the
         // toolchain is not mounted rather than linked absolutely.
         if let Some(target) = relative_link_target(&link, &source) {
-            crate::platform::fs::links::create(&target.to_string_lossy(), &link, true)?;
+            match crate::platform::fs::links::create(&target.to_string_lossy(), &link, true) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && std::fs::symlink_metadata(&link).is_ok() => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(())
@@ -332,6 +342,73 @@ mod tests {
             "dangling link kept"
         );
         assert!(std::fs::symlink_metadata(rustup.join("toolchains").join("unstamped")).is_err());
+    }
+
+    /// RED -> GREEN for soldr#4686: concurrent `soldr` invocations sharing a
+    /// fresh cache root with `SOLDR_TOOLCHAIN_LOWER` set all enter
+    /// `ensure_dirs()` -> `mount_lower_toolchains()` simultaneously and must
+    /// not fail with `AlreadyExists` (`File exists`, os error 17) or
+    /// `NotFound` when racing on symlink creation or stale-link cleanup.
+    #[test]
+    fn mount_lower_toolchains_is_idempotent_under_concurrent_callers() {
+        use std::sync::Arc;
+
+        const ROUNDS: usize = 16;
+        const THREADS: usize = 12;
+
+        for round in 0..ROUNDS {
+            let tmp = tempfile::tempdir().unwrap();
+            let lower = tmp.path().join("lower");
+            let root = tmp.path().join("root");
+            let rustup = root.join("rustup");
+            for channel in ["1.98.1", "nightly-2026-08-15"] {
+                let stamped = lower.join("toolchains").join(channel);
+                std::fs::create_dir_all(&stamped).unwrap();
+                std::fs::write(stamped.join(LOWER_TOOLCHAIN_STAMP), "").unwrap();
+            }
+            std::fs::create_dir_all(rustup.join("toolchains")).unwrap();
+            let dangling = rustup.join("toolchains").join("dangling");
+            if round % 2 == 1 {
+                crate::platform::fs::links::create("../../gone", &dangling, true).unwrap();
+            }
+
+            let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+            let mut handles = Vec::with_capacity(THREADS);
+            for thread_idx in 0..THREADS {
+                let root = root.clone();
+                let rustup = rustup.clone();
+                let lower = lower.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier
+                        .wait_for(crate::platform::wait::HELPER_JOIN)
+                        .expect("barrier wait");
+                    mount_lower_toolchains(&root, &rustup, &lower)
+                        .map_err(|error| (round, thread_idx, error))
+                }));
+            }
+            for handle in handles {
+                if let Err((round, thread_idx, error)) =
+                    crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                        .expect("mounter thread must join within budget")
+                {
+                    panic!(
+                        "concurrent mount_lower_toolchains failed (round {round}, thread {thread_idx}): {error}"
+                    );
+                }
+            }
+            for channel in ["1.98.1", "nightly-2026-08-15"] {
+                let link = rustup.join("toolchains").join(channel);
+                assert!(
+                    link.join(LOWER_TOOLCHAIN_STAMP).is_file(),
+                    "round {round}: missing mounted toolchain {channel}"
+                );
+            }
+            assert!(
+                std::fs::symlink_metadata(&dangling).is_err(),
+                "round {round}: dangling link kept"
+            );
+        }
     }
 
     #[test]

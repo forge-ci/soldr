@@ -17,12 +17,12 @@ pub use displacement_policy::{
     ALLOW_EPHEMERAL_DISPLACE_ENV_VAR, DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR,
 };
 pub use journal_hygiene::{detect_unclean_shutdown, rotate_lifecycle_journal};
-#[cfg(test)]
-pub(crate) use readiness::status_with_retiring_retry;
 pub use readiness::{
     status_after_negotiated_route, status_after_route_ready, NegotiatedRouteError,
     START_STATUS_READY_TIMEOUT, STATUS_RETIRING_RETRY_TIMEOUT,
 };
+#[cfg(test)]
+pub(crate) use readiness::{status_with_retiring_retry, status_with_retiring_retry_and_liveness};
 pub(crate) use root_ownership::root_owner_lock_path;
 pub use root_ownership::{RootAcquireOutcome, RootOwnershipGuard};
 #[cfg(test)]
