@@ -5,7 +5,6 @@ use std::process::Command;
 use std::time::Instant;
 
 use kernal_api::fs::ScopedDirectory;
-use kernal_api::fs::{DirectoryWalk, PatternSetBuilder};
 use prost::Message;
 
 use crate::attestation_stats::live::{LiveTracker, Stage};
@@ -16,7 +15,7 @@ use super::access::SessionAccess;
 use super::attestation_v2::{self, AttestationSigner};
 use super::slots;
 use super::snapshot::{digest, relative_path};
-use super::wire::{self, Action, Artifact, Artifacts, Blob, Fetch, ResultFrame, Session, Start};
+use super::wire::{self, Action, Blob, ResultFrame, Session, Start};
 use super::{artifacts, control, manifest, retention};
 
 mod execution;
@@ -26,7 +25,7 @@ mod runtime;
 pub(super) use runtime::run_test_program;
 mod test_outputs;
 pub(super) use http::{serve, serve_with_attestation_key};
-use output::{finished_output, publish_session_failure};
+use output::{fetch, finished_output, publish_session_failure};
 
 pub(super) fn key(value: &str, len: usize) -> io::Result<&str> {
     if value.len() == len
@@ -230,15 +229,7 @@ fn run_session(
     let session = root.join("sessions").join(id);
     let timer = WorkerTimer::start();
     let result = run(
-        root,
-        &session,
-        id,
-        slot_limit,
-        sink,
-        archive,
-        live,
-        signer,
-        timer,
+        root, &session, id, slot_limit, sink, archive, live, signer, timer,
     );
     if result.is_err() {
         archive.discard();
@@ -259,6 +250,7 @@ fn record_worker_fault(root: &Path, session: &Path, id: &str, live: &LiveTracker
         .flatten();
     let mut timing = WorkerTimer::start().finish();
     timing.publication_ms = Some(0);
+    let source = session.join("source");
     record_completion(
         root,
         kernal_api::platform::host::hostname(),
@@ -268,6 +260,7 @@ fn record_worker_fault(root: &Path, session: &Path, id: &str, live: &LiveTracker
         OutcomeKind::WorkerFault,
         timing,
         manifest.as_ref(),
+        &source,
         live,
     );
 }
@@ -979,50 +972,6 @@ pub(super) fn write_file(path: &Path, data: &[u8], executable: bool) -> io::Resu
         permissions::make_executable(path)?;
     }
     Ok(())
-}
-
-fn fetch(output: &Path, request: Fetch) -> io::Result<Vec<u8>> {
-    let mut builder = PatternSetBuilder::new().literal_separator(true);
-    for pattern in request.globs {
-        builder = builder.add_pattern(&pattern);
-    }
-    let patterns = builder.build()?;
-    let mut files = Vec::new();
-    let mut size = 0_u64;
-    for entry in DirectoryWalk::new(output.to_path_buf()).walk() {
-        let entry = entry?;
-        if !entry.is_file() {
-            continue;
-        }
-        let absolute = entry.into_path();
-        let path = absolute.strip_prefix(output).map_err(io::Error::other)?;
-        if !patterns.is_match(path) {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(&absolute)?;
-        size = size.saturating_add(metadata.len());
-        if size > wire::MAX_FRAME as u64 {
-            return Err(io::Error::other(
-                "remote artifacts exceed 256 MiB. Fetch a narrower glob.",
-            ));
-        }
-        let executable = permissions::mode(&absolute).is_some_and(|mode| mode & 0o111 != 0);
-        let path = path
-            .components()
-            .map(|part| {
-                part.as_os_str()
-                    .to_str()
-                    .ok_or_else(|| io::Error::other("non-UTF-8 artifact path"))
-            })
-            .collect::<io::Result<Vec<_>>>()?
-            .join("/");
-        files.push(Artifact {
-            path,
-            data: fs::read(absolute)?,
-            executable,
-        });
-    }
-    wire::encode(&Artifacts { files })
 }
 
 #[cfg(test)]

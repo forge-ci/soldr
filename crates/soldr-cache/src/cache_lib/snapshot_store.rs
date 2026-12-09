@@ -154,15 +154,19 @@ impl SnapshotLedger {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(db_path).map_err(io::Error::other)?;
-        conn.execute_batch(
-            "PRAGMA auto_vacuum = INCREMENTAL;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = OFF;
-             PRAGMA busy_timeout = 5000;",
+        let conn = crate::cache_lib::sqlite_open::open_with_setup(
+            db_path,
+            std::time::Duration::from_secs(5),
+            |conn| {
+                conn.execute_batch(
+                    "PRAGMA auto_vacuum = INCREMENTAL;
+                     PRAGMA journal_mode = WAL;
+                     PRAGMA synchronous = OFF;",
+                )?;
+                ensure_schema(conn)
+            },
         )
         .map_err(io::Error::other)?;
-        ensure_schema(&conn).map_err(io::Error::other)?;
         Ok(Self { conn })
     }
 
@@ -677,7 +681,7 @@ mod tests {
 
     #[test]
     fn snapshot_ledger_uses_wal_synchronous_off_incremental_and_retention_spec() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
         let conn = ledger.connection();
         let mode: String = conn
@@ -698,7 +702,7 @@ mod tests {
 
     #[test]
     fn resolve_best_prefers_exact_then_nearest_ancestor_then_branch_fallback() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let bases = root.path().join("bases");
         let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
 
@@ -770,7 +774,7 @@ mod tests {
 
     #[test]
     fn gc_supersedes_older_branch_snapshots_and_enforces_lru_cap() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let bases = root.path().join("bases");
         let ledger = SnapshotLedger::open(&root.path().join("snapshots.sqlite3")).expect("open");
 

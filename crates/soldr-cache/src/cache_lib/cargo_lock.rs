@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn nested_triple_profile_held_lock_is_active_and_unlocked_is_idle() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let nested = temp
             .path()
             .join("x86_64-unknown-linux-gnu")

@@ -15,7 +15,7 @@ use zccache::core::kv_store::FjallMetadataStore;
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn fjall_incremental_depgraph_checkpoints_beat_whole_file_rewrites() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     const INITIAL_ENTRIES: usize = 10_000;
     const CHECKPOINTS: usize = 20;
     const DELTA_PER_CHECKPOINT: usize = 25;
@@ -63,7 +63,7 @@ fn fjall_incremental_depgraph_checkpoints_beat_whole_file_rewrites() {
             encoded.extend_from_slice(&(v.len() as u32).to_le_bytes());
             encoded.extend_from_slice(v);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(root.path()).expect("tmp");
+        let mut tmp = kernal_api::fs::TemporaryFile::new_in(root.path()).expect("tmp");
         tmp.write_all(&encoded).expect("write whole blob");
         tmp.persist(&legacy_path).expect("rename whole blob");
     }
@@ -104,7 +104,7 @@ fn fjall_incremental_depgraph_checkpoints_beat_whole_file_rewrites() {
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn fjall_rust_lib_meta_keyspace_beats_loose_files() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     const ENTRIES: usize = 600;
     let body = "Crate info:\nname sample_dep\nhash 0123456789abcdef0123456789abcdef\ntriple x86_64-unknown-linux-gnu\n=External Dependencies=\n\n";
 
@@ -114,7 +114,7 @@ fn fjall_rust_lib_meta_keyspace_beats_loose_files() {
     let old_start = Instant::now();
     for i in 0..ENTRIES {
         let path = loose_dir.join(format!("compiler-{i:06}-hash-{i:06}.ls"));
-        let mut f = tempfile::NamedTempFile::new_in(&loose_dir).expect("tmp");
+        let mut f = kernal_api::fs::TemporaryFile::new_in(&loose_dir).expect("tmp");
         f.write_all(body.as_bytes()).expect("write");
         f.persist(&path).expect("persist");
     }

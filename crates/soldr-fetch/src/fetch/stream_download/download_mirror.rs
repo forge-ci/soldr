@@ -156,7 +156,7 @@ pub fn effective_mirror_report() -> String {
 
 use super::{request_failure, safe_asset_url, Method, PendingRequest, Response};
 
-tokio::task_local! {
+kernal_api::rt::tokio::task_local! {
     // A proxy must resolve its own catalogue at the origin, even when
     // its process also has a client-side mirror configured.
     static DIRECT_ONLY: ();
@@ -252,7 +252,7 @@ pub(in crate::fetch) async fn send_asset_request_with_source(
     header_timeout: Duration,
 ) -> Result<(Response, bool), SoldrError> {
     let safe_url = safe_asset_url(url);
-    tokio::time::timeout(header_timeout, request.send_with_mirror())
+    kernal_api::rt::tokio::time::timeout(header_timeout, request.send_with_mirror())
         .await
         .map_err(|_| {
             SoldrError::Network(format!(

@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn home_has_distinct_toolchain_distinguishes_overlay_copy_from_lower_link() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-08-15";
         let lower_dir = root.path().join("lower/toolchains").join(channel);
         write_stub_toolchain(&lower_dir);

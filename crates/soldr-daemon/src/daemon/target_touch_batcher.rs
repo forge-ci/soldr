@@ -3,7 +3,7 @@
 //! ## Problem
 //!
 //! Previously, every `RecordTargetTouch` IPC request (one per `rustc`
-//! invocation) spawned a `tokio::task::spawn_blocking` task that opened a
+//! invocation) spawned a `kernal_api::rt::tokio::task::spawn_blocking` task that opened a
 //! fresh `TargetRegistry` SQLite connection and ran a single-row upsert.
 //! Under concurrent sessions on multi-core hosts, dozens of concurrent opens
 //! and autocommit writes contended on `state.sqlite3`, starving past SQLite's
@@ -28,12 +28,12 @@
 //!   are rate-limited rather than printed per compile.
 
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
+use kernal_api::rt::tokio::sync::{mpsc, oneshot};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
 
 /// Flush immediately once this many distinct target paths are staged.
 const MAX_BATCH_PATHS: usize = 64;
@@ -193,7 +193,7 @@ impl TargetTouchBatcher {
     fn start_inner(db_path: PathBuf, writer: TouchWriter, stats: Arc<BatcherStats>) -> Self {
         let (tx, rx) = mpsc::channel::<BatcherCmd>(CHANNEL_CAPACITY);
         let writer = WriterThread::spawn(db_path, writer);
-        tokio::spawn(drain_loop(rx, writer, Arc::clone(&stats)));
+        kernal_api::rt::tokio::spawn(drain_loop(rx, writer, Arc::clone(&stats)));
         Self { tx, stats }
     }
 
@@ -343,11 +343,11 @@ async fn drain_loop(
 ) {
     let mut pending: HashMap<PathBuf, i64> = HashMap::new();
     let mut backoff = RetryBackoff::new();
-    let mut interval = tokio::time::interval(MAX_BATCH_LATENCY);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut interval = kernal_api::rt::tokio::time::interval(MAX_BATCH_LATENCY);
+    interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
     interval.tick().await;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             biased;
             cmd = rx.recv() => match cmd {
                 Some(BatcherCmd::Touch { path, unix_seconds }) => {
@@ -428,9 +428,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn concurrent_target_touches_coalesce_and_succeed_without_sqlite_busy() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
         let batcher = TargetTouchBatcher::start(db_path.clone());
 
@@ -441,14 +441,14 @@ mod tests {
         for session in 0..16_usize {
             let batcher = batcher.clone();
             let target = dir.path().join(format!("session-{session}/target"));
-            handles.push(tokio::spawn(async move {
+            handles.push(kernal_api::rt::tokio::spawn(async move {
                 for step in 0..40_i64 {
                     batcher.record(target.clone(), 1_700_000_000 + step).await;
                 }
             }));
         }
         let reader_db = db_path.clone();
-        let reader = tokio::task::spawn_blocking(move || {
+        let reader = kernal_api::rt::tokio::task::spawn_blocking(move || {
             for _ in 0..20 {
                 let registry = TargetRegistry::open(&reader_db).expect("concurrent reader open");
                 let _ = registry.list().expect("concurrent reader list");
@@ -482,9 +482,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn transient_sqlite_busy_retains_touches_for_retry() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
         let writes = Arc::new(AtomicUsize::new(0));
         let sink = Box::new(FlakySink {

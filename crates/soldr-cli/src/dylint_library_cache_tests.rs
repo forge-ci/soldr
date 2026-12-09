@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn compile_requests_choose_source_for_lints_and_target_for_registry_dependencies() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = tmp.path().join("checkout");
     let target = tmp.path().join("store/channel");
     for (manifest, expected, building, remap) in [
@@ -62,7 +62,7 @@ fn disabled_path_remapping_keeps_the_callers_root() {
 
 #[test]
 fn library_target_args_and_remap_use_the_physical_store() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = tmp.path().join("store/nightly-host-key");
     let target = tmp.path().join("checkout/target");
     std::fs::create_dir_all(&store).unwrap();
@@ -93,7 +93,7 @@ fn library_target_args_and_remap_use_the_physical_store() {
 
 #[test]
 fn managed_dylint_binary_uses_one_registry_home_and_host_binary_keeps_caller_home() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let mut command = Command::new("fixture");
     command.env("CARGO_HOME", tmp.path().join("caller"));
@@ -114,7 +114,7 @@ fn managed_dylint_binary_uses_one_registry_home_and_host_binary_keeps_caller_hom
 
 #[test]
 fn explicitly_selected_registry_home_is_preserved() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let caller = tmp.path().join("private-registry");
     let binary = crate::fetch::managed_rustup_home(&paths).join("toolchains/nightly/bin/cargo");

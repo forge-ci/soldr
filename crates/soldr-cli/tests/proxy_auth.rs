@@ -2,8 +2,8 @@
 
 use std::process::{Child, Command};
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 
 const BODY: &str = "private-download-fixture";
 const SECRET: &str = "proxy-test-credential";
@@ -32,7 +32,10 @@ async fn request(addr: &str, path: &str, extra: &str) -> String {
     response
 }
 
-async fn upstream(listener: TcpListener, seen: tokio::sync::mpsc::UnboundedSender<String>) {
+async fn upstream(
+    listener: TcpListener,
+    seen: kernal_api::rt::tokio::sync::mpsc::UnboundedSender<String>,
+) {
     while let Ok((conn, _)) = listener.accept().await {
         let mut conn = BufReader::new(conn);
         let mut head = String::new();
@@ -103,24 +106,24 @@ async fn start_proxy(
             break addr.to_owned();
         }
         assert!(proxy.0.try_wait().unwrap().is_none(), "{log}");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
     (proxy, addr)
 }
 
 #[test]
 fn authenticated_proxy_downloads_bypass_cache() {
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
-            tokio::spawn(upstream(listener, seen));
+            let (seen, mut requests) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
+            kernal_api::rt::tokio::spawn(upstream(listener, seen));
 
-            let temp = tempfile::tempdir().unwrap();
+            let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let store = temp.path().join("store");
             let log_path = temp.path().join("proxy.log");
             let (proxy, addr) = start_proxy(&origin, &store, &log_path).await;

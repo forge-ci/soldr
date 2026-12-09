@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn ready_checks_run_while_another_targets_preparation_is_pending() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let executable = std::env::current_exe().unwrap();
     let steps = [
         ("slow", Some("slow")),
@@ -42,6 +42,7 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
             ("slow".into(), Preparation::Running(slow)),
             ("fast".into(), Preparation::Done(Ok(()))),
         ]);
+        let mut mode = WaveMode::Standard(false);
         let outcome = run_ready_steps(
             &wave,
             &ctx,
@@ -51,8 +52,9 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
                 (2, Some("fast".into())),
             ],
             &mut preparations,
-            |index, step, _ctx| {
-                let output_file = tempfile::tempfile().unwrap();
+            &mut mode,
+            |index, step, _ctx, _mode| {
+                let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
                 let mut command = Command::new(&executable);
                 command
                     .args(["--list", "ready_checks_run"])
@@ -175,7 +177,7 @@ fn per_step_build_jobs_divides_host_cpus_without_starving_workers() {
 fn find_base_target_dir_prefers_workspace_root_manifest() {
     let _env_lock = crate::TEST_PROCESS_ENV_LOCK.lock().expect("env lock");
     let _clear = crate::EnvVarGuard::remove("CARGO_TARGET_DIR");
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let nested = tmp.path().join("crates/member");
     std::fs::create_dir_all(&nested).expect("mkdir");
     std::fs::write(tmp.path().join("Cargo.toml"), "[workspace]\nmembers = []\n")

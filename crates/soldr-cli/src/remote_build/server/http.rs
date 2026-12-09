@@ -37,7 +37,7 @@ pub(in crate::remote_build) async fn serve(
 }
 
 pub(in crate::remote_build) async fn serve_with_attestation_key(
-    listener: tokio::net::TcpListener,
+    listener: kernal_api::rt::tokio::net::TcpListener,
     root: PathBuf,
     auth: RunnerAuth,
     slot_limit: Option<u32>,

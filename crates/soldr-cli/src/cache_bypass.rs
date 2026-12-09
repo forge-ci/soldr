@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn record_and_collect_surface_bypass_in_status() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         assert_eq!(collect(&paths, STATUS_RECENT_LIMIT).total, 0);
         assert_eq!(

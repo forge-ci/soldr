@@ -983,9 +983,7 @@ pub fn append_lifecycle_event_with(paths: &SoldrPaths, event: &str, details: Lif
 }
 
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
-    // Zombie handling lives in the platform crate: Unix retains an exited
-    // child in the process table until its parent reaps it, and a zombie
-    // can never serve IPC again, so it is reported as dead.
+    // Platform crate treats un-reaped Unix zombies as dead (they cannot serve IPC).
     crate::platform::process::inspect::is_alive(pid)
 }
 

@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn slow_stager_can_publish_if_its_generation_is_still_current() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let image = temp.path().join("broker");
         let lease = BrokerLease::acquire(&path).unwrap();

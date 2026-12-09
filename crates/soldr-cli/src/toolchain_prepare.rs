@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn link_prepared_toolchain_records_use_and_links_host_suffixed_dir() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().join("soldr"));
         let rustup_home = root.path().join("rustup");
         let host = "x86_64-unknown-linux-gnu";
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn link_prepared_toolchain_handles_bare_channel_and_deduplicates_across_homes() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().join("soldr"));
         let host = "x86_64-unknown-linux-gnu";
         let bare_home = root.path().join("bare-rustup");
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn link_prepared_toolchain_records_use_when_home_or_dir_is_missing() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().join("soldr"));
         let store = crate::toolchain_store::store_root(&paths);
         let host = "x86_64-unknown-linux-gnu";
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn discover_prepared_toolchain_dir_handles_fallback_and_skips_ambiguous_or_links() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let rustup_home = root.path().join("rustup");
         let toolchains = rustup_home.join("toolchains");
 

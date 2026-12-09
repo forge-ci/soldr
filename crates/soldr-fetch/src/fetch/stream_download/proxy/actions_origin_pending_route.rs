@@ -66,12 +66,12 @@ async fn stream_block_body(
     response: &mut kernal_api::http::Response,
     status: u16,
     content_length: u64,
-    mut file: tokio::fs::File,
+    mut file: kernal_api::rt::tokio::fs::File,
     started: Instant,
 ) -> io::Result<()> {
     let mut received = 0u64;
     let mut remaining = content_length;
-    while let Some(chunk) = tokio::time::timeout(BLOCK_IDLE_TIMEOUT, next_asset_chunk(response))
+    while let Some(chunk) = kernal_api::rt::tokio::time::timeout(BLOCK_IDLE_TIMEOUT, next_asset_chunk(response))
         .await
         .map_err(|_| {
             io::Error::new(
@@ -134,13 +134,13 @@ async fn fetch_archive_block(
     etag: &str,
     size: u64,
     block: Range<u64>,
-    file: tokio::fs::File,
+    file: kernal_api::rt::tokio::fs::File,
 ) -> io::Result<()> {
     let started = Instant::now();
     let bytes = format!("bytes={}-{}", block.start, block.end - 1);
     let expected_len = block.end - block.start;
     inner.stats.actions_archive_get();
-    let mut response = tokio::time::timeout(
+    let mut response = kernal_api::rt::tokio::time::timeout(
         BLOCK_IDLE_TIMEOUT,
         get_request(client, url)
             .header("range", &bytes)
@@ -194,7 +194,7 @@ pub(super) async fn stream_granted_archive(
         &staging,
         Some(&inner.stats),
         |block, file| async move {
-            tokio::time::timeout(
+            kernal_api::rt::tokio::time::timeout(
                 BLOCK_ATTEMPT_TIMEOUT,
                 fetch_archive_block(inner, client, url, etag, size, block.clone(), file),
             )

@@ -10,7 +10,7 @@ fn explicit_rustup_run_prioritizes_the_requested_toolchain() {
     }
     let rustup = soldr_cli::fetch::discover_rustup(&soldr_cli::core::SoldrPaths::new().unwrap())
         .expect("the Rust test toolchain needs rustup");
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = fixture.path();
     let chosen = root.join("chosen");
     let chosen_bin = chosen.join("bin");

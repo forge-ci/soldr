@@ -32,7 +32,7 @@ def test_owner_attestation_controls_lint_and_is_required() -> None:
     assert "needs: owner-attestation" in job
     assert "needs.owner-attestation.outputs.verified" in job
     assert "needs.ci-mode.outputs.skip_lint != 'true'" in _job("lint")
-    assert "github.event_name == 'merge_group' && (steps.gate.outputs.skip_lint" in job
+    assert "github.event_name == 'merge_group' && steps.gate.outputs.skip_lint" in job
 
 
 def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
@@ -43,8 +43,7 @@ def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
         "${{ steps.mode.outputs.mode != 'full' && "
         "((github.event_name == 'pull_request' && "
         "needs.owner-attestation.outputs.verified == 'true') || "
-        "(github.event_name == 'merge_group' && (steps.gate.outputs.skip_lint == 'true' || "
-        "steps.static.outputs.verified == 'true'))) "
+        "(github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) "
         "&& 'true' || 'false' }}"
     )
     assert "CI_SKIP_LINT" not in jobs["full-coverage"]["env"]

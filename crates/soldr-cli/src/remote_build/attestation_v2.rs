@@ -138,7 +138,7 @@ impl AttestationSigner {
         fs::create_dir_all(parent)?;
         let key = SigningKey::generate().map_err(io::Error::other)?;
         let seed = key.to_seed();
-        let mut staging = tempfile::NamedTempFile::new_in(parent)?;
+        let mut staging = kernal_api::fs::TemporaryFile::new_in(parent)?;
         crate::platform::fs::permissions::restore_mode(staging.path(), Some(0o600))?;
         staging.write_all(&seed)?;
         staging.as_file().sync_all()?;
@@ -498,7 +498,7 @@ pub(crate) fn write_step_report_if_requested(steps: &[StepEvidence]) -> io::Resu
         fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(steps).map_err(io::Error::other)?;
-    let mut staging = tempfile::NamedTempFile::new_in(
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(
         path.parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(".")),
@@ -585,7 +585,7 @@ pub(super) fn publish_signed_v2(
     };
     let envelope = signer.sign_statement(statement)?;
     let encoded = serde_json::to_vec_pretty(&envelope).map_err(io::Error::other)?;
-    let mut staging = tempfile::NamedTempFile::new_in(input.output_dir)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(input.output_dir)?;
     staging.write_all(&encoded)?;
     staging
         .persist(input.output_dir.join("attestation-v2.json"))

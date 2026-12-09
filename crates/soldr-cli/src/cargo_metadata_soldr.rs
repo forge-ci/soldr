@@ -903,7 +903,7 @@ extra = [["ruff", "check", "."], ["python", "ci/guard.py"]]
 
     #[test]
     fn lint_table_parses_and_validates_dylint_targets() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let p = write_fixture(
             tmp.path(),
             r#"

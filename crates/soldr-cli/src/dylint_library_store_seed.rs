@@ -91,7 +91,7 @@ pub(super) fn seed_store(
         let Ok(_lock_guard) = kernal_api::platform::fs::try_lock_exclusive(&lock) else {
             continue;
         };
-        let staging = tempfile::Builder::new().prefix(".seed-").tempdir_in(root)?;
+        let staging = kernal_api::fs::TemporaryDirectory::in_directory(root, ".seed-")?;
         copy_tree(&source, staging.path(), &source, store)?;
         std::fs::rename(staging.path(), store)?;
         return Ok(());

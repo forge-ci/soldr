@@ -1,10 +1,10 @@
 //! Exercise the embedded host admission boundary from soldr#4451.
 
 use super::*;
+use kernal_api::rt::tokio::sync::{mpsc, Barrier, Notify};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
-use tokio::sync::{mpsc, Barrier, Notify};
 use zccache::embedded::{
     HostAdmissionClassifier, HostAdmissionError, HostAdmissionPermit, HostCompilerRequest,
     ZccacheStartOptions,
@@ -47,9 +47,9 @@ impl HostAdmissionClassifier for AdmissionProbe {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn resource_waiters_do_not_take_host_compiler_capacity() {
-    let root = tempfile::tempdir().expect("test workspace");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("test workspace");
     let (classified_tx, mut classified) = mpsc::unbounded_channel();
     let (acquired_tx, mut acquired) = mpsc::unbounded_channel();
     let policy = Arc::new(AdmissionProbe {
@@ -80,8 +80,8 @@ async fn resource_waiters_do_not_take_host_compiler_capacity() {
     .expect("start embedded service");
 
     let rustc = crate::test_support::rustc_from_env_or_path();
-    let mut work = tokio::task::JoinSet::new();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let mut work = kernal_api::rt::tokio::task::JoinSet::new();
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(30), async {
         for class in 0..3 {
             let name = format!("admission_fixture_{class}");
             let path = root.path().join(format!("{name}.rs"));

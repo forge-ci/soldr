@@ -18,10 +18,10 @@ mod fixture {
 
     use crate::platform::host::facts::{os, HostOs};
     use crate::platform::ipc::listener::claim_control_endpoint_at;
+    use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
+    use kernal_api::rt::tokio::task::JoinHandle;
     use serde_json::{json, Value};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-    use tokio::task::JoinHandle;
 
     use super::super::{
         archive_indexes, blob_path, read_head, routes::Routes, store, PeerOptions, Proxy,
@@ -57,7 +57,7 @@ mod fixture {
         });
         let whois =
             json!({"Node": {"Tags": if permitted { vec!["tag:soldr-cache"] } else { vec![] }}});
-        let task = tokio::spawn(async move {
+        let task = kernal_api::rt::tokio::spawn(async move {
             while let Ok(accepted) = listener.accept().await {
                 let mut connection = accepted.stream;
                 let Ok(head) = read_head(&mut connection).await else {
@@ -90,7 +90,7 @@ mod fixture {
     async fn origin(body: Vec<u8>) -> Server<SocketAddr> {
         let listener = TcpListener::bind((RECEIVER, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
+        let task = kernal_api::rt::tokio::spawn(async move {
             while let Ok((mut connection, _)) = listener.accept().await {
                 if read_head(&mut connection).await.is_ok() {
                     let response =
@@ -145,7 +145,7 @@ mod fixture {
 
     fn run(proxy: Proxy) -> Server<SocketAddr> {
         let addr = proxy.local_addr().unwrap();
-        let task = tokio::spawn(async move { proxy.serve().await.unwrap() });
+        let task = kernal_api::rt::tokio::spawn(async move { proxy.serve().await.unwrap() });
         Server { addr, task }
     }
 
@@ -165,12 +165,12 @@ mod fixture {
         stats.peer_hits.load(Ordering::Relaxed)
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn peer_fixture_can_dial_a_port_occupied_on_its_own_address() {
         if os() == HostOs::Windows {
             return;
         }
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let localapi = api(scratch.path(), "b.sock", RECEIVER, true, true);
         let occupied = TcpListener::bind((RECEIVER, 0)).await.unwrap();
         let dial_port = occupied.local_addr().unwrap().port();
@@ -191,16 +191,16 @@ mod fixture {
         assert_ne!(bound.port(), dial_port);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn peer_first_byte_stall_hedges_to_origin() {
+        use kernal_api::rt::tokio::time::timeout;
         use std::time::Duration;
-        use tokio::time::timeout;
 
         if os() == HostOs::Windows {
             return;
         }
 
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let receiver_root = scratch.path().join("receiver");
         let localapi = api(scratch.path(), "b.sock", RECEIVER, true, true);
         let body = b"origin archive";
@@ -208,7 +208,7 @@ mod fixture {
         let upstream = origin(body.to_vec()).await;
         let peer = TcpListener::bind((SOURCE, 0)).await.unwrap();
         let peer_addr = peer.local_addr().unwrap();
-        let task = tokio::spawn(async move {
+        let task = kernal_api::rt::tokio::spawn(async move {
             let (mut probe, _) = peer.accept().await.unwrap();
             assert_eq!(read_head(&mut probe).await.unwrap().method, "HEAD");
             let response = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -217,7 +217,7 @@ mod fixture {
             let (mut download, _) = peer.accept().await.unwrap();
             assert_eq!(read_head(&mut download).await.unwrap().method, "GET");
             download.write_all(response.as_bytes()).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(5)).await;
             download.write_all(body).await.ok();
         });
         let _peer = Server {
@@ -244,7 +244,7 @@ mod fixture {
         assert_eq!(stats.peer_hedge_wins.load(Ordering::Relaxed), 1);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn peer_archive_digest_only_corruption_and_derp() {
         if os() == HostOs::Windows {
             return;
@@ -256,7 +256,7 @@ mod fixture {
             (true, false, false, true, 16, 0),
             (true, false, true, false, 16, 0),
         ] {
-            let scratch = tempfile::tempdir().unwrap();
+            let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let source_root = scratch.path().join("source");
             let receiver_root = scratch.path().join("receiver");
             let source_api = api(scratch.path(), "a.sock", SOURCE, direct, permitted);

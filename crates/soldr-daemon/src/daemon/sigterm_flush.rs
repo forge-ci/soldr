@@ -40,10 +40,12 @@ pub async fn flush_dirty_buffers_bounded(
 
     let remaining = || budget.saturating_sub(started.elapsed());
 
-    match tokio::time::timeout(remaining(), event_batcher.flush()).await {
+    match kernal_api::rt::tokio::time::timeout(remaining(), event_batcher.flush()).await {
         Ok(Ok(())) => events_flushed = true,
         Ok(Err(error)) => {
-            tracing::warn!("sigterm fast flush: event_batcher flush failed: {error}");
+            kernal_api::log::tracing::warn!(
+                "sigterm fast flush: event_batcher flush failed: {error}"
+            );
         }
         Err(_) => {
             return FastFlushReport {
@@ -65,10 +67,12 @@ pub async fn flush_dirty_buffers_bounded(
         };
     }
 
-    match tokio::time::timeout(left, unit_history.flush()).await {
+    match kernal_api::rt::tokio::time::timeout(left, unit_history.flush()).await {
         Ok(Ok(())) => unit_memory_flushed = true,
         Ok(Err(error)) => {
-            tracing::warn!("sigterm fast flush: unit_memory_history flush failed: {error}");
+            kernal_api::log::tracing::warn!(
+                "sigterm fast flush: unit_memory_history flush failed: {error}"
+            );
         }
         Err(_) => {
             return FastFlushReport {
@@ -97,12 +101,12 @@ mod tests {
 
     #[test]
     fn fast_flush_persists_buffered_events_and_unit_memory_within_250ms() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("rt");
         rt.block_on(async {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = dir.path().join("state.sqlite3");
             let _exclusive = DaemonExclusiveGuard::acquire(&db_path).expect("acquire exclusive db");
 

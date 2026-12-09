@@ -943,7 +943,7 @@ pub(crate) use super::segmented_download::{
 #[cfg(test)]
 mod websocket_tests {
     use super::{open_signal_websocket, tokio};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use kernal_api::rt::tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn websocket_upgrade_preserves_buffered_bytes() {

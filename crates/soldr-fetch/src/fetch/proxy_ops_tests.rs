@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 
 use crate::fetch::proxy::routes::{Mode, Route, Routes, Verifier};
 use crate::fetch::proxy::store::{self, sha256_hex};
@@ -300,7 +300,7 @@ fn proxy_quota_evicts_lru_in_affected_tier_and_warns_without_failing_requests() 
     runtime().block_on(async {
         use crate::fetch::proxy::{policy, quota};
 
-        let config = tempfile::tempdir().unwrap();
+        let config = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let file = config.path().join("policy.yaml");
         std::fs::write(
             &file,

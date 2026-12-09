@@ -192,12 +192,12 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
     }
     let mut sampler = PressureSampler::primed();
     let mut controller = PsiMemoryController::new(DEFAULT_ZCCACHE_MAX_MEMORY_BYTES);
-    let mut interval = tokio::time::interval(PSI_TICK_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut interval = kernal_api::rt::tokio::time::interval(PSI_TICK_INTERVAL);
+    interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
     interval.tick().await;
 
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = shutdown.wait() => break,
             _ = interval.tick() => {}
         }
@@ -210,7 +210,7 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
         let sample = PsiMemorySample::from_host_pressure(&pressure);
         let action = controller.evaluate(sample);
         if action != PsiMemoryAction::Hold {
-            tracing::info!(
+            kernal_api::log::tracing::info!(
                 ?action,
                 psi_memory_some = sample.memory_some_avg10,
                 available_ratio = sample.available_ratio(),
@@ -224,7 +224,7 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
             purge_mimalloc_pages,
         );
         if let Some(repo) = evicted {
-            tracing::info!(
+            kernal_api::log::tracing::info!(
                 evicted_repo = %repo,
                 "psi_memory_guard evicted coldest Fjall repo shard (soldr#4705)"
             );
@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn psi_pressure_evicts_coldest_fjall_repo_shard_while_keeping_active_repo_hot() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let store =
             zccache::core::kv_store::FjallMetadataStore::open_default(&tmp.path().join("kv"))
                 .expect("open Fjall KV store");

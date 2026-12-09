@@ -151,8 +151,8 @@ fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
         let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
         let (mirror, stats, store) = start_proxy(&upstream).await;
         let _mirror = MirrorEnv::set(&mirror, true);
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
+        let first = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let second = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let part = part();
         let entry = ManifestEntry {
             asset: "fixture.tar.zst".into(),
@@ -221,10 +221,10 @@ fn read_through_tree_materialization_leaves_shared_tree_and_metadata_untouched()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(async {
-        let shared = tempfile::tempdir().unwrap();
-        let slot = tempfile::tempdir().unwrap();
+        let shared = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let slot = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(slot.path().to_owned());
-        let destination = tempfile::tempdir().unwrap();
+        let destination = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let entry = ManifestEntry {
             owner: "forge-ci".into(),
             repo: "proxy-fixture".into(),
@@ -358,14 +358,14 @@ fn extracted_tree_digest_matches_on_tmpfs_and_btrfs() {
     let btrfs = std::iter::once(cwd.as_path())
         .chain(mount_types.iter().map(|(mount, _)| *mount))
         .filter(|path| filesystem(path) == Some("btrfs"))
-        .find_map(|path| tempfile::tempdir_in(path).ok());
+        .find_map(|path| kernal_api::fs::TemporaryDirectory::new_in(path).ok());
     let Some(btrfs) = btrfs else {
         eprintln!("skipped: no writable btrfs mount");
         return;
     };
     let shm = std::path::Path::new("/dev/shm");
     assert_eq!(filesystem(shm), Some("tmpfs"));
-    let tmpfs = tempfile::tempdir_in(shm).unwrap();
+    let tmpfs = kernal_api::fs::TemporaryDirectory::new_in(shm).unwrap();
     assert_eq!(
         published_digest(tmpfs.path()),
         published_digest(btrfs.path())
@@ -394,7 +394,9 @@ fn published_digest(root: &std::path::Path) -> String {
 async fn tree_request(mirror: &str, digest: Option<&str>) -> Vec<u8> {
     let addr = mirror.strip_prefix("http://").unwrap();
     let target = TREE_URL.strip_prefix("https:/").unwrap();
-    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut socket = kernal_api::rt::tokio::net::TcpStream::connect(addr)
+        .await
+        .unwrap();
     let header = digest.map_or_else(String::new, |digest| {
         format!("x-soldr-sha256: {digest}\r\n")
     });
@@ -425,7 +427,7 @@ async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds:
     let _catalogue = TreeEnv::set("SOLDR_TOOLCHAIN_CATALOGUE_URL", &catalogue_url);
     let (upstream, count) = spawn_upstream(archive, Duration::ZERO).await;
     let (mirror, stats, store) = start_proxy(&upstream).await;
-    let mut fetches = tokio::task::JoinSet::new();
+    let mut fetches = kernal_api::rt::tokio::task::JoinSet::new();
     for _ in 0..requests {
         let (mirror, digest) = (mirror.clone(), digest.clone());
         fetches.spawn(async move { tree_request(&mirror, Some(&digest)).await });
@@ -439,14 +441,14 @@ async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds:
     } else {
         "tree_extract_failed"
     };
-    tokio::time::timeout(Duration::from_secs(15), async {
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let stats = std::fs::read(store.path().join("stats.json")).unwrap_or_default();
             let value: serde_json::Value = serde_json::from_slice(&stats).unwrap_or_default();
             if value[counter] == 1 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -482,7 +484,7 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     );
     let _mirror = MirrorEnv::set(mirror, true);
     let index = super::get_or_fetch().await;
-    let dest = tempfile::tempdir().unwrap();
+    let dest = kernal_api::fs::TemporaryDirectory::new().unwrap();
     crate::fetch::extract_cache::catalogue_at(
         Some(&root),
         &crate::core::SoldrPaths::new().unwrap(),
@@ -500,14 +502,14 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     assert_eq!(tree_hit_status(mirror, "bogus", 0).await, 400);
     assert_eq!(tree_hit_status(mirror, key, 1024 * 1024).await, 400);
     assert_eq!(stats.tree_hits.load(Ordering::Relaxed), 1);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let counters = std::fs::read(store.join("stats.json")).unwrap_or_default();
             let counters: serde_json::Value = serde_json::from_slice(&counters).unwrap_or_default();
             if counters["tree_hits"] == 1 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -579,7 +581,9 @@ impl Drop for TreeEnv {
 
 async fn tree_hit_status(mirror: &str, key: &str, length: usize) -> u16 {
     let addr = mirror.strip_prefix("http://").unwrap();
-    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut socket = kernal_api::rt::tokio::net::TcpStream::connect(addr)
+        .await
+        .unwrap();
     socket
         .write_all(
             format!("POST /_soldr/tree-hit/{key} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {length}\r\n\r\n")

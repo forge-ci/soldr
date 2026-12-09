@@ -195,9 +195,10 @@ pub async fn ensure_syslib_bundle(
         .parent()
         .ok_or_else(|| SoldrError::Archive("syslib install path has no parent".into()))?;
     std::fs::create_dir_all(install_parent)?;
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(".{lib}-{version}-{slug}.staging-"))
-        .tempdir_in(install_parent)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        install_parent,
+        &format!(".{lib}-{version}-{slug}.staging-"),
+    )?;
     super::extract_cache::catalogue(
         paths,
         &entry,
@@ -325,7 +326,7 @@ mod tests {
 
     #[test]
     fn partial_gnu_linux_bundle_misses_with_stamp_and_siblings_present() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let package = root.path().join("package");
         let bin = package.join("bin");
         fs::create_dir_all(&bin).unwrap();

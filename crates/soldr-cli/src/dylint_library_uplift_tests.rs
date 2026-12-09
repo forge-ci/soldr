@@ -129,7 +129,7 @@ fn preplace_preserves_live_reader_bytes_and_skips_upstream_inplace_copy() {
     let gen1 = vec![0xAAu8; 64 * 1024];
     let gen2 = vec![0xBBu8; 4 * 1024]; // shorter than FAULT_OFFSET
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let toolchain = "nightly-2026-08-15-x86_64-unknown-linux-gnu";
     let target_dir = temp.path().join("store-key").join(toolchain);
     let release_dir = target_dir.join("release");
@@ -220,7 +220,7 @@ fn preplace_preserves_live_reader_bytes_and_skips_upstream_inplace_copy() {
 
 #[test]
 fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtime() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let toolchain = "nightly-2026-08-15-x86_64-unknown-linux-gnu";
     let target_dir = temp.path().join("store").join(toolchain);
     let release_dir = target_dir.join("release");
@@ -230,8 +230,8 @@ fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtim
     let suffixed = release_dir.join(suffixed_library_filename("ban_raw", toolchain));
     std::fs::write(&plain, b"same-bytes").expect("write plain");
     std::fs::write(&suffixed, b"same-bytes").expect("write suffixed");
-    let old_mtime = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&suffixed, old_mtime).expect("backdate suffixed");
+    let old_mtime = kernal_api::fs::FileTime::from_unix_time(1_700_000_000, 0);
+    kernal_api::fs::set_file_mtime(&suffixed, old_mtime).expect("backdate suffixed");
 
     let args = vec![
         "build".to_string(),
@@ -240,7 +240,7 @@ fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtim
     ];
     preplace_suffixed_libraries_for_library_build(&args, None);
 
-    let after = filetime::FileTime::from_last_modification_time(
+    let after = kernal_api::fs::FileTime::from_last_modification_time(
         &std::fs::metadata(&suffixed).expect("meta"),
     );
     assert_eq!(

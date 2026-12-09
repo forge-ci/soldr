@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tokio::io::AsyncSeekExt;
+use kernal_api::rt::tokio::io::AsyncSeekExt;
 
 use super::*;
 
@@ -28,7 +28,7 @@ async fn copy_body(
     socket: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin),
     head: &Head,
     limit: usize,
-    output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    output: &mut (impl kernal_api::rt::tokio::io::AsyncWrite + Unpin),
 ) -> io::Result<()> {
     let length: usize = head
         .header("content-length")
@@ -46,7 +46,7 @@ async fn copy_body(
     }
     output.write_all(&head.body).await?;
     let remaining = (length - head.body.len()) as u64;
-    if tokio::io::copy(&mut socket.take(remaining), output).await? != remaining {
+    if kernal_api::rt::tokio::io::copy(&mut socket.take(remaining), output).await? != remaining {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "incomplete Actions request",
@@ -181,8 +181,8 @@ async fn upload(
         None => path.join("committed"),
         _ => return Err(io::Error::other("unsupported Azure operation")),
     };
-    let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
-    let mut file = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(store.join("tmp"))?;
+    let mut file = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     copy_body(socket, head, MAX_BLOCK, &mut file).await?;
     file.flush().await?;
     drop(file);
@@ -208,8 +208,8 @@ async fn commit_blocks(store: &Path, path: &Path, body: &[u8]) -> io::Result<()>
         .strip_prefix("<BlockList>")
         .and_then(|xml| xml.strip_suffix("</BlockList>"))
         .ok_or_else(invalid)?;
-    let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(store.join("tmp"))?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut remaining = list.trim();
     let mut seen = HashSet::new();
     while !remaining.is_empty() {
@@ -224,8 +224,10 @@ async fn commit_blocks(store: &Path, path: &Path, body: &[u8]) -> io::Result<()>
         if !valid_block_id(id) || !seen.insert(id) {
             return Err(invalid());
         }
-        let mut block = tokio::fs::File::open(path.join(store::sha256_hex(id.as_bytes()))).await?;
-        tokio::io::copy(&mut block, &mut output).await?;
+        let mut block =
+            kernal_api::rt::tokio::fs::File::open(path.join(store::sha256_hex(id.as_bytes())))
+                .await?;
+        kernal_api::rt::tokio::io::copy(&mut block, &mut output).await?;
         remaining = rest.trim_start();
     }
     output.flush().await?;
@@ -234,7 +236,7 @@ async fn commit_blocks(store: &Path, path: &Path, body: &[u8]) -> io::Result<()>
 }
 
 pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Result<Option<String>> {
-    let mut input = match tokio::fs::File::open(staging.join("committed")).await {
+    let mut input = match kernal_api::rt::tokio::fs::File::open(staging.join("committed")).await {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -242,8 +244,8 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
     if input.metadata().await?.len() != size {
         return Ok(None);
     }
-    let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(store.join("tmp"))?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut hasher = Sha256Hasher::new();
     let mut buffer = vec![0; 256 << 10];
     let mut remaining = size;
@@ -271,12 +273,15 @@ pub(super) async fn publish(store: &Path, staging: &Path, size: u64) -> io::Resu
 
 pub(super) async fn publish_verified(
     store: &Path,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
     digest: &str,
 ) -> io::Result<()> {
     let store = store.to_path_buf();
     let digest = digest.to_owned();
-    tokio::task::spawn_blocking(move || store::replace_actions_blob(&store, temp, &digest)).await?
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
+        store::replace_actions_blob(&store, temp, &digest)
+    })
+    .await?
 }
 
 async fn download(
@@ -285,7 +290,9 @@ async fn download(
     head: &Head,
     digest: &str,
 ) -> io::Result<()> {
-    let Ok(mut file) = tokio::fs::File::open(store::actions_blob_path(store, digest)).await else {
+    let Ok(mut file) =
+        kernal_api::rt::tokio::fs::File::open(store::actions_blob_path(store, digest)).await
+    else {
         return respond_status(socket, 404).await;
     };
     let size = file.metadata().await?.len();
@@ -312,7 +319,7 @@ async fn download(
             send_body(socket, file.into_std().await, size).await?;
         } else {
             file.seek(io::SeekFrom::Start(start)).await?;
-            tokio::io::copy(&mut file.take(length), socket).await?;
+            kernal_api::rt::tokio::io::copy(&mut file.take(length), socket).await?;
         }
     }
     socket.shutdown().await
@@ -560,8 +567,8 @@ async fn save_response(
     size: u64,
     expected: Option<&str>,
 ) -> io::Result<String> {
-    let temp = tempfile::NamedTempFile::new_in(store.join("tmp"))?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(store.join("tmp"))?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut hasher = Sha256Hasher::new();
     let mut received = 0;
     while let Some(chunk) = next_asset_chunk(&mut response).await? {
@@ -588,10 +595,10 @@ async fn save_response(
 
 pub(super) async fn commit_expected(
     store: &Path,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
     digest: &str,
 ) -> io::Result<()> {
-    let mut file = tokio::fs::File::from_std(temp.reopen()?);
+    let mut file = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut buffer = vec![0; 256 << 10];
     let mut hash = Sha256Hasher::new();
     loop {

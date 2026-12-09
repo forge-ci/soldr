@@ -32,7 +32,7 @@ where
             )
         })?;
         stdout_chunks += 1;
-        tracing::debug!(
+        kernal_api::log::tracing::debug!(
             target: "soldr::daemon::compile_stream",
             bytes = chunk.len(),
             chunk_index = stdout_chunks - 1,
@@ -48,7 +48,7 @@ where
     let stderr_chunks =
         stream_compile_stderr(sink, body, paths, compile_id, lifecycle, inner_started).await?;
 
-    tracing::debug!(
+    kernal_api::log::tracing::debug!(
         target: "soldr::daemon::compile_stream",
         exit_code = body.exit_code,
         cached = body.cached,
@@ -113,7 +113,7 @@ async fn stream_compile_stderr<Sink: crate::daemon::compile_sink::CompileOutputS
             )
         })?;
         stderr_chunks += 1;
-        tracing::debug!(
+        kernal_api::log::tracing::debug!(
             target: "soldr::daemon::compile_stream",
             bytes = chunk.len(),
             chunk_index = stderr_chunks - 1,

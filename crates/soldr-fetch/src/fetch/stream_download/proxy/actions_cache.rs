@@ -293,7 +293,7 @@ async fn delegated_lookup(
         .as_ref()
         .expect("Actions client configured");
     inner.stats.upstream_fetches.fetch_add(1, Ordering::Relaxed);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let result = kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut response = post_request(client, &url)
             .header(
                 "authorization",
@@ -330,7 +330,7 @@ async fn delegated_lookup(
         return respond_status(socket, 502).await;
     };
     if config.verified_blob_mirror && response["ok"] == true {
-        let mirrored = tokio::time::timeout(
+        let mirrored = kernal_api::rt::tokio::time::timeout(
             std::time::Duration::from_secs(30),
             blob::mirror(inner, &config, token, &request.version, &response),
         )
@@ -398,11 +398,11 @@ async fn local(
             };
             let tmp_dir = store.join("tmp");
             let publish_path = entry_path.clone();
-            let published = tokio::task::spawn_blocking(move || {
+            let published = kernal_api::rt::tokio::task::spawn_blocking(move || {
                 if let Some(parent) = publish_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                let mut entry = tempfile::NamedTempFile::new_in(tmp_dir)?;
+                let mut entry = kernal_api::fs::TemporaryFile::new_in(tmp_dir)?;
                 serde_json::to_writer(&mut entry, &record)?;
                 soldr_platform::durability::sync_before_publish(entry.as_file())?;
                 entry

@@ -116,7 +116,7 @@ pub(super) async fn catalogue(
         }
         let key = profile.key();
         let dest = dest.to_owned();
-        let hit = tokio::task::spawn_blocking(move || {
+        let hit = kernal_api::rt::tokio::task::spawn_blocking(move || {
             let Ok(lease) = maintenance::try_lease_tree(&shared_root, &key, None) else {
                 return Ok::<_, SoldrError>(None);
             };
@@ -212,7 +212,7 @@ pub(super) async fn materialize(
     let entry = root.join("v1").join(&key);
     let lock = lock_path(root, &key);
     let access = match prepare(root) {
-        Ok(()) => tokio::task::spawn_blocking(move || acquire(&lock))
+        Ok(()) => kernal_api::rt::tokio::task::spawn_blocking(move || acquire(&lock))
             .await
             .map_err(|error| io::Error::other(format!("extracted-tree lock task: {error}")))?,
         Err(error) => Err(error),
@@ -362,10 +362,8 @@ async fn publish(
     Ok(None)
 }
 
-fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
-    let staging = tempfile::Builder::new()
-        .prefix("tree-")
-        .tempdir_in(root.join("tmp"))?;
+fn stage(root: &Path) -> io::Result<kernal_api::fs::TemporaryDirectory> {
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(root.join("tmp"), "tree-")?;
     fs::create_dir_all(staging.path().join("tree"))?;
     Ok(staging)
 }
@@ -435,7 +433,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing cache entry parent"))?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut staged = kernal_api::fs::TemporaryFile::new_in(parent)?;
     serde_json::to_writer(staged.as_file_mut(), value)?;
     permissions::restore_mode(staged.path(), Some(0o644))?;
     staged.persist(path)?;
@@ -697,18 +695,17 @@ fn copy_into_dest(source: &Path, target: &Path) -> io::Result<()> {
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("copy target has no parent"))?;
-    let staged = tempfile::Builder::new()
+    let staged = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".soldr-copy-")
-        .tempfile_in(parent)?;
+        .in_directory(parent)?;
     fs::copy(source, staged.path())?;
     staged.persist(target).map_err(|error| error.error)?;
     Ok(())
 }
 
 fn quarantine(root: &Path, entry: &Path, error: &SoldrError) -> Result<(), SoldrError> {
-    let staging = tempfile::Builder::new()
-        .prefix("quarantine-")
-        .tempdir_in(root.join("tmp"))?;
+    let staging =
+        kernal_api::fs::TemporaryDirectory::in_directory(root.join("tmp"), "quarantine-")?;
     fs::rename(entry, staging.path().join("entry"))?;
     eprintln!(
         "soldr: quarantined corrupt extracted tree {}: {error}",
@@ -775,7 +772,7 @@ mod tests {
     fn proxy_tree_quota_is_independent_and_skips_live_entries() {
         use crate::fetch::proxy::{quota, routes::Routes, store};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = dir.path().join("trees");
         let add_tree = |name: &str, used| {
             let profile = profile(name);
@@ -858,10 +855,10 @@ mod tests {
     }
 
     async fn coexist(root: &Path, count: &AtomicUsize) {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let third = tempfile::tempdir().unwrap();
-        tokio::join!(
+        let first = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let second = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let third = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        kernal_api::rt::tokio::join!(
             install(Some(root), first.path(), count),
             install(Some(root), second.path(), count),
             install(Some(root), third.path(), count),
@@ -871,9 +868,9 @@ mod tests {
 
     #[test]
     fn concurrent_publishers_extract_once_and_corrupt_tree_is_recovered() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let count = AtomicUsize::new(0);
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         runtime.block_on(coexist(root.path(), &count));
@@ -917,9 +914,9 @@ mod tests {
 
     #[test]
     fn failed_extraction_is_retryable_and_disabled_cache_extracts_directly() {
-        let root = tempfile::tempdir().unwrap();
-        let dest = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let dest = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let count = AtomicUsize::new(0);
@@ -937,14 +934,14 @@ mod tests {
         runtime.block_on(install(None, dest.path(), &count));
         assert_eq!(count.load(Ordering::Relaxed), 1);
         assert_eq!(fs::read_dir(root.path().join("v1")).unwrap().count(), 0);
-        let fresh = tempfile::tempdir().unwrap();
+        let fresh = kernal_api::fs::TemporaryDirectory::new().unwrap();
         runtime.block_on(install(Some(root.path()), fresh.path(), &count));
         assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 
     #[test]
     fn extract_options_and_version_publish_distinct_trees() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let mut updated = profile("");
         updated.extractor = "fixture/2".into();
         for recipe in [profile(""), profile("filtered"), updated] {

@@ -6,9 +6,10 @@
 //! 2. `snapshots.sqlite3` WAL + `synchronous=OFF` vs legacy rollback journal +
 //!    `synchronous=FULL` across snapshot catalog writes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection};
+use rusqlite::params;
+use soldr_cli::cache_lib::sqlite_open::open_read_write;
 use soldr_cli::cache_lib::state_store::{open_state_db, DaemonExclusiveGuard};
 
 #[test]
@@ -17,7 +18,7 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
     const OPS: usize = 300;
 
     // Legacy baseline: open a fresh connection per write with WAL + synchronous=NORMAL.
-    let legacy_dir = tempfile::tempdir().expect("legacy dir");
+    let legacy_dir = kernal_api::fs::TemporaryDirectory::new().expect("legacy dir");
     let legacy_path = legacy_dir.path().join("state.sqlite3");
     {
         let init = open_state_db(&legacy_path).expect("init legacy");
@@ -26,7 +27,7 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
     }
     let legacy_start = Instant::now();
     for i in 0..OPS {
-        let conn = Connection::open(&legacy_path).expect("legacy open");
+        let conn = open_read_write(&legacy_path, Duration::from_secs(5)).expect("legacy open");
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             .expect("legacy pragmas");
         conn.execute(
@@ -40,7 +41,7 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
 
     // New daemon-exclusive path: one persistent `locking_mode=EXCLUSIVE; WAL;
     // synchronous=OFF; mmap_size=256MiB` connection leased via `DaemonExclusiveGuard`.
-    let new_dir = tempfile::tempdir().expect("new dir");
+    let new_dir = kernal_api::fs::TemporaryDirectory::new().expect("new dir");
     let new_path = new_dir.path().join("state.sqlite3");
     let _guard = DaemonExclusiveGuard::acquire(&new_path).expect("acquire exclusive");
     let new_start = Instant::now();
@@ -72,9 +73,9 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
 fn perf_4704_snapshots_sqlite_wal_sync_off_beats_rollback_sync_full() {
     const OPS: usize = 60;
 
-    let legacy_dir = tempfile::tempdir().expect("legacy dir");
+    let legacy_dir = kernal_api::fs::TemporaryDirectory::new().expect("legacy dir");
     let legacy_db = legacy_dir.path().join("snapshots.sqlite3");
-    let legacy_conn = Connection::open(&legacy_db).expect("open legacy");
+    let legacy_conn = open_read_write(&legacy_db, Duration::from_secs(5)).expect("open legacy");
     legacy_conn
         .execute_batch(
             "PRAGMA journal_mode=DELETE;
@@ -93,9 +94,9 @@ fn perf_4704_snapshots_sqlite_wal_sync_off_beats_rollback_sync_full() {
     }
     let legacy_elapsed = legacy_start.elapsed();
 
-    let new_dir = tempfile::tempdir().expect("new dir");
+    let new_dir = kernal_api::fs::TemporaryDirectory::new().expect("new dir");
     let new_db = new_dir.path().join("snapshots.sqlite3");
-    let new_conn = Connection::open(&new_db).expect("open new");
+    let new_conn = open_read_write(&new_db, Duration::from_secs(5)).expect("open new");
     new_conn
         .execute_batch(
             "PRAGMA journal_mode=WAL;

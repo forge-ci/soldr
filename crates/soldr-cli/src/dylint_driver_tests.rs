@@ -529,7 +529,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     assert!(should_evict_cached_driver(
         DriverProbeVerdict::NoUsableDriver
     ));
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
     std::fs::create_dir_all(&cached_dir).unwrap();
@@ -567,7 +567,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
     assert!(!should_evict_cached_driver(
         DriverProbeVerdict::ProbeTimedOut
     ));
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
     std::fs::create_dir_all(&cached_dir).unwrap();

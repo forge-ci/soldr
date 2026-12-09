@@ -21,7 +21,7 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _native = crate::EnvVarGuard::set(crate::native_cc::NATIVE_CACHE_ENV_VAR, "0");
     let _library = crate::EnvVarGuard::set(crate::dylint_library_cache::BUILDING_LIBRARIES, "1");
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let target = tmp.path().join("store/toolchain");
     std::fs::create_dir_all(&target).unwrap();
@@ -29,7 +29,7 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
     command
         .args(["build", "--release", "--target-dir"])
         .arg(&target);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -54,7 +54,9 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
             },
         ));
         let prefetch =
-            cache_plan::CargoCachePlanPrefetch::Pending(tokio::spawn(async { Ok(wrapper) }));
+            cache_plan::CargoCachePlanPrefetch::Pending(kernal_api::rt::tokio::spawn(async {
+                Ok(wrapper)
+            }));
         finalize_child_cache_plan(
             &mut command,
             prefetch,

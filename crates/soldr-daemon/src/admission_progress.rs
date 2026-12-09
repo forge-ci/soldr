@@ -185,34 +185,26 @@ mod tests {
     use std::future::Future;
     #[test]
     fn resident_compile_admission_queued_clients_progress_and_cancel_cleanly() {
-        kernal_api::rt::tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let gate = crate::resident_compile_admission::ResidentCompileAdmission::new(1);
-            let held = gate.acquire_compiler().await.unwrap();
-            let mut guards: Vec<_> = (0..3)
-                .map(|n| register(format!("queue-test-{n}"), String::new()))
-                .collect();
-            let mut waiters: Vec<_> = guards
-                .iter()
-                .map(|guard| Box::pin(CURRENT.scope(guard.0, gate.acquire_compiler())))
-                .collect();
-            for waiter in &mut waiters {
-                let polled =
-                    std::future::poll_fn(|cx| std::task::Poll::Ready(waiter.as_mut().poll(cx)))
-                        .await;
-                assert!(polled.is_pending());
-            }
-            let queued = snapshot();
-            let own: Vec<_> = queued
-                .waits
-                .iter()
-                .filter(|w| w.token.starts_with("queue-test-"))
-                .collect();
-            assert_eq!(own.len(), 3);
-            assert!(own.iter().all(|w| w.phase == 1));
-            drop(waiters.remove(1));
-            drop(guards.remove(1));
-            assert_eq!(
-                snapshot()
+        kernal_api::rt::tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async {
+                let gate = crate::resident_compile_admission::ResidentCompileAdmission::new(1);
+                let held = gate.acquire_compiler().await.unwrap();
+                let mut guards: Vec<_> = (0..3)
+                    .map(|n| register(format!("queue-test-{n}"), String::new()))
+                    .collect();
+                let mut waiters: Vec<_> = guards
+                    .iter()
+                    .map(|guard| Box::pin(CURRENT.scope(guard.0, gate.acquire_compiler())))
+                    .collect();
+                for waiter in &mut waiters {
+                    let polled =
+                        std::future::poll_fn(|cx| std::task::Poll::Ready(waiter.as_mut().poll(cx)))
+                            .await;
+                    assert!(polled.is_pending());
+                }
+                let queued = snapshot();
+                let own: Vec<_> = queued
                     .waits
                     .iter()
                     .filter(|w| w.token.starts_with("queue-test-"))

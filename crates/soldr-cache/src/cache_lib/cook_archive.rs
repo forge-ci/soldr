@@ -142,15 +142,15 @@ pub fn hydrate_via_unpacked_reflink(
 /// report `Dirty: the path to the source changed`.
 pub fn detect_packed_cargo_home(unpacked_base: &Path) -> Option<PathBuf> {
     const MARKERS: [&str; 2] = ["/registry/src/", "\\registry\\src\\"];
-    for entry in jwalk::WalkDir::new(unpacked_base)
+    for entry in kernal_api::fs::DirectoryWalk::new(unpacked_base.to_path_buf())
         .max_depth(4)
-        .into_iter()
+        .walk()
         .flatten()
     {
-        if !entry.file_type().is_file() {
+        if !entry.is_file() {
             continue;
         }
-        let path = entry.path();
+        let path = entry.into_path();
         if path.extension().and_then(|e| e.to_str()) != Some("d") {
             continue;
         }

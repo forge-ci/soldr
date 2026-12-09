@@ -199,11 +199,11 @@ impl HostSlotPool {
             match self.try_acquire(slots) {
                 Ok(Some(permit)) => return permit,
                 Ok(None) => {
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                     backoff_ms = (backoff_ms * 2).min(max_ms);
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    kernal_api::log::tracing::warn!(
                         dir = %self.dir.display(),
                         %error,
                         "host slot pool unavailable; proceeding with daemon-local admission"
@@ -289,9 +289,9 @@ mod tests {
         assert_eq!(AdmissionPriority::Background.effective_cap(1), 1);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn multiple_daemons_share_one_host_cap_and_unblock_on_release() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         // Two independent pools simulate two daemons on distinct SOLDR_CACHE_DIRs.
         let daemon_a = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(3)));
         let daemon_b = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(3)));
@@ -306,9 +306,11 @@ mod tests {
         // A waiter on daemon B must stay pending until daemon A drops a permit.
         let waiter = {
             let daemon_b = Arc::clone(&daemon_b);
-            tokio::spawn(async move { daemon_b.acquire(|| 3, AdmissionPriority::Normal).await })
+            kernal_api::rt::tokio::spawn(async move {
+                daemon_b.acquire(|| 3, AdmissionPriority::Normal).await
+            })
         };
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         assert!(
             !waiter.is_finished(),
             "waiter must block while all host slots are held"
@@ -316,7 +318,7 @@ mod tests {
 
         let freed_idx = p1.slot_index();
         drop(p1);
-        let acquired = tokio::time::timeout(Duration::from_secs(2), waiter)
+        let acquired = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
             .expect("waiter unblocks after release")
             .expect("task ok");
@@ -327,7 +329,7 @@ mod tests {
 
     #[test]
     fn background_priority_leaves_slots_available_for_interactive_callers() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let pool = HostSlotPool::new(dir.path().to_path_buf(), None);
         let bg_cap = pool.effective_slots(4, AdmissionPriority::Background);
         assert_eq!(bg_cap, 3);

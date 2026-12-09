@@ -151,7 +151,7 @@ async fn download_v2_attestation(
     session: &str,
     dest: &Path,
 ) -> io::Result<()> {
-    let staging = tempfile::tempdir_in(root)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(root)?;
     let out = staging.path().join("artifacts");
     artifacts::download(client, session, &out, vec!["attestation-v2.json".into()]).await?;
     let downloaded = out.join("attestation-v2.json");
@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn validate_remote_only_rejects_incomplete_matrix_and_accepts_full_matrix() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let signer = AttestationSigner::from_seed([42u8; 32], Some("worker-1".into()));
         let host = crate::pyo3_detect::host_triple();
         let targets = vec![host.to_owned(), "aarch64-apple-darwin".to_owned()];

@@ -163,7 +163,7 @@ mod tests {
         const THREADS: usize = 12;
 
         for round in 0..ROUNDS {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = dir.path().join("concurrent.sqlite3");
             let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
             let mut handles = Vec::with_capacity(THREADS);
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn open_read_only_reads_existing_and_refuses_writes() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("ro.sqlite3");
         {
             let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {

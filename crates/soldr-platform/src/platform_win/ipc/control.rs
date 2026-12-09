@@ -67,7 +67,7 @@ fn io_worker(
     commands: mpsc::Receiver<IoCommand>,
     startup: mpsc::Sender<io::Result<()>>,
 ) {
-    use kernal_api::ipc::raw::os::windows::named_pipe::{pipe_mode::Bytes, tokio::DuplexPipeStream};
+    use kernal_api::ipc::raw::os::windows::named_pipe::{pipe_mode::Bytes, kernal_api::rt::tokio::DuplexPipeStream};
     use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let runtime = match kernal_api::rt::tokio::runtime::Builder::new_current_thread()

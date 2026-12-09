@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kernal_api::http::{Client, Limits};
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpSocket;
 use rcgen::{BasicConstraints, IsCa};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpSocket;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::TlsConnector;
@@ -44,11 +44,11 @@ async fn fixture_origin() -> (String, rcgen::Certificate, Arc<AtomicUsize>) {
     let port = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&count);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let tls = acceptor.clone();
             let requests = Arc::clone(&requests);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut tls = tls.accept(socket).await.unwrap();
                 let head = read_head(&mut tls).await.unwrap();
                 assert!(head
@@ -193,18 +193,18 @@ fn sni_host_mode_miss_hit_job_counters_and_fail_open() {
     if os() != HostOs::Linux {
         return;
     }
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
             let (origin, origin_ca, origin_requests) = fixture_origin().await;
-            let fixture = tempfile::tempdir().unwrap();
+            let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let store = fixture.path().join("store");
             let (proxy, client) = fixture_proxy(fixture.path(), &origin, &origin_ca).await;
             let addr = proxy.local_addr().unwrap();
             let stats = proxy.stats();
-            let task = tokio::spawn(proxy.serve());
+            let task = kernal_api::rt::tokio::spawn(proxy.serve());
 
             let input =
                 format!("GET /rustup/dist/linux/rustup-init HTTP/1.1\r\nHost: {HOST}\r\n\r\n");

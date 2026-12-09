@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn fresh_state_db_enables_incremental_auto_vacuum() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
         let handle = open_state_db(&db_path).expect("open");
         let mode: i64 = handle
@@ -597,7 +597,7 @@ mod tests {
         const THREADS: usize = 12;
 
         for round in 0..ROUNDS {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let db_path = dir.path().join("state.sqlite3");
             let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
             let mut handles = Vec::with_capacity(THREADS);

@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn remove_if_exists_tolerates_missing_path_and_removes_link() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let target = dir.path().join("target.txt");
         std::fs::write(&target, b"hello").expect("write target");
         let link = dir.path().join("link.txt");
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn create_idempotent_tolerates_matching_link_and_rejects_conflicts() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let target_a = dir.path().join("a.txt");
         let target_b = dir.path().join("b.txt");
         std::fs::write(&target_a, b"a").expect("write a");
@@ -206,7 +206,7 @@ mod tests {
         const THREADS: usize = 8;
 
         for round in 0..ROUNDS {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let target = dir.path().join("target.txt");
             std::fs::write(&target, b"data").expect("write target");
             let link = dir.path().join("raced-link");

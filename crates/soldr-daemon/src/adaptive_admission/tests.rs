@@ -169,7 +169,7 @@ fn only_metadata_and_dependency_outputs_are_metadata_only() {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn metadata_fits_two_per_slot_and_running_count_respects_ceiling() {
     use std::sync::Arc;
 
@@ -197,7 +197,7 @@ async fn metadata_fits_two_per_slot_and_running_count_respects_ceiling() {
     assert_eq!(capacity.status().unwrap().held_units, 0);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
     use std::sync::Arc;
 
@@ -217,9 +217,10 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
         .await
     );
     // This large request is clamped after the resident reservation is known.
-    let compiler = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(4, false))
-        .await
-        .expect("the current resident workload can still get compiler capacity");
+    let compiler =
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), capacity.acquire(4, false))
+            .await
+            .expect("the current resident workload can still get compiler capacity");
     assert_eq!(compiler.units, 1);
     drop((compiler, resident));
     assert_eq!(waiting_lease.await.units, 2);

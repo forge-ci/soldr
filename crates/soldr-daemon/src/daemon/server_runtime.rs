@@ -66,11 +66,11 @@ fn maybe_init_tokio_console() {
     };
     match std::panic::catch_unwind(spawn) {
         Ok(console_layer) => {
-            use tracing_subscriber::prelude::*;
-            let _ = tracing_subscriber::registry()
+            use kernal_api::log::tracing_subscriber::prelude::*;
+            let _ = kernal_api::log::tracing_subscriber::registry()
                 .with(console_layer)
                 .try_init();
-            tracing::info!(
+            kernal_api::log::tracing::info!(
                 "tokio-console enabled for soldr-daemon; connect with `tokio-console` \
                  (default 127.0.0.1:6669)"
             );
@@ -108,7 +108,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     // soldr#4309: start the small spawn helper while this process is still
     // small, so bounded child runs never fork the whole daemon.
     if let Err(error) = crate::platform::process::spawn_helper::enable_current_exe() {
-        tracing::warn!(%error, "spawn helper unavailable; bounded runs spawn in-process");
+        kernal_api::log::tracing::warn!(%error, "spawn helper unavailable; bounded runs spawn in-process");
     }
 
     // L6 (soldr#980): cap the daemon Tokio runtime to a small fixed
@@ -130,7 +130,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     // blocking-thread default on 64-CPU hosts.
     let workers = available.clamp(2, 16);
     let max_blocking = available.clamp(16, 64);
-    tracing::info!(
+    kernal_api::log::tracing::info!(
         "soldr-daemon Tokio runtime: {workers} workers, {max_blocking} max blocking \
          (host parallelism: {available})"
     );
@@ -336,8 +336,8 @@ async fn run_async_recording(
     drop(kernal_api::rt::tokio::task::spawn_blocking(
         move || match db::backfill_event_sessions(&backfill_db_path) {
             Ok(0) => {}
-            Ok(rows) => tracing::info!(rows, "indexed legacy daemon_events rows by session"),
-            Err(error) => tracing::warn!(%error, "daemon_events session backfill failed"),
+            Ok(rows) => kernal_api::log::tracing::info!(rows, "indexed legacy daemon_events rows by session"),
+            Err(error) => kernal_api::log::tracing::warn!(%error, "daemon_events session backfill failed"),
         },
     ));
     bringup.phase(crate::daemon::bringup::phase::STATE_STORE);
@@ -411,7 +411,7 @@ async fn run_async_recording(
     // soldr#4704: Linux PSI + cgroup memory.high -> zccache budget + mimalloc purge.
     let psi_service = Arc::clone(&state.compile_service);
     let psi_shutdown = Arc::clone(&state.shutdown);
-    let psi_guard_handle = tokio::spawn(async move {
+    let psi_guard_handle = kernal_api::rt::tokio::spawn(async move {
         crate::daemon::psi_memory_guard::run_loop(psi_service, psi_shutdown).await;
     });
 
@@ -534,31 +534,59 @@ fn acquire_root_for_startup(
     }
 }
 
+fn record_shutdown_phase(paths: &SoldrPaths, state: &State, name: &str) {
+    crate::daemon::lifecycle::append_lifecycle_event_with(
+        paths,
+        name,
+        crate::daemon::lifecycle::LifecycleDetails::default().for_target_route(
+            std::process::id(),
+            state.daemon_identity.started_at_unix_ms,
+            state.daemon_identity.ipc_endpoint.path.clone(),
+        ),
+    );
+}
+
+fn warn_shutdown_error(context: &str, error: impl std::fmt::Display) {
+    kernal_api::log::tracing::warn!("{context}: {error}");
+}
+
+async fn flush_shutdown_stores(paths: &SoldrPaths, state: &Arc<State>) {
+    // L4 (issue soldr#980): drain whatever the background event flusher
+    // has staged in memory before the daemon process exits. Must run
+    // BEFORE the redb file lock is released so the final write txn
+    // succeeds; `shutdown()` awaits the drain task's ack.
+    record_shutdown_phase(paths, state, "shutdown-phase-event-batcher");
+    if let Err(error) = state.event_batcher.shutdown().await {
+        warn_shutdown_error("state database shutdown checkpoint failed", error);
+    }
+    if let Err(error) = state.target_touch_batcher.shutdown().await {
+        warn_shutdown_error("target-touch shutdown flush failed", error);
+    }
+
+    // Issue #977 / #980 L1: drain the embedded zccache service before
+    // any other shutdown work so pending writes flush through.
+    record_shutdown_phase(paths, state, "shutdown-phase-compile-service");
+    shutdown_compile_service(state).await;
+    record_shutdown_phase(paths, state, "shutdown-phase-durability");
+    if let Err(error) = soldr_platform::durability::flush_process().await {
+        warn_shutdown_error("daemon durability drain failed", error);
+    }
+}
+
 async fn finish_graceful_shutdown(
     paths: &SoldrPaths,
     state: &Arc<State>,
-    watchdogs: [Option<tokio::task::JoinHandle<()>>; 2],
-    maintenance_handle: tokio::task::JoinHandle<()>,
-    rss_ceiling_handle: Option<tokio::task::JoinHandle<()>>,
+    watchdogs: [Option<kernal_api::rt::tokio::task::JoinHandle<()>>; 2],
+    maintenance_handle: kernal_api::rt::tokio::task::JoinHandle<()>,
+    rss_ceiling_handle: Option<kernal_api::rt::tokio::task::JoinHandle<()>>,
 ) {
     for handle in watchdogs.into_iter().flatten() {
         handle.abort();
     }
-    let shutdown_phase = |name| {
-        crate::daemon::lifecycle::append_lifecycle_event_with(
-            paths,
-            name,
-            crate::daemon::lifecycle::LifecycleDetails::default().for_target_route(
-                std::process::id(),
-                state.daemon_identity.started_at_unix_ms,
-                state.daemon_identity.ipc_endpoint.path.clone(),
-            ),
-        );
-    };
     // soldr#3377: let running compiles finish before the process goes away,
     // so their wrappers get an `Exit` frame instead of a closed stream.
     drain_inflight_compiles(paths, "graceful-shutdown").await;
-    shutdown_phase("shutdown-phase-maintenance");
+    record_shutdown_phase(paths, state, "shutdown-phase-maintenance");
     // The maintenance pass and RSS watchdog observe shutdown and may
     // still be writing. Wait for both before releasing root ownership.
     for handle in [Some(maintenance_handle), rss_ceiling_handle]
@@ -568,26 +596,7 @@ async fn finish_graceful_shutdown(
         let _ = handle.await;
     }
 
-    // L4 (issue soldr#980): drain whatever the background event flusher
-    // has staged in memory before the daemon process exits. Must run
-    // BEFORE the redb file lock is released so the final write txn
-    // succeeds; `shutdown()` awaits the drain task's ack.
-    shutdown_phase("shutdown-phase-event-batcher");
-    if let Err(error) = state.event_batcher.shutdown().await {
-        tracing::warn!("state database shutdown checkpoint failed: {error}");
-    }
-    if let Err(error) = state.target_touch_batcher.shutdown().await {
-        tracing::warn!("target-touch shutdown flush failed: {error}");
-    }
-
-    // Issue #977 / #980 L1: drain the embedded zccache service before
-    // any other shutdown work so pending writes flush through.
-    shutdown_phase("shutdown-phase-compile-service");
-    shutdown_compile_service(state).await;
-    shutdown_phase("shutdown-phase-durability");
-    if let Err(error) = soldr_platform::durability::flush_process().await {
-        tracing::warn!("daemon durability drain failed: {error}");
-    }
+    flush_shutdown_stores(paths, state).await;
 
     // Deliberately retain the protobuf route claim and Unix socket nodes.
     // A check-then-unlink fence is not atomic: an older Soldr release that
@@ -757,7 +766,7 @@ fn arm_shutdown_watchdog(paths: SoldrPaths) {
         .name("soldr-shutdown-watchdog".into())
         .spawn(move || {
             std::thread::sleep(grace);
-            tracing::error!(
+            kernal_api::log::tracing::error!(
                 grace_secs = grace.as_secs(),
                 exit_code = SHUTDOWN_WATCHDOG_EXIT_CODE,
                 "graceful shutdown did not complete within the watchdog grace; \
@@ -836,9 +845,9 @@ fn init_embedded_service_file_tracing(paths: &SoldrPaths) {
         );
         return;
     }
-    let appender = tracing_appender::rolling::daily(log_dir, "embedded-zccache.warn.log");
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
+    let appender = kernal_api::log::tracing_appender::rolling::daily(log_dir, "embedded-zccache.warn.log");
+    let _ = kernal_api::log::tracing_subscriber::fmt()
+        .with_max_level(kernal_api::log::tracing::Level::WARN)
         .with_ansi(false)
         .with_writer(appender)
         .try_init();
@@ -879,7 +888,7 @@ where
 {
     use kernal_api::rt::tokio::io::AsyncWriteExt;
     use kernal_api::rt::tokio::time::timeout;
-    tracing::warn!(
+    kernal_api::log::tracing::warn!(
         peer_version,
         daemon_version = PROTOCOL_VERSION,
         "soldr-daemon: rejecting IPC peer speaking a different protocol version",

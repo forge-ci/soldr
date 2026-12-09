@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn drop_page_cache_range_and_wrapper_succeed_on_regular_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("archive.bin");
 
         {

@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn refuses_a_tampered_executable() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let binary = scratch.path().join("tailscaled");
         let original = b"original executable";
         let pin = super::super::trust::sha256_of(original);

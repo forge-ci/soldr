@@ -9,7 +9,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use kernal_api::rt::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zccache::embedded::{
     HostAdmissionClassifier, HostAdmissionError, HostAdmissionPermit, HostCompilerRequest,
 };
@@ -444,9 +443,9 @@ mod tests {
         assert_eq!(admission.weight_for_args(true, &light), 1);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn two_daemons_sharing_host_pool_never_exceed_host_cap() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let pool_a = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(2)));
         let pool_b = Arc::new(HostSlotPool::new(dir.path().to_path_buf(), Some(2)));
         let daemon_a = Arc::new(ResidentCompileAdmission::new(4).with_host_pool(pool_a));
@@ -459,16 +458,18 @@ mod tests {
         // host must wait on the shared host slot pool (soldr#4332).
         let waiter = {
             let daemon_b = Arc::clone(&daemon_b);
-            tokio::spawn(async move { daemon_b.acquire_compiler().await.expect("b2") })
+            kernal_api::rt::tokio::spawn(
+                async move { daemon_b.acquire_compiler().await.expect("b2") },
+            )
         };
-        tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
         assert!(
             !waiter.is_finished(),
             "third cross-daemon compile must wait while host cap=2 is full"
         );
 
         drop(p1);
-        let p3 = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        let p3 = kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
             .await
             .expect("waiter unblocks after daemon A releases host slot")
             .expect("task ok");

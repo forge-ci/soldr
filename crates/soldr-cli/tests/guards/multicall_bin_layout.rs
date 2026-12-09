@@ -20,6 +20,7 @@ const SKIP_DIRS: &[&str] = &[
     "vendored",
     "node_modules",
     ".venv",
+    ".private-cache",
 ];
 
 // Every exception is documented with a reason in CLAUDE.md and AGENTS.md.

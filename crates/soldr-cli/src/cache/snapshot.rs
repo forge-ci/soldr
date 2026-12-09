@@ -162,9 +162,7 @@ async fn run_capture(
 
     let bases_dir = snapshot_bases_dir(&paths);
     std::fs::create_dir_all(&bases_dir)?;
-    let export_tmp = tempfile::Builder::new()
-        .prefix(".export-")
-        .tempdir_in(&bases_dir)?;
+    let export_tmp = kernal_api::fs::TemporaryDirectory::in_directory(&bases_dir, ".export-")?;
     let exported_zccache = export_tmp.path().join(ZCCACHE_SUBDIR);
 
     let receipt = backend::export(&paths, &exported_zccache)?
@@ -268,13 +266,14 @@ async fn publish_capture_outputs(
     remote: Option<String>,
     zstd_level: i32,
 ) -> Result<(Option<String>, Option<u64>, Option<String>), SoldrError> {
-    let mut temp_archive_dir: Option<tempfile::TempDir> = None;
+    let mut temp_archive_dir: Option<kernal_api::fs::TemporaryDirectory> = None;
     let effective_out = match (out, remote.is_some()) {
         (Some(path), _) => Some((path, true)),
         (None, true) => {
-            let dir = tempfile::Builder::new()
-                .prefix("soldr-remote-pub-")
-                .tempdir()?;
+            let dir = kernal_api::fs::TemporaryDirectory::in_directory(
+                std::env::temp_dir(),
+                "soldr-remote-pub-",
+            )?;
             let path = dir.path().join(format!("{}.tar.zst", manifest.key_id));
             temp_archive_dir = Some(dir);
             Some((path, false))
@@ -335,16 +334,17 @@ async fn resolve_restore_archive(
     archive: Option<PathBuf>,
     remote: Option<&str>,
     identity: &WorkspaceIdentity,
-) -> Result<(Option<PathBuf>, Option<tempfile::TempDir>), SoldrError> {
+) -> Result<(Option<PathBuf>, Option<kernal_api::fs::TemporaryDirectory>), SoldrError> {
     if let Some(path) = archive {
         return Ok((Some(path), None));
     }
     let Some(url) = remote else {
         return Ok((None, None));
     };
-    let dl_dir = tempfile::Builder::new()
-        .prefix("soldr-remote-fetch-")
-        .tempdir()?;
+    let dl_dir = kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        "soldr-remote-fetch-",
+    )?;
     let fetched = super::snapshot_remote::fetch_latest_snapshot_archive(
         url,
         &identity.repo,
@@ -481,9 +481,7 @@ fn seed_embedded_store(
         ))
     })?;
     std::fs::create_dir_all(parent)?;
-    let staged = tempfile::Builder::new()
-        .prefix(".snapshot-restore-")
-        .tempdir_in(parent)?;
+    let staged = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".snapshot-restore-")?;
     let report = materialize_tree_reflink_or_copy(
         base_zccache,
         staged.path(),
@@ -494,11 +492,11 @@ fn seed_embedded_store(
     soldr_platform::fs::permissions::restore_mode(staged.path(), Some(0o755))?;
     if target_exists {
         kernal_api::platform::fs::replacement::install_directory(staged.path(), &target_store)?;
-        let _ = staged.keep();
+        let _ = staged.persist();
         Ok(("replaced_store", report))
     } else {
         kernal_api::platform::fs::replacement::rename_generation(staged.path(), &target_store)?;
-        let _ = staged.keep();
+        let _ = staged.persist();
         Ok(("seeded", report))
     }
 }
@@ -652,10 +650,10 @@ fn write_pax_snapshot_archive(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let tmp = tempfile::Builder::new()
+    let tmp = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".snapshot-archive-")
         .suffix(".tar.zst.tmp")
-        .tempfile_in(parent)?;
+        .in_directory(parent)?;
     let tmp_path = tmp.path().to_path_buf();
     let file = soldr_platform::fs::page_cache::PageCacheFile::new(tmp.reopen()?);
     let mut encoder = streaming::ZstdEncoder::new(file, zstd_level)?;

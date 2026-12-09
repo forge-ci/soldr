@@ -67,15 +67,13 @@ where
         return Ok((final_dir, PublishOutcome::AlreadyExisted));
     }
 
-    let staged = tempfile::Builder::new()
-        .prefix(".staging-")
-        .tempdir_in(parent)?;
+    let staged = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".staging-")?;
     populate(staged.path())?;
     soldr_platform::fs::permissions::restore_mode(staged.path(), Some(0o755))?;
 
     match kernal_api::platform::fs::replacement::rename_generation(staged.path(), &final_dir) {
         Ok(()) => {
-            let _ = staged.keep();
+            let _ = staged.persist();
             Ok((final_dir, PublishOutcome::Published))
         }
         Err(_) if final_dir.is_dir() => {
@@ -109,19 +107,20 @@ pub fn materialize_tree_reflink_or_copy(
     let mut rel_dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
 
-    for entry in jwalk::WalkDir::new(src).skip_hidden(false) {
+    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf()).walk() {
         let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
-        let path = entry.path();
+        let is_dir = entry.is_directory();
+        let is_file = entry.is_file();
+        let path = entry.into_path();
         let Ok(rel) = path.strip_prefix(src).map(Path::to_path_buf) else {
             continue;
         };
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let file_type = entry.file_type();
-        if file_type.is_dir() {
+        if is_dir {
             rel_dirs.push(rel);
-        } else if file_type.is_file() {
+        } else if is_file {
             files.push((path, rel));
         }
     }
@@ -210,12 +209,11 @@ pub fn dir_regular_bytes(root: &Path) -> u64 {
         return 0;
     }
     let total = AtomicU64::new(0);
-    for entry in jwalk::WalkDir::new(root)
-        .skip_hidden(false)
-        .into_iter()
+    for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf())
+        .walk()
         .flatten()
     {
-        if entry.file_type().is_file() {
+        if entry.is_file() {
             if let Ok(meta) = entry.metadata() {
                 total.fetch_add(meta.len(), Ordering::Relaxed);
             }
@@ -243,7 +241,7 @@ mod tests {
 
     #[test]
     fn concurrent_four_thread_publish_race_succeeds_without_leftover_staging() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let parent = root.path().join("bases");
         let barrier = Arc::new(Barrier::new(4));
         let mut handles = Vec::new();
@@ -294,7 +292,7 @@ mod tests {
 
     #[test]
     fn materialize_preserves_hidden_files_ns_mtimes_and_writable_exec_modes() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let src = root.path().join("base");
         let dst = root.path().join("target");
         std::fs::create_dir_all(src.join(".staged-v2/nested")).expect("mkdir");

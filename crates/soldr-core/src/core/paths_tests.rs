@@ -379,7 +379,7 @@ fn versioned_shims_dir_is_under_versioned_root() {
 
 #[test]
 fn config_load_distinguishes_missing_and_invalid() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let missing = temp.path().join("missing.toml");
     assert!(SoldrConfig::load(&missing).unwrap().auto_gc.enabled);
 
@@ -400,7 +400,7 @@ fn config_load_distinguishes_missing_and_invalid() {
 
 #[test]
 fn config_load_rejects_unknown_destructive_fields() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     for (name, text) in [
         (
             "gc.toml",

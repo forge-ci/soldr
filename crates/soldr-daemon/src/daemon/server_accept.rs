@@ -87,7 +87,7 @@ async fn run_accept_loop_unix(
             Err(_) => continue,
         };
         if !accepted.peer.is_current_user {
-            tracing::warn!(target: "soldr::daemon", "rejected foreign daemon-control peer");
+            kernal_api::log::tracing::warn!(target: "soldr::daemon", "rejected foreign daemon-control peer");
             continue;
         }
         let peer = crate::daemon::ipc_peer::PeerIdentity::from_accepted_peer(&accepted.peer);
@@ -132,12 +132,12 @@ fn claim_control_endpoint(paths: &SoldrPaths) -> std::io::Result<ClaimedControlE
 fn spawn_control_accept_loop(
     claimed: ClaimedControlEndpoint,
     control: ControlContext,
-) -> tokio::task::JoinHandle<()> {
+) -> kernal_api::rt::tokio::task::JoinHandle<()> {
     match claimed {
-        ClaimedControlEndpoint::Unix(listener) => tokio::spawn(async move {
+        ClaimedControlEndpoint::Unix(listener) => kernal_api::rt::tokio::spawn(async move {
             let _ = run_accept_loop_unix(listener, control).await;
         }),
-        ClaimedControlEndpoint::Windows { pipe_name, first } => tokio::spawn(async move {
+        ClaimedControlEndpoint::Windows { pipe_name, first } => kernal_api::rt::tokio::spawn(async move {
             run_accept_loop_windows(pipe_name, first, control).await;
         }),
     }
@@ -151,17 +151,17 @@ async fn run_accept_loop_windows(
     control: ControlContext,
 ) {
     let pool_size = windows_listener_pool_size();
-    tracing::info!(
+    kernal_api::log::tracing::info!(
         pool_size,
         "soldr-daemon Windows named-pipe listener pool ready"
     );
     let first_pipe_name = pipe_name.clone();
     let first_control = control.clone();
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         if let Err(error) =
             serve_windows_pipe_instance(first_pipe_name, first, first_control).await
         {
-            tracing::debug!(%error, "Windows named-pipe listener exited");
+            kernal_api::log::tracing::debug!(%error, "Windows named-pipe listener exited");
         }
     });
     for _ in 1..pool_size {
@@ -181,7 +181,7 @@ fn spawn_windows_pipe_instance(pipe_name: String, control: ControlContext) {
     // `Send` bound cannot be inferred.
     kernal_api::rt::tokio::spawn(async move {
         if let Err(error) = accept_windows_pipe_instance(pipe_name, control).await {
-            tracing::debug!(%error, "Windows named-pipe listener exited");
+            kernal_api::log::tracing::debug!(%error, "Windows named-pipe listener exited");
         }
     });
 }

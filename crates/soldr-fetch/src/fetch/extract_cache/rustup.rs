@@ -37,7 +37,7 @@ impl RustupImage {
         );
         let checksum_url = format!("{url}.sha256");
         let client = stream_download::control_http_client("Rustup distribution manifest")?;
-        let (manifest, checksum) = tokio::try_join!(
+        let (manifest, checksum) = kernal_api::rt::tokio::try_join!(
             fetch_text(&client, &url),
             fetch_text(&client, &checksum_url),
         )?;
@@ -123,7 +123,7 @@ impl RustupImage {
             None => {
                 let _staging_lease = super::super::proxy::quota::lease_blocking(root)?;
                 let staging = stage(root)?;
-                let rustup = tempfile::tempdir_in(staging.path())?;
+                let rustup = kernal_api::fs::TemporaryDirectory::new_in(staging.path())?;
                 let status = install(rustup.path())?;
                 if status != 0 {
                     return Ok(Some(status));
@@ -173,7 +173,7 @@ fn install_private(tree: &Path, home: &Path, name: &str) -> Result<Option<i32>, 
     let toolchains = home.join("toolchains");
     fs::create_dir_all(&toolchains)?;
     let destination = toolchains.join(name);
-    let staging = tempfile::tempdir_in(home)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(home)?;
     let source = tree.join("toolchains").join(name);
     copy_private(&source, staging.path())?;
     match fs::rename(staging.path(), &destination) {

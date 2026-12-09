@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn effective_limit_matches_what_acquire_enforces() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert_eq!(effective_limit(root.path(), Some(0)).unwrap(), None);
         assert_eq!(effective_limit(root.path(), Some(7)).unwrap(), Some(7));
         let total = kernal_api::platform::resources::total_space(root.path()).unwrap();
@@ -423,7 +423,7 @@ mod tests {
         const THREADS: usize = 8;
 
         for round in 0..ROUNDS {
-            let root = tempfile::tempdir().unwrap();
+            let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let root_path = root.path().to_path_buf();
             let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
             let mut handles = Vec::with_capacity(THREADS);

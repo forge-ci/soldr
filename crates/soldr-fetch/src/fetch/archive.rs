@@ -166,7 +166,7 @@ pub(super) async fn extract_catalogue_asset_with_pin(
         .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
     let lock_dir = paths.bin.clone();
     let lock_key = format!("{cache_name}-{version}");
-    let _install_lock = tokio::task::spawn_blocking(move || {
+    let _install_lock = kernal_api::rt::tokio::task::spawn_blocking(move || {
         super::syslib_common::acquire_install_lock(&lock_dir, &lock_key)
     })
     .await
@@ -179,9 +179,10 @@ pub(super) async fn extract_catalogue_asset_with_pin(
     if stamp_ok && binaries.iter().all(|name| tool_dir.join(name).is_file()) {
         return Ok(tool_dir.join(main));
     }
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(".{cache_name}-{version}.staging-"))
-        .tempdir_in(&paths.bin)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        &paths.bin,
+        &format!(".{cache_name}-{version}.staging-"),
+    )?;
     let format = ArchiveFormat::detect(&entry.asset);
     // The order matters when multiple requested names match the same member.
     let options =
@@ -619,13 +620,13 @@ mod tests {
 
     #[test]
     fn catalogue_reinstall_reuses_extracted_tree() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let payload = b"fixture tool payload";
         let bytes = xz_compress(&build_tarball("fixture-tool", payload));
         let entry = catalogue_fixture(&paths, "fixture.tar.xz", &bytes);
         let target = TargetTriple::host().unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -656,7 +657,7 @@ mod tests {
 
     #[test]
     fn republished_dylint_driver_replaces_stale_cached_binary() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let target = TargetTriple::host().unwrap();
         let version = "6.2.0-nightly-2026-08-15";
@@ -671,7 +672,7 @@ mod tests {
         let entry_v1 = catalogue_fixture(&paths, "dylint-driver.tar.xz", &bytes_v1);
         let bytes_v2 = xz_compress(&build_tarball("dylint-driver", b"driver-v2"));
         let entry_v2 = catalogue_fixture(&paths, "dylint-driver.tar.xz", &bytes_v2);
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();

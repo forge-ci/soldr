@@ -57,7 +57,7 @@ fn content_keys_isolate_toolchain_dylint_abi_features_lockfile_and_codegen_env()
 
 #[test]
 fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = SnapshotStore::open(tmp.path().join("store")).unwrap();
     let gate_target = tmp.path().join("gate-target");
     populate_target_dir(&gate_target);
@@ -147,7 +147,7 @@ fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas(
 
 #[test]
 fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_lru() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = SnapshotStore::open(tmp.path().join("store")).unwrap();
     let target = tmp.path().join("target");
     populate_target_dir(&target);
@@ -224,7 +224,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
 
 #[test]
 fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_roundtrip() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store_path = tmp.path().join("store");
     let gate_target = tmp.path().join("gate-target");
     populate_target_dir(&gate_target);
@@ -314,7 +314,7 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
 
 #[test]
 fn snapshot_store_opens_sqlite_in_wal_with_synchronous_off() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store = SnapshotStore::open(dir.path()).expect("open store");
     let conn = store.db().expect("open db");
     let journal_mode: String = conn
@@ -339,7 +339,7 @@ fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, UNIX_EPOCH};
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store_root = root.path().join("store");
     let src_target = root.path().join("src-target");
     let bin_file = src_target.join("debug/build/demo/build-script-build");
@@ -421,7 +421,7 @@ fn concurrent_cold_opens_on_fresh_snapshot_store_never_fail_with_sqlite_busy() {
     const THREADS: usize = 10;
 
     for round in 0..ROUNDS {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = dir.path().join("snapshots");
         let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
         let mut handles = Vec::with_capacity(THREADS);

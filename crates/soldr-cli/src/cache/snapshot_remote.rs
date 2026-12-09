@@ -267,9 +267,9 @@ fn write_bytes_atomic(bytes: &[u8], dest: &Path) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut tmp = tempfile::Builder::new()
+    let mut tmp = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".remote-tmp-")
-        .tempfile_in(parent)?;
+        .in_directory(parent)?;
     io::Write::write_all(&mut tmp, bytes)?;
     tmp.persist(dest).map_err(|err| err.error)?;
     Ok(())
@@ -281,9 +281,9 @@ fn write_file_atomic_from_path(src: &Path, dest: &Path) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let tmp = tempfile::Builder::new()
+    let tmp = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".remote-copy-")
-        .tempfile_in(parent)?;
+        .in_directory(parent)?;
     let tmp_path = tmp.path().to_path_buf();
     std::fs::copy(src, &tmp_path)?;
     tmp.persist(dest).map_err(|err| err.error)?;

@@ -397,7 +397,7 @@ mod snapshot_tests {
 
     #[test]
     fn ancestor_headroom_respects_parent_memory_high_and_subtracts_inactive_file() {
-        let root = tempfile::tempdir().expect("cgroup root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("cgroup root");
         let slice = root.path().join("gh-lane-forge_ci.slice");
         let leaf = slice.join("job-1.scope");
         std::fs::create_dir_all(&leaf).unwrap();

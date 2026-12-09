@@ -888,7 +888,7 @@ fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
     let _cwd_lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = tempfile::tempdir().expect("temporary toolchain roots");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary toolchain roots");
     let lower = root.path().join("lower");
     let home = root.path().join("caller-rustup");
     let channel = "nightly-2026-01-18";
@@ -1020,7 +1020,7 @@ fn non_dated_rustup_toolchain_still_applies_when_workspace_has_no_lint_libraries
     let _configured = EnvVarGuard::unset(CONFIGURED_TOOLCHAIN_ENV_VAR);
     let _rustup = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "1.98.1");
 
-    let temp = tempfile::tempdir().expect("workspace tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("workspace tempdir");
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n")
         .expect("write workspace manifest");
     std::fs::write(
@@ -1064,8 +1064,8 @@ fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
 
 #[test]
 fn required_components_ready_and_prepared_marker_reject_poisoned_rustc_dev_manifest() {
-    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let soldr_root = kernal_api::fs::TemporaryDirectory::new().expect("soldr root tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let plan = sample_plan();
     let host = crate::pyo3_detect::host_triple();
     let toolchain_dir = rustup_home
@@ -1162,7 +1162,7 @@ fn required_components_ready_and_prepared_marker_reject_poisoned_rustc_dev_manif
 
 #[test]
 fn ensure_dylint_components_repairs_poisoned_manifest_and_fails_fast_on_readonly_lower() {
-    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
     let channel = "nightly-2026-08-15";
     let host = "x86_64-unknown-linux-gnu";
     let toolchain_dir = rustup_home

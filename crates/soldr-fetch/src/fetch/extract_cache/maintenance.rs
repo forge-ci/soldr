@@ -260,7 +260,7 @@ mod tests {
         const THREADS: usize = 8;
 
         for round in 0..ROUNDS {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let target = tmp.path().join("target.txt");
             fs::write(&target, b"data").unwrap();
             let symlink_path = tmp.path().join("stale-link");

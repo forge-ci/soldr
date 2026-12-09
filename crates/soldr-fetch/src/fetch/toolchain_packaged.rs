@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn catalogue_stamp_matches_requires_exact_case_insensitive_digest() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let expected = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let stamp = dir.path().join(archive::CATALOGUE_SHA256_STAMP);
 
@@ -790,7 +790,7 @@ mod tests {
 
     #[test]
     fn evict_cached_dylint_driver_removes_present_cache_and_reports_absent() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-08-15");
 

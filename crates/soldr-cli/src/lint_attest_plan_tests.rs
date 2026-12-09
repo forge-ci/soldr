@@ -1,11 +1,11 @@
 use super::*;
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let repo = tempfile::tempdir().unwrap();
+    let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let local_steps = [
         (PlanStepKind::Guard, "guard"),
         (PlanStepKind::PythonLint, "python"),
@@ -21,12 +21,12 @@ async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
     })
     .collect();
     let result = execute_with_local_steps(repo.path().to_owned(), local_steps, async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while !["guard", "python"]
                 .iter()
                 .all(|name| repo.path().join(name).exists())
             {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
@@ -69,7 +69,7 @@ fn write_nine_target_workspace(dir: &Path) {
 
 #[test]
 fn plan_matches_nine_target_push_gate_contract_and_argvs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
     let host = "x86_64-unknown-linux-gnu";
     let opts = AttestPlanOptions {
@@ -161,7 +161,7 @@ fn plan_matches_nine_target_push_gate_contract_and_argvs() {
 
 #[test]
 fn report_never_authorizes_on_failed_skipped_missing_or_scope_mismatched_gates() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
     let host = "x86_64-unknown-linux-gnu";
     let plan = build_plan(dir.path(), host, &AttestPlanOptions::default()).unwrap();

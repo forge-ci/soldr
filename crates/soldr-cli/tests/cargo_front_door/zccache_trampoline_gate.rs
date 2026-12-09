@@ -134,7 +134,7 @@ fn node_cache_uses_writable_owned_mount() {
     if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
         return;
     }
-    let mount = tempfile::tempdir().expect("create node cache mount");
+    let mount = kernal_api::fs::TemporaryDirectory::new().expect("create node cache mount");
     let env = EntryEnv::new("node-cache");
     let daemon = common::isolated_daemon::isolated_daemon_executable(
         &common::soldr_daemon_bin(),
@@ -172,7 +172,7 @@ fn node_cache_ignores_readonly_mount() {
         return;
     }
     let env = EntryEnv::new("readonly-node-cache");
-    let mount = tempfile::tempdir().expect("create node cache mount");
+    let mount = kernal_api::fs::TemporaryDirectory::new().expect("create node cache mount");
     let mut permissions = mount
         .path()
         .metadata()

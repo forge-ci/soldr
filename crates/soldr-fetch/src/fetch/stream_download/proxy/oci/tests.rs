@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::fetch::proxy::store::{blob_path, sha256_hex};
 use crate::fetch::proxy::Proxy;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 
 const BLOB: &[u8] = b"layer contents";
 const OLD: &[u8] = br#"{"schemaVersion":2,"layers":[]}"#;
@@ -14,8 +14,8 @@ const MANIFEST: &str = "/v2/library/demo/manifests/latest";
 
 type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -23,16 +23,16 @@ fn runtime() -> tokio::runtime::Runtime {
 
 async fn start(
     handler: impl Fn(&str, &str) -> Reply + Send + Sync + 'static,
-) -> (String, tempfile::TempDir) {
+) -> (String, kernal_api::fs::TemporaryDirectory) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = format!("http://{}", listener.local_addr().unwrap());
     let handler = Arc::new(handler);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(serve_origin(socket, Arc::clone(&handler)));
+            kernal_api::rt::tokio::spawn(serve_origin(socket, Arc::clone(&handler)));
         }
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = Proxy::bind(
         "127.0.0.1:0".parse().unwrap(),
         dir.path().to_path_buf(),
@@ -41,7 +41,7 @@ async fn start(
     .await
     .unwrap();
     let addr = proxy.local_addr().unwrap().to_string();
-    tokio::spawn(proxy.serve());
+    kernal_api::rt::tokio::spawn(proxy.serve());
     (addr, dir)
 }
 

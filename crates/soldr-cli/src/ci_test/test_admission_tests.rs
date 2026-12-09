@@ -216,7 +216,7 @@ fn hosted_runner_scales_to_cpus_when_roomy_and_throttles_when_tight() {
 
 #[test]
 fn persistent_descriptor_supplies_optional_runner_cpus_and_nextest_max_threads() {
-    let dir = tempfile::tempdir().expect("descriptor dir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("descriptor dir");
     let path = dir.path().join("setup-soldr.json");
     std::fs::write(
         &path,

@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn sweep_enforces_keep_newest_and_size_cap_on_records_and_spool() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let records = paths.root.join("verdicts").join("records");
         let spool = paths.root.join("verdicts").join("spool");

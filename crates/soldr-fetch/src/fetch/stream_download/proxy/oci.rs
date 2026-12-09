@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use kernal_api::http::Response;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use kernal_api::rt::tokio::io::AsyncWriteExt;
+use kernal_api::rt::tokio::net::TcpStream;
 
 use super::{
     blob_path, get_request, header_str, is_sha256_hex, next_asset_chunk, origin_url, read_body,
@@ -284,9 +284,9 @@ async fn fill_blob(
     digest: &str,
     key: &str,
 ) -> io::Result<(File, u64, bool)> {
-    let temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp"))
-        .or_else(|_| tempfile::NamedTempFile::new())?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(inner.store.join("tmp"))
+        .or_else(|_| kernal_api::fs::TemporaryFile::new())?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut hash = Sha256Hasher::new();
     let mut size = 0;
     while let Some(chunk) = next_asset_chunk(response).await? {
@@ -303,7 +303,7 @@ async fn fill_blob(
         let path = path.to_path_buf();
         let key = key.to_owned();
         let digest = digest.to_owned();
-        tokio::task::spawn_blocking(move || {
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
             fs::create_dir_all(path.parent().unwrap_or(&store_dir))?;
             store::persist(temp, &path)?;
             store::index_record(&store_dir, &key, &digest)
@@ -431,7 +431,7 @@ async fn fill_manifest(
     let digest_url = origin_url(inner, pull.host, &pull.path(&digest_header));
     let tag_key = pull.digest().is_none().then(|| key.to_owned());
     let metadata = stored.clone();
-    let body = tokio::task::spawn_blocking(move || {
+    let body = kernal_api::rt::tokio::task::spawn_blocking(move || {
         if path.is_file() || store::write_atomic(&store_dir, &path, &body).is_ok() {
             save_metadata(&store_dir, &format!("oci:{digest_url}"), &metadata);
             if let Some(key) = tag_key {
