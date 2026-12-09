@@ -242,6 +242,7 @@ env_keys! {
     SoldrSnapshotRemoteToken = "SOLDR_SNAPSHOT_REMOTE_TOKEN": String, owned, public, "Optional bearer token for authenticated `soldr cache snapshot --remote` HTTP/OCI requests.";
     SoldrSourceBuildCache = "SOLDR_SOURCE_BUILD_CACHE": String, owned, public, "Soldr configuration variable `SOLDR_SOURCE_BUILD_CACHE`.";
     SoldrStartupTrace = "SOLDR_STARTUP_TRACE": Bool, owned, internal, "Soldr configuration variable `SOLDR_STARTUP_TRACE`.";
+    SoldrStoreReadThrough = "SOLDR_STORE_READ_THROUGH": Bool, owned, public, "Satisfy catalogue, extract-tree, and snapshot reads directly from the lane-shared store without persisting private slot duplicates (forge-ci/soldr#4608).";
     SoldrSyslibAssetOrigin = "SOLDR_SYSLIB_ASSET_ORIGIN": String, owned, public, "Soldr configuration variable `SOLDR_SYSLIB_ASSET_ORIGIN`.";
     SoldrTargetAutoPruneEnabled = "SOLDR_TARGET_AUTO_PRUNE_ENABLED": Bool, owned, public, "Soldr configuration variable `SOLDR_TARGET_AUTO_PRUNE_ENABLED`.";
     SoldrTargetBlockFreeGb = "SOLDR_TARGET_BLOCK_FREE_GB": Int, owned, public, "Soldr configuration variable `SOLDR_TARGET_BLOCK_FREE_GB`.";

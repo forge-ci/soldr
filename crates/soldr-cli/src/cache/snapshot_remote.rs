@@ -457,7 +457,16 @@ fn snapshot_http_limits() -> Limits {
 }
 
 fn base_already_present(local_bases_dir: Option<&Path>, key_id: &str) -> bool {
-    local_bases_dir.is_some_and(|dir| dir.join(key_id).join("manifest.json").is_file())
+    let Some(private_dir) = local_bases_dir else {
+        return false;
+    };
+    let shared_dir = super::snapshot_read_through::shared_snapshot_bases_dir();
+    super::snapshot_read_through::base_present_in_slot_or_shared(
+        super::snapshot_read_through::is_store_read_through_enabled(),
+        shared_dir.as_deref(),
+        private_dir,
+        key_id,
+    )
 }
 
 fn is_retryable_status(status: u16) -> bool {

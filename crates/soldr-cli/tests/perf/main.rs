@@ -13,6 +13,7 @@
 
 mod daemon_exclusive_db_perf;
 mod fjall_kv_perf;
+mod read_through_perf;
 mod remote_transport_perf;
 mod sibling_seed_perf;
 mod single_repo_shard_perf;
