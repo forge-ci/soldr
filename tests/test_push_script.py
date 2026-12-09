@@ -136,6 +136,33 @@ def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
     assert len(full.checks) == 6
 
 
+def test_push_rust_lint_skips_every_check_when_no_change_reaches_rust(
+    monkeypatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    targets = [host, "aarch64-apple-darwin"]
+
+    plan = runner.select_checks(
+        targets,
+        host,
+        ROOT,
+        [".github/workflows/ci.yml", "tests/test_ci_runner_routing.py", "docs/x.md"],
+    )
+    assert plan.checks == ()
+    assert plan.skipped_count == 4
+    assert plan.skip_reason is not None
+
+    for changed in (None, [], ["ci/push_rust_lint.py"], ["src/soldr/__init__.py"]):
+        assert len(runner.select_checks(targets, host, ROOT, changed).checks) >= 3
+
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
+    forced = runner.select_checks(targets, host, ROOT, [".github/workflows/ci.yml"])
+    assert len(forced.checks) == 4
+
+
 def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     monkeypatch,
 ) -> None:
