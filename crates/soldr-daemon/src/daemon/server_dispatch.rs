@@ -170,6 +170,9 @@ async fn flush_caches(state: &State) -> Response {
     if let Err(error) = state.event_batcher.checkpoint().await {
         tracing::warn!("state database checkpoint failed during cache flush: {error}");
     }
+    if let Err(error) = state.target_touch_batcher.flush().await {
+        tracing::warn!("target-touch flush failed during cache flush: {error}");
+    }
     let compile = state.compile_service.flush().await;
     let durability = soldr_platform::durability::flush_process().await;
     match (compile, durability) {
@@ -200,6 +203,9 @@ where
     }
     match req {
         Request::ListTargetRegistry => {
+            // Flush staged target touches so `soldr gc list` immediately sees
+            // every acknowledged touch (soldr#4534).
+            let _ = state.target_touch_batcher.flush().await;
             let db_path = state.db_path.clone();
             let response = tokio::task::spawn_blocking(move || {
                 TargetRegistry::open(&db_path)
@@ -223,6 +229,9 @@ where
             let _ = write_frame_async(&mut stream, &response).await;
         }
         Request::RemoveTargetRegistry { paths } => {
+            // Flush staged target touches before deleting rows so a buffered
+            // touch cannot resurrect a pruned path (soldr#4534).
+            let _ = state.target_touch_batcher.flush().await;
             let db_path = state.db_path.clone();
             let response = tokio::task::spawn_blocking(move || {
                 let paths = paths
@@ -308,52 +317,14 @@ where
         }
         Request::RecordTargetTouch { path, unix_seconds } => {
             // Receipt was acknowledged before dispatch (soldr#2558, soldr#3169).
-            // Fire-and-forget for the WRITE half: errors are silent by
-            // design and the client never learns the outcome.
-            //
-            // soldr#2224: on the blocking pool. This request arrives once
-            // per rustc invocation, and a contended open waits seconds —
-            // exactly the stall that must not land on a tokio worker.
-            //
-            // The open is retried briefly: a concurrent writer holding the
-            // store used to make a single silent attempt drop the touch
-            // permanently. Waiting out a transient holder keeps the write;
-            // a wedged holder still ends the attempt silently at the
-            // deadline, unchanged semantics.
-            let db_path = state.db_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                loop {
-                    match TargetRegistry::open(&db_path) {
-                        Ok(registry) => {
-                            // Silent to the CLIENT (fire-and-forget), but a
-                            // failed write is worth one daemon-stderr line:
-                            // an every-time failure here looked like a plain
-                            // missing row and took several blind rounds to
-                            // localize on the darwin target-run lanes.
-                            if let Err(error) =
-                                registry.upsert_with_time(Path::new(&path), unix_seconds)
-                            {
-                                eprintln!(
-                                    "soldr-daemon: target-touch upsert failed for {path}: {error}"
-                                );
-                            }
-                            return;
-                        }
-                        Err(error) => {
-                            if std::time::Instant::now() >= deadline {
-                                eprintln!(
-                                    "soldr-daemon: target-touch dropped; could not open {} after retries: {error}",
-                                    db_path.display()
-                                );
-                                return;
-                            }
-                        }
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            })
-            .await;
+            // soldr#4534: coalesce per-rustc touches onto one dedicated writer
+            // connection instead of opening a fresh SQLite connection per
+            // compile on the blocking pool (which caused SQLITE_BUSY storms
+            // under concurrent sessions).
+            state
+                .target_touch_batcher
+                .record(PathBuf::from(path), unix_seconds)
+                .await;
         }
         Request::Status => {
             let info = tokio::task::spawn_blocking(move || state.status()).await.map_err(std::io::Error::other)?;

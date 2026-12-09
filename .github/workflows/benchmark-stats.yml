@@ -51,23 +51,24 @@ jobs:
   # Net: one benchmark per active day, zero on quiet days, and no
   # benchmark runner on an ordinary main push.
   gate:
-    needs: route
     name: Decide whether to run
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    # soldr#1978 item 8 burn-down: a fetch-depth-250 checkout plus perf_gate.py
-    # is a seconds-to-minutes job; 10 min is deep headroom, well under the
-    # 360-min default this replaces.
-    timeout-minutes: 10
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    # Coordination only (fetch-depth-250 checkout + perf_gate.py).
+    timeout-minutes: 2
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
       reason:     ${{ steps.check.outputs.reason }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           # perf_gate.py walks up to 200 commits back. Fetch that much so
           # the check has data to work with. Well above the default
           # shallow depth of 1.
           fetch-depth: 250
+          filter: blob:none
+          sparse-checkout: .github/scripts/perf_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Evaluate activity gate
         id: check
         shell: bash

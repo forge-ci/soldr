@@ -33,16 +33,16 @@ EXPECTED = {
     "ci.yml": {
         "route": QUICK,
         "cancel-superseded": QUICK,
-        "ci-mode": ROUTED,
-        "path-selection": ROUTED,
+        "ci-mode": QUICK,
+        "path-selection": QUICK,
         "lint-docs": QUICK,
         "lint-pool": QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": ROUTED,
         "python-tests": ROUTED,
-        "windows-e2e-policy": ROUTED,
+        "windows-e2e-policy": QUICK,
         "e2e-cross-bootstrap-soldr": ROUTED,
-        "wheel-cross-policy": ROUTED,
+        "wheel-cross-policy": QUICK,
         "reld-dogfood-proof-linux": ROUTED,
         "full-coverage": ROUTED_WHEN_GREEN,
         "ci-summary": ROUTED,
@@ -54,28 +54,45 @@ EXPECTED = {
         "prepare": ROUTED,
         "full_ci_gate": ROUTED,
         "build_sdist": ROUTED,
-        "release_execution_contract": ROUTED,
+        "release_execution_contract": QUICK,
         "publish": ROUTED,
         "verify_github_release": ROUTED,
         "publish-pypi": ROUTED,
         "publish-npm": ROUTED,
         "release-completeness": ROUTED,
-        "dev_gate": ROUTED,
+        "dev_gate": QUICK,
         "dev_build": ROUTED,
         "dev_publish": ROUTED,
     },
     "benchmark-stats.yml": {
-        "gate": ROUTED,
+        "gate": QUICK,
         "benchmark": ROUTED,
         "deploy-pages": ROUTED,
+    },
+    "cache-budget.yml": {
+        "queue-cache-sweep": QUICK,
+        "closed-pr-cleanup": QUICK,
+    },
+    "cross-compile-stress.yml": {
+        "resolve-matrix": QUICK,
     },
     "macos-universal2-probe.yml": {
         "run-on-macos-x64": ROUTED,
     },
+    "perf-cold-warm.yml": {
+        "purge-demo-caches": QUICK,
+    },
+    "perf-matrix.yml": {
+        "gate": QUICK,
+        "setup": QUICK,
+    },
+    "settings-audit.yml": {
+        "audit": QUICK,
+    },
     "windows-guest-probe.yml": {
         "guest": ROUTED,
         "restore": ROUTED,
-        "delete-disk": ROUTED,
+        "delete-disk": QUICK,
     },
     "ci-pre.yml": {
         "cache-janitor": QUICK,
@@ -127,6 +144,14 @@ def test_quick_jobs_fit_the_forge_quick_budget() -> None:
             job = _jobs(workflow)[job_id]
             assert job["timeout-minutes"] <= 2, (workflow, job_id)
             assert "container" not in job and "services" not in job
+            # forge-quick containers enforce a 256 MiB cgroup memory ceiling
+            # (pre-kill at 85%). Every checkout must be sparse so git never
+            # materializes all ~4,800 repo files and trips the OOM watchdog.
+            for step in job.get("steps", []):
+                uses = str(step.get("uses") or "")
+                if uses.startswith("actions/checkout@"):
+                    params = step.get("with") or {}
+                    assert params.get("sparse-checkout"), (workflow, job_id, step)
 
 
 def _needs(job: dict) -> list[str]:

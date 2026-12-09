@@ -8,7 +8,9 @@ use kernal_api::http_server::{Limits, Request, Response, Server as HttpServer};
 
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 
-use super::{insert, open, prune, query, unix_ms, Completion, ACK_HEADER, DAY_MS, RETENTION_MS};
+use super::{
+    insert, open, prune, query, unix_ms, Completion, OutcomeKind, ACK_HEADER, DAY_MS, RETENTION_MS,
+};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum AttestationCommand {
@@ -167,6 +169,9 @@ fn valid_event(event: &Completion, now: u64) -> bool {
         && event.repo.as_deref().is_none_or(valid_repo)
         && event.branch.as_deref().is_none_or(valid_branch)
         && event.commit.as_deref().is_none_or(valid_commit)
+        && event
+            .outcome_kind
+            .is_none_or(|kind| kind != OutcomeKind::Ok || event.exit_code == 0)
         && (now.saturating_sub(RETENTION_MS)..=now.saturating_add(300_000))
             .contains(&timing.started_unix_ms)
         && timing.worker_ms <= DAY_MS
@@ -330,6 +335,8 @@ mod tests {
         let stats: serde_json::Value =
             serde_json::from_slice(&response.into_bytes().await.unwrap()).unwrap();
         assert_eq!(stats["completed"], 1);
+        assert_eq!(stats["command_failures"], 0);
+        assert_eq!(stats["worker_faults"], 0);
         assert_eq!(stats["worker_ms"]["p95"], 10);
         assert_eq!(stats["publication_ms"]["p95"], 2);
         assert_eq!(stats["preparation_ms"]["p95"], 2);
@@ -342,6 +349,87 @@ mod tests {
             1
         );
         assert!(!outbox.join(format!("{}.json", pending.session)).exists());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn stats_http_tracks_outcome_kind_and_rejects_inconsistent_ok() {
+        let scratch = tempfile::tempdir().unwrap();
+        let database = scratch.path().join("outcomes.sqlite");
+        let state = Arc::new(Server::new(database, "Bearer read", "Bearer write").unwrap());
+        let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), limits())
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap();
+        let task = tokio::spawn(server.serve(move |request| route(state.clone(), request)));
+        let client = Client::new(Limits::default()).unwrap();
+        let origin = format!("http://{address}");
+        let stats_url = format!("{origin}/v1/attestations/stats");
+        let completion_url = format!("{origin}/v1/attestations/completions");
+        let now = unix_ms();
+
+        // Reject inconsistent outcome_kind="ok" with non-zero exit_code (422).
+        let invalid_ok = serde_json::json!({
+            "version": 1,
+            "worker": "e640",
+            "session": "2".repeat(32),
+            "action": "lint",
+            "target": null,
+            "exit_code": 101,
+            "outcome_kind": "ok",
+            "timing": {"version": 1, "started_unix_ms": now - 5, "lock_ms": 0, "preparation_ms": 1,
+                       "command_ms": 4, "postprocessing_ms": 0, "worker_ms": 5, "publication_ms": 1},
+        });
+        let invalid_ok = kernal_api::json::parse(invalid_ok.to_string().as_bytes()).unwrap();
+        let response = client
+            .post_json(
+                &completion_url,
+                &[("authorization", "Bearer write")],
+                &invalid_ok,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 422);
+
+        // Accept ok, command_failed, and worker_fault and expose aggregates.
+        for (session_ch, exit_code, outcome_kind) in [
+            ("1", 0, "ok"),
+            ("3", 101, "command_failed"),
+            ("4", 1, "worker_fault"),
+        ] {
+            let body = serde_json::json!({
+                "version": 1,
+                "worker": "e640",
+                "session": session_ch.repeat(32),
+                "action": "lint",
+                "target": null,
+                "exit_code": exit_code,
+                "outcome_kind": outcome_kind,
+                "timing": {"version": 1, "started_unix_ms": now - 5, "lock_ms": 0, "preparation_ms": 1,
+                           "command_ms": 4, "postprocessing_ms": 0, "worker_ms": 5, "publication_ms": 1},
+            });
+            let body = kernal_api::json::parse(body.to_string().as_bytes()).unwrap();
+            let response = client
+                .post_json(&completion_url, &[("authorization", "Bearer write")], &body)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 201);
+        }
+        let response = client
+            .execute(Request {
+                headers: &[("authorization", "Bearer read")],
+                ..Request::get(&stats_url)
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let stats: serde_json::Value =
+            serde_json::from_slice(&response.into_bytes().await.unwrap()).unwrap();
+        assert_eq!(stats["completed"], 3);
+        assert_eq!(stats["succeeded"], 1);
+        assert_eq!(stats["failed"], 2);
+        assert_eq!(stats["command_failures"], 1);
+        assert_eq!(stats["worker_faults"], 1);
         task.abort();
     }
 }

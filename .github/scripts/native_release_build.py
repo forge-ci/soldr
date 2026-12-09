@@ -219,6 +219,189 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     print("===================================================", flush=True)
 
 
+# The exact command main CI's Linux x64 lane runs in "Build ci-test driver"
+# (.github/workflows/_build-and-test.yml). The dev build shares that lane's
+# warm compile cache only while every rustc argument matches it, so this must
+# stay identical to that step (tests/test_native_release_build.py checks).
+HOST_CI_DRIVER_BUILD = ("cargo", "build", "--profile", "dev", "-p", "soldr-cli")
+
+
+def build_dev_binary(driver: Path, target: str) -> None:
+    """Build the dev-channel `soldr` exactly like main CI's host driver.
+
+    Dev binaries run only on the NixOS Dells and are optimised for build
+    time: no `--no-cache`, none of the public release's portability settings.
+    Like that CI step this unsets the global job caps setup-soldr may export
+    and builds into the workspace `target/`; the binary lands in
+    `target/<target>/debug/`.
+    """
+    restore_version_manifests()
+    env = dict(os.environ)
+    for key in ("CARGO_BUILD_JOBS", "SOLDR_JOBS", "SOLDR_RELEASE_CI"):
+        env.pop(key, None)
+    env["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
+    run(
+        [str(driver), *HOST_CI_DRIVER_BUILD, "--bin", "soldr", "--target", target],
+        env=env,
+    )
+    github_env = os.environ.get("GITHUB_ENV")
+    if target.endswith("-unknown-linux-gnu") and github_env:
+        run([str(driver), "prepare", "--target", target, "--github-env", github_env])
+
+
+def wheel_environment(
+    base: Mapping[str, str], *, driver: Path, cargo_bridge: Path
+) -> MappingProxyType[str, str]:
+    env = dict(base)
+    env.pop("RUSTC_WRAPPER", None)
+    env["SOLDR_RELEASE_DRIVER"] = str(driver)
+    env["SOLDR_RELEASE_TOOLCHAIN"] = TOOLCHAIN
+    env["CARGO"] = str(cargo_bridge)
+    return MappingProxyType(env)
+
+
+def resolve_toolchain_rustc(driver: Path, base: Mapping[str, str]) -> Path:
+    """Resolve the pinned real rustc for host build-backend probes."""
+
+    completed = run_captured(
+        [str(driver), "rustup", "which", "rustc", "--toolchain", TOOLCHAIN],
+        check=True,
+        env=dict(base),
+        capture_stdout=True,
+        text=True,
+    )
+    rustc = Path(completed.stdout.strip())
+    if not rustc.is_file():
+        raise RuntimeError(f"Soldr resolved a missing rustc: {rustc}")
+    return rustc
+
+
+def host_tool_environment(
+    base: Mapping[str, str], *, driver: Path, cargo_bridge: Path, rustc: Path
+) -> MappingProxyType[str, str]:
+    """Remove wheel-target state while source-building the host Maturin tool."""
+
+    env = dict(wheel_environment(base, driver=driver, cargo_bridge=cargo_bridge))
+    exact = {
+        "AR",
+        "CARGO_BUILD_TARGET",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "RANLIB",
+        "RUSTC",
+        "RUSTFLAGS",
+    }
+    for key in list(env):
+        if key in exact or key.startswith(("AR_", "CC_", "CXX_", "RANLIB_")):
+            env.pop(key, None)
+        elif key.startswith("CARGO_TARGET_"):
+            env.pop(key, None)
+    rustc = rustc.resolve()
+    env["PATH"] = f"{rustc.parent}{os.pathsep}{env.get('PATH', '')}"
+    env["RUSTC"] = str(rustc)
+    env["RUSTUP_TOOLCHAIN"] = TOOLCHAIN
+    # Preserve stricter limits supplied by constrained release lanes. The
+    # defaults retain normal local/CI throughput when no caller limit exists.
+    env.setdefault("CARGO_BUILD_JOBS", "2")
+    env.setdefault("SOLDR_JOBS", "2")
+    return MappingProxyType(env)
+
+
+def build_musl_wheel(driver: Path, target: str, expected_version: str) -> None:
+    if target not in MUSL_TARGETS:
+        raise ValueError(f"not a release musl target: {target}")
+    metadata = run_captured(
+        cargo_command(
+            driver,
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "crates/soldr-cli/Cargo.toml",
+        ),
+        check=True,
+        capture_stdout=True,
+        text=True,
+    ).stdout
+    actual_version = soldr_cli_version(metadata)
+    if actual_version != expected_version:
+        raise RuntimeError(
+            f"soldr-cli version {actual_version!r} does not match release {expected_version!r}"
+        )
+
+    dist = Path("dist")
+    dist.mkdir(exist_ok=True)
+    for wheel in dist.glob("*.whl"):
+        wheel.unlink()
+
+    venv = Path(".venv-release-wheel")
+    run(["uv", "python", "install", "3.13"])
+    run(["uv", "venv", "--python", "3.13", "--clear", str(venv)])
+    python = venv / "bin" / "python"
+
+    cargo_bridge = Path(".github/scripts/cargo_via_soldr_rustup.sh").resolve()
+    cargo_bridge.chmod(cargo_bridge.stat().st_mode | stat.S_IXUSR)
+    rustc = resolve_toolchain_rustc(driver, os.environ)
+    host_env = host_tool_environment(
+        os.environ,
+        driver=driver,
+        cargo_bridge=cargo_bridge,
+        rustc=rustc,
+    )
+    run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "--no-cache",
+            "--no-binary",
+            SOLDR_MATURIN_NO_BINARY,
+            SOLDR_MATURIN_REQUIREMENT,
+            "patchelf; platform_system == 'Linux'",
+        ],
+        env=host_env,
+    )
+    env = wheel_environment(os.environ, driver=driver, cargo_bridge=cargo_bridge)
+    run(musl_wheel_maturin_command(venv / "bin" / "maturin", target), env=env)
+
+
+def musl_wheel_maturin_command(maturin: Path, target: str) -> list[str]:
+    """Return the locked direct build command for a musl release wheel.
+
+    soldr#3038: `--strip` is load-bearing for wheel size here for the same
+    reason as `build_release_wheel.py::maturin_build_command` (which this
+    mirrors) -- `[profile.release]` deliberately keeps `strip = "none"` so
+    the release archive's own packaging step gets an unstripped binary to
+    carve debug symbols out of via `objcopy`. Left unstripped, this wheel
+    would bundle that same unstripped binary; `--strip` tells maturin to
+    strip its own copy at packaging time without touching the archive's
+    separately-built one.
+    """
+
+    return [
+        str(maturin),
+        "build",
+        "--release",
+        "--locked",
+        "--strip",
+        "--target",
+        target,
+        "--target-dir",
+        "target",
+        "--out",
+        "dist",
+        "--compatibility",
+        "musllinux_1_2",
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -229,6 +412,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matrix_binary = subparsers.add_parser("matrix-binary")
     matrix_binary.add_argument("--target", required=True)
+    matrix_binary.add_argument(
+        "--dev",
+        action="store_true",
+        help="dev channel: main CI's host driver build, through the shared cache",
+    )
 
     args = parser.parse_args(argv)
     # `matrix-binary` derives its driver from RUNNER_OS rather than taking one:
@@ -241,7 +429,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not driver.is_file():
         parser.error(f"pinned Soldr driver does not exist: {driver}")
     if args.command == "matrix-binary":
-        build_matrix_binary(driver, args.target)
+        if args.dev:
+            build_dev_binary(driver, args.target)
+        else:
+            build_matrix_binary(driver, args.target)
     else:
         build_binary(driver, args.target)
     return 0

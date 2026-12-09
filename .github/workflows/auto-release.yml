@@ -1011,7 +1011,7 @@ jobs:
   # execution route. Hosted Apple Silicon is available in opt-in full/release.
   release_execution_contract:
     name: Require execution for release-blocking targets
-    needs: [route, prepare]
+    needs: prepare
     if: >-
       always() && (
         needs.prepare.outputs.dry_run == 'true' ||
@@ -1019,14 +1019,24 @@ jobs:
         needs.prepare.outputs.should_publish_pypi == 'true' ||
         needs.prepare.outputs.should_publish_npm == 'true'
       )
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_completeness.py
+            Cargo.toml
+            ci/canonical-targets.json
+            .github/workflows/ci.yml
+            .github/workflows/auto-release.yml
+            .github/workflows/_ci-target-run.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
           enable-cache: false
       - name: Verify canonical release execution contract
@@ -1445,20 +1455,25 @@ jobs:
   # candidate_sha; gh-runner then pins that archive by commit + sha256.
   # Logic lives in .github/scripts/dev_build_gate.py (tests/test_dev_build_gate.py).
   dev_gate:
-    name: Dev build gate
-    needs: route
+    name: Dev build gate and runner fleet
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/dev_build_gate.py
+            .github/scripts/fleet_route.py
+            Cargo.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
           enable-cache: false
       - name: Require a merged main commit with green main-push CI
@@ -1477,7 +1492,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+        # shared_cache: dev binaries run only on the NixOS Dells and are
+        # optimised for build time. x86_64 builds exactly what main CI's
+        # Linux x64 lane builds (its ci-test driver: dev profile, same
+        # setup-soldr pin and inputs, no --no-cache) in the same compile cache:
+        # the Dell node cache slot that lane uses, or main's Tier-2 store on a
+        # hosted fallback. aarch64 cross-builds on the same x86_64 runner (no
+        # arm Dell), so it keeps the uncached release settings.
+        include:
+          - target: x86_64-unknown-linux-gnu
+            shared_cache: true
+          - target: aarch64-unknown-linux-gnu
+            shared_cache: false
     outputs:
       built-by: ${{ steps.builder.outputs.built-by }}
     steps:
@@ -1498,6 +1524,7 @@ jobs:
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target "${{ matrix.target }}" --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
       - name: Install pinned release Soldr (the builder)
+        if: ${{ !matrix.shared_cache }}
         uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
         with:
           cook-delta: false
@@ -1513,6 +1540,21 @@ jobs:
           solo-toolchain-cache: false
           prebuild-deps: none
           zccache-seed-strict: false
+      # The same pin and cache inputs as _build-and-test.yml's "Setup pinned
+      # soldr toolchain" (its Dylint/ci-tests inputs aside).
+      - name: Install pinned Soldr with main CI's cache inputs (the builder)
+        if: ${{ matrix.shared_cache }}
+        uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
+        with:
+          cook-delta: false
+          toolchain: 1.98.1
+          cache: false
+          build-cache: false
+          target-cache: false
+          cargo-registry-cache: false
+          soldr-mini-cache: false
+          solo-toolchain-cache: false
+          zccache-seed-strict: true
       - name: Select persistent release cache domain
         shell: bash
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
@@ -1520,7 +1562,27 @@ jobs:
         id: builder
         shell: bash
         run: install -Dm0755 "$(command -v soldr)" target/release/soldr && soldr rustup target add '${{ matrix.target }}' && echo "built-by=$(target/release/soldr --version)" >> "$GITHUB_OUTPUT"
+      - name: Select canonical host CI cache domain
+        if: ${{ matrix.shared_cache }}
+        run: uv run --no-project --python 3.13 .github/scripts/node_cache_domain.py select --target '${{ matrix.target }}' --runner-temp "${{ runner.temp }}"
+      # Hosted fallback only (no node slot): read main's Tier-2 store. Restore
+      # only; the key is main's lockfile-hash prefix, matched as a prefix.
+      - name: Restore main's Tier-2 zccache object store
+        if: ${{ matrix.shared_cache && env.FORGE_NODE_CACHE_HELD != '1' }}
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .soldr-actions-cache/zccache-daemon-state
+          key: zccache-unit-v1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
+      - name: Attach restored Tier-2 zccache object store
+        if: ${{ matrix.shared_cache && env.FORGE_NODE_CACHE_HELD != '1' }}
+        run: uv run --no-project --python 3.13 .github/scripts/node_cache_domain.py attach-restored --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+      - name: Build dev binary (main CI's host driver build, shared cache)
+        if: ${{ matrix.shared_cache }}
+        env:
+          SOLDR_BUILD_COMMIT: ${{ inputs.candidate_sha }}
+        run: uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --dev --target '${{ matrix.target }}'
       - name: Build release binary (soldr-driven, commit-stamped)
+        if: ${{ !matrix.shared_cache }}
         env:
           SOLDR_RELEASE_CI: "1"
           SOLDR_BUILD_COMMIT: ${{ inputs.candidate_sha }}
@@ -1529,19 +1591,26 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
         run: uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
+      # The shared-cache build links against the runner's glibc (Dells only).
       - name: Check glibc baseline of gnu binary (soldr#1060 gate)
+        if: ${{ !matrix.shared_cache }}
         run: uv run --no-project --python 3.13 .github/scripts/verify_glibc_baseline.py --max-glibc 2.17 'target/${{ matrix.target }}/release/soldr'
       - name: Provision cross-capable binutils for symbol staging (soldr#3085)
         continue-on-error: true
         run: soldr rustup component add llvm-tools-preview
       - name: Stage, package and smoke the release-layout archive
-        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py package --target '${{ matrix.target }}' --commit '${{ inputs.candidate_sha }}' --out dev-dist
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py package --target '${{ matrix.target }}' --commit '${{ inputs.candidate_sha }}' --out dev-dist ${{ matrix.shared_cache && format('--build-dir target/{0}/debug', matrix.target) || '' }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: dev-soldr-${{ matrix.target }}
           path: dev-dist/soldr-*.tar.zst
           if-no-files-found: error
           retention-days: 3
+      - name: Report and stop the shared compile cache
+        if: ${{ always() && matrix.shared_cache }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: soldr status; soldr cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30; soldr broker remove || true
       - name: Release forge environment
         if: always()
         timeout-minutes: 3
