@@ -158,11 +158,17 @@ impl DaemonExclusiveGuard {
     /// Open `path` in daemon-exclusive mode and register it for in-process
     /// lease sharing.
     pub fn acquire(path: &Path) -> std::io::Result<Self> {
-        let conn = open_exclusive_connection(path, REQUIRED_BUSY_TIMEOUT)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Register the slot BEFORE opening the exclusive SQLite connection so
+        // sibling startup tasks (e.g. `UnitMemoryHistory::load_stored`) wait on
+        // the condvar and lease this connection instead of racing to open a
+        // competing handle and hitting SQLITE_BUSY.
         let key = canonical_db_key(path);
         let slot = Arc::new(ExclusiveSlot {
             state: Mutex::new(SlotState {
-                conn: Some(conn),
+                conn: None,
                 closed: false,
             }),
             available: Condvar::new(),
@@ -174,7 +180,42 @@ impl DaemonExclusiveGuard {
             drop(old_state.conn.take());
             old_slot.available.notify_all();
         }
-        Ok(Self { key, slot })
+        match open_exclusive_connection(path, REQUIRED_BUSY_TIMEOUT) {
+            Ok(conn) => {
+                // Re-key if canonicalization changed once the file was created.
+                let final_key = canonical_db_key(path);
+                if final_key != key {
+                    let mut map = registry().lock();
+                    if map.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &slot)) {
+                        map.remove(&key);
+                    }
+                    map.insert(final_key.clone(), Arc::clone(&slot));
+                }
+                {
+                    let mut state = slot.state.lock();
+                    state.conn = Some(conn);
+                }
+                slot.available.notify_all();
+                Ok(Self {
+                    key: final_key,
+                    slot,
+                })
+            }
+            Err(error) => {
+                {
+                    let mut map = registry().lock();
+                    if map.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &slot)) {
+                        map.remove(&key);
+                    }
+                }
+                {
+                    let mut state = slot.state.lock();
+                    state.closed = true;
+                }
+                slot.available.notify_all();
+                Err(error)
+            }
+        }
     }
 }
 

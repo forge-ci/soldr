@@ -245,6 +245,69 @@ fn push_rust_compile_steps(
     }
 }
 
+fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
+    [
+        (
+            "python/all/ruff-format",
+            "ruff-format",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "ruff==0.12.12",
+                "ruff",
+                "format",
+                "--check",
+                "--line-length",
+                "88",
+                ".",
+            ],
+        ),
+        (
+            "python/all/ruff-check",
+            "ruff-check",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "ruff==0.12.12",
+                "ruff",
+                "check",
+                "--no-fix",
+                "--extend-select",
+                "I",
+                ".",
+            ],
+        ),
+        (
+            "python/all/basedpyright",
+            "basedpyright",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "basedpyright==1.40.2",
+                "--with",
+                "pytest>=8.0",
+                "--with",
+                "types-PyYAML",
+                "basedpyright",
+                "--baselinemode",
+                "discard",
+            ],
+        ),
+    ]
+}
+
 fn push_local_gate_steps(
     opts: &AttestPlanOptions,
     steps: &mut Vec<AttestPlanStep>,
@@ -272,24 +335,7 @@ fn push_local_gate_steps(
         });
     }
     if opts.python_changed == Some(true) {
-        let py_steps = [
-            (
-                "python/all/ruff-format",
-                "ruff-format",
-                vec!["ruff", "format", "--check", "."],
-            ),
-            (
-                "python/all/ruff-check",
-                "ruff-check",
-                vec!["ruff", "check", "."],
-            ),
-            (
-                "python/all/basedpyright",
-                "basedpyright",
-                vec!["basedpyright"],
-            ),
-        ];
-        for (gate, tool, argv) in py_steps {
+        for (gate, tool, argv) in python_lint_steps() {
             required_gates.push(gate.to_owned());
             steps.push(AttestPlanStep {
                 gate: gate.to_owned(),
