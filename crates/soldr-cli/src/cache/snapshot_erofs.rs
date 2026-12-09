@@ -132,10 +132,11 @@ pub fn transcode_pax_tar_zst_to_erofs(
     let tar_reader = tar_spool.reopen()?;
 
     let mut cmd = Command::new("mkfs.erofs");
+    // Real erofs-utils >= 1.7 reads the tar stream from stdin when `--tar=f`
+    // is given without a trailing `-` operand (verified on erofs-utils 1.9.1).
     cmd.arg("--tar=f")
         .arg(format!("-zzstd,level={level}"))
         .arg(erofs_out)
-        .arg("-")
         .stdin(Stdio::from(tar_reader));
 
     let output = soldr_platform::wait::output_for(&mut cmd, EROFS_TRANSCODE_TIMEOUT)?;

@@ -211,6 +211,8 @@ async fn run_capture(
             &exported_zccache,
             &staged_zccache,
         )?;
+        let _ = super::snapshot_kv::export_repo_kv_shard_to_dir(&paths, &identity.repo, staging)
+            .map_err(std::io::Error::other)?;
         Ok(())
     })?;
     drop(export_tmp);
@@ -431,9 +433,13 @@ async fn run_restore(
             )
         };
 
-    let base_zccache = snapshot_base_dir(&paths, &selected_key).join(ZCCACHE_SUBDIR);
+    let base_dir = snapshot_base_dir(&paths, &selected_key);
+    let base_zccache = base_dir.join(ZCCACHE_SUBDIR);
     verify_zccache_snapshot_dir(&base_zccache)?;
     let (zccache_seed, mat_report) = seed_embedded_store(&paths, &base_zccache, replace_store)?;
+    if zccache_seed != "skipped_existing_store" {
+        let _ = super::snapshot_kv::import_repo_kv_shard_from_base(&paths, &base_dir)?;
+    }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     emit_restore_output(

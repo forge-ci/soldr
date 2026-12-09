@@ -90,6 +90,11 @@ pub struct SoldrZccacheService {
     /// soldr#3152 step 4: each unit's last measured peak memory. Admission
     /// holds a clone for its shadow lookup; `compile` records into this one.
     unit_history: crate::daemon::unit_memory_history::UnitMemoryHistory,
+    /// Optional handle to the daemon's per-repo Fjall metadata store so PSI
+    /// memory pressure can evict the coldest non-active repo shard whole
+    /// alongside `set_max_memory_bytes()` + `mimalloc_pprof::purge_all(true)`.
+    kv_store:
+        Arc<soldr_platform::sync::Mutex<Option<Arc<zccache::core::kv_store::FjallMetadataStore>>>>,
 }
 
 /// Where [`SoldrZccacheService::start`] spent its time, in milliseconds.
@@ -332,6 +337,7 @@ impl SoldrZccacheService {
                 zccache_start_ms,
             },
             unit_history,
+            kv_store: Arc::new(soldr_platform::sync::Mutex::new(None)),
         })
     }
 
@@ -343,6 +349,19 @@ impl SoldrZccacheService {
     /// Dynamically adjust the embedded zccache service's RAM budget (soldr#4704).
     pub fn set_max_memory_bytes(&self, max_memory_bytes: u64) {
         self.inner.set_max_memory_bytes(max_memory_bytes);
+    }
+
+    /// Register the daemon's [`FjallMetadataStore`] so Linux PSI / cgroup
+    /// `memory.high` pressure can evict the coldest non-active repo shard whole.
+    pub fn attach_kv_store(&self, store: Arc<zccache::core::kv_store::FjallMetadataStore>) {
+        *self.kv_store.lock() = Some(store);
+    }
+
+    /// Evict the coldest non-active per-repo Fjall RAM shard under PSI memory
+    /// pressure, keeping `active_repo` resident.
+    pub fn evict_coldest_kv_shard(&self, active_repo: Option<&str>) -> Option<String> {
+        let store = self.kv_store.lock().clone()?;
+        store.evict_coldest_repo_shard(active_repo)
     }
 
     /// Borrow the daemon's per-unit memory history handle (for bounded SIGTERM
