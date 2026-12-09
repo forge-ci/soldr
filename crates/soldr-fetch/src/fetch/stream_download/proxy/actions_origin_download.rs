@@ -6,13 +6,16 @@ use tokio::{
 };
 
 use super::async_fill::AsyncArchive;
+use super::ProxyStats;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn serve<F>(
     archive: &AsyncArchive,
     range: Option<Range<u64>>,
     etag: &str,
     transfer: &super::response_mode::ResponseMode,
     staging: &Path,
+    stats: Option<&ProxyStats>,
     mut fetch: impl FnMut(Range<u64>, File) -> F,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> io::Result<bool>
@@ -21,11 +24,15 @@ where
 {
     let size = archive.size();
     let requested = range.clone().unwrap_or(0..size);
-    if archive
-        .prepare(requested.clone(), staging, &mut fetch)
+    if let Err(error) = archive
+        .prepare(requested.clone(), staging, stats, &mut fetch)
         .await
-        .is_err()
     {
+        eprintln!(
+            "soldr proxy: actions archive prepare {}-{} failed, redirecting to origin: {error}",
+            requested.start,
+            requested.end - 1,
+        );
         return Ok(false);
     }
     if !transfer.choose(super::response_mode::Transfer::Local) {
@@ -47,6 +54,16 @@ where
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
         requested.end - requested.start
     ).as_bytes()).await?;
-    archive.stream(requested, staging, fetch, output).await?;
+    if let Err(error) = archive
+        .stream(requested.clone(), staging, stats, fetch, output)
+        .await
+    {
+        eprintln!(
+            "soldr proxy: actions archive stream {}-{} aborted mid-body: {error}",
+            requested.start,
+            requested.end - 1,
+        );
+        return Err(error);
+    }
     Ok(true)
 }

@@ -80,6 +80,10 @@ pub struct ProxyStats {
     pub upstream_fetches: AtomicU64,
     /// Attempts to download an Actions cache archive from its origin.
     pub actions_archive_upstream_gets: AtomicU64,
+    /// Actions-origin archive block attempts that failed transiently and were retried.
+    pub actions_archive_block_retries: AtomicU64,
+    /// Actions-origin archive blocks that failed terminally (exhausted retries or generation mismatch).
+    pub actions_archive_block_failures: AtomicU64,
     /// Upstream bodies rejected because they did not match the digest.
     pub verify_failed: AtomicU64,
     /// Requests streamed without storing (no digest, or a range).
@@ -262,6 +266,8 @@ impl ProxyStats {
             "hits": load(&self.hits),
             "upstream_fetches": load(&self.upstream_fetches),
             "actions_archive_upstream_gets": load(&self.actions_archive_upstream_gets),
+            "actions_archive_block_retries": load(&self.actions_archive_block_retries),
+            "actions_archive_block_failures": load(&self.actions_archive_block_failures),
             "verify_failed": load(&self.verify_failed),
             "passthrough": load(&self.passthrough),
             "index_hits": load(&self.index_hits),
