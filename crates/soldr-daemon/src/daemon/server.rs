@@ -25,6 +25,7 @@ use crate::daemon::protocol::{
     BuildRecord, CookStats, Request, Response, ShutdownAck, StatusInfo, CHUNK_BYTES,
     COMPILE_BACKEND_EMBEDDED, PROTOCOL_VERSION,
 };
+use crate::daemon::target_touch_batcher::TargetTouchBatcher;
 use crate::zccache_embedded::SoldrZccacheService;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -374,6 +375,9 @@ struct State {
     /// pushes into a tokio mpsc instead of opening redb directly. See
     /// [`crate::daemon::event_batcher`] for the batching contract.
     event_batcher: EventBatcher,
+    /// soldr#4534 — background drain task that coalesces per-compile
+    /// `RecordTargetTouch` writes onto one dedicated writer connection.
+    target_touch_batcher: TargetTouchBatcher,
     /// In-process zccache compile service (issue #977 / #980 L1). The
     /// daemon always owns one — the wrapped/fork-zccache.exe
     /// alternative was removed in the L1 second pass. `start()` is

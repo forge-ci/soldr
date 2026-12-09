@@ -83,6 +83,60 @@ impl WorkerTimer {
     }
 }
 
+/// Classifies a remote session outcome so infrastructure/worker faults are
+/// separated from normal non-zero command exit codes (soldr#4534, soldr#4537,
+/// forge-ci/forge-ci.com#66).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OutcomeKind {
+    Ok,
+    CommandFailed,
+    WorkerFault,
+}
+
+impl OutcomeKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::CommandFailed => "command_failed",
+            Self::WorkerFault => "worker_fault",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ok" => Some(Self::Ok),
+            "command_failed" => Some(Self::CommandFailed),
+            "worker_fault" => Some(Self::WorkerFault),
+            _ => None,
+        }
+    }
+
+    /// Classify a completed remote command run.
+    ///
+    /// * `command_status_code`: `ExitStatus::code()` from the launched command
+    ///   (`None` when terminated by a signal such as OOM/SIGKILL/timeout).
+    /// * `postprocess_failed`: `true` if worker-side postprocessing
+    ///   (`cache_saved == Some(false)` or `cook_ready == Some(false)`) failed.
+    /// * `worker_fault_detected`: `true` if output matched a worker
+    ///   infrastructure fault marker (e.g. build-lease timeout or missing
+    ///   host system dependency).
+    pub(crate) fn classify_command_run(
+        command_status_code: Option<i32>,
+        postprocess_failed: bool,
+        worker_fault_detected: bool,
+    ) -> Self {
+        if postprocess_failed || worker_fault_detected {
+            return Self::WorkerFault;
+        }
+        match command_status_code {
+            Some(0) => Self::Ok,
+            Some(_) => Self::CommandFailed,
+            None => Self::WorkerFault,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Completion {
@@ -92,6 +146,8 @@ pub(crate) struct Completion {
     pub action: String,
     pub target: Option<String>,
     pub exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_kind: Option<OutcomeKind>,
     pub timing: Timing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -114,6 +170,8 @@ struct RecentCompletion {
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<String>,
     exit_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome_kind: Option<OutcomeKind>,
     started_unix_ms: u64,
     finished_unix_ms: u64,
     worker_ms: u64,
@@ -135,6 +193,8 @@ struct Stats {
     completed: usize,
     succeeded: usize,
     failed: usize,
+    command_failures: usize,
+    worker_faults: usize,
     worker_ms: Distribution,
     command_ms: Distribution,
     publication_ms: Distribution,
@@ -215,7 +275,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
              worker_ms INTEGER NOT NULL, command_ms INTEGER NOT NULL,
              publication_ms INTEGER NOT NULL,
              lock_ms INTEGER, preparation_ms INTEGER, postprocessing_ms INTEGER,
-             repo TEXT, branch TEXT, commit_sha TEXT,
+             repo TEXT, branch TEXT, commit_sha TEXT, outcome_kind TEXT,
              PRIMARY KEY(worker, session)
          );
          CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
@@ -227,6 +287,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
         ("repo", "TEXT"),
         ("branch", "TEXT"),
         ("commit_sha", "TEXT"),
+        ("outcome_kind", "TEXT"),
     ] {
         let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
         if let Err(error) = database.execute(&sql, []) {
@@ -254,8 +315,8 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
              worker, session, started_ms, exit_code, action, target,
              worker_ms, command_ms, publication_ms,
              lock_ms, preparation_ms, postprocessing_ms,
-             repo, branch, commit_sha
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             repo, branch, commit_sha, outcome_kind
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(worker, session) DO NOTHING",
         params![
             event.worker,
@@ -273,6 +334,7 @@ fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Resu
             event.repo,
             event.branch,
             event.commit,
+            event.outcome_kind.map(OutcomeKind::as_str),
         ],
     )?;
     transaction.commit()?;
@@ -296,13 +358,15 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
         "SELECT worker, session, started_ms, exit_code, action, target,
                 worker_ms, command_ms, publication_ms,
                 lock_ms, preparation_ms, postprocessing_ms,
-                repo, branch, commit_sha
+                repo, branch, commit_sha, outcome_kind
          FROM completions
          WHERE started_ms >= ?1 AND started_ms < ?2
          ORDER BY started_ms DESC",
     )?;
     let mut rows = statement.query([start, end])?;
     let mut succeeded = 0;
+    let mut command_failures = 0;
+    let mut worker_faults = 0;
     let mut worker_ms = Vec::new();
     let mut command_ms = Vec::new();
     let mut publication_ms = Vec::new();
@@ -319,7 +383,12 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
         let l_ms: Option<u64> = row.get(9)?;
         let pr_ms: Option<u64> = row.get(10)?;
         let po_ms: Option<u64> = row.get(11)?;
-        succeeded += usize::from(exit_code == 0);
+        let outcome_raw: Option<String> = row.get(15)?;
+        let outcome_kind = outcome_raw.as_deref().and_then(OutcomeKind::parse);
+        let effective_ok = outcome_kind.map_or(exit_code == 0, |kind| kind == OutcomeKind::Ok);
+        succeeded += usize::from(effective_ok);
+        command_failures += usize::from(outcome_kind == Some(OutcomeKind::CommandFailed));
+        worker_faults += usize::from(outcome_kind == Some(OutcomeKind::WorkerFault));
         worker_ms.push(w_ms);
         command_ms.push(c_ms);
         publication_ms.push(p_ms);
@@ -339,6 +408,7 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
                 started_unix_ms,
                 finished_unix_ms: started_unix_ms.saturating_add(w_ms).saturating_add(p_ms),
                 exit_code,
+                outcome_kind,
                 action: row.get(4)?,
                 target: row.get(5)?,
                 repo: row.get(12)?,
@@ -360,6 +430,8 @@ fn query(database: &Connection, start: u64, end: u64) -> rusqlite::Result<Stats>
         completed: worker_ms.len(),
         succeeded,
         failed: worker_ms.len() - succeeded,
+        command_failures,
+        worker_faults,
         worker_ms: distribution(worker_ms),
         command_ms: distribution(command_ms),
         publication_ms: distribution(publication_ms),
@@ -388,6 +460,7 @@ mod tests {
             action: "build".into(),
             target: Some("x86_64-unknown-linux-gnu".into()),
             exit_code: 0,
+            outcome_kind: Some(OutcomeKind::Ok),
             repo: Some("forge-ci/soldr".into()),
             branch: Some("main".into()),
             commit: Some("a".repeat(40)),
@@ -406,6 +479,7 @@ mod tests {
         assert!(!insert(&database, &event, now).unwrap());
         event.session = "2".repeat(32);
         event.exit_code = 1;
+        event.outcome_kind = Some(OutcomeKind::CommandFailed);
         event.timing.started_unix_ms += 1;
         event.timing.command_ms = 18;
         event.timing.worker_ms = 20;
@@ -415,6 +489,7 @@ mod tests {
         let database = open(&path).unwrap();
         let stats = query(&database, start, now).unwrap();
         assert_eq!((stats.completed, stats.succeeded, stats.failed), (2, 1, 1));
+        assert_eq!((stats.command_failures, stats.worker_faults), (1, 0));
         assert_eq!(
             (stats.worker_ms.p50, stats.worker_ms.p95),
             (Some(10), Some(20))
@@ -464,6 +539,7 @@ mod tests {
             action: "cargo-clippy".into(),
             target: Some("x86_64-unknown-linux-gnu".into()),
             exit_code: 0,
+            outcome_kind: Some(OutcomeKind::Ok),
             repo: Some("forge-ci/soldr".into()),
             branch: Some("main".into()),
             commit: Some("a".repeat(40)),
@@ -487,7 +563,110 @@ mod tests {
         assert_eq!(stats.recent.len(), 2);
         assert_eq!(stats.recent[0].session, "b".repeat(32));
         assert_eq!(stats.recent[0].lock_ms, Some(4));
+        assert_eq!(stats.recent[0].outcome_kind, Some(OutcomeKind::Ok));
         assert_eq!(stats.recent[1].session, "a".repeat(32));
         assert_eq!(stats.recent[1].lock_ms, None);
+        assert_eq!(stats.recent[1].outcome_kind, None);
+    }
+
+    #[test]
+    fn outcome_kind_classifies_ok_command_failed_and_worker_fault() {
+        assert_eq!(
+            OutcomeKind::classify_command_run(Some(0), false, false),
+            OutcomeKind::Ok
+        );
+        assert_eq!(
+            OutcomeKind::classify_command_run(Some(1), false, false),
+            OutcomeKind::CommandFailed
+        );
+        assert_eq!(
+            OutcomeKind::classify_command_run(Some(101), false, false),
+            OutcomeKind::CommandFailed
+        );
+        // Postprocessing failure (cache_saved/cook_ready false) is a worker fault even when command exited 0.
+        assert_eq!(
+            OutcomeKind::classify_command_run(Some(0), true, false),
+            OutcomeKind::WorkerFault
+        );
+        // Known worker fault marker in output (e.g. missing host dependency or lease timeout).
+        assert_eq!(
+            OutcomeKind::classify_command_run(Some(101), false, true),
+            OutcomeKind::WorkerFault
+        );
+        // Killed by signal / timeout / OOM (no normal exit code).
+        assert_eq!(
+            OutcomeKind::classify_command_run(None, false, false),
+            OutcomeKind::WorkerFault
+        );
+    }
+
+    #[test]
+    fn outcome_kind_serializes_and_aggregates_with_backward_compatibility() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("outcomes.sqlite");
+        let database = open(&path).unwrap();
+        let now = unix_ms();
+
+        let make =
+            |session: char, exit_code: i32, outcome_kind: Option<OutcomeKind>, offset: u64| {
+                Completion {
+                    version: 1,
+                    worker: "dell-fsx3mn2".into(),
+                    session: session.to_string().repeat(32),
+                    action: "lint".into(),
+                    target: Some("x86_64-unknown-linux-gnu".into()),
+                    exit_code,
+                    outcome_kind,
+                    repo: Some("forge-ci/soldr".into()),
+                    branch: Some("main".into()),
+                    commit: Some("f".repeat(40)),
+                    timing: Timing {
+                        version: 1,
+                        started_unix_ms: now - offset,
+                        lock_ms: 1,
+                        preparation_ms: 2,
+                        command_ms: 10,
+                        postprocessing_ms: 1,
+                        worker_ms: 14,
+                        publication_ms: Some(2),
+                    },
+                }
+            };
+
+        let ok = make('1', 0, Some(OutcomeKind::Ok), 30);
+        let cmd_fail = make('2', 101, Some(OutcomeKind::CommandFailed), 20);
+        let worker_fault = make('3', 1, Some(OutcomeKind::WorkerFault), 10);
+
+        for (event, expected_wire, expected_exit) in [
+            (&ok, "ok", 0),
+            (&cmd_fail, "command_failed", 101),
+            (&worker_fault, "worker_fault", 1),
+        ] {
+            let value = serde_json::to_value(event).unwrap();
+            assert_eq!(value["exit_code"], expected_exit);
+            assert_eq!(value["outcome_kind"], expected_wire);
+            let roundtrip: Completion = serde_json::from_value(value).unwrap();
+            assert_eq!(roundtrip.exit_code, expected_exit);
+            assert_eq!(roundtrip.outcome_kind, event.outcome_kind);
+            assert!(insert(&database, event, now).unwrap());
+        }
+
+        // Legacy payload omitting `outcome_kind` must still deserialize cleanly.
+        let mut legacy_json = serde_json::to_value(&ok).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("outcome_kind");
+        let legacy: Completion = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.exit_code, 0);
+        assert_eq!(legacy.outcome_kind, None);
+
+        let stats = query(&database, now - 100, now).unwrap();
+        let json = serde_json::to_value(&stats).unwrap();
+        assert_eq!(json["completed"], 3);
+        assert_eq!(json["succeeded"], 1);
+        assert_eq!(json["failed"], 2);
+        assert_eq!(json["command_failures"], 1);
+        assert_eq!(json["worker_faults"], 1);
+        assert_eq!(json["recent"][0]["outcome_kind"], "worker_fault");
+        assert_eq!(json["recent"][1]["outcome_kind"], "command_failed");
+        assert_eq!(json["recent"][2]["outcome_kind"], "ok");
     }
 }

@@ -103,6 +103,9 @@ pub(crate) mod session_sink;
 pub mod shutdown_signal;
 /// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
 pub mod sigterm_flush;
+/// soldr#4534 — coalescing background writer for `RecordTargetTouch` so
+/// concurrent builds do not contend on `state.sqlite3` with per-compile opens.
+pub mod target_touch_batcher;
 pub mod unit_memory_history;
 /// soldr#1838 Phase 1 -- progressive heartbeats so a long daemon wait
 /// says what it is waiting on instead of going silent to the backstop.

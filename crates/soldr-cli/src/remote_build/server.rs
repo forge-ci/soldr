@@ -10,7 +10,7 @@ use globset::{GlobBuilder, GlobSetBuilder};
 use prost::Message;
 
 use crate::attestation_stats::live::{LiveTracker, Stage};
-use crate::attestation_stats::{outbox, WorkerTimer};
+use crate::attestation_stats::{outbox, OutcomeKind, WorkerTimer};
 use crate::platform::{fs::permissions, wait};
 
 use super::access::SessionAccess;
@@ -224,20 +224,49 @@ fn run_session(
     live: &std::sync::Arc<LiveTracker>,
     signer: &AttestationSigner,
 ) -> io::Result<ResultFrame> {
+    let session = root.join("sessions").join(id);
+    let timer = WorkerTimer::start();
     let result = run(
         root,
-        &root.join("sessions").join(id),
+        &session,
         id,
         slot_limit,
         sink,
         archive,
         live,
         signer,
+        timer,
     );
     if result.is_err() {
         archive.discard();
+        record_worker_fault(root, &session, id, live);
     }
     result
+}
+
+fn record_worker_fault(root: &Path, session: &Path, id: &str, live: &LiveTracker) {
+    let Ok(raw) = fs::read(session.join("start.pb")) else {
+        return;
+    };
+    let Ok(request) = Start::decode(raw.as_slice()) else {
+        return;
+    };
+    let manifest = manifest::decode(request.manifest_json.as_deref(), &request.commit)
+        .ok()
+        .flatten();
+    let mut timing = WorkerTimer::start().finish();
+    timing.publication_ms = Some(0);
+    record_completion(
+        root,
+        kernal_api::platform::host::hostname(),
+        id,
+        &request,
+        1,
+        OutcomeKind::WorkerFault,
+        timing,
+        manifest.as_ref(),
+        live,
+    );
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -250,8 +279,8 @@ fn run(
     archive: &retention::OutputDirectory,
     live: &std::sync::Arc<LiveTracker>,
     signer: &AttestationSigner,
+    mut timer: WorkerTimer,
 ) -> io::Result<ResultFrame> {
-    let mut timer = WorkerTimer::start();
     let output = &archive.path().join("output");
     let build = execution::prepare_run(root, session, output, id, slot_limit, &mut timer, live)?;
     let request = &build.request;
@@ -297,10 +326,13 @@ fn run(
         },
         &mut stderr,
     )?;
-    let result_code = match (exit_code, cache_saved, cook_ready) {
-        (0, Some(false), _) | (0, _, Some(false)) => 1,
-        _ => exit_code,
-    };
+    let (result_code, outcome_kind) = classify_run_outcome(
+        result.status.code(),
+        cache_saved,
+        cook_ready,
+        &result.stdout,
+        &stderr,
+    );
     let mut timing = timer.finish();
     live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
     let publication_started = Instant::now();
@@ -332,6 +364,7 @@ fn run(
         action,
         result_code,
         exit_code,
+        outcome_kind,
         cache_saved,
         cook_ready,
         cook_archive_sha256: cook_archive_sha256.as_deref(),
@@ -353,20 +386,44 @@ fn run(
         stderr_before_postprocessing,
     )?;
     timing.publication_ms = Some(publication_started.elapsed().as_millis() as u64);
-    drop(lease);
-    drop(build.runner_lock);
-    build.live_guard.finish(result.exit_code, &timing);
+    drop((lease, build.runner_lock));
+    build.live_guard.finish(result_code, outcome_kind, &timing);
     record_completion(
         root,
         runner_name,
         id,
         request,
-        result.exit_code,
+        result_code,
+        outcome_kind,
         timing,
         build.manifest.as_ref(),
         live,
     );
     Ok(result)
+}
+
+fn classify_run_outcome(
+    command_status_code: Option<i32>,
+    cache_saved: Option<bool>,
+    cook_ready: Option<bool>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (i32, OutcomeKind) {
+    let exit_code = command_status_code.unwrap_or(1);
+    let postprocess_failed = matches!(
+        (exit_code, cache_saved, cook_ready),
+        (0, Some(false), _) | (0, _, Some(false))
+    );
+    let result_code = if postprocess_failed { 1 } else { exit_code };
+    let worker_fault_detected = result_code != 0
+        && (control::worker_fault_marker(&String::from_utf8_lossy(stderr)).is_some()
+            || control::worker_fault_marker(&String::from_utf8_lossy(stdout)).is_some());
+    let outcome_kind = OutcomeKind::classify_command_run(
+        command_status_code,
+        postprocess_failed,
+        worker_fault_detected,
+    );
+    (result_code, outcome_kind)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -376,6 +433,7 @@ fn record_completion(
     session: &str,
     request: &Start,
     exit_code: i32,
+    outcome_kind: OutcomeKind,
     timing: crate::attestation_stats::Timing,
     manifest: Option<&manifest::Manifest>,
     live: &LiveTracker,
@@ -388,6 +446,7 @@ fn record_completion(
             action: Action::try_from(request.action).map_or("unknown", Action::stats_name),
             args: &request.args,
             exit_code,
+            outcome_kind,
             timing,
             repo: manifest.map(manifest::Manifest::repository_slug),
             branch: manifest.and_then(|item| item.branch().map(str::to_owned)),
@@ -451,6 +510,7 @@ struct AttestationPayload<'a> {
     action: &'a str,
     result_code: i32,
     exit_code: i32,
+    outcome_kind: OutcomeKind,
     cache_saved: Option<bool>,
     cook_ready: Option<bool>,
     cook_archive_sha256: Option<&'a str>,
@@ -475,6 +535,7 @@ fn encode_attestation(payload: &AttestationPayload<'_>) -> io::Result<Vec<u8>> {
         "work_dir": request.work_dir,
         "exit_code": payload.result_code,
         "command_exit_code": payload.exit_code,
+        "outcome_kind": payload.outcome_kind,
         "cache_saved": payload.cache_saved,
         "cook_ready": payload.cook_ready,
         "cook_archive_sha256": payload.cook_archive_sha256,
