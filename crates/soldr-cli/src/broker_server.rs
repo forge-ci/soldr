@@ -6,7 +6,8 @@
 //! and transparently proxies it to the selected daemon endpoint.
 
 use crate::broker_retry::effective_retry_after_ms;
-use interprocess::local_socket::traits::tokio::Listener as _;
+use kernal_api::ipc::raw::local_socket::{tokio as local_socket, traits::tokio::Listener as _};
+use kernal_api::rt::tokio;
 use prost::Message;
 use running_process::broker::protocol::{
     hello_reply, AdminRequest, AdminVerb, ErrorCode, Frame, FrameKind, Hello, HelloReply,
@@ -24,7 +25,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::broker_deadlines::BrokerDeadlines;
-
 use crate::broker_debug::broker_debug_enabled;
 
 pub(crate) const BROKER_INSTANCE_ID_ENV: &str = "SOLDR_INTERNAL_BROKER_INSTANCE_ID";
@@ -369,7 +369,7 @@ fn serve_on_runtime_thread(
 }
 
 async fn serve_loop(
-    listener: interprocess::local_socket::tokio::Listener,
+    listener: local_socket::Listener,
     state: Arc<BrokerState>,
     peer_policy: Arc<PeerCredentialPolicy>,
     endpoint: String,
@@ -496,7 +496,7 @@ async fn serve_loop(
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn handle_connection(
-    mut stream: interprocess::local_socket::tokio::Stream,
+    mut stream: local_socket::Stream,
     peer: running_process::broker::server::PeerIdentity,
     state: Arc<BrokerState>,
     shutdown: Arc<crate::daemon::shutdown_signal::ShutdownSignal>,
@@ -709,7 +709,7 @@ fn request_shutdown(shutdown: &crate::daemon::shutdown_signal::ShutdownSignal) {
 }
 
 async fn handle_daemon_control_tunnel(
-    mut stream: interprocess::local_socket::tokio::Stream,
+    mut stream: local_socket::Stream,
     request_frame: Frame,
     state: Arc<BrokerState>,
 ) -> io::Result<()> {
@@ -802,7 +802,7 @@ fn route_retry_delay(retry_after_ms: u64) -> Duration {
 }
 
 async fn write_handoff_fallback(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut local_socket::Stream,
     request: &Frame,
     negotiated: &running_process::broker::protocol::Negotiated,
 ) -> io::Result<()> {
@@ -837,7 +837,7 @@ async fn write_handoff_fallback(
 }
 
 async fn try_direct_handoff(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut local_socket::Stream,
     state: &Arc<BrokerState>,
     service_name: &str,
     negotiated: &running_process::broker::protocol::Negotiated,
@@ -918,7 +918,7 @@ fn direct_handoff_eligible(server_capabilities: u64, token: &[u8]) -> bool {
 }
 
 async fn write_handoff_ready_async(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut local_socket::Stream,
     ack: &running_process::broker::protocol::HandoffAck,
 ) -> io::Result<()> {
     let frame = running_process::broker::server::handoff_ready_frame(ack);
@@ -926,8 +926,8 @@ async fn write_handoff_ready_async(
 }
 
 fn duplicate_handoff_stream(
-    stream: &interprocess::local_socket::tokio::Stream,
-) -> io::Result<interprocess::local_socket::Stream> {
+    stream: &local_socket::Stream,
+) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
     crate::platform::ipc::broker::duplicate_stream(stream)
 }
 

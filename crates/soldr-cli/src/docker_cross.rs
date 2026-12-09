@@ -237,7 +237,7 @@ async fn pypi_has_version(pkg: &str, version: &str) -> bool {
 // actionable `docker_missing_message` (soldr#3389 excluded probes).
 #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 async fn ensure_docker_available() -> Result<(), SoldrError> {
-    let probe = tokio::process::Command::new("docker")
+    let probe = kernal_api::rt::tokio::process::Command::new("docker")
         .arg("version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -294,7 +294,7 @@ pub(crate) async fn run(target: &str, full_args: &[String]) -> Result<i32, Soldr
     // perfectly good explanation. Marked before the spawn, not after, so it
     // holds no matter how the child fares or which exit path runs next.
     crate::exit_guard::mark_spoke();
-    let status = tokio::process::Command::new("docker")
+    let status = kernal_api::rt::tokio::process::Command::new("docker")
         .args(&argv)
         .status()
         .await

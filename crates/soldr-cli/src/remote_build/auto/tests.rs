@@ -15,9 +15,9 @@ fn remote_errors_become_a_local_build() {
     assert_eq!(local_fallback(Ok(Some(3))).unwrap(), Some(3));
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn a_failed_probe_is_cached_so_the_next_build_skips_discovery() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = unavailable::path_in(dir.path());
     let calls = std::cell::Cell::new(0);
     let t0 = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -52,7 +52,7 @@ async fn a_failed_probe_is_cached_so_the_next_build_skips_discovery() {
     assert_eq!(calls.get(), 2, "the record expires after its TTL");
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn discovery_and_probe_failures_are_retried_with_a_fresh_grant() {
     let mut grants = [
         Err(io::Error::new(
@@ -164,19 +164,28 @@ fn remote_build_clippy_and_test_compilation_require_worker_support() {
 
 #[test]
 fn remote_build_outputs_replace_matching_files_and_preserve_local_outputs() {
-    let root = tempfile::tempdir().unwrap();
-    let root = Dir::open_ambient_dir(root.path(), ambient_authority()).unwrap();
+    let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = ScopedDirectory::open(scratch.path()).unwrap();
     let stage = local_target(&root, Path::new("stage")).unwrap();
     let target = local_target(&root, Path::new("target")).unwrap();
-    stage.write("binary", b"new").unwrap();
-    stage.write(".cargo-lock", b"remote lock").unwrap();
-    target.write("binary", b"old").unwrap();
-    target.write("other", b"still here").unwrap();
-    let fingerprint = local_target(&stage, Path::new(".fingerprint")).unwrap();
-    fingerprint.write("worker", b"remote-only state").unwrap();
+    let stage_path = scratch.path().join("stage");
+    let target_path = scratch.path().join("target");
+    std::fs::write(stage_path.join("binary"), b"new").unwrap();
+    std::fs::write(stage_path.join(".cargo-lock"), b"remote lock").unwrap();
+    std::fs::write(target_path.join("binary"), b"old").unwrap();
+    std::fs::write(target_path.join("other"), b"still here").unwrap();
+    std::fs::create_dir(stage_path.join(".fingerprint")).unwrap();
+    std::fs::write(stage_path.join(".fingerprint/worker"), b"remote-only state").unwrap();
+
     publish_locked_profile(&stage, &target).unwrap();
-    assert_eq!(target.read("binary").unwrap(), b"new");
-    assert_eq!(target.read("other").unwrap(), b"still here");
-    assert!(target.read(".cargo-lock").unwrap().is_empty());
-    assert!(!target.exists(".fingerprint"));
+
+    assert_eq!(std::fs::read(target_path.join("binary")).unwrap(), b"new");
+    assert_eq!(
+        std::fs::read(target_path.join("other")).unwrap(),
+        b"still here"
+    );
+    assert!(std::fs::read(target_path.join(".cargo-lock"))
+        .unwrap()
+        .is_empty());
+    assert!(!target_path.join(".fingerprint").exists());
 }

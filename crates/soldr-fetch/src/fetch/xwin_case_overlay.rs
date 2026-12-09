@@ -140,8 +140,8 @@ pub fn ensure_case_overlay(
 mod tests {
     use super::*;
 
-    fn sdk() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    fn sdk() -> kernal_api::fs::TemporaryDirectory {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let shared = dir.path().join("sdk").join("include").join("shared");
         std::fs::create_dir_all(shared.join("sub")).unwrap();
         std::fs::write(shared.join("basetsd.h"), b"#pragma once\n").unwrap();
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn nothing_to_overlay_yields_none() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let none = ensure_case_overlay(dir.path(), &[dir.path().join("absent")]).unwrap();
         assert!(none.is_none());
     }

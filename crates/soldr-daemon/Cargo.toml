@@ -14,21 +14,14 @@ soldr-core = { path = "../soldr-core" }
 soldr-cache = { path = "../soldr-cache" }
 soldr-platform = { path = "../soldr-platform" }
 
-interprocess = { version = "2", features = ["tokio"] }
 prost = { workspace = true }
 
 running-process = { version = "=4.10.21", default-features = false, features = ["client", "client-async"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-kernal-api = { workspace = true, features = ["hash-sha256"] }
-tempfile = { workspace = true }
+kernal-api = { workspace = true, features = ["hash-sha256", "ipc-raw", "rt", "log-tracing", "log-appender", "log-subscriber"] }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
-console-subscriber = { workspace = true, optional = true }
 # soldr#2899: the daemon hosts zccache's embedded service, which is
 # unconditional API. It never enters zccache's standalone CLI or daemon
 # entry point. `mimalloc-allocator` is enabled so the RSS-ceiling watchdog
@@ -36,16 +29,13 @@ console-subscriber = { workspace = true, optional = true }
 # `zccache::mimalloc_pprof::prof::stats()` (soldr#3053).
 zccache = { workspace = true, features = ["mimalloc-allocator"] }
 
-[dev-dependencies]
-filetime = { workspace = true }
-
 [features]
 # Opt-in tokio-console support for the daemon and embedded zccache
 # service. Requires a `--cfg tokio_unstable` build to produce useful
 # Tokio task instrumentation. Forwarded from soldr-cli's feature of the
 # same name.
 tokio-console = [
-    "dep:console-subscriber",
+    "kernal-api/log-console",
     "zccache/tokio-console",
 ]
 

@@ -52,14 +52,14 @@ fn native_windows_msvc_gets_no_xwin_prep() {
     std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
 
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let target = if crate::platform::host::facts::arch() == HostArch::Aarch64 {
         "aarch64-pc-windows-msvc"
     } else {
         "x86_64-pc-windows-msvc"
     };
-    let result = tokio::runtime::Runtime::new()
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(prepare(&paths, target, &[]));
 
@@ -92,13 +92,11 @@ fn linux_targets_get_no_xwin_or_sdk_prep() {
     // this test hermetic.
     std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let result = tokio::runtime::Runtime::new().unwrap().block_on(prepare(
-        &paths,
-        "x86_64-unknown-linux-musl",
-        &[],
-    ));
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(prepare(&paths, "x86_64-unknown-linux-musl", &[]));
     std::env::remove_var(USE_LEGACY_VENDORED_SYS_ENV_VAR);
     std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
     let prep = result.expect("linux musl target should not error");
@@ -186,7 +184,7 @@ fn path_prefix_keeps_clang_shim_ahead_of_managed_tools() {
 #[test]
 fn dsymutil_override_is_added_to_child_path() {
     let _guard = ENV_MUTEX.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let bin = tmp.path().join("dsymutil");
     std::fs::write(&bin, b"stub").expect("stub");
     let prior = std::env::var_os(SOLDR_DSYMUTIL_ENV_VAR);
@@ -222,7 +220,7 @@ fn darwin_lld_policy_uses_host_lld_on_linux_fallback() {
 
 #[test]
 fn mingw_w64_gcc_env_injects_target_scoped_tools() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path().join("mingw");
     let mut prep = BlessedPrep::default();
 
@@ -263,13 +261,11 @@ fn windows_gnu_requires_supported_mingw_host() {
     std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
 
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let result = tokio::runtime::Runtime::new().unwrap().block_on(prepare(
-        &paths,
-        "x86_64-pc-windows-gnu",
-        &[],
-    ));
+    let result = kernal_api::rt::tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(prepare(&paths, "x86_64-pc-windows-gnu", &[]));
 
     match prev_sys {
         Some(v) => std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, v),
@@ -295,7 +291,7 @@ fn cmake_generator_sweep_removes_only_mismatches() {
     // per-triple layout, one Visual Studio cache in the per-triple
     // layout. Sweep for Ninja: the mismatched two vanish, the
     // Ninja one survives.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let target = tmp.path();
 
     let mk = |rel: &str, generator: &str| {
@@ -339,12 +335,12 @@ fn cmake_generator_sweep_tolerates_missing_target() {
 #[test]
 fn cmake_injection_respects_system_opt_out() {
     let _guard = ENV_MUTEX.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let mut prep = BlessedPrep::default();
 
     std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(inject_cmake_tooling(&paths, &mut prep));
     std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
@@ -359,9 +355,9 @@ fn cmake_injection_defers_to_user_cmake_env() {
     // A caller-provided CMAKE (or CMAKE_GENERATOR) means the user
     // already decided; the managed injection must stand down
     // entirely — no fetch attempt, no env, no PATH dirs.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
 
     for user_var in ["CMAKE", "CMAKE_GENERATOR"] {
         let mut prep = BlessedPrep::default();
@@ -381,7 +377,7 @@ fn xwin_cflags_emits_imsvc_for_present_dirs() {
     // soldr#1036: simulate an xwin-cache layout, confirm CFLAGS
     // string contains an `/imsvc <path>` entry for each present
     // include subtree (and skips absent ones).
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     // Materialize crt/include + sdk/include/ucrt only; leave the
     // others absent to prove the filter works.
@@ -411,7 +407,7 @@ fn xwin_cflags_adds_the_case_insensitive_overlay_once_headers_exist() {
     // soldr#3415: with headers on disk the CFLAGS also carry a
     // `-vfsoverlay <generated file>` so any include casing resolves; the flag
     // names a file that exists and stays the same for the same headers.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     let shared = root.join("sdk").join("include").join("shared");
     std::fs::create_dir_all(&shared).unwrap();
@@ -436,14 +432,14 @@ fn xwin_cflags_adds_the_case_insensitive_overlay_once_headers_exist() {
 fn xwin_cflags_empty_for_empty_cache() {
     // No subtrees present → empty cflags string. Caller can detect
     // this and skip the CFLAGS_<t> env var injection entirely.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let cflags = xwin_msvc_cflags(tmp.path());
     assert!(cflags.is_empty(), "expected empty cflags, got: {cflags:?}");
 }
 
 #[test]
 fn xwin_resource_headers_are_first_for_cc_rs() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(temp.path().join("crt/include")).unwrap();
     std::fs::write(temp.path().join("crt/include/intrin.h"), "#pragma once\n").unwrap();
     let flags = xwin_msvc_resource_cflags(temp.path(), std::path::Path::new("/llvm/lib/clang/21"));
@@ -459,7 +455,7 @@ fn xwin_link_args_picks_correct_arch_subdir() {
     // x86_64-pc-windows-msvc looks under `x64/`. This is the
     // MS-arch-notation contract from xwin's
     // --preserve-ms-arch-notation flag in the upstream recipe.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     for arch in ["arm64", "x64"] {
         std::fs::create_dir_all(root.join("crt").join("lib").join(arch)).unwrap();
@@ -491,7 +487,7 @@ fn xwin_link_args_picks_correct_arch_subdir() {
 
 #[test]
 fn xwin_link_args_unknown_arch_returns_empty() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     // Non-MSVC triple → empty link args.
     let out =
         xwin_msvc_link_args(tmp.path(), "x86_64-unknown-linux-gnu", CrtLinkage::Dynamic).unwrap();
@@ -503,7 +499,7 @@ fn xwin_link_args_unknown_arch_returns_empty() {
 
 #[test]
 fn xwin_link_args_accepts_cargo_xwin_arch_names() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     std::fs::create_dir_all(root.join("crt").join("lib").join("x86_64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("um").join("x86_64")).unwrap();
@@ -523,7 +519,7 @@ fn xwin_link_args_accepts_cargo_xwin_arch_names() {
 
 #[test]
 fn xwin_link_args_accepts_cargo_xwin_aarch64_arch_names() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     std::fs::create_dir_all(root.join("crt").join("lib").join("aarch64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("um").join("aarch64")).unwrap();
@@ -546,7 +542,7 @@ fn xwin_link_args_format_uses_c_link_arg_pairs() {
     // Each /LIBPATH: must be paired with a leading `-C` so rustc
     // parses them as link-args. Without the `-C` prefix the flag
     // would be passed as a plain rustc arg and silently dropped.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     std::fs::create_dir_all(root.join("crt").join("lib").join("arm64")).unwrap();
 
@@ -568,7 +564,7 @@ fn xwin_link_args_format_uses_c_link_arg_pairs() {
 
 #[test]
 fn xwin_link_args_select_dynamic_crt_import_libraries() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let root = tmp.path();
     std::fs::create_dir_all(root.join("crt").join("lib").join("arm64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("ucrt").join("arm64")).unwrap();

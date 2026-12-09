@@ -64,9 +64,9 @@ fn seed(root: &Path, complete: bool) -> (SoldrPaths, PathBuf, ManifestIndex) {
     (paths, resource, index)
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let resource = ensure_from_index(&paths, &original, &index).await.unwrap();
     assert!(resource.starts_with(paths.root.join("sdk").canonicalize().unwrap()));
@@ -105,9 +105,9 @@ async fn overlay_keeps_headers_and_other_targets_and_reuses_published_tree() {
         .is_file());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn missing_builtins_never_publishes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), false);
     assert!(ensure_from_index(&paths, &original, &index).await.is_err());
     let parent = paths.root.join("sdk/windows-msvc/clang-resources");
@@ -118,13 +118,13 @@ async fn missing_builtins_never_publishes() {
 
 #[test]
 fn concurrent_slots_publish_one_complete_tree() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, resource, index) = seed(temp.path(), true);
     let threads: Vec<_> = (0..6)
         .map(|_| {
             let (paths, resource, index) = (paths.clone(), resource.clone(), index.clone());
             std::thread::spawn(move || {
-                tokio::runtime::Runtime::new()
+                kernal_api::rt::tokio::runtime::Runtime::new()
                     .unwrap()
                     .block_on(ensure_from_index(&paths, &resource, &index))
                     .unwrap()
@@ -139,9 +139,9 @@ fn concurrent_slots_publish_one_complete_tree() {
 
 // soldr#4174: a tree verified online must be reusable when the catalogue is
 // unreachable (restored prepared state, air-gapped runner).
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_reuses_a_tree_verified_online() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let online = ensure_from_index(&paths, &original, &index).await.unwrap();
     // The downloaded bundle need not survive the restore.
@@ -154,9 +154,9 @@ async fn offline_reuses_a_tree_verified_online() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_without_a_verified_tree_still_refuses() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, _) = seed(temp.path(), true);
     let error = ensure_from_index(&paths, &original, &ManifestIndex::empty())
         .await
@@ -164,9 +164,9 @@ async fn offline_without_a_verified_tree_still_refuses() {
     assert!(error.to_string().contains("Refs #4167"), "{error}");
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn offline_refuses_a_tree_whose_record_does_not_match_its_identity() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (paths, original, index) = seed(temp.path(), true);
     let online = ensure_from_index(&paths, &original, &index).await.unwrap();
     let root = online.ancestors().nth(4).unwrap().to_path_buf();

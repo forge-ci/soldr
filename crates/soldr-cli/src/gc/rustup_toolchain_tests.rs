@@ -227,7 +227,7 @@ fn plan_on_a_default_less_managed_home_protects_only_the_shared_pins() {
 
 #[test]
 fn home_settings_reads_default_and_overrides() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let settings = dir.path().join("settings.toml");
     std::fs::write(
         &settings,
@@ -250,14 +250,14 @@ fn home_settings_reads_default_and_overrides() {
 
 #[test]
 fn home_settings_absent_file_is_not_unreadable() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let parsed = read_home_settings(&dir.path().join("settings.toml"));
     assert_eq!(parsed, HomeSettings::default());
 }
 
 #[test]
 fn home_settings_malformed_file_fails_closed() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let settings = dir.path().join("settings.toml");
     for body in [
         "default_toolchain = ",                                   // not TOML
@@ -275,7 +275,7 @@ fn home_settings_malformed_file_fails_closed() {
 
 #[test]
 fn installed_toolchain_names_sorts_and_skips_symlinks() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = dir.path().join("toolchains");
     std::fs::create_dir_all(root.join("stable-x86_64-unknown-linux-gnu")).expect("mkdir");
     std::fs::create_dir_all(root.join("1.70-x86_64-unknown-linux-gnu")).expect("mkdir");

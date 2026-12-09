@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TICK: Duration = Duration::from_millis(2);
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -26,7 +26,7 @@ fn standdown_for(
     let task = run_idle_standdown(Arc::clone(&shutdown), TICK, window, move || {
         script(counter.fetch_add(1, Ordering::Relaxed))
     });
-    let _ = runtime().block_on(async { tokio::time::timeout(budget, task).await });
+    let _ = runtime().block_on(async { kernal_api::rt::tokio::time::timeout(budget, task).await });
     (shutdown.is_requested(), samples.load(Ordering::Relaxed))
 }
 
@@ -69,7 +69,7 @@ fn an_external_shutdown_ends_the_task() {
         true
     });
     runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(1), task)
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), task)
             .await
             .expect("returns promptly once shutdown is requested");
     });

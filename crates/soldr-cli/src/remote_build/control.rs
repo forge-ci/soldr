@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{stream, Stream};
 use kernal_api::http_server::Response;
+use kernal_api::rt::futures_util::{stream, Stream};
+use kernal_api::rt::tokio::sync::{mpsc, oneshot};
 use serde::Serialize;
 use soldr_fetch::RemoteBuildHttpResponse;
-use tokio::sync::{mpsc, oneshot};
 
 use super::{wire, Client};
 use crate::platform::wait::block_on_handle_for;
@@ -47,7 +47,7 @@ pub(super) fn terminal_blocked(error: &io::Error) -> bool {
 impl Terminal {
     fn start() -> Self {
         let (tx, mut rx) = mpsc::channel::<TerminalLine>(1);
-        let runtime = tokio::runtime::Handle::current();
+        let runtime = kernal_api::rt::tokio::runtime::Handle::current();
         // Keep terminal writes out of Tokio's blocking pool. An external
         // pipe can stay full after a timeout and must not hold runtime exit.
         std::thread::spawn(move || {
@@ -67,7 +67,7 @@ impl Terminal {
 
     async fn write(&self, stderr: bool, text: &str) -> io::Result<()> {
         let (done, result) = oneshot::channel();
-        tokio::time::timeout(IDLE_TIMEOUT, async {
+        kernal_api::rt::tokio::time::timeout(IDLE_TIMEOUT, async {
             self.0
                 .send(TerminalLine {
                     stderr,
@@ -89,7 +89,7 @@ fn print_line(mut output: impl Write, text: &str) -> io::Result<()> {
 }
 
 async fn body_read<T>(future: impl std::future::Future<Output = T>) -> io::Result<T> {
-    tokio::time::timeout(IDLE_TIMEOUT, future)
+    kernal_api::rt::tokio::time::timeout(IDLE_TIMEOUT, future)
         .await
         .map_err(|_| {
             io::Error::new(
@@ -101,7 +101,7 @@ async fn body_read<T>(future: impl std::future::Future<Output = T>) -> io::Resul
 
 pub(super) struct Sink {
     tx: mpsc::Sender<io::Result<Vec<u8>>>,
-    runtime: tokio::runtime::Handle,
+    runtime: kernal_api::rt::tokio::runtime::Handle,
     interrupted: AtomicBool,
 }
 
@@ -142,10 +142,10 @@ pub(super) fn stream_run(
     let (tx, rx) = mpsc::channel(32);
     let sink = Arc::new(Sink {
         tx,
-        runtime: tokio::runtime::Handle::current(),
+        runtime: kernal_api::rt::tokio::runtime::Handle::current(),
         interrupted: AtomicBool::new(false),
     });
-    tokio::task::spawn_blocking(move || {
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         if let Err(error) = run(Arc::clone(&sink)) {
             let _ = sink.send(&serde_json::json!({"error": error.to_string()}));
         }
@@ -159,9 +159,12 @@ pub(super) fn stream_run(
 fn heartbeat_chunks(
     rx: mpsc::Receiver<io::Result<Vec<u8>>>,
 ) -> impl Stream<Item = io::Result<Vec<u8>>> {
-    let heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+    let heartbeat = kernal_api::rt::tokio::time::interval_at(
+        kernal_api::rt::tokio::time::Instant::now() + HEARTBEAT,
+        HEARTBEAT,
+    );
     stream::unfold((rx, heartbeat), |(mut rx, mut heartbeat)| async {
-        let chunk = tokio::select! {
+        let chunk = kernal_api::rt::tokio::select! {
             biased;
             chunk = rx.recv() => chunk?,
             _ = heartbeat.tick() => Ok(b"\n".to_vec()),
@@ -171,7 +174,7 @@ fn heartbeat_chunks(
 }
 
 pub(super) async fn receive(client: &Client, session: &str) -> io::Result<i32> {
-    let response = tokio::time::timeout(
+    let response = kernal_api::rt::tokio::time::timeout(
         HEADER_TIMEOUT,
         client.http.post_stream(
             &format!("/v1/run-stream/{session}"),
@@ -315,7 +318,7 @@ async fn finished_transcript(
 ) -> io::Result<RemoteBuildHttpResponse> {
     let path = format!("/v1/sessions/{session}/artifact");
     let window = Duration::from_secs(super::auth::SESSION_WINDOW_SECONDS);
-    tokio::time::timeout(window, async {
+    kernal_api::rt::tokio::time::timeout(window, async {
         loop {
             let request = client.http.get_with_encoding(
                 &path,
@@ -323,7 +326,9 @@ async fn finished_transcript(
                 &[("path", "stdout-stderr.jsonl")],
                 "identity",
             );
-            if let Ok(Ok(mut response)) = tokio::time::timeout(HEADER_TIMEOUT, request).await {
+            if let Ok(Ok(mut response)) =
+                kernal_api::rt::tokio::time::timeout(HEADER_TIMEOUT, request).await
+            {
                 let status = response.status();
                 if (200..300).contains(&status) {
                     return Ok(response);
@@ -341,7 +346,7 @@ async fn finished_transcript(
                     )));
                 }
             }
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(3)).await;
         }
     })
     .await
@@ -396,9 +401,9 @@ async fn receive_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
+    use kernal_api::rt::futures_util::StreamExt;
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn disconnected_build_recovers_the_existing_transcript() {
         use kernal_api::http_server::{Limits, Request, Server};
 
@@ -408,7 +413,7 @@ mod tests {
         let endpoint = server.local_addr().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let launches = calls.clone();
-        let server = tokio::spawn(server.serve(move |request: Request| {
+        let server = kernal_api::rt::tokio::spawn(server.serve(move |request: Request| {
             let launches = launches.clone();
             async move {
                 match (request.method(), request.path()) {
@@ -434,9 +439,9 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn worker_infrastructure_failure_is_an_error_not_an_exit_code() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        let listener = kernal_api::rt::tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let endpoint = listener.local_addr().unwrap();
@@ -450,7 +455,7 @@ mod tests {
             kernal_api::http_server::Limits::default(),
         )
         .unwrap();
-        let server = tokio::spawn(async move {
+        let server = kernal_api::rt::tokio::spawn(async move {
             server
                 .serve(move |request: kernal_api::http_server::Request| {
                     let body = body.clone();
@@ -483,11 +488,11 @@ mod tests {
         assert!(worker_fault_marker("Could not find directory of OpenSSL installation").is_some());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
     async fn quiet_stream_emits_heartbeats_and_closes_with_the_sender() {
         let (sender, receiver) = mpsc::channel(1);
         let body = heartbeat_chunks(receiver);
-        futures_util::pin_mut!(body);
+        kernal_api::rt::futures_util::pin_mut!(body);
         assert_eq!(body.next().await.unwrap().unwrap(), b"\n");
         let mut exit = None;
         let mut artifacts = false;
@@ -506,7 +511,7 @@ mod tests {
         assert!(body.next().await.is_none());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
     async fn stalled_control_body_errors_after_the_idle_limit() {
         let error = body_read(std::future::pending::<()>()).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);

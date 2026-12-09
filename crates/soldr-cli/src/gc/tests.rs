@@ -31,16 +31,16 @@ fn gc_purge_worker_count_is_bounded() {
 fn fake_metadata_with_mtime(temp_path: &std::path::Path, mtime_unix: u64) -> std::fs::Metadata {
     // Construct a synthetic file with a controlled mtime so the test
     // exercises real `Metadata::modified()` rather than mocking the
-    // OS layer. `filetime::set_file_mtime` is in dev-deps.
+    // OS layer. `kernal_api::fs::set_file_mtime` handles the fixture timestamps.
     std::fs::write(temp_path, b"x").unwrap();
-    let ft = filetime::FileTime::from_unix_time(mtime_unix as i64, 0);
-    filetime::set_file_mtime(temp_path, ft).unwrap();
+    let ft = kernal_api::fs::FileTime::from_unix_time(mtime_unix as i64, 0);
+    kernal_api::fs::set_file_mtime(temp_path, ft).unwrap();
     std::fs::metadata(temp_path).unwrap()
 }
 
 #[test]
 fn last_used_prefers_global_cache_when_key_present() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     let mut map: std::collections::HashMap<
@@ -62,7 +62,7 @@ fn last_used_prefers_global_cache_when_key_present() {
 
 #[test]
 fn last_used_falls_back_to_mtime_when_tracker_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     let (ts, source) =
@@ -73,7 +73,7 @@ fn last_used_falls_back_to_mtime_when_tracker_missing() {
 
 #[test]
 fn last_used_falls_back_to_mtime_when_key_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     // Tracker exists (Some), but doesn't have a row for this crate.
@@ -88,7 +88,7 @@ fn last_used_falls_back_to_mtime_when_key_missing() {
 
 #[test]
 fn last_used_falls_back_when_dir_name_is_not_versioned() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     // A dir name that doesn't match any tracker row (e.g. an aberrant
@@ -134,8 +134,8 @@ fn make_git_checkout_dir(
     std::fs::create_dir_all(&commit_path).unwrap();
     std::fs::write(commit_path.join("lib.rs"), b"pub fn f() {}").unwrap();
     // Set the mtime last — writing the file above touches the dir.
-    let ft = filetime::FileTime::from_unix_time(mtime_unix, 0);
-    filetime::set_file_mtime(&commit_path, ft).unwrap();
+    let ft = kernal_api::fs::FileTime::from_unix_time(mtime_unix, 0);
+    kernal_api::fs::set_file_mtime(&commit_path, ft).unwrap();
     commit_path
 }
 
@@ -191,7 +191,7 @@ fn insert_git_checkout_row(conn: &rusqlite::Connection, repo_dir: &str, commit_d
 
 #[test]
 fn git_checkout_last_used_prefers_global_cache_when_key_present() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     let mut map: std::collections::HashMap<
@@ -210,7 +210,7 @@ fn git_checkout_last_used_prefers_global_cache_when_key_present() {
 
 #[test]
 fn git_checkout_last_used_falls_back_to_mtime_when_tracker_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     let (ts, source) =
@@ -221,7 +221,7 @@ fn git_checkout_last_used_falls_back_to_mtime_when_tracker_missing() {
 
 #[test]
 fn git_checkout_last_used_falls_back_to_mtime_when_key_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let f = tmp.path().join("probe");
     let meta = fake_metadata_with_mtime(&f, 1_700_000_000);
     // Tracker exists (Some), but doesn't have a row for this
@@ -236,7 +236,7 @@ fn git_checkout_last_used_falls_back_to_mtime_when_key_missing() {
 
 #[test]
 fn active_git_checkout_with_fresh_db_usage_is_not_purge_selected() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path();
     let now: i64 = 2_000_000_000;
     let threshold_seconds: i64 = 30 * 86_400;
@@ -296,7 +296,7 @@ fn active_git_checkout_with_fresh_db_usage_is_not_purge_selected() {
 
 #[test]
 fn git_checkout_walk_falls_back_to_mtime_when_db_garbled() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path();
     let now: i64 = 2_000_000_000;
     let old_mtime = now - 100 * 86_400;
@@ -314,7 +314,7 @@ fn git_checkout_walk_falls_back_to_mtime_when_db_garbled() {
 
 #[test]
 fn git_checkout_walk_falls_back_to_mtime_when_row_missing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path();
     let now: i64 = 2_000_000_000;
     let old_mtime = now - 100 * 86_400;
@@ -356,8 +356,8 @@ fn make_registry_src_dir(
     std::fs::create_dir_all(&crate_path).unwrap();
     std::fs::write(crate_path.join("lib.rs"), b"pub fn f() {}").unwrap();
     // Set the mtime last — writing the file above touches the dir.
-    let ft = filetime::FileTime::from_unix_time(mtime_unix, 0);
-    filetime::set_file_mtime(&crate_path, ft).unwrap();
+    let ft = kernal_api::fs::FileTime::from_unix_time(mtime_unix, 0);
+    kernal_api::fs::set_file_mtime(&crate_path, ft).unwrap();
     crate_path
 }
 
@@ -419,7 +419,7 @@ fn insert_registry_src_row(
 
 #[test]
 fn active_registry_src_with_fresh_db_usage_is_not_purge_selected() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path();
     let now: i64 = 2_000_000_000;
     let threshold_seconds: i64 = 30 * 86_400;
@@ -482,14 +482,14 @@ fn active_registry_src_with_fresh_db_usage_is_not_purge_selected() {
 // run, so the window is real.
 #[test]
 fn remove_target_dir_treats_a_missing_directory_as_success() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     super::remove_target_dir(&temp.path().join("already-gone"))
         .expect("an absent target/ is not a purge failure");
 }
 
 #[test]
 fn remove_target_dir_still_removes_a_real_tree() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = temp.path().join("target");
     std::fs::create_dir_all(target.join("debug")).expect("mkdir");
     std::fs::write(target.join("debug/blob.bin"), b"x").expect("write");

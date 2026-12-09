@@ -13,7 +13,7 @@ pub(super) struct FinishedOutput {
 
 pub(super) fn publish_session_failure(root: &Path, id: &str, error: &io::Error) -> io::Result<()> {
     let session = root.join("sessions").join(id);
-    let mut staging = tempfile::NamedTempFile::new_in(&session)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(&session)?;
     let message: String = error.to_string().chars().take(1024).collect();
     staging.write_all(message.as_bytes())?;
     staging.persist(session.join("failure.txt"))?;

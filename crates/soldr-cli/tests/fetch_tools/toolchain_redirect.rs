@@ -158,8 +158,8 @@ fn redirect_manifest(origins: &[&str]) -> String {
     .to_string()
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -246,7 +246,7 @@ fn redirect_manifest_is_cached_and_reused_when_unreachable() {
         &redirect_manifest(&["https://zackees.github.io/soldr-toolchain/"]),
     )]);
     let manifest_url = server.url("/soldr-redirect.v1.json");
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cache = dir.path().join(REDIRECT_CACHE_FILE_NAME);
     let expected = vec![
         "https://zackees.github.io/soldr-toolchain".to_string(),

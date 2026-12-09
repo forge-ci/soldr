@@ -413,7 +413,7 @@ pub(super) async fn fetch_repo_binary_with_paths(
                     "soldr: transient error fetching {cache_name} from {}/{} (attempt {attempt}/{}): {err}; retrying in {:?}",
                     repo.owner, repo.repo, REPO_FETCH_ATTEMPTS, backoff,
                 );
-                tokio::time::sleep(backoff).await;
+                kernal_api::rt::tokio::time::sleep(backoff).await;
                 backoff = backoff.saturating_mul(2);
                 attempt += 1;
             }

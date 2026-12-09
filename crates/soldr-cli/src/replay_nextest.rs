@@ -326,7 +326,7 @@ mod tests {
             &InheritedProvenance::capture()
         )
         .is_err());
-        let dir = tempfile::tempdir().expect("temporary directory");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temporary directory");
         let missing = dir.path().join("missing-runner");
         assert!(run(&missing, &version, &InheritedProvenance::capture()).is_err());
     }

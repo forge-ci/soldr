@@ -37,7 +37,7 @@ name = "fs_set_times"
 path = "src/lib.rs"
 
 [dependencies.io-lifetimes]
-version = "2.0.0"
+version = "3.0.1"
 default-features = false
 
 [target."cfg(not(windows))".dependencies.rustix]

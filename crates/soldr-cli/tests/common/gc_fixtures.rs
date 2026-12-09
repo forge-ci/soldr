@@ -44,7 +44,7 @@ pub(crate) fn seed_gc_candidate(cache_root: &Path, label: &str) -> PathBuf {
     // change. A fixture meaning "this is reclaimable" has to say so on both
     // signals; before, it could rely on the mtime being ignored.
     let cold = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
-    filetime::set_file_mtime(&target, filetime::FileTime::from_system_time(cold))
+    kernal_api::fs::set_file_mtime(&target, kernal_api::fs::FileTime::from_system_time(cold))
         .expect("failed to backdate target mtime");
     target
 }
@@ -96,7 +96,7 @@ pub(crate) fn seed_gc_file_candidate(cache_root: &Path, label: &str) -> PathBuf 
     // change. A fixture meaning "this is reclaimable" has to say so on both
     // signals; before, it could rely on the mtime being ignored.
     let cold = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
-    filetime::set_file_mtime(&target, filetime::FileTime::from_system_time(cold))
+    kernal_api::fs::set_file_mtime(&target, kernal_api::fs::FileTime::from_system_time(cold))
         .expect("failed to backdate target mtime");
     target
 }

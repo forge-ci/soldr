@@ -76,7 +76,7 @@ fn phase_labels_are_stable_snake_case_identifiers() {
 /// line naming the phase it entered and never left.
 #[test]
 fn a_hang_leaves_the_completed_phases_on_disk() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::new();
     recorder.attach_log(dir.path());
 
@@ -101,7 +101,7 @@ fn a_hang_leaves_the_completed_phases_on_disk() {
 /// attribute a slow cold start to one phase rather than to the sum.
 #[test]
 fn total_ms_is_cumulative_while_phase_ms_is_not() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::new();
     recorder.attach_log(dir.path());
 
@@ -127,7 +127,7 @@ fn total_ms_is_cumulative_while_phase_ms_is_not() {
 /// degrades to stderr-only rather than failing or panicking.
 #[test]
 fn an_unopenable_log_degrades_to_stderr_instead_of_failing() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // A path whose "parent" is a regular file: `create_dir_all` cannot succeed.
     let blocker = dir.path().join("not-a-dir");
     std::fs::write(&blocker, b"x").expect("write blocker");
@@ -144,7 +144,7 @@ fn an_unopenable_log_degrades_to_stderr_instead_of_failing() {
 /// order they happened.
 #[test]
 fn phases_before_the_log_is_attached_are_not_backfilled() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::new();
 
     recorder.phase(phase::TOKIO_RUNTIME);
@@ -163,7 +163,7 @@ fn phases_before_the_log_is_attached_are_not_backfilled() {
 fn resuming_counts_time_that_elapsed_before_the_recorder_existed() {
     let started = std::time::Instant::now();
     std::thread::sleep(std::time::Duration::from_millis(25));
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::resuming(started);
     recorder.attach_log(dir.path());
 
@@ -181,7 +181,7 @@ fn resuming_counts_time_that_elapsed_before_the_recorder_existed() {
 /// so it must NOT advance the phase clock the way `phase` does.
 #[test]
 fn a_sub_phase_does_not_consume_the_phase_it_breaks_down() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::new();
     recorder.attach_log(dir.path());
 
@@ -213,7 +213,7 @@ fn a_sub_phase_does_not_consume_the_phase_it_breaks_down() {
 /// concurrency working.
 #[test]
 fn a_sub_phase_may_exceed_the_phase_it_belongs_to() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut recorder = BringupRecorder::new();
     recorder.attach_log(dir.path());
 

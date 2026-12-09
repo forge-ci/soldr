@@ -196,7 +196,7 @@ fn write_manifest_fixture(dir: &std::path::Path, targets: Option<&[&str]>) -> St
 
 #[test]
 fn declared_targets_produce_one_clippy_per_target() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let manifest = write_manifest_fixture(
         tmp.path(),
         Some(&["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]),
@@ -268,7 +268,7 @@ fn cross_dylint_checks_each_selected_target_with_the_host_pass_first() {
 
 #[test]
 fn no_declared_targets_behaves_exactly_like_today() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let manifest = write_manifest_fixture(tmp.path(), None);
     let plan = LintPlan::parse(&strings(&["rust", "--manifest-path", &manifest])).unwrap();
     let cross = plan.resolve_cross_targets().unwrap();
@@ -305,7 +305,7 @@ fn host_only_flag_gives_todays_steps_exactly() {
 
 #[test]
 fn explicit_target_overrides_the_declared_list() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let manifest = write_manifest_fixture(tmp.path(), Some(&["x86_64-unknown-linux-musl"]));
     let plan = LintPlan::parse(&strings(&[
         "rust",
@@ -384,7 +384,7 @@ fn an_unknown_target_names_the_lint_surface_exactly_once() {
 #[test]
 fn canonical_lint_clippy_argv_equals_the_front_door_command() {
     use crate::cargo_front_door::canonical::{command, CompilingVerb};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     for selection in [
         "features = 'all'\npackages = 'workspace'\nexclude = ['skip']",
         "features = ['b', 'a']\npackages = ['b', 'a']\ndefault-features = false\ndev-targets = false\ntarget = 'implicit'",
@@ -405,7 +405,7 @@ fn canonical_lint_clippy_argv_equals_the_front_door_command() {
 
 #[test]
 fn canonical_lint_without_profile_keeps_historical_argv() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
     let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
@@ -415,7 +415,7 @@ fn canonical_lint_without_profile_keeps_historical_argv() {
 
 #[test]
 fn canonical_lint_keeps_argument_boundaries_and_cross_target_selection() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace.metadata.soldr.cargo]\nclippy-args = ['--cfg', 'value with spaces']",

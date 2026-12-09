@@ -23,6 +23,7 @@
 
 use super::backend_handle_adoption::read_broker_route_claim;
 use crate::core::SoldrPaths;
+use kernal_api::log::tracing;
 use running_process::broker::backend_handle::{BackendHandle, BackendHandleError, DaemonProcess};
 use running_process::broker::protocol::Endpoint;
 use std::fmt;

@@ -3,7 +3,7 @@
 //! Long-running soldr processes (the daemon, the broker) fan a single "stop
 //! now" event out to several independent loops: an accept loop, a route
 //! reaper, an RSS watchdog, a maintenance scheduler. A bare
-//! [`tokio::sync::Notify`] is the wrong primitive for that shape, and gets it
+//! [`kernal_api::rt::tokio::sync::Notify`] is the wrong primitive for that shape, and gets it
 //! wrong *silently*:
 //!
 //! * `notify_one()` wakes exactly **one** waiter. With N loops parked on the
@@ -17,7 +17,7 @@
 //!
 //! [`ShutdownSignal`] pairs `notify_waiters()` with a latching flag, which is
 //! what makes it correct for *both* hazards and cancel-safe inside a
-//! `tokio::select!`: a waiter dropped mid-`wait()` (because a sibling select
+//! `kernal_api::rt::tokio::select!`: a waiter dropped mid-`wait()` (because a sibling select
 //! branch won) re-reads the flag on its next pass instead of parking on a
 //! notification that already happened.
 //!
@@ -27,7 +27,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::sync::Notify;
+use kernal_api::rt::tokio::sync::Notify;
 
 /// A latching, broadcast, one-shot shutdown signal.
 ///
@@ -74,7 +74,7 @@ impl ShutdownSignal {
             // point either sets the flag we are about to read, or wakes the
             // future we already registered.
             let notified = self.notify.notified();
-            tokio::pin!(notified);
+            kernal_api::rt::tokio::pin!(notified);
             notified.as_mut().enable();
             if self.is_requested() {
                 return;

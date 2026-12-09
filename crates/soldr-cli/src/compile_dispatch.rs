@@ -324,7 +324,7 @@ mod refusal_tests {
 
     #[test]
     fn a_fatal_refusal_prints_the_block_once_per_build_then_one_line() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
         let error = refusal(true, false);
 

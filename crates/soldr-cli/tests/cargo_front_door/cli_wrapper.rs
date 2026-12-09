@@ -23,7 +23,7 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
         return;
     }
     let real = rustup_which(tool);
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = fixture.path().join("cache");
     let home = fixture.path().join("home");
     let poison = fixture.path().join("poison-path");

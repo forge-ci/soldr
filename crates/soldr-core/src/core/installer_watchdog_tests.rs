@@ -305,7 +305,7 @@ fn watchdog_terminates_the_installer_process_group() {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let descendant_pid_file = temp.path().join("descendant.pid");
     let mut command = Command::new("sh");
     command

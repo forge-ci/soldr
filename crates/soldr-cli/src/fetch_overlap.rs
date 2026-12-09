@@ -54,6 +54,7 @@
 //! other soldr command spawn no fetch subprocess. That property is
 //! pinned by `tests/broker/cli_build_fetch_overlap.rs`.
 
+use kernal_api::log::tracing;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
@@ -67,7 +68,7 @@ pub const FETCH_OVERLAP_ENV_VAR: &str = "SOLDR_FETCH_OVERLAP";
 /// [`spawn_for_blessed_build`]; await [`DepPrefetch::join`] before the
 /// main cargo build spawns.
 pub(crate) struct DepPrefetch {
-    child: tokio::process::Child,
+    child: kernal_api::rt::tokio::process::Child,
     started: Instant,
 }
 
@@ -146,7 +147,7 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let mut command = tokio::process::Command::from(command);
+    let mut command = kernal_api::rt::tokio::process::Command::from(command);
     command.kill_on_drop(true);
     // soldr#3098: spawns share, staged writes exclude.
     let spawned = {
@@ -279,10 +280,8 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    fn project_with_lockfile(label: &str) -> tempfile::TempDir {
-        let dir = tempfile::Builder::new()
-            .prefix(label)
-            .tempdir()
+    fn project_with_lockfile(label: &str) -> kernal_api::fs::TemporaryDirectory {
+        let dir = kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), label)
             .expect("tempdir");
         std::fs::write(dir.path().join("Cargo.lock"), "version = 3\n").expect("write lock");
         dir
@@ -436,10 +435,9 @@ mod tests {
 
     #[test]
     fn prefetch_does_not_require_a_lockfile() {
-        let dir = tempfile::Builder::new()
-            .prefix("fo-nolock")
-            .tempdir()
-            .expect("tempdir");
+        let dir =
+            kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "fo-nolock")
+                .expect("tempdir");
         let plan = plan_prefetch(
             &args(&["build", "--target", TARGET]),
             TARGET,

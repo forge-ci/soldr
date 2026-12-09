@@ -94,8 +94,8 @@ pub(crate) fn sweep_stale(dir: &std::path::Path) {
 mod tests {
     use super::*;
 
-    fn paths() -> (tempfile::TempDir, SoldrPaths) {
-        let temp = tempfile::tempdir().unwrap();
+    fn paths() -> (kernal_api::fs::TemporaryDirectory, SoldrPaths) {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         (temp, paths)
     }

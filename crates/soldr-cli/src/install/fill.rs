@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn concurrent_acquires_of_same_entry_both_yield_complete_tree() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let cache_dir = tmp.path().join("host/owner/repo@abc");
         let (a_paused_tx, a_paused_rx) = mpsc::channel::<()>();
         let (b_paused_tx, b_paused_rx) = mpsc::channel::<()>();
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn stale_partial_entry_is_replaced() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let cache_dir = tmp.path().join("repo@abc");
         cache::mark_partial(&cache_dir).unwrap();
         std::fs::write(cache_dir.join("junk"), b"x").unwrap();

@@ -465,25 +465,25 @@ impl Barrier {
 
 /// Drive `future` to completion on `runtime`, at most `bound`.
 pub fn block_on_for<F: std::future::Future>(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &kernal_api::rt::tokio::runtime::Runtime,
     future: F,
     bound: Duration,
 ) -> Result<F::Output, WaitError> {
     #[allow(clippy::disallowed_methods)]
     runtime
-        .block_on(async { tokio::time::timeout(bound, future).await })
+        .block_on(async { kernal_api::rt::tokio::time::timeout(bound, future).await })
         .map_err(|_| WaitError::TimedOut(bound))
 }
 
 /// Bridge from a blocking worker to an async operation with a time limit.
 pub fn block_on_handle_for<F: std::future::Future>(
-    runtime: &tokio::runtime::Handle,
+    runtime: &kernal_api::rt::tokio::runtime::Handle,
     future: F,
     bound: Duration,
 ) -> Result<F::Output, WaitError> {
     #[allow(clippy::disallowed_methods)]
     runtime
-        .block_on(async { tokio::time::timeout(bound, future).await })
+        .block_on(async { kernal_api::rt::tokio::time::timeout(bound, future).await })
         .map_err(|_| WaitError::TimedOut(bound))
 }
 

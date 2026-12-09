@@ -3,8 +3,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{ambient_authority, fs};
+use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use kernal_api::hash::Sha256Hasher;
 
 use crate::platform::wait;
@@ -193,20 +192,20 @@ pub(super) fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     }
     for name in paths {
         let path = relative_path(name)?;
-        let metadata = match directory.symlink_metadata(path) {
+        let kind = match directory.path_kind(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        let symlink = metadata.is_symlink();
+        let symlink = kind == ContextPathKind::Symlink;
         let data = if symlink {
-            let target = directory.read_link_contents(path)?;
+            let target = directory.read_link(path)?;
             let target = target
                 .to_str()
                 .ok_or_else(|| io::Error::other("symlink target must be UTF-8"))?;
             relative_path(target)?;
             target.as_bytes().to_vec()
-        } else if metadata.is_file() {
+        } else if kind == ContextPathKind::RegularFile {
             read_worktree_file(&directory, path, remaining.min(super::wire::MAX_FRAME))?
         } else {
             return Err(io::Error::other(format!(
@@ -234,9 +233,13 @@ pub(super) fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     })
 }
 
-fn read_worktree_file(directory: &fs::Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
+fn read_worktree_file(
+    directory: &ScopedDirectory,
+    path: &Path,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    let mut options = ScopedOpenOptions::new();
+    options.read(true).no_follow();
     let file = directory.open_with(path, &options)?;
     let mut data = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut data)?;
@@ -337,7 +340,7 @@ mod tests {
 
     #[test]
     fn remote_worktree_snapshot_without_base_commit_preserves_git_ignores() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = workspace.path();
         git(root, &["init"]).unwrap();
         std::fs::write(root.join(".gitignore"), "/private\n").unwrap();
@@ -358,7 +361,7 @@ mod tests {
 
     #[test]
     fn remote_worktree_snapshot_captures_edits_and_excludes_ignored_files() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = workspace.path();
         git(root, &["init"]).unwrap();
         std::fs::write(root.join(".gitignore"), "/ignored\n").unwrap();

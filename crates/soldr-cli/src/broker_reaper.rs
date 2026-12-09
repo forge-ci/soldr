@@ -781,9 +781,9 @@ pub(crate) async fn run_route_reaper(
     let mut last_disk_sweep: Option<Instant> = None;
     let mut retry_retired_cache = false;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             () = shutdown.wait() => return,
-            _ = tokio::time::sleep(REAP_SWEEP_INTERVAL) => {}
+            _ = kernal_api::rt::tokio::time::sleep(REAP_SWEEP_INTERVAL) => {}
         }
         // soldr#3815: an orphaned broker's table is stale by construction;
         // reaping from it kills daemons the live broker's clients are using.
@@ -802,7 +802,7 @@ pub(crate) async fn run_route_reaper(
         let sweep_owners = Arc::clone(&route_owners);
         let sweep_registry = Arc::clone(&registry);
         let (reaped, removed_images, disk, cache, dead_endpoints) =
-            tokio::task::spawn_blocking(move || {
+            kernal_api::rt::tokio::task::spawn_blocking(move || {
                 let reaped = reap_orphaned_routes(&sweep_owners, &sweep_registry, grace);
                 // soldr#3572: reclaim route endpoint sockets no live daemon is
                 // listening on. Shares this sweep because it is the same moment a

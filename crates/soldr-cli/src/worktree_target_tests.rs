@@ -31,7 +31,7 @@ fn a_target_outside_every_checkout_is_not_shared() {
 fn a_nested_worktree_inheriting_the_parent_target_dir_is_detected() {
     // The soldr#3092 shape: a worktree nested under the main checkout with no
     // config of its own picks up the parent's `[build] target-dir`.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let parent = tmp.path().join("repo");
     let nested = parent.join(".worktrees").join("agent-1");
     std::fs::create_dir_all(parent.join(".git")).unwrap();

@@ -42,17 +42,17 @@ fn canonical_profile_present_absent_fallback_and_workspace_precedence() {
         ("[package.metadata.soldr.cargo]\nenforce = 'refuse'\n[workspace.metadata.soldr.cargo]\nenforce = 'off'", Some(CanonicalEnforce::Off)),
         ("[workspace.metadata.soldr]\ntargets = []\n[package.metadata.soldr.cargo]\nenforce = 'refuse'", None),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(dir.path().join("Cargo.toml"), body).unwrap();
         assert_eq!(profile_from(dir.path()).unwrap().map(|(p, _)| p.enforce), expected, "{body}");
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     assert!(profile_from(dir.path()).unwrap().is_none());
 }
 
 #[test]
 fn canonical_profile_finds_workspace_from_member_and_explicit_pointer() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path().join("workspace");
     let member = root.join("a");
     std::fs::create_dir_all(&member).unwrap();
@@ -121,7 +121,7 @@ fn canonical_profile_enum_errors_name_the_key_and_allowed_values() {
 
 #[test]
 fn canonical_profile_reports_malformed_manifest() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(dir.path().join("Cargo.toml"), "[broken").unwrap();
     assert!(profile_from(dir.path())
         .unwrap_err()

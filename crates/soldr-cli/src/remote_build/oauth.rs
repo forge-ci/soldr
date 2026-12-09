@@ -4,9 +4,9 @@ use std::io;
 use std::time::Duration;
 
 use kernal_api::p2p::PeerId;
+use kernal_api::rt::tokio::time::{sleep, timeout_at, Instant};
 use serde::{Deserialize, Serialize};
 use soldr_fetch::fetch::ForgeSignalClient;
-use tokio::time::{sleep, timeout_at, Instant};
 
 pub(super) const SIGNAL: &str = ForgeSignalClient::ORIGIN;
 

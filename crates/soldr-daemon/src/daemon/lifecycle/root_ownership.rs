@@ -5,6 +5,7 @@
 
 use crate::core::SoldrPaths;
 use crate::daemon::other_generations::{recorded_generation_owners, GenerationOwner};
+use kernal_api::log::tracing;
 use std::fs::{self, OpenOptions};
 use std::time::{Duration, Instant};
 

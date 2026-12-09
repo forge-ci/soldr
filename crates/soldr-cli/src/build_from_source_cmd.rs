@@ -282,7 +282,7 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     })?;
     std::fs::create_dir_all(parent)?;
 
-    let staging = tempfile::tempdir_in(parent).map_err(|e| {
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(parent).map_err(|e| {
         SoldrError::Other(format!(
             "build-from-source: failed to create staging dir under {}: {e}",
             parent.display()
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn unsupported_tool_errors_with_directive() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
         let err = resolve_plan(
             "cargo-foo",
@@ -581,7 +581,7 @@ mod tests {
         // exact triple since the test harness host varies across CI
         // matrices, but the result should round-trip through
         // `TargetTriple::from_triple` (i.e. be a real triple).
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
         let plan = resolve_plan("crgx", None, None, &paths).expect("resolve must succeed");
         let host = TargetTriple::detect().expect("host detect").triple();
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn version_defaults_to_known_tools_pinned() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
 
         let crgx = resolve_plan(
@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn cached_build_validation_rejects_partial_missing_and_mismatched_sidecars() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
         let plan = resolve_plan(
             "dylint-link",
@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn windows_triple_uses_exe_suffix() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
         let plan = resolve_plan(
             "crgx",
@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn invalid_triple_rejected_at_parse_time() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = synthetic_paths(tmp.path());
         let err = resolve_plan("crgx", Some("not-a-real-triple".to_string()), None, &paths)
             .expect_err("bogus triple must error");

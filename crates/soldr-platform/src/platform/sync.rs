@@ -1,6 +1,6 @@
 //! Soldr's concurrency primitives: every wait is bounded (soldr#3836).
 //!
-//! Raw `std::sync` / `parking_lot` / `tokio::sync` locks can wait forever, and
+//! Raw `std::sync` / `parking_lot` / `kernal_api::rt::tokio::sync` locks can wait forever, and
 //! a wait that never ends is invisible: on 2026-10-16 a lock guard held across
 //! a blocking child wait wedged the soldr daemon for half an hour while every
 //! build on the host stalled, with no log line naming the culprit. The
@@ -556,12 +556,12 @@ impl<T: ?Sized> DerefMut for RwLockWriteGuard<'_, T> {
 /// [`AsyncMutex::lock_for`]).
 #[derive(Debug, Default)]
 pub struct AsyncMutex<T: ?Sized> {
-    inner: tokio::sync::Mutex<T>,
+    inner: kernal_api::rt::tokio::sync::Mutex<T>,
 }
 
 /// Guard for [`AsyncMutex`].
 pub struct AsyncMutexGuard<'a, T: ?Sized> {
-    guard: tokio::sync::MutexGuard<'a, T>,
+    guard: kernal_api::rt::tokio::sync::MutexGuard<'a, T>,
     _ticket: Ticket,
 }
 
@@ -569,7 +569,7 @@ impl<T> AsyncMutex<T> {
     /// Create an unlocked async mutex.
     pub fn new(value: T) -> Self {
         Self {
-            inner: tokio::sync::Mutex::new(value),
+            inner: kernal_api::rt::tokio::sync::Mutex::new(value),
         }
     }
 
@@ -605,7 +605,7 @@ impl<T: ?Sized> AsyncMutex<T> {
         let site = Location::caller();
         async move {
             let start = Instant::now();
-            let guard = tokio::time::timeout(timeout, self.inner.lock())
+            let guard = kernal_api::rt::tokio::time::timeout(timeout, self.inner.lock())
                 .await
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
@@ -654,18 +654,18 @@ impl<T: ?Sized> DerefMut for AsyncMutexGuard<'_, T> {
 /// An async reader-writer lock with the same two flavors.
 #[derive(Debug, Default)]
 pub struct AsyncRwLock<T: ?Sized> {
-    inner: tokio::sync::RwLock<T>,
+    inner: kernal_api::rt::tokio::sync::RwLock<T>,
 }
 
 /// Shared guard for [`AsyncRwLock`].
 pub struct AsyncRwLockReadGuard<'a, T: ?Sized> {
-    guard: tokio::sync::RwLockReadGuard<'a, T>,
+    guard: kernal_api::rt::tokio::sync::RwLockReadGuard<'a, T>,
     _ticket: Ticket,
 }
 
 /// Exclusive guard for [`AsyncRwLock`].
 pub struct AsyncRwLockWriteGuard<'a, T: ?Sized> {
-    guard: tokio::sync::RwLockWriteGuard<'a, T>,
+    guard: kernal_api::rt::tokio::sync::RwLockWriteGuard<'a, T>,
     _ticket: Ticket,
 }
 
@@ -673,7 +673,7 @@ impl<T> AsyncRwLock<T> {
     /// Create an unlocked async reader-writer lock.
     pub fn new(value: T) -> Self {
         Self {
-            inner: tokio::sync::RwLock::new(value),
+            inner: kernal_api::rt::tokio::sync::RwLock::new(value),
         }
     }
 }
@@ -720,7 +720,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
         let site = Location::caller();
         async move {
             let start = Instant::now();
-            let guard = tokio::time::timeout(timeout, self.inner.read())
+            let guard = kernal_api::rt::tokio::time::timeout(timeout, self.inner.read())
                 .await
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
@@ -743,7 +743,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
         let site = Location::caller();
         async move {
             let start = Instant::now();
-            let guard = tokio::time::timeout(timeout, self.inner.write())
+            let guard = kernal_api::rt::tokio::time::timeout(timeout, self.inner.write())
                 .await
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),

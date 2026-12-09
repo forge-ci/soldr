@@ -35,7 +35,7 @@ fn apple_spec_carries_target_and_sdk_and_keeps_lld_link_only() {
 
 #[test]
 fn msvc_spec_lists_existing_sdk_dirs_only() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let xwin = tmp.path();
     for dir in [
         "crt/include",
@@ -85,7 +85,7 @@ fn drivers_are_content_addressed_and_idempotent() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("root"));
     let bin = tmp.path().join("llvm");
     std::fs::create_dir_all(&bin).unwrap();
@@ -113,7 +113,7 @@ fn drivers_are_content_addressed_and_idempotent() {
 fn drivers_sit_beside_the_llvm_binutils_cmake_needs() {
     // soldr#3806: without llvm-ranlib beside the driver, CMake used the host
     // GNU ranlib and corrupted a Mach-O static archive.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("root"));
     let bin = tmp.path().join("llvm");
     std::fs::create_dir_all(&bin).unwrap();
@@ -137,7 +137,7 @@ fn drivers_sit_beside_the_llvm_binutils_cmake_needs() {
 
 #[test]
 fn msvc_objects_name_the_crt_and_link_only_flags_stay_in_the_config() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let spec = msvc_spec(
         "x86_64-pc-windows-msvc",
         tmp.path(),
@@ -151,7 +151,7 @@ fn msvc_objects_name_the_crt_and_link_only_flags_stay_in_the_config() {
 
 #[test]
 fn msvc_defaultlib_case_overlay_reaches_both_drivers_and_direct_linker() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let libs = tmp.path().join("crt/lib/x86_64");
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::write(libs.join("msvcrt.lib"), "archive").unwrap();
@@ -171,7 +171,7 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("root"));
     let bin = tmp.path().join("llvm/bin");
     let xwin = tmp.path().join("sdk with spaces");
@@ -217,7 +217,7 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
 
 #[test]
 fn msvc_resource_headers_precede_sdk_in_both_modes_and_keep_overlay() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let sdk = tmp.path().join("SDK with spaces");
     std::fs::create_dir_all(sdk.join("crt/include")).unwrap();
     std::fs::write(sdk.join("crt/include/intrin.h"), "#pragma once\n").unwrap();
@@ -289,7 +289,7 @@ fn real_clang_cl_config_keeps_libpaths_out_of_compile_only_inputs() {
         eprintln!("skip: real CL parser regression needs Clang 21+, found {version}");
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let sdk = temp.path().join("SDK with spaces");
     std::fs::create_dir_all(sdk.join("crt/lib/x86_64")).unwrap();
     let spec = msvc_spec("x86_64-pc-windows-msvc", &sdk, temp.path()).unwrap();
@@ -343,7 +343,7 @@ fn incomplete_driver_dir_is_replaced() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("root"));
     let bin = tmp.path().join("llvm");
     std::fs::create_dir_all(&bin).unwrap();

@@ -6,7 +6,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _};
 pub fn bind_listener(
     endpoint: &str,
     backlog: i32,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
     if let Some(parent) = std::path::Path::new(endpoint).parent() {
         running_process::broker::secure_dir::ensure_private_dir(parent)?;
     }
@@ -19,16 +19,16 @@ pub fn bind_listener(
 fn create_listener(
     endpoint: &str,
     backlog: i32,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
-    use interprocess::local_socket::ListenerOptions;
-    use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+    use kernal_api::ipc::raw::local_socket::ListenerOptions;
+    use kernal_api::ipc::raw::os::unix::local_socket::ListenerOptionsExt as _;
 
     let name = running_process::broker::server::singleton_bind::wrap_socket_name(endpoint)
         .map_err(io::Error::other)?;
     let listener = ListenerOptions::new()
         .name(name)
         .mode(0o600)
-        .create_tokio_as::<interprocess::os::unix::uds_local_socket::tokio::Listener>()?;
+        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>()?;
     if unsafe { libc::listen(listener.as_fd().as_raw_fd(), backlog) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -49,15 +49,15 @@ fn map_bind_singleton_error(
 }
 
 pub fn duplicate_stream(
-    stream: &interprocess::local_socket::tokio::Stream,
-) -> io::Result<interprocess::local_socket::Stream> {
-    let interprocess::local_socket::tokio::Stream::UdSocket(stream) = stream;
+    stream: &kernal_api::ipc::raw::local_socket::tokio::Stream,
+) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
+    let kernal_api::ipc::raw::local_socket::tokio::Stream::UdSocket(stream) = stream;
     let duplicated = unsafe { libc::fcntl(stream.as_fd().as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if duplicated < 0 {
         return Err(io::Error::last_os_error());
     }
     let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(duplicated) };
-    Ok(interprocess::os::unix::uds_local_socket::Stream::from(owned).into())
+    Ok(kernal_api::ipc::raw::os::unix::uds_local_socket::Stream::from(owned).into())
 }
 
 pub fn retire_endpoint(endpoint: &str) {

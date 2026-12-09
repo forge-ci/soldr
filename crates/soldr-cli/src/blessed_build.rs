@@ -117,7 +117,7 @@ pub async fn prepare(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
     {
-        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
 
     let target_triple_canonical = target_triple.to_ascii_lowercase();
@@ -145,7 +145,7 @@ pub async fn prepare(
         // that delegates to it). On a transient catalogue failure,
         // `soldr build` can still fall through to cargo-xwin's live SDK
         // download; nextest archive callers require this cache explicitly.
-        let (llvm_result, xwin_result) = tokio::join!(
+        let (llvm_result, xwin_result) = kernal_api::rt::tokio::join!(
             crate::fetch::ensure_llvm_toolchain(paths),
             crate::fetch::xwin_cache::ensure_xwin_cache(paths, target_triple)
         );

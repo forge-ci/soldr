@@ -8,7 +8,7 @@ fn reaps_a_detached_process_that_kept_the_private_tmpdir() {
     if !crate::memory::is_linux() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let tmpdir = dir.path().as_os_str();
     // Double-fork through `sh` + `setsid`, like a daemon: the survivor is
     // neither our child nor in our process group.
@@ -51,8 +51,8 @@ fn leaves_processes_with_another_tmpdir_alone() {
     if !crate::memory::is_linux() {
         return;
     }
-    let mine = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
+    let mine = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let other = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let mut child = Command::new("sleep")
         .arg("300")
         .env("TMPDIR", other.path())

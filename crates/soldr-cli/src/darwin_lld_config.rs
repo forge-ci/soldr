@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn config_file_holds_only_the_linker_selection() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let cfg = ensure_lld_config(&paths).expect("config written");
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), LLD_CONFIG_BODY);
@@ -59,7 +59,7 @@ mod tests {
     /// still selects lld. Runs against `SOLDR_LLVM_DIR`'s clang; skipped without it.
     #[test]
     fn real_clang_is_warning_free_on_compile_and_uses_lld_on_link() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
         let cfg = ensure_lld_config(&paths).expect("config written");
         let src = tmp.path().join("f.c");

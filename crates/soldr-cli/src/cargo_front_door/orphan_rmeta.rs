@@ -224,8 +224,12 @@ fn dep_info_targets(dep_info: &str) -> impl Iterator<Item = &str> {
 mod tests {
     use super::*;
 
-    fn profile_with_rmeta() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let root = tempfile::tempdir().expect("temp root");
+    fn profile_with_rmeta() -> (
+        kernal_api::fs::TemporaryDirectory,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
         let profile = root.path().join("debug");
         let deps = profile.join("deps");
         std::fs::create_dir_all(&deps).expect("deps");
@@ -261,7 +265,7 @@ mod tests {
     /// check result, not an orphan, and must survive a failed lint.
     #[test]
     fn prune_keeps_metadata_only_check_outputs_after_a_failed_lint() {
-        let root = tempfile::tempdir().expect("temp root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
         let deps = root.path().join("x86_64-unknown-linux-gnu/debug/deps");
         std::fs::create_dir_all(&deps).expect("deps");
         let check = deps.join("libsoup-1111.rmeta");

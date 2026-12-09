@@ -126,7 +126,7 @@ fn identity_is_scoped_to_soldr_version() {
 
 #[test]
 fn broker_routes_have_distinct_private_cache_roots() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let a = identity_for_route(Some("soldr-daemon-image-a"));
     let b = identity_for_route(Some("soldr-daemon-image-b"));
@@ -140,7 +140,7 @@ fn broker_routes_have_distinct_private_cache_roots() {
 
 #[test]
 fn embedded_root_rejects_a_cross_product_link() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("selected-product"));
     let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
@@ -175,7 +175,7 @@ fn embedded_root_rejects_a_cross_product_link() {
 
 #[test]
 fn embedded_version_root_rejects_a_cross_product_link() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("selected-product"));
     let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
@@ -206,7 +206,7 @@ fn embedded_version_root_rejects_a_cross_product_link() {
 
 #[test]
 fn exact_same_root_legacy_identity_wins_over_newer_siblings() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
@@ -232,7 +232,7 @@ fn exact_same_root_legacy_identity_wins_over_newer_siblings() {
 
 #[test]
 fn relocated_legacy_cache_uses_uniquely_newest_backend() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("relocated"));
     let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
@@ -283,7 +283,7 @@ fn save_load_restores_the_selected_private_subtree() {
         load, save, LoadOptions, SaveOptions, SaveProfile, DEFAULT_ZSTD_LEVEL,
     };
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cold = SoldrPaths::with_root(temp.path().join("cache-cold"));
     let warm = SoldrPaths::with_root(temp.path().join("cache-warm"));
     let identity = derive_identity();
@@ -369,14 +369,18 @@ fn successful_non_compiler_probe_is_rejected() {
 
 #[test]
 fn missing_compiler_probe_reports_path_and_spawn_error() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let compiler = temp.path().join("missing-compiler");
     let error = probe_working_compiler(&compiler).expect_err("missing compiler must fail");
     assert!(error.contains(&format!("path={}", compiler.display())));
     assert!(error.contains("spawn_error="));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
     use crate::cache_lib::save::{
@@ -399,7 +403,7 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
         rustc.display(),
         compiler_version.lines().next().unwrap_or("unknown version")
     );
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = temp.path().join("workspace");
     std::fs::create_dir_all(project.join("src")).expect("create source directory");
     // Enough code that rustc runs well past one 250 ms watchdog tick and its

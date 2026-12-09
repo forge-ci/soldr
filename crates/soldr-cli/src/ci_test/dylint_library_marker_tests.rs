@@ -59,7 +59,7 @@ fn populate_release_payload(target_directory: &Path) {
 
 #[test]
 fn marker_round_trips_through_record_and_evaluate() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("workspace");
     let target = temp.path().join("target-tree");
     write_lint_fixture(&root, "lint-a");
@@ -78,7 +78,7 @@ fn marker_round_trips_through_record_and_evaluate() {
 
 #[test]
 fn hash_changes_when_a_lint_src_file_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lint_fixture(root, "lint-a");
     let first = semantic_input_hash(root).unwrap();
@@ -88,7 +88,7 @@ fn hash_changes_when_a_lint_src_file_changes() {
 
 #[test]
 fn hash_changes_when_a_lint_cargo_lock_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lint_fixture(root, "lint-a");
     let first = semantic_input_hash(root).unwrap();
@@ -98,7 +98,7 @@ fn hash_changes_when_a_lint_cargo_lock_changes() {
 
 #[test]
 fn hash_changes_when_cargo_config_toml_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lint_fixture(root, "lint-a");
     let first = semantic_input_hash(root).unwrap();
@@ -112,7 +112,7 @@ fn hash_changes_when_cargo_config_toml_changes() {
 
 #[test]
 fn hash_ignores_ui_fixture_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     write_lint_fixture(root, "lint-a");
     let first = semantic_input_hash(root).unwrap();
@@ -130,7 +130,7 @@ fn hash_ignores_ui_fixture_changes() {
 
 #[test]
 fn no_skip_without_target_tree_payload() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("workspace");
     let target = temp.path().join("target-tree");
     write_lint_fixture(&root, "lint-a");
@@ -184,14 +184,14 @@ fn driver_identity_ignores_mtime_but_tracks_content() {
     // actions/cache tar (or re-fetches it), changing mtime while the bytes
     // stay identical. The identity must survive that and only change when
     // the bytes actually do.
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let driver_path = temp.path().join("dylint-driver");
     std::fs::write(&driver_path, b"same-length-a").unwrap();
     let first = hash_driver_file(&driver_path).unwrap();
 
-    filetime::set_file_mtime(
+    kernal_api::fs::set_file_mtime(
         &driver_path,
-        filetime::FileTime::from_unix_time(4_102_444_800, 0),
+        kernal_api::fs::FileTime::from_unix_time(4_102_444_800, 0),
     )
     .unwrap();
     let mtime_changed = hash_driver_file(&driver_path).unwrap();
@@ -210,7 +210,7 @@ fn driver_identity_ignores_mtime_but_tracks_content() {
 
 #[test]
 fn no_skip_when_compiler_identity_differs() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("workspace");
     let target = temp.path().join("target-tree");
     write_lint_fixture(&root, "lint-a");
@@ -237,7 +237,7 @@ fn default_is_off_even_on_an_exact_marker_hit() {
     // `skip_enabled` + `evaluate_with_skip_enabled` pair rather than
     // `std::env::set_var`, which is `unsafe` and would race the other tests
     // in this binary.
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("workspace");
     let target = temp.path().join("target-tree");
     write_lint_fixture(&root, "lint-a");

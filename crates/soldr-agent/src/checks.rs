@@ -28,8 +28,8 @@ impl Drop for ProcessGroup {
     }
 }
 pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
+    let mut stdout = kernal_api::fs::temporary_file()?;
+    let mut stderr = kernal_api::fs::temporary_file()?;
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -42,12 +42,12 @@ pub async fn probe(program: &str, args: &[String]) -> Result<Probe> {
             if let Some(status) = group.0.try_wait()? {
                 return Ok::<_, std::io::Error>(status);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    let result = tokio::time::timeout(PROBE_LIMIT, wait).await;
+    let result = kernal_api::rt::tokio::time::timeout(PROBE_LIMIT, wait).await;
     // Drop kills the entire group before reading output, including on timeout.
-    tokio::task::spawn_blocking(move || drop(group)).await?;
+    kernal_api::rt::tokio::task::spawn_blocking(move || drop(group)).await?;
     let (out, output_truncated) = read_output(&mut stdout)?;
     let (err, stderr_truncated) = read_output(&mut stderr)?;
     let (ok, result) = match result {
@@ -207,8 +207,10 @@ pub async fn collect(config: &Config) -> Vec<Check> {
             },
         }
     });
-    let (mut checks, (_, _, capacity_checks)) =
-        tokio::join!(futures_util::future::join_all(services), capacity(config));
+    let (mut checks, (_, _, capacity_checks)) = kernal_api::rt::tokio::join!(
+        kernal_api::rt::futures_util::future::join_all(services),
+        capacity(config)
+    );
     checks.extend(capacity_checks);
     for path in [std::path::Path::new("/"), config.soldr_root.as_path()] {
         let space = volume::free_bytes(path).and_then(|free| {

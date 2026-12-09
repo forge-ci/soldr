@@ -22,8 +22,10 @@ use crate::common::isolated_daemon::shared_daemon_copy;
 
 /// A parent directory holding several per-test roots, mirroring the real
 /// layout: each test's `TempDir` is a sibling under one temp root.
-fn parent_with_roots(count: usize) -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
-    let parent = tempfile::tempdir().expect("parent temp dir");
+fn parent_with_roots(
+    count: usize,
+) -> (kernal_api::fs::TemporaryDirectory, Vec<std::path::PathBuf>) {
+    let parent = kernal_api::fs::TemporaryDirectory::new().expect("parent temp dir");
     let roots = (0..count)
         .map(|index| {
             let root = parent.path().join(format!("test-root-{index}"));
@@ -57,7 +59,7 @@ fn staged_files(parent: &Path) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn many_test_roots_resolve_to_one_staged_copy() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let source = write_source(source_home.path(), b"pretend daemon binary");
     let (parent, roots) = parent_with_roots(4);
 
@@ -88,7 +90,7 @@ fn many_test_roots_resolve_to_one_staged_copy() {
 /// itself.
 #[test]
 fn a_rebuilt_source_is_not_served_from_the_old_staged_copy() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let source = write_source(source_home.path(), b"first build");
     let (parent, roots) = parent_with_roots(1);
 
@@ -120,7 +122,7 @@ fn a_rebuilt_source_is_not_served_from_the_old_staged_copy() {
 /// the write amplification rather than remove it.
 #[test]
 fn a_second_call_reuses_the_published_copy() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let source = write_source(source_home.path(), b"daemon");
     let (parent, roots) = parent_with_roots(1);
 
@@ -144,7 +146,7 @@ fn a_second_call_reuses_the_published_copy() {
 /// one would be deleted out from under the tests still linking to it.
 #[test]
 fn the_staged_copy_lives_outside_every_test_root() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let source = write_source(source_home.path(), b"daemon");
     let (_parent, roots) = parent_with_roots(2);
 
@@ -162,7 +164,7 @@ fn the_staged_copy_lives_outside_every_test_root() {
 /// per-test write amplification under a different name.
 #[test]
 fn publishing_leaves_no_pending_files() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let source = write_source(source_home.path(), b"daemon");
     let (parent, roots) = parent_with_roots(3);
     for root in &roots {
@@ -184,7 +186,7 @@ fn publishing_leaves_no_pending_files() {
 /// caching optimisation.
 #[test]
 fn a_missing_source_yields_none_rather_than_panicking() {
-    let source_home = tempfile::tempdir().expect("source home");
+    let source_home = kernal_api::fs::TemporaryDirectory::new().expect("source home");
     let (_parent, roots) = parent_with_roots(1);
     let absent = source_home.path().join("no-such-daemon");
     assert!(shared_daemon_copy(&absent, &roots[0]).is_none());

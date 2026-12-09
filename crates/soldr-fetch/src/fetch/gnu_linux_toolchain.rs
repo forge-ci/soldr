@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn validate_accepts_real_sysroot_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let toolchain = synth_toolchain(tmp.path(), "dir");
         validate(&toolchain).expect("real dirs must validate");
         assert!(!sysroot_has_wrong_flavor_link(&toolchain));
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn validate_names_remedy_for_non_traversable_sysroot_entry() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let toolchain = synth_toolchain(tmp.path(), "wrong-flavor");
         let err = validate(&toolchain).expect_err("wrong-flavor entry must fail");
         let message = err.to_string();
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn validate_reports_truly_missing_sysroot_dir() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let toolchain = synth_toolchain(tmp.path(), "absent");
         let err = validate(&toolchain).expect_err("absent entry must fail");
         let message = err.to_string();

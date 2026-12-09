@@ -27,10 +27,14 @@ fn soldr_admits_test_harnesses_explicitly() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
 async fn repeated_test_harness_compiles_hit_the_cache() {
     let rustc = crate::test_support::rustc_from_env_or_path();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = temp.path().join("workspace");
     std::fs::create_dir_all(project.join("src")).expect("create source directory");
     std::fs::write(

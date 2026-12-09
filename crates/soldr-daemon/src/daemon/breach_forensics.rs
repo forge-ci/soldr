@@ -35,7 +35,7 @@
 //!   always available to an unprivileged daemon. The kernel-capability gap
 //!   is recorded verbatim in the output JSON so a reader never mistakes the
 //!   approximation for the real thing.
-//! - **Task inventory has two tiers.** `tokio::runtime::Handle::metrics()`
+//! - **Task inventory has two tiers.** `kernal_api::rt::tokio::runtime::Handle::metrics()`
 //!   is stable, needs no feature flag, and always answers "how many workers,
 //!   how many alive tasks, how deep is the global queue" when this process
 //!   is inside a tokio runtime. Per-task detail (which task, how long
@@ -437,7 +437,7 @@ fn capture_task_inventory_impl(dir: &Path, console_record_path: Option<&Path>) -
 /// written (either because a tokio runtime was current, or because the
 /// write of an "unavailable" placeholder still counts as informative).
 fn write_tokio_runtime_json(dest: &Path) -> bool {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    let Ok(handle) = kernal_api::rt::tokio::runtime::Handle::try_current() else {
         return false;
     };
     let metrics = handle.metrics();
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn on_cpu_profile_without_perf_binary_is_unavailable() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let outcome = capture_on_cpu_profile_with(dir.path(), None);
         assert_exactly_one_some(&outcome);
         if Path::new("/proc/self").is_dir() {
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn on_cpu_profile_with_nonexistent_perf_bin_does_not_panic() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let outcome = capture_on_cpu_profile_with(
             dir.path(),
             Some(PathBuf::from("/nonexistent/path/to/perf-binary-xyz")),
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn off_cpu_approximation_writes_thread_samples_when_proc_available() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let outcome = capture_off_cpu_approximation(dir.path());
         if !Path::new("/proc/self/task").is_dir() {
             assert_exactly_one_some(&outcome);
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn task_inventory_without_feature_or_record_path_is_unavailable_with_reason() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         #[cfg(not(feature = "tokio-console"))]
         let outcome = capture_task_inventory(dir.path());
         #[cfg(feature = "tokio-console")]

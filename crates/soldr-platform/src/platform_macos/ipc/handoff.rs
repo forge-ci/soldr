@@ -11,15 +11,15 @@ use crate::platform::ipc::handoff::ReceivedFd;
 /// `FD_CLOEXEC` set, and the token bytes for the daemon to compare
 /// against the framed handoff offer.
 pub fn receive_unix_descriptor(
-    control: interprocess::local_socket::tokio::Stream,
+    control: kernal_api::ipc::raw::local_socket::tokio::Stream,
 ) -> io::Result<(
-    interprocess::local_socket::tokio::Stream,
+    kernal_api::ipc::raw::local_socket::tokio::Stream,
     ReceivedFd,
     [u8; running_process::broker::server::HANDOFF_TOKEN_BYTES],
 )> {
     use std::os::fd::{AsFd as _, AsRawFd as _};
 
-    let interprocess::local_socket::tokio::Stream::UdSocket(socket) = &control;
+    let kernal_api::ipc::raw::local_socket::tokio::Stream::UdSocket(socket) = &control;
     let socket_fd = socket.as_fd().as_raw_fd();
     let mut token = [0_u8; running_process::broker::server::HANDOFF_TOKEN_BYTES];
     let mut iov = libc::iovec {
@@ -89,7 +89,7 @@ pub fn receive_unix_descriptor(
 /// offer.
 pub fn session_stream_from_received_fd(
     fd: ReceivedFd,
-) -> io::Result<interprocess::local_socket::tokio::Stream> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Stream> {
     use std::os::fd::FromRawFd as _;
     let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd.raw() as i32) };
     // The broker can hand off a blocking descriptor. Tokio requires
@@ -97,7 +97,7 @@ pub fn session_stream_from_received_fd(
     let socket = std::os::unix::net::UnixStream::from(owned);
     socket.set_nonblocking(true)?;
     let owned = std::os::fd::OwnedFd::from(socket);
-    let stream = interprocess::os::unix::uds_local_socket::tokio::Stream::try_from(owned)?;
+    let stream = kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Stream::try_from(owned)?;
     Ok(stream.into())
 }
 
@@ -105,7 +105,7 @@ pub fn session_stream_from_received_fd(
 /// duplicated handle. Unreachable at runtime.
 pub fn named_pipe_stream_from_handle_value(
     _value: u64,
-) -> io::Result<interprocess::local_socket::tokio::Stream> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Stream> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "DuplicateHandle handoff does not exist on macOS",
@@ -134,10 +134,10 @@ pub fn send_test_handoff_descriptor(
     handoff_endpoint: &str,
     token: &[u8; running_process::broker::server::HANDOFF_TOKEN_BYTES],
 ) -> io::Result<(
-    interprocess::local_socket::Stream,
-    interprocess::local_socket::Stream,
+    kernal_api::ipc::raw::local_socket::Stream,
+    kernal_api::ipc::raw::local_socket::Stream,
 )> {
-    use interprocess::local_socket::traits::Stream as _;
+    use kernal_api::ipc::raw::local_socket::traits::Stream as _;
     use running_process::broker::server::handoff::{
         try_send_scm_rights_over, HandoffToken, ScmRightsAttempt, UnixFileDescriptor,
         UnixHandoffSocket,
@@ -146,7 +146,7 @@ pub fn send_test_handoff_descriptor(
 
     let name = running_process::broker::server::singleton_bind::wrap_socket_name(handoff_endpoint)
         .map_err(io::Error::other)?;
-    let control = interprocess::os::unix::uds_local_socket::Stream::connect(name)?;
+    let control = kernal_api::ipc::raw::os::unix::uds_local_socket::Stream::connect(name)?;
     let (daemon_side, client_side) = std::os::unix::net::UnixStream::pair()?;
     let attempt = ScmRightsAttempt::new(
         UnixFileDescriptor::new(daemon_side.as_raw_fd()),
@@ -159,6 +159,6 @@ pub fn send_test_handoff_descriptor(
     drop(daemon_side);
     Ok((
         control.into(),
-        interprocess::os::unix::uds_local_socket::Stream::from(client_side).into(),
+        kernal_api::ipc::raw::os::unix::uds_local_socket::Stream::from(client_side).into(),
     ))
 }

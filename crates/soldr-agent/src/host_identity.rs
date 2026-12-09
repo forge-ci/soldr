@@ -39,7 +39,7 @@ pub fn load_or_create(path: &Path) -> Result<HostKey> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut staged = kernal_api::fs::TemporaryFile::new_in(parent)?;
     soldr_platform::fs::permissions::restore_mode(staged.path(), Some(0o600))?;
     staged.write_all(&key.to_seed())?;
     staged.as_file().sync_all()?;

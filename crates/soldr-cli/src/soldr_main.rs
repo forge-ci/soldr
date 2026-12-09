@@ -403,7 +403,7 @@ fn block_on_exit_code<F>(future: F) -> i32
 where
     F: std::future::Future<Output = Result<i32, SoldrError>>,
 {
-    match tokio::runtime::Builder::new_multi_thread()
+    match kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {

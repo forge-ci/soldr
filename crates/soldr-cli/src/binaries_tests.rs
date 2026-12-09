@@ -6,7 +6,7 @@ use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
 #[test]
 fn managed_wrapper_shim_has_compiler_identity() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
 
     let wrapper = rustc_wrapper_shim_binary(&paths).expect("materialize wrapper shim");
@@ -24,7 +24,7 @@ fn managed_wrapper_shim_has_compiler_identity() {
 
 #[test]
 fn dylint_wrapper_shim_has_dedicated_identity() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let wrapper = dylint_wrapper_shim_binary(&paths).expect("materialize Dylint wrapper");
 
@@ -41,7 +41,7 @@ fn dylint_wrapper_shim_has_dedicated_identity() {
 
 #[test]
 fn native_compiler_shim_is_version_scoped() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let wrapper = zccache_soldr_shim_binary_at(&paths).expect("materialize native compiler shim");
 
@@ -59,7 +59,7 @@ fn native_compiler_shim_is_version_scoped() {
 
 #[test]
 fn native_compiler_shim_images_cannot_overwrite_each_other() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let first = root.path().join("soldr-image-a");
     let second = root.path().join("soldr-image-b");
@@ -92,7 +92,7 @@ fn relocated_runtime_alias_is_materialized_beside_current_exe() {
 
 #[test]
 fn ancestor_search_canonicalizes_the_user_home_boundary() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let home = temp.path().join("home");
     let nested = home.join("nested");
     std::fs::create_dir_all(home.join(".cargo")).expect("create global toolchain directory");
@@ -147,7 +147,7 @@ fn channel_scoped_lookup_uses_the_installer_watchdog_not_generic_silence() {
     let _lock = TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manager = root.path().join("fake-manager");
     let resolved = root.path().join("delayed-rustc");
     std::fs::write(&resolved, b"stub compiler").expect("resolved file");
@@ -248,14 +248,14 @@ fn sanitize_toolchain_for_path_replaces_unsafe_characters() {
 
 #[test]
 fn disk_cache_lookup_returns_none_when_uncached() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let scope = test_scope(root.path(), "x86_64-unknown-linux-gnu");
     assert!(disk_cache_lookup_in(root.path(), &scope, "nightly-2026-01-18", "rustc").is_none());
 }
 
 #[test]
 fn disk_cache_round_trips_a_resolved_path() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // The disk cache only trusts entries whose target file still
     // exists, so materialize a real file to point at.
     let resolved = root.path().join("rustc-real");
@@ -281,7 +281,7 @@ fn disk_cache_round_trips_a_resolved_path() {
 
 #[test]
 fn disk_cache_ignores_stale_entry_whose_target_is_gone() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let resolved = root.path().join("rustc-real");
     std::fs::write(&resolved, b"stub").expect("write stub binary");
     let scope = test_scope(root.path(), "x86_64-unknown-linux-gnu");
@@ -303,7 +303,7 @@ fn disk_cache_ignores_stale_entry_whose_target_is_gone() {
 
 #[test]
 fn toolchain_bin_memo_revalidates_and_evicts_stale_paths() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let scope = test_scope(root.path(), "x86_64-unknown-linux-gnu");
     let path = root.path().join("compiler");
     std::fs::write(&path, b"stub").expect("write binary");
@@ -319,7 +319,7 @@ fn toolchain_bin_memo_revalidates_and_evicts_stale_paths() {
 
 #[test]
 fn toolchain_bin_cache_scope_separates_homes_and_hosts() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let home_a = root.path().join("home-a");
     let home_b = root.path().join("home-b");
     let a = test_scope(&home_a, "x86_64-unknown-linux-gnu");
@@ -331,7 +331,7 @@ fn toolchain_bin_cache_scope_separates_homes_and_hosts() {
 
 #[test]
 fn toolchain_bin_cache_scope_absolutizes_relative_homes_per_cwd() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cwd_a = root.path().join("checkout-a");
     let cwd_b = root.path().join("checkout-b");
     std::fs::create_dir_all(&cwd_a).expect("cwd a");
@@ -388,7 +388,7 @@ fn toolchain_bin_cache_disabled_only_on_off_value() {
 
 #[test]
 fn a_binary_inside_the_managed_cargo_home_is_managed() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let managed = crate::fetch::managed_cargo_home(&paths);
     let binary = managed.join("bin").join("cargo");
@@ -400,7 +400,7 @@ fn a_binary_inside_the_managed_cargo_home_is_managed() {
 
 #[test]
 fn a_binary_inside_the_managed_rustup_home_is_managed() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let managed = crate::fetch::managed_rustup_home(&paths);
     let binary = managed
@@ -421,7 +421,7 @@ fn a_host_binary_never_reports_managed() {
     // RUSTUP_HOME. rustup then reports no default toolchain (#1768), and
     // more insidiously the home flip changes which rustc is used, so warm
     // builds recompile the world with nothing appearing to fail.
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let host = temp.path().join("host-toolchain").join("bin").join("cargo");
     std::fs::create_dir_all(host.parent().expect("parent")).expect("mkdir");
@@ -452,7 +452,7 @@ fn toolchain_bin_cache_scope_keys_on_the_home_the_lookup_runs_under() {
     let _lock = TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let managed = root.path().join("rustup");
     std::fs::create_dir_all(&managed).expect("managed rustup home");
     let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
@@ -478,7 +478,7 @@ fn toolchain_bin_cache_scope_keys_on_the_home_the_lookup_runs_under() {
 
 #[test]
 fn a_repo_local_rustup_reports_repo_local_not_caller() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
     let repo = temp.path().join("repo");
     let binary = repo
@@ -501,7 +501,7 @@ fn a_repo_local_rustup_reports_repo_local_not_caller() {
 
 #[test]
 fn a_repo_local_cargo_home_is_also_repo_local() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
     let repo = temp.path().join("repo");
     let binary = repo.join(".cargo").join("bin").join("cargo");
@@ -519,7 +519,7 @@ fn managed_still_wins_over_a_surrounding_repo_local_dir() {
     // Precedence matters: the homes-application branch keys on Managed,
     // so a managed binary that happens to sit under some ancestor
     // `.cargo` must not be reclassified out of it.
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = temp.path().join("repo").join(".cargo").join("soldr-root");
     let paths = SoldrPaths::with_root(root.clone());
     let binary = crate::fetch::managed_rustup_home(&paths)
@@ -554,7 +554,7 @@ fn managed_toolchain_keeps_its_library_path_and_the_callers_entries() {
     let _lock = TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
     let toolchain = crate::fetch::managed_rustup_home(&paths)
         .join("toolchains")
@@ -634,7 +634,7 @@ fn caller_toolchain_does_not_receive_managed_library_path() {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
     let binary = temp.path().join("caller").join("bin").join("cargo");
     std::fs::create_dir_all(binary.parent().expect("binary parent")).expect("bin dir");
@@ -654,7 +654,7 @@ fn caller_toolchain_does_not_receive_managed_library_path() {
 /// to nothing.
 #[test]
 fn rustup_toolchain_library_dir_is_the_callers_own_toolchain_lib() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let toolchain = root
         .path()
         .join(".rustup")
@@ -705,7 +705,7 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
 }
 
 struct CargoHomeFixture {
-    _temp: tempfile::TempDir,
+    _temp: kernal_api::fs::TemporaryDirectory,
     _env: Vec<EnvVarGuard>,
     _lock: std::sync::MutexGuard<'static, ()>,
     home: PathBuf,
@@ -718,7 +718,7 @@ impl CargoHomeFixture {
         let lock = TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let home = temp.path().join("home");
         let state = home.join(".soldr");
         let paths = SoldrPaths::with_root(state.clone());

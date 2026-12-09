@@ -13,9 +13,7 @@
 //! directory entry without changing the shared file attributes.
 
 use crate::core::{command_output_with_timeout, suppress_windows_console_window, SoldrError};
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsMaybeDirExt};
-use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions as CapOpenOptions};
+use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -137,7 +135,7 @@ fn detach_target_tree(target_dir: &Path) -> Result<NoCacheDetachReport, SoldrErr
 }
 
 struct OpenDirectory {
-    dir: Dir,
+    dir: ScopedDirectory,
     relative_path: PathBuf,
     display_path: PathBuf,
 }
@@ -154,12 +152,12 @@ fn open_target_root(target_dir: &Path) -> Result<Option<OpenDirectory>, SoldrErr
             ))
         }
     };
-    let dir = Dir::open_ambient_dir(&canonical, ambient_authority())
+    let dir = ScopedDirectory::open(&canonical)
         .map_err(|error| detach_error(&canonical, "open target directory capability", error))?;
-    let metadata = dir
-        .dir_metadata()
+    let is_directory = dir
+        .is_directory()
         .map_err(|error| detach_error(&canonical, "inspect opened target directory", error))?;
-    if !metadata.is_dir() {
+    if !is_directory {
         return Err(SoldrError::Other(format!(
             "no-cache preflight target is not a directory: {}",
             canonical.display(),
@@ -198,17 +196,17 @@ fn detach_target_tree_with_hook(
                 continue;
             }
             let display_path = directory.display_path.join(&name);
-            let metadata = match directory.dir.symlink_metadata(&name) {
+            let kind = match directory.dir.path_kind(&name) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     return Err(detach_error(&display_path, "inspect target entry", error))
                 }
             };
-            if metadata.file_type().is_symlink() {
+            if kind == ContextPathKind::Symlink {
                 continue;
             }
-            if metadata.is_dir() {
+            if kind == ContextPathKind::Directory {
                 let Some(child) = open_child_directory(&directory, &name)? else {
                     continue;
                 };
@@ -216,7 +214,7 @@ fn detach_target_tree_with_hook(
                 pending.push(child);
                 continue;
             }
-            if !metadata.is_file() {
+            if kind != ContextPathKind::RegularFile {
                 continue;
             }
             report.scanned_files += 1;
@@ -235,13 +233,10 @@ fn open_child_directory(
     name: &OsStr,
 ) -> Result<Option<OpenDirectory>, SoldrError> {
     let display_path = parent.display_path.join(name);
-    let mut options = CapOpenOptions::new();
-    options
-        .read(true)
-        .follow(FollowSymlinks::No)
-        .maybe_dir(true);
+    let mut options = ScopedOpenOptions::new();
+    options.read(true).no_follow().maybe_dir(true);
     let file = match parent.dir.open_with(name, &options) {
-        Ok(file) => file.into_std(),
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_error) if entry_is_now_symlink(&parent.dir, Path::new(name)) => return Ok(None),
         Err(error) => {
@@ -258,7 +253,7 @@ fn open_child_directory(
     if !metadata.is_dir() || is_reparse_or_symlink(&metadata) {
         return Ok(None);
     }
-    let dir = Dir::from_std_file(file);
+    let dir = ScopedDirectory::from_file(file);
     Ok(Some(OpenDirectory {
         dir,
         relative_path: parent.relative_path.join(name),
@@ -319,7 +314,7 @@ fn acquire_build_locks(
                 continue;
             }
             let display_path = directory.display_path.join(&name);
-            let metadata = match directory.dir.symlink_metadata(&name) {
+            let kind = match directory.dir.path_kind(&name) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
@@ -330,14 +325,16 @@ fn acquire_build_locks(
                     ))
                 }
             };
-            if metadata.file_type().is_symlink() {
+            if kind == ContextPathKind::Symlink {
                 continue;
             }
-            if metadata.is_dir() {
+            if kind == ContextPathKind::Directory {
                 if let Some(child) = open_child_directory(&directory, &name)? {
                     pending.push(child);
                 }
-            } else if metadata.is_file() && name == std::ffi::OsStr::new(".cargo-lock") {
+            } else if kind == ContextPathKind::RegularFile
+                && name == std::ffi::OsStr::new(".cargo-lock")
+            {
                 lock_paths.push(directory.relative_path.join(name));
             }
         }
@@ -486,7 +483,7 @@ pub(super) fn prepare_path_for_replacement(path: &Path) -> Result<(), SoldrError
 fn prepare_file_with_final_rename(
     parent: &OpenDirectory,
     name: &OsStr,
-    final_rename: impl FnOnce(&Dir, &OsStr, &OsStr) -> std::io::Result<()>,
+    final_rename: impl FnOnce(&ScopedDirectory, &OsStr, &OsStr) -> std::io::Result<()>,
 ) -> Result<PreparedFile, SoldrError> {
     let display_path = parent.display_path.join(name);
     let mut source = match open_source_for_detach(&parent.dir, Path::new(name)) {
@@ -529,10 +526,12 @@ fn prepare_file_with_final_rename(
         // module resolves every entry relative to a held directory
         // capability, and re-opening the temp by path would reintroduce the
         // symlink race that design exists to close.
-        filetime::set_file_handle_times(
+        kernal_api::fs::set_file_handle_times(
             &temp,
             None,
-            Some(filetime::FileTime::from_last_modification_time(&metadata)),
+            Some(kernal_api::fs::FileTime::from_last_modification_time(
+                &metadata,
+            )),
         )?;
         Ok::<(), std::io::Error>(())
     })();
@@ -572,7 +571,10 @@ fn prepare_file_with_final_rename(
     Ok(PreparedFile::DetachedShared)
 }
 
-fn create_private_temp(parent: &Dir, name: &OsStr) -> std::io::Result<(OsString, File)> {
+fn create_private_temp(
+    parent: &ScopedDirectory,
+    name: &OsStr,
+) -> std::io::Result<(OsString, File)> {
     let name = name.to_string_lossy();
     let mut last_error = None;
     for _ in 0..32 {
@@ -581,14 +583,10 @@ fn create_private_temp(parent: &Dir, name: &OsStr) -> std::io::Result<(OsString,
             "{DETACH_TEMP_PREFIX}{}-{counter}-{name}",
             std::process::id(),
         ));
-        let mut options = CapOpenOptions::new();
-        options
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .follow(FollowSymlinks::No);
+        let mut options = ScopedOpenOptions::new();
+        options.read(true).write(true).create_new(true).no_follow();
         match parent.open_with(&temp_name, &options) {
-            Ok(file) => return Ok((temp_name, file.into_std())),
+            Ok(file) => return Ok((temp_name, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 last_error = Some(error);
             }
@@ -610,20 +608,23 @@ fn detach_error(path: &Path, operation: &str, error: std::io::Error) -> SoldrErr
     ))
 }
 
-fn entry_is_now_symlink(parent: &Dir, name: &Path) -> bool {
+fn entry_is_now_symlink(parent: &ScopedDirectory, name: &Path) -> bool {
     parent
-        .symlink_metadata(name)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
+        .path_kind(name)
+        .is_ok_and(|kind| kind == ContextPathKind::Symlink)
 }
 
-fn open_cap_file_no_follow(parent: &Dir, name: &Path, write: bool) -> std::io::Result<File> {
-    let mut options = CapOpenOptions::new();
-    options.read(true).write(write).follow(FollowSymlinks::No);
-    parent.open_with(name, &options).map(|file| file.into_std())
+fn open_cap_file_no_follow(
+    parent: &ScopedDirectory,
+    name: &Path,
+    write: bool,
+) -> std::io::Result<File> {
+    let mut options = ScopedOpenOptions::new();
+    options.read(true).write(write).no_follow();
+    parent.open_with(name, &options)
 }
 
-fn open_source_for_detach(parent: &Dir, name: &Path) -> std::io::Result<File> {
+fn open_source_for_detach(parent: &ScopedDirectory, name: &Path) -> std::io::Result<File> {
     let initial = open_cap_file_no_follow(parent, name, false)?;
     // The platform crate upgrades the already-resolved handle (Windows
     // ReOpenFile with delete access + share-delete; a no-op elsewhere)
@@ -632,7 +633,7 @@ fn open_source_for_detach(parent: &Dir, name: &Path) -> std::io::Result<File> {
     crate::platform::fs::replace::open_for_retire(initial)
 }
 
-fn open_lock_no_follow(parent: &Dir, name: &Path) -> std::io::Result<File> {
+fn open_lock_no_follow(parent: &ScopedDirectory, name: &Path) -> std::io::Result<File> {
     let file = open_cap_file_no_follow(parent, name, true)?;
     if is_reparse_or_symlink(&file.metadata()?) {
         return Err(std::io::Error::new(
@@ -659,7 +660,11 @@ fn make_file_writable(file: &File, metadata: &std::fs::Metadata) -> std::io::Res
     set_private_permissions(file, metadata)
 }
 
-fn remove_shared_alias(parent: &Dir, name: &OsStr, source: File) -> std::io::Result<()> {
+fn remove_shared_alias(
+    parent: &ScopedDirectory,
+    name: &OsStr,
+    source: File,
+) -> std::io::Result<()> {
     // The platform crate retires the file through its own handle on
     // Windows (FileDispositionInfoEx POSIX-delete — the only mechanism
     // that removes a still-mapped image); elsewhere it drops the handle

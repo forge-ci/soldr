@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn mount_links_relatively_and_drops_escaping_links() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let lower = tmp.path().join("lower");
         let root = tmp.path().join("root");
         let rustup = root.join("rustup");
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn lower_toolchain_lookup_requires_the_stamp() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dir = temp.path().join("toolchains").join("1.98.1");
         std::fs::create_dir_all(dir.join("lib/rustlib/wasm32-unknown-unknown")).unwrap();
         assert_eq!(lower_toolchain_dir_in(temp.path(), "1.98.1", "h"), None);

@@ -176,8 +176,8 @@ impl std::io::Write for UnixOrPipe {
     }
 }
 
-fn windows_runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
+fn windows_runtime() -> std::io::Result<kernal_api::rt::tokio::runtime::Runtime> {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
@@ -205,7 +205,7 @@ fn submit_fire_and_forget_windows(
     sock_path: &Path,
     req: &Request,
 ) -> Result<ReceiptAck, ClientError> {
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::time::timeout;
 
     let sock_path = sock_path.to_path_buf();
     let req = req.clone();
@@ -277,7 +277,7 @@ fn submit_request_windows_with_timeout_and_version(
     deadline: Duration,
     protocol_version: u32,
 ) -> Result<Response, ClientError> {
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::time::timeout;
 
     let sock_path = sock_path.to_path_buf();
     let req = req.clone();

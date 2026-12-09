@@ -84,9 +84,7 @@ async fn ensure_from_index(
         validate(&root, relative, &identity)?;
         return Ok(root.join(relative));
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".staging-")
-        .tempdir_in(&parent)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(&parent, ".staging-")?;
     copy_resources(resource, &staging.path().join(relative))?;
     // Keep the producer's license and manifest, and allow only its Windows
     // runtime subtree to join the composed resources. Headers remain LLVM's.

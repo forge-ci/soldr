@@ -246,10 +246,10 @@ type FileStamp = (u64, SystemTime, Option<SystemTime>);
 
 fn output_files(source: &Path) -> io::Result<BTreeMap<PathBuf, FileStamp>> {
     let mut files = BTreeMap::new();
-    for entry in jwalk::WalkDir::new(source).min_depth(1).skip_hidden(false) {
-        let entry = entry.map_err(io::Error::other)?;
-        if entry.file_type().is_file() {
-            let path = entry.path();
+    for entry in kernal_api::fs::DirectoryWalk::new(source.to_path_buf()).walk() {
+        let entry = entry?;
+        if entry.depth() > 0 && entry.is_file() {
+            let path = entry.into_path();
             let metadata = fs::metadata(&path)?;
             let relative = path.strip_prefix(source).map_err(io::Error::other)?;
             files.insert(
@@ -310,7 +310,7 @@ impl OutputChanges {
         }
         let parent = super::server::parent(&self.marker)?;
         fs::create_dir_all(parent)?;
-        let staging = tempfile::NamedTempFile::new_in(parent)?;
+        let staging = kernal_api::fs::TemporaryFile::new_in(parent)?;
         serde_json::to_writer(staging.as_file(), &published)?;
         staging.persist(self.marker)?;
         Ok(())
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn returning_user_reuses_generation_and_evicted_user_gets_clean_slot() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let original = claim(root.path(), "first", 1234, 4);
         let workspace = original.workspace.clone();
         assert_eq!(
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn auto_policy_allocates_past_the_old_fixed_pool_size() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let limit = auto_slot_limit(256 * GIB);
         for user in 1..=6 {
             let lease = claim(root.path(), &user.to_string(), user, limit);

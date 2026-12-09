@@ -1,5 +1,6 @@
 //! Relay-assisted transport for the existing loopback HTTP/2 protocol.
 
+use kernal_api::log::tracing;
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -10,8 +11,8 @@ use std::time::Duration;
 use kernal_api::p2p::{
     self, Connection, Endpoint, PeerId, RecvStream, RelayMode, SecretKey, SendStream,
 };
-use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::io::AsyncWriteExt;
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 
 const ALPN: &[u8] = b"soldr-remote-http/1";
 use super::oauth::{Signal, SIGNAL};
@@ -29,7 +30,7 @@ pub(super) fn identity(path: &Path) -> io::Result<SecretKey> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(parent)?;
     crate::platform::fs::permissions::restore_mode(file.path(), Some(0o600))?;
     file.write_all(&SecretKey::generate().to_bytes())?;
     file.as_file().sync_all()?;
@@ -89,9 +90,9 @@ where
     let authorize = Arc::new(authorize);
     while let Some(incoming) = endpoint.accept_incoming().await {
         let authorize = Arc::clone(&authorize);
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let Ok(Ok(connection)) =
-                tokio::time::timeout(CONNECT_DEADLINE, incoming.handshake()).await
+                kernal_api::rt::tokio::time::timeout(CONNECT_DEADLINE, incoming.handshake()).await
             else {
                 return;
             };
@@ -107,7 +108,8 @@ where
                     return;
                 }
             };
-            match tokio::time::timeout(grant, serve_peer(&connection, target)).await {
+            match kernal_api::rt::tokio::time::timeout(grant, serve_peer(&connection, target)).await
+            {
                 Ok(Err(error)) => tracing::debug!(%error, "remote build peer disconnected"),
                 Err(_) => connection.close(2, b"GitHub authorization expired"),
                 Ok(Ok(())) => {}
@@ -122,7 +124,7 @@ async fn serve_peer(connection: &Connection, target: SocketAddr) -> io::Result<(
     ready.write_all(ACCEPTED).await?;
     ready.finish()?;
     while let Ok((send, recv)) = connection.accept_bi().await {
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let result = async { forward(TcpStream::connect(target).await?, send, recv).await };
             if let Err(error) = result.await {
                 tracing::debug!(%error, "remote runner HTTP stream ended");
@@ -133,7 +135,7 @@ async fn serve_peer(connection: &Connection, target: SocketAddr) -> io::Result<(
 }
 
 async fn dial(connect: impl Future<Output = io::Result<Connection>>) -> io::Result<Connection> {
-    tokio::time::timeout(CONNECT_DEADLINE, async {
+    kernal_api::rt::tokio::time::timeout(CONNECT_DEADLINE, async {
         let connection = connect.await?;
         let mut ready = connection.accept_uni().await?;
         if ready.read_to_end(1).await? != ACCEPTED {
@@ -161,12 +163,12 @@ pub(super) async fn connect(
     let listener = loopback_listener(listen).await?;
     let endpoint = endpoint(key, relay_only).await?;
     let signal = Signal::new()?;
-    tokio::select! {
+    kernal_api::rt::tokio::select! {
         result = async {
             signal.sign_in(endpoint.id(), runner).await?;
             maintain_gateway(&listener, &endpoint, runner, &signal).await
         } => result?,
-        signal = tokio::signal::ctrl_c() => signal?,
+        signal = kernal_api::rt::tokio::signal::ctrl_c() => signal?,
     }
     endpoint.close().await;
     Ok(0)
@@ -192,12 +194,12 @@ async fn maintain_gateway(
                     }
                     Err(error) => eprintln!("Soldr runner reconnect failed: {error}"),
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(2)).await;
             }
         };
-        tokio::pin!(reconnect);
+        kernal_api::rt::tokio::pin!(reconnect);
         connection = loop {
-            tokio::select! {
+            kernal_api::rt::tokio::select! {
                 connection = &mut reconnect => break connection?,
                 // Refuse requests while disconnected so an HTTP client never
                 // waits in the local TCP backlog for a remote response.
@@ -219,7 +221,7 @@ async fn reconnect_peer(
 async fn gateway(listener: &TcpListener, connection: &Connection) -> io::Result<()> {
     let mut paths = connection.observe_path();
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = connection.closed() => return Ok(()),
             path = paths.next_path() => {
                 let kind = match path {
@@ -232,9 +234,9 @@ async fn gateway(listener: &TcpListener, connection: &Connection) -> io::Result<
             socket = listener.accept() => {
                 let (socket, _) = socket?;
                 let connection = connection.clone();
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let result = async {
-                        let (send, recv) = tokio::time::timeout(CONNECT_DEADLINE, connection.open_bi())
+                        let (send, recv) = kernal_api::rt::tokio::time::timeout(CONNECT_DEADLINE, connection.open_bi())
                             .await
                             .map_err(io::Error::other)??;
                         forward(socket, send, recv).await
@@ -251,13 +253,13 @@ async fn gateway(listener: &TcpListener, connection: &Connection) -> io::Result<
 async fn forward(socket: TcpStream, mut send: SendStream, mut recv: RecvStream) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let (mut reader, mut writer) = socket.into_split();
-    tokio::try_join!(
+    kernal_api::rt::tokio::try_join!(
         async {
-            tokio::io::copy(&mut reader, &mut send).await?;
+            kernal_api::rt::tokio::io::copy(&mut reader, &mut send).await?;
             send.finish()
         },
         async {
-            tokio::io::copy(&mut recv, &mut writer).await?;
+            kernal_api::rt::tokio::io::copy(&mut recv, &mut writer).await?;
             writer.shutdown().await
         }
     )?;
@@ -267,7 +269,7 @@ async fn forward(socket: TcpStream, mut send: SendStream, mut recv: RecvStream) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
+    use kernal_api::rt::tokio::io::AsyncReadExt;
 
     async fn direct_endpoint() -> Endpoint {
         let endpoint = Endpoint::bind(SecretKey::generate(), None, RelayMode::Default)
@@ -279,7 +281,7 @@ mod tests {
 
     #[test]
     fn peer_identity_loads_existing_seed_and_peer_id() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = dir.path().join("peer.key");
         let seed = [0; 32];
         std::fs::write(&path, seed).unwrap();
@@ -293,7 +295,7 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), seed);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn authorized_peer_reuses_connection_for_independent_streams() {
         let client = direct_endpoint().await;
         let runner = direct_endpoint().await;
@@ -310,7 +312,7 @@ mod tests {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = proxy.local_addr().unwrap();
         let authorized = client.id();
-        tokio::spawn(accept_peers(runner, target, move |peer| async move {
+        kernal_api::rt::tokio::spawn(accept_peers(runner, target, move |peer| async move {
             Ok(if peer == authorized {
                 Duration::from_secs(60)
             } else {
@@ -331,11 +333,11 @@ mod tests {
             .await
             .unwrap();
         let gateway_connection = connection.clone();
-        tokio::spawn(async move { gateway(&proxy, &gateway_connection).await });
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move { gateway(&proxy, &gateway_connection).await });
+        kernal_api::rt::tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut incoming, _) = backend.accept().await.unwrap();
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let mut bytes = Vec::new();
                     incoming.read_to_end(&mut bytes).await.unwrap();
                     incoming.write_all(&bytes).await.unwrap();
@@ -343,8 +345,8 @@ mod tests {
                 });
             }
         });
-        tokio::time::timeout(CONNECT_DEADLINE, async {
-            tokio::join!(exchange(local, b"one"), exchange(local, b"two"));
+        kernal_api::rt::tokio::time::timeout(CONNECT_DEADLINE, async {
+            kernal_api::rt::tokio::join!(exchange(local, b"one"), exchange(local, b"two"));
         })
         .await
         .expect("independent TCP streams should finish in both directions");

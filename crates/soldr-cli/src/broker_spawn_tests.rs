@@ -12,7 +12,7 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn replacement_ready_marker_is_emitted_only_after_wait_success() {
     const MARKER_ENV: &str = "SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE";
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let marker = root.path().join("replacement-ready");
     let _marker_env = crate::EnvVarGuard::remove(MARKER_ENV);
 
@@ -378,7 +378,7 @@ fn archived_replay_never_starts_broker() {
 /// records the (broker, front door) pair; a new pair warns again.
 #[test]
 fn skew_marker_suppresses_repeat_notice_for_the_same_generation() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let marker = root.path().join(BROKER_SKEW_MARKER);
     let old = format!("soldr-0.9.44-{}", "a".repeat(64));
     let new = format!("soldr-0.9.46-{}", "b".repeat(64));

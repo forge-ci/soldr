@@ -20,10 +20,9 @@ extern "C" {
 
 fn main() {
     let args = Args::try_parse_from(["fixture", "--addend", "2"]).expect("parse args");
-    let runtime = tokio::runtime::Runtime::new().expect("create runtime");
-    runtime.block_on(async {
-        let _client = reqwest::Client::builder().build().expect("build client");
-    });
+    let _client = reqwest::blocking::Client::builder()
+        .build()
+        .expect("build client");
     assert!(Regex::new(r"^fixture$").expect("compile regex").is_match("fixture"));
 
     let connection = Connection::open_in_memory().expect("open sqlite");

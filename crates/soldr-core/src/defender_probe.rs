@@ -324,7 +324,7 @@ fn fill_pseudo_random(buffer: &mut [u8], mut seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use kernal_api::fs::TemporaryDirectory;
 
     fn fresh_state(probed_path: PathBuf, soldr_version: &str, age_secs: u64) -> DefenderProbeState {
         let now = SystemTime::now()
@@ -442,7 +442,7 @@ mod tests {
         // short-circuit before touching disk. This test runs on every
         // platform — on Windows it actually runs the probe and we just
         // assert the state has the right shape.
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let state = run_probe(tmp.path(), "0.7.31").unwrap();
         assert_eq!(state.schema_version, PROBE_SCHEMA_VERSION);
         assert_eq!(state.probed_path, tmp.path());
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn state_round_trips_through_disk() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let state = DefenderProbeState {
             schema_version: PROBE_SCHEMA_VERSION,
@@ -484,14 +484,14 @@ mod tests {
 
     #[test]
     fn read_probe_state_returns_none_when_missing() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         assert!(read_probe_state(&paths).is_none());
     }
 
     #[test]
     fn read_probe_state_returns_none_when_malformed() {
-        let tmp = tempdir().unwrap();
+        let tmp = TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         std::fs::write(probe_state_path(&paths), b"not json").unwrap();
         assert!(read_probe_state(&paths).is_none());

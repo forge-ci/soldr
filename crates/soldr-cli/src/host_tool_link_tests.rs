@@ -151,7 +151,7 @@ fn incompatible_args_are_stripped_only_on_rewritten_units() {
 
 #[test]
 fn the_rewritten_argv_is_independent_of_the_fetch_and_never_waits() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let pending = temp.path().join("pending");
     let complete = temp.path().join("complete");
@@ -184,7 +184,7 @@ fn the_rewritten_argv_is_independent_of_the_fetch_and_never_waits() {
 
 #[test]
 fn a_final_link_still_waits() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let waited = std::cell::Cell::new(false);
     let argv = unit("app", "bin", SHIM);
@@ -206,7 +206,7 @@ fn a_final_link_still_waits() {
 
 #[test]
 fn cc_is_found_on_the_given_path_only() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let dir = temp.path().join("bin");
     std::fs::create_dir_all(&dir).unwrap();
     let path = std::env::join_paths([temp.path().join("none"), dir.clone()]).unwrap();

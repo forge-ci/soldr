@@ -1,9 +1,9 @@
 use super::*;
 use crate::remote_build::auth::RunnerAuth;
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let id = "a".repeat(32);
     let output = root.path().join("sessions").join(&id).join("output");
     fs::create_dir_all(&output).unwrap();
@@ -11,11 +11,13 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
     let contents = b"streamed artifact\n".repeat(10_000);
     fs::write(output.join("log + build.txt"), &contents).unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = kernal_api::rt::tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap();
     let client =
         soldr_fetch::fetch::RemoteBuildHttpClient::with_http2(listener.local_addr().unwrap(), true)
             .unwrap();
-    let worker = tokio::spawn(serve(
+    let worker = kernal_api::rt::tokio::spawn(serve(
         listener,
         root.path().to_owned(),
         RunnerAuth::tunnel("test"),
@@ -62,17 +64,17 @@ async fn remote_build_h2c_preserves_protobuf_and_artifact_encoding() {
     worker.abort();
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn finished_output_survives_a_disconnected_stream() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     retention::prepare(root.path()).unwrap();
     let connection = retention::Connection::default();
     let id = "a".repeat(32);
     let archive = connection.allocate(root.path(), &id).unwrap();
     let output = archive.path().join("output");
     fs::create_dir_all(&output).unwrap();
-    let (start, wait) = tokio::sync::oneshot::channel();
-    let (done, finished) = tokio::sync::oneshot::channel();
+    let (start, wait) = kernal_api::rt::tokio::sync::oneshot::channel();
+    let (done, finished) = kernal_api::rt::tokio::sync::oneshot::channel();
     let session = id.clone();
     let response = control::stream_run(move |sink| {
         wait.blocking_recv().unwrap();
@@ -101,7 +103,7 @@ async fn finished_output_survives_a_disconnected_stream() {
 
 #[test]
 fn a_failed_session_is_distinct_from_a_pending_transcript() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let id = "a".repeat(32);
     let session = root.path().join("sessions").join(&id);
     fs::create_dir_all(&session).unwrap();
@@ -123,7 +125,7 @@ fn a_failed_session_is_distinct_from_a_pending_transcript() {
 
 #[test]
 fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir_all(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
@@ -140,7 +142,7 @@ fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
 
 #[test]
 fn remote_work_directory_requires_a_relative_worktree_path() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir_all(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
@@ -160,7 +162,7 @@ fn remote_work_directory_requires_a_relative_worktree_path() {
 
 #[test]
 fn every_session_persists_its_manifest_before_source_upload() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir_all(root.path().join("sessions")).unwrap();
     let commit = "a".repeat(40);
     let populated = serde_json::json!({

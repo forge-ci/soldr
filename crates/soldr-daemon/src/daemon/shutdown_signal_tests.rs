@@ -12,7 +12,7 @@ const WAKE_BUDGET: Duration = Duration::from_secs(5);
 /// signal, one `request()` must wake **all** of them. `Notify::notify_one()`
 /// wakes exactly one and leaves the rest parked forever, which is how a
 /// cooperative broker stop came to burn its full drain deadline on every run.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn request_wakes_every_waiter_not_just_one() {
     const WAITERS: usize = 4;
 
@@ -23,7 +23,7 @@ async fn request_wakes_every_waiter_not_just_one() {
         .map(|_| {
             let signal = Arc::clone(&signal);
             let woken = Arc::clone(&woken);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 signal.wait().await;
                 woken.fetch_add(1, Ordering::Release);
             })
@@ -31,11 +31,11 @@ async fn request_wakes_every_waiter_not_just_one() {
         .collect();
 
     // Let every waiter register before the request lands.
-    tokio::task::yield_now().await;
+    kernal_api::rt::tokio::task::yield_now().await;
     signal.request();
 
     for waiter in waiters {
-        tokio::time::timeout(WAKE_BUDGET, waiter)
+        kernal_api::rt::tokio::time::timeout(WAKE_BUDGET, waiter)
             .await
             .expect("every waiter must wake from one request")
             .expect("waiter task must not panic");
@@ -45,21 +45,21 @@ async fn request_wakes_every_waiter_not_just_one() {
 
 /// A request that lands before anyone waits must not be lost: `wait()` reads
 /// the latched flag rather than parking on a notification that already fired.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn request_before_any_waiter_is_latched() {
     let signal = ShutdownSignal::default();
     assert!(!signal.is_requested());
     signal.request();
     assert!(signal.is_requested());
 
-    tokio::time::timeout(WAKE_BUDGET, signal.wait())
+    kernal_api::rt::tokio::time::timeout(WAKE_BUDGET, signal.wait())
         .await
         .expect("a latched request must resolve wait() immediately");
 }
 
-/// `wait()` is used inside `tokio::select!`, so it is dropped every time a
+/// `wait()` is used inside `kernal_api::rt::tokio::select!`, so it is dropped every time a
 /// sibling branch wins. A drop must not consume the request.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn wait_is_cancel_safe_inside_select() {
     let signal = Arc::new(ShutdownSignal::default());
 
@@ -68,32 +68,32 @@ async fn wait_is_cancel_safe_inside_select() {
     // dropped future is gone. The latched flag is what makes the next pass
     // observe the request anyway.
     let racing = Arc::clone(&signal);
-    let select_pass = tokio::spawn(async move {
-        tokio::select! {
+    let select_pass = kernal_api::rt::tokio::spawn(async move {
+        kernal_api::rt::tokio::select! {
             () = racing.wait() => "shutdown",
-            () = tokio::time::sleep(Duration::from_millis(1)) => "sibling",
+            () = kernal_api::rt::tokio::time::sleep(Duration::from_millis(1)) => "sibling",
         }
     });
     signal.request();
-    let _ = tokio::time::timeout(WAKE_BUDGET, select_pass)
+    let _ = kernal_api::rt::tokio::time::timeout(WAKE_BUDGET, select_pass)
         .await
         .expect("select pass must finish");
 
     // The next pass — the loop's next iteration — must still see it.
-    tokio::time::timeout(WAKE_BUDGET, signal.wait())
+    kernal_api::rt::tokio::time::timeout(WAKE_BUDGET, signal.wait())
         .await
         .expect("a dropped wait() must not consume the shutdown request");
 }
 
 /// `request()` is called from a connection handler that cannot know whether
 /// another handler already asked; repeating it must stay harmless.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn request_is_idempotent() {
     let signal = ShutdownSignal::default();
     signal.request();
     signal.request();
     signal.request();
-    tokio::time::timeout(WAKE_BUDGET, signal.wait())
+    kernal_api::rt::tokio::time::timeout(WAKE_BUDGET, signal.wait())
         .await
         .expect("repeated requests must leave the signal resolved");
 }

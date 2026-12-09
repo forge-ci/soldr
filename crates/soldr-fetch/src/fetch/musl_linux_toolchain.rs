@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn incomplete_bundle_fails_with_the_missing_managed_path() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let toolchain = MuslLinuxToolchain {
             root: dir.path().to_path_buf(),
             bin_dir: dir.path().join("bin"),
@@ -291,7 +291,7 @@ mod tests {
             eprintln!("skipping: pkg-config is not on PATH");
             return;
         };
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let package = dir.path().join("package");
         let pkgconfig_dir = package.join("lib").join("pkgconfig");
         std::fs::create_dir_all(&pkgconfig_dir).expect("create fixture pkgconfig dir");

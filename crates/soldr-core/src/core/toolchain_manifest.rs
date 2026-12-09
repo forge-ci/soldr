@@ -168,12 +168,12 @@ pub fn read_rust_toolchain_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory;
     use std::fs;
-    use tempfile::tempdir;
 
     #[test]
     fn rust_toolchain_manifest_parses_full_section() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let manifest_path = dir.path().join("rust-toolchain.toml");
         fs::write(
             &manifest_path,
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn rust_toolchain_manifest_missing_file_returns_default() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         let manifest = read_rust_toolchain_manifest(dir.path()).unwrap();
         assert_eq!(manifest, RustToolchainManifest::default());
         assert!(manifest.channel.is_none());
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn manifest_parses_soldr_plugins_section() {
-        let dir = tempdir().unwrap();
+        let dir = TemporaryDirectory::new().unwrap();
         fs::write(
             dir.path().join("rust-toolchain.toml"),
             "[toolchain]\n\
@@ -272,7 +272,7 @@ mod ancestor_tests {
 
     #[test]
     fn the_nearest_ancestor_pin_is_read_from_a_subdirectory() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(
             root.path().join("rust-toolchain.toml"),
             "[toolchain]\nchannel = \"nightly-2026-05-28\"\n",
@@ -313,7 +313,7 @@ mod ancestor_tests {
 
     #[test]
     fn no_pin_anywhere_is_the_default_manifest() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let manifest = read_rust_toolchain_manifest_from_ancestors(root.path()).expect("default");
         assert_eq!(manifest.channel, None);
     }

@@ -75,11 +75,13 @@ use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
 use std::collections::{HashMap, VecDeque};
+use kernal_api::log::tracing;
+use kernal_api::rt::tokio::sync::{mpsc, oneshot};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
 
 /// Mirrors [`crate::daemon::db`]'s meta key. Kept private here so the
 /// batcher can allocate a contiguous ID range in one write instead of
@@ -448,7 +450,7 @@ impl EventBatcher {
     fn start_inner(db_path: PathBuf, writer: BatchWriter, stats: Arc<BatcherStats>) -> Self {
         let (tx, rx) = mpsc::channel::<BatcherCmd>(CHANNEL_CAPACITY);
         let writer = WriterThread::spawn(db_path, writer);
-        tokio::spawn(drain_loop(rx, writer, Arc::clone(&stats)));
+        kernal_api::rt::tokio::spawn(drain_loop(rx, writer, Arc::clone(&stats)));
         Self {
             tx,
             aggregates: Arc::new(Mutex::new(HashMap::new())),
@@ -665,13 +667,13 @@ async fn drain_loop(
 ) {
     let mut buf: Vec<Event> = Vec::with_capacity(MAX_BATCH_ROWS);
     let mut backoff = RetryBackoff::new();
-    let mut interval = tokio::time::interval(MAX_BATCH_LATENCY);
+    let mut interval = kernal_api::rt::tokio::time::interval(MAX_BATCH_LATENCY);
     // Skip the first tick — `interval` fires immediately on the first
     // poll otherwise, which would flush an empty buffer for no reason.
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
     interval.tick().await;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             // Queued commands before the heartbeat, so rows and flushes
             // already waiting coalesce into one write (soldr#4344) instead
             // of a tick splitting them.

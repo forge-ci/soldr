@@ -1,7 +1,7 @@
 //! Test-only helpers that must not enable zccache's standalone CLI features.
 //!
 //! soldr#2899: `zccache/test-support` is declared as `test-support = []` but
-//! its module body calls `tracing_subscriber::fmt()`, so it only compiles
+//! its module body initializes a tracing subscriber, so it only compiles
 //! when some *other* feature has already pulled `dep:tracing-subscriber` in —
 //! which, before this change, was `cli`. Dropping `cli` therefore also has to
 //! drop the dev-dependency. The two helpers soldr actually used from it are

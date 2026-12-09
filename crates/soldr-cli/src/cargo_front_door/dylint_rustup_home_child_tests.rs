@@ -11,14 +11,14 @@ use super::*;
 use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     managed_rustup: PathBuf,
     host_cargo: PathBuf,
     host_rustc: PathBuf,
 }
 
 fn fixture() -> Fixture {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let managed_rustup = root.path().join("soldr").join("rustup");
     std::fs::create_dir_all(&managed_rustup).expect("managed rustup home");
     let host_bin = root.path().join("host-toolchain").join("bin");

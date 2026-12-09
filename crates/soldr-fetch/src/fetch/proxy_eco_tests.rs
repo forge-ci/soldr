@@ -2,6 +2,7 @@
 //! (PyPI, npm, crates, GitHub), Go pass-through, negative caching, stale
 //! indexes and per-route stats, against loopback fake upstreams.
 
+use kernal_api::rt::tokio;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,8 +22,11 @@ const CRATE: &[u8] = b"crate bytes\n";
 
 type Counts = Arc<Mutex<HashMap<String, usize>>>;
 
-async fn start(upstream: &str, routes: Routes) -> (String, Arc<ProxyStats>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+async fn start(
+    upstream: &str,
+    routes: Routes,
+) -> (String, Arc<ProxyStats>, kernal_api::fs::TemporaryDirectory) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = Proxy::bind_with_routes(
         "127.0.0.1:0".parse().unwrap(),
         dir.path().to_path_buf(),

@@ -6,7 +6,7 @@ use crate::cache_lib::save::CacheProjection;
 use soldr_daemon::zccache_embedded_snapshot as backend;
 
 pub(super) struct PreparedSnapshot {
-    _temporary: tempfile::TempDir,
+    _temporary: kernal_api::fs::TemporaryDirectory,
     source: PathBuf,
     archive_prefix: PathBuf,
     exclude_prefix: PathBuf,
@@ -48,10 +48,11 @@ pub(super) fn prepare(cache_dir: Option<&Path>) -> Result<Option<PreparedSnapsho
         return Ok(None);
     }
     let prefix = archive_cache_prefix(cache_dir, &paths)?;
-    let temporary = tempfile::Builder::new()
-        .prefix("soldr-compiler-snapshot-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
+    let temporary = kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        "soldr-compiler-snapshot-",
+    )
+    .map_err(|error| error.to_string())?;
     let source = temporary.path().join("snapshot");
     let receipt = backend::export(&paths, &source).map_err(|error| error.to_string())?;
     let Some(receipt) = receipt else {

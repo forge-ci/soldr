@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn cargo_abort_log_records_timeout_cleanup_and_recovery() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let cleanup = CargoAbortCleanupReport {
         orphan_rmetas_pruned: 2,

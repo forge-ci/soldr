@@ -3,42 +3,27 @@
   "comment": "Direct third-party dependencies per workspace crate (soldr#2752 Rule A). Regenerate with `python .github/scripts/check_dependency_inventory.py --write`, and expect the diff to be reviewed: adding an entry is adding a dependency.",
   "crates": {
     "soldr-agent": [
-      "futures-util",
       "kernal-api",
       "prost",
       "serde",
       "serde_json",
-      "tempfile",
-      "tokio",
       "tokio-tungstenite",
       "toml",
       "url"
     ],
     "soldr-cache": [
-      "filetime",
-      "jwalk",
       "kernal-api",
       "prost",
       "rayon",
       "rusqlite",
       "serde",
       "serde_json",
-      "tempfile",
       "thiserror",
       "toml",
-      "tracing",
       "zccache"
     ],
     "soldr-cli": [
-      "bytes",
-      "cap-fs-ext",
-      "cap-std",
       "clap",
-      "filetime",
-      "futures-util",
-      "globset",
-      "interprocess",
-      "jwalk",
       "kernal-api",
       "libc",
       "prost",
@@ -48,13 +33,9 @@
       "semver",
       "serde",
       "serde_json",
-      "tempfile",
       "thiserror",
-      "tokio",
       "toml",
       "toml_edit",
-      "tracing",
-      "widestring",
       "windows-sys",
       "zccache"
     ],
@@ -70,8 +51,6 @@
       "windows-sys"
     ],
     "soldr-daemon": [
-      "console-subscriber",
-      "interprocess",
       "kernal-api",
       "libc",
       "prost",
@@ -79,12 +58,7 @@
       "rusqlite",
       "serde",
       "serde_json",
-      "tempfile",
       "thiserror",
-      "tokio",
-      "tracing",
-      "tracing-appender",
-      "tracing-subscriber",
       "windows-sys",
       "zccache"
     ],
@@ -98,10 +72,8 @@
       "serde_json",
       "serde_yaml_ng",
       "sha2",
-      "tempfile",
       "thiserror",
       "time",
-      "tokio",
       "tokio-rustls",
       "toml",
       "url"
@@ -110,15 +82,12 @@
       "kernal-api"
     ],
     "soldr-platform": [
-      "interprocess",
       "kernal-api",
       "libc",
       "running-process",
       "serde",
       "serde_json",
       "thiserror",
-      "tokio",
-      "widestring",
       "windows-sys"
     ]
   }

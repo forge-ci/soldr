@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn lease_is_single_winner_and_release_allows_next_generation() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let first = BrokerLease::acquire(&path).unwrap();
         assert!(matches!(
@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn expired_row_is_taken_over_even_when_pid_is_live() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let first = BrokerLease::acquire(&path).unwrap();
         let connection = open_database(&path).unwrap();
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn dead_owner_is_taken_over_before_expiry() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let first = BrokerLease::acquire(&path).unwrap();
         let connection = open_database(&path).unwrap();
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn reused_pid_with_wrong_start_token_is_taken_over_before_expiry() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let first = BrokerLease::acquire(&path).unwrap();
         let connection = open_database(&path).unwrap();
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn concurrent_stampede_has_exactly_one_winner() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = Arc::new(temp.path().join("lease.sqlite3"));
         let barrier = Arc::new(Barrier::new(64));
         let threads: Vec<_> = (0..64)
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn continuous_sqlite_busy_is_bounded_and_names_the_database() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let first = BrokerLease::acquire(&path).unwrap();
         first.release();
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn held_recovery_lock_respects_the_acquisition_deadline() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         std::fs::write(&path, b"this is not sqlite").unwrap();
         // Another contender is mid-recovery: the OS lock is held and never
@@ -710,7 +710,7 @@ mod tests {
     /// the race removed, and it must still surface the real error.
     #[test]
     fn an_expired_ceiling_still_buys_one_attempt() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         std::fs::write(&path, b"this is not sqlite").unwrap();
 
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn corrupt_disposable_database_is_deleted_and_recreated() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         std::fs::write(&path, b"this is not sqlite").unwrap();
 
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn incompatible_schema_is_deleted_and_recreated() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = temp.path().join("lease.sqlite3");
         let connection = crate::cache_lib::sqlite_open::open_read_write(
             &path,

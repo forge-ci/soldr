@@ -239,7 +239,7 @@ fn latest_tree_mtime(root: &Path) -> std::io::Result<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filetime::{set_file_mtime, FileTime};
+    use kernal_api::fs::{set_file_mtime, FileTime};
 
     fn age_tree(path: &Path, when: SystemTime) {
         for entry in std::fs::read_dir(path).unwrap() {
@@ -247,14 +247,14 @@ mod tests {
             if entry.file_type().unwrap().is_dir() {
                 age_tree(&entry.path(), when);
             }
-            set_file_mtime(entry.path(), FileTime::from_system_time(when)).unwrap();
+            set_file_mtime(&entry.path(), FileTime::from_system_time(when)).unwrap();
         }
         set_file_mtime(path, FileTime::from_system_time(when)).unwrap();
     }
 
     #[test]
     fn pressure_and_absolute_boundaries_are_root_local() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let owned = SoldrPaths::with_root(temp.path().join("owned"));
         let sibling = SoldrPaths::with_root(temp.path().join("sibling"));
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 60 * 60);
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn wheel_cache_uses_the_same_root_local_age_policy() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let owned = SoldrPaths::with_root(temp.path().join("owned"));
         let sibling = SoldrPaths::with_root(temp.path().join("sibling"));
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 60 * 60);
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn timestamp_failure_retains_candidate_instead_of_failing_old() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let candidate = target_root(&paths).join("candidate");
         std::fs::create_dir_all(&candidate).unwrap();
@@ -340,13 +340,13 @@ mod retention_cap_tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(dir.join("blob.bin"), b"x").expect("write");
         let when = std::time::SystemTime::now() - Duration::from_secs(age_secs);
-        let stamp = filetime::FileTime::from_system_time(when);
+        let stamp = kernal_api::fs::FileTime::from_system_time(when);
         // Both the file *and* the directory: `latest_tree_mtime` takes the
         // newest mtime in the tree, so a freshly created directory keeps the
         // namespace looking new no matter how old its contents are. Aging
         // only the file makes every age-based assertion vacuous.
-        filetime::set_file_mtime(dir.join("blob.bin"), stamp).expect("set file mtime");
-        filetime::set_file_mtime(&dir, stamp).expect("set dir mtime");
+        kernal_api::fs::set_file_mtime(&dir.join("blob.bin"), stamp).expect("set file mtime");
+        kernal_api::fs::set_file_mtime(&dir, stamp).expect("set dir mtime");
         dir
     }
 
@@ -356,7 +356,7 @@ mod retention_cap_tests {
     // is what bounds this.
     #[test]
     fn namespaces_beyond_the_cap_are_reclaimed_regardless_of_age() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         // All young: an age-only sweep would keep every one of them.
         for i in 0..8u64 {
@@ -377,7 +377,7 @@ mod retention_cap_tests {
 
     #[test]
     fn at_or_under_the_cap_nothing_is_removed() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         for i in 0..RETAINED_TARGETS as u64 {
             ns(temp.path(), &format!("ns{i:02}"), 3600 * (i + 1));
@@ -391,7 +391,7 @@ mod retention_cap_tests {
     // would make every install cold.
     #[test]
     fn the_newest_namespace_always_survives() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         for i in 0..6u64 {
             ns(temp.path(), &format!("ns{i:02}"), 3600 * (6 - i));
@@ -405,7 +405,7 @@ mod retention_cap_tests {
     // Age and cap must not both claim the same directory and double-count.
     #[test]
     fn age_and_cap_do_not_double_count() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         for i in 0..6u64 {
             // All far older than the max age passed below.

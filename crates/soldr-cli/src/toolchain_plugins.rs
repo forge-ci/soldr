@@ -111,7 +111,7 @@ fn fetch_on_thread(crate_name: &str, version: &VersionSpec) -> Result<FetchResul
     let crate_name = crate_name.to_string();
     let version = version.clone();
     let handle = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| {

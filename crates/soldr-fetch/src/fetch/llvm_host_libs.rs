@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn unresolved_needed_names_only_what_neither_glibc_nor_the_bundle_has() {
-        let lib = tempfile::tempdir().unwrap();
+        let lib = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(lib.path().join("libz.so.1"), b"").unwrap();
         let needed: Vec<String> = ["libxml2.so.2", "libm.so.6", "libz.so.1", "libc.so.6"]
             .iter()
@@ -205,8 +205,8 @@ mod tests {
 
     #[test]
     fn install_copies_bundle_libs_into_the_llvm_lib_dir() {
-        let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let src = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let dst = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::create_dir_all(src.path().join("lib")).unwrap();
         std::fs::write(src.path().join("lib/libxml2.so.2"), b"x").unwrap();
         std::fs::write(src.path().join("lib/libz.so.1"), b"z").unwrap();
@@ -243,7 +243,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let extra: Vec<String> =
             unresolved_needed(&elf_needed(&exe).unwrap(), Path::new("/nonexistent"));
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let bin = root.path().join("hardlinked/bin");
         let lib = root.path().join("hardlinked/lib");
         std::fs::create_dir_all(&bin).unwrap();
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn elf_needed_rejects_a_non_elf_file() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = tmp.path().join("not-elf");
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         assert!(elf_needed(&path).is_err());

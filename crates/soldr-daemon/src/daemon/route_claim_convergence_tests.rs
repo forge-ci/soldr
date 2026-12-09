@@ -6,7 +6,7 @@
 use super::*;
 use crate::daemon::backend_handle_adoption::publish_broker_route_claim;
 use crate::daemon::generation_key::set_generation_override;
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 
 const GENERATION: &str = "soldr-daemon-convergence-test";
 const SHORT: Duration = Duration::from_millis(300);

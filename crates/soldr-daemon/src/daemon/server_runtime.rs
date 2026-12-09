@@ -41,7 +41,7 @@ fn tokio_console_publish_interval() -> Option<Duration> {
 /// behaviour — the tooling needed to pin down the daemon-worker
 /// `sched_yield` spin from soldr#1334 at the async-task level.
 ///
-/// `console_subscriber::spawn()` panics unless the crate was compiled
+/// `kernal_api::log::console_subscriber::spawn()` panics unless the crate was compiled
 /// with `--cfg tokio_unstable` (the tokio task instrumentation is
 /// otherwise absent). We `catch_unwind` that so a normal release build
 /// simply logs a hint instead of crashing the daemon. Mirrors the
@@ -53,6 +53,8 @@ fn maybe_init_tokio_console() {
         return;
     }
     let spawn = || {
+        use kernal_api::log::console_subscriber;
+
         let mut builder = console_subscriber::Builder::default().with_default_env();
         if let Some(path) = std::env::var_os(TOKIO_CONSOLE_RECORD_PATH_ENV_VAR) {
             builder = builder.recording_path(path);
@@ -132,7 +134,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
         "soldr-daemon Tokio runtime: {workers} workers, {max_blocking} max blocking \
          (host parallelism: {available})"
     );
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let mut builder = kernal_api::rt::tokio::runtime::Builder::new_multi_thread();
     builder
         .worker_threads(workers)
         .max_blocking_threads(max_blocking)
@@ -146,7 +148,7 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
 
 /// Async daemon entry point. Use this when calling from inside an
 /// existing tokio runtime (e.g. `soldr daemon start --foreground`
-/// dispatched from `main`'s `#[tokio::main]` runtime). The synchronous
+/// dispatched from `main`'s `#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]` runtime). The synchronous
 /// `run` builds its own multi-thread runtime and is the right entry
 /// point for the `soldr-daemon` bin target whose `main` has no
 /// ambient runtime. Calling `run` from within an ambient runtime
@@ -201,7 +203,7 @@ async fn run_async_recording(
     // daemon observably ready; see the terminate hook below.
     let terminate_signal = crate::platform::process::signal::wait_for_terminate_signal();
     let shutdown = Arc::new(crate::daemon::maintenance::ShutdownSignal::default());
-    let (state_publisher, state_source) = tokio::sync::watch::channel(None);
+    let (state_publisher, state_source) = kernal_api::rt::tokio::sync::watch::channel(None);
     let control = ControlContext::new(daemon_identity.clone(), Arc::clone(&shutdown), state_source);
     let accept_handle = AcceptTask(spawn_control_accept_loop(control_listener, control));
 
@@ -286,7 +288,7 @@ async fn run_async_recording(
     // broker probes remain independent and responsive throughout.
     let compile_paths = paths.clone();
     let compile_identity = daemon_identity.clone();
-    let compile_handle = tokio::spawn(async move {
+    let compile_handle = kernal_api::rt::tokio::spawn(async move {
         let result = start_compile_service(&compile_paths, &compile_identity).await;
         match &result {
             Ok(service) => compile_publisher.publish(Ok(Arc::clone(service))),
@@ -304,7 +306,7 @@ async fn run_async_recording(
     // `locking_mode=EXCLUSIVE; WAL; synchronous=OFF; mmap_size=256MiB` owner
     // of `state.sqlite3` for the lifetime of this process.
     let startup_db_path = db_path.clone();
-    let db_result = tokio::task::spawn_blocking(move || {
+    let db_result = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let exclusive =
             crate::cache_lib::state_store::DaemonExclusiveGuard::acquire(&startup_db_path)?;
         let _ = db::ensure_initialized(&startup_db_path);
@@ -331,7 +333,7 @@ async fn run_async_recording(
     // owns the schema (racing it on a fresh store returned SQLITE_BUSY), so
     // per-build reads stop decoding the whole table.
     let backfill_db_path = db_path.clone();
-    drop(tokio::task::spawn_blocking(
+    drop(kernal_api::rt::tokio::task::spawn_blocking(
         move || match db::backfill_event_sessions(&backfill_db_path) {
             Ok(0) => {}
             Ok(rows) => tracing::info!(rows, "indexed legacy daemon_events rows by session"),
@@ -383,14 +385,14 @@ async fn run_async_recording(
     let idle_handle = (opts.idle_timeout != Duration::MAX).then(|| {
         let idle_state = state.clone();
         let idle_timeout = opts.idle_timeout;
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             run_idle_watchdog(idle_state, idle_timeout).await;
         })
     });
 
     let owner_handle = opts.owner_pid.map(|owner_pid| {
         let owner_state = state.clone();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             run_owner_watchdog(owner_state, owner_pid).await;
         })
     });
@@ -402,7 +404,7 @@ async fn run_async_recording(
         shutdown: Arc::clone(&state.shutdown),
         activity: state.maintenance_activity.clone(),
     };
-    let maintenance_handle = tokio::spawn(async move {
+    let maintenance_handle = kernal_api::rt::tokio::spawn(async move {
         crate::daemon::maintenance::run_loop(maintenance_context).await;
     });
 
@@ -427,7 +429,7 @@ async fn run_async_recording(
     let rss_ceiling_handle = rss_ceiling_bytes.map(|ceiling_bytes| {
         let rss_paths = paths.clone();
         let rss_shutdown = Arc::clone(&state.shutdown);
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             crate::daemon::rss_ceiling::run_watchdog(
                 rss_paths,
                 rss_shutdown,
@@ -439,8 +441,8 @@ async fn run_async_recording(
     });
 
     let signal_state = state.clone();
-    tokio::spawn(async move {
-        if (tokio::signal::ctrl_c().await).is_ok() {
+    kernal_api::rt::tokio::spawn(async move {
+        if (kernal_api::rt::tokio::signal::ctrl_c().await).is_ok() {
             signal_state.shutdown.request();
         }
     });
@@ -479,7 +481,7 @@ async fn run_async_recording(
     // observably ready is spawned.
     let term_paths = paths.clone();
     let term_state = Arc::clone(&state);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         if terminate_signal.await {
             fast_exit_on_signal(&term_paths, &term_state, "SIGTERM").await;
         }
@@ -617,7 +619,7 @@ async fn drain_inflight_compiles(paths: &SoldrPaths, reason: &str) {
         );
     }
     while crate::daemon::inflight_compiles::count() > 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
     }
     record_compiles_cut(paths, reason);
 }
@@ -820,7 +822,7 @@ mod endpoint_occupancy_tests {
 // `tests/daemon_unix_endpoint.rs` (`#![cfg(unix)]`) — they exercise
 // the platform listener leaf now that server.rs is host-neutral.
 
-/// The embedded zccache service runs in-process, so its `tracing::warn!`
+/// The embedded zccache service runs in-process, so its `kernal_api::log::tracing::warn!`
 /// events otherwise have no durable destination in the normal daemon mode.
 /// Keep a daily rolling file under soldr's daemon state for post-build
 /// investigation; startup must remain best-effort when the cache is on a
@@ -873,10 +875,10 @@ const ROOT_OWNERSHIP_ACQUIRE_POLL: Duration = Duration::from_millis(200);
 /// opaque `ECONNRESET` after burning its whole retry budget.
 async fn reject_version_mismatch<S>(stream: &mut S, peer_version: u32)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncWriteExt;
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::io::AsyncWriteExt;
+    use kernal_api::rt::tokio::time::timeout;
     tracing::warn!(
         peer_version,
         daemon_version = PROTOCOL_VERSION,
@@ -908,7 +910,7 @@ where
 /// rejected connection measurably slows the Windows hot path.
 async fn drain_then_close<S>(stream: &mut S)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         // No-op on Windows: named pipes cannot raise `ECONNRESET`, so
@@ -916,8 +918,8 @@ where
         // Unix path has to work for.
         return;
     }
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::time::timeout;
+    use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use kernal_api::rt::tokio::time::timeout;
     // Half-close first so a peer still streaming a large body sees EOF and
     // stops writing, instead of us draining against a live producer.
     //

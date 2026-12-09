@@ -79,7 +79,7 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
     let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
     let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     write_lint_crate_config(&project);
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
@@ -92,7 +92,7 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -126,7 +126,7 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
     let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
     let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(project.join(".cargo")).expect("mkdir .cargo");
     std::fs::write(
@@ -142,7 +142,7 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -169,7 +169,7 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
     let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
     let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(project.join(".cargo")).expect("mkdir .cargo");
     std::fs::write(
@@ -185,7 +185,7 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -212,7 +212,7 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
     let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
     let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     write_lint_crate_config(&project);
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
@@ -226,7 +226,7 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("clippy --all-targets --locked"),
@@ -255,7 +255,7 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
     let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
     let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
     let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).expect("mkdir project");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
@@ -276,7 +276,7 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
     let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
     let _cwd = crate::CwdGuard::enter(&project);
 
-    let bootstrap = tokio::runtime::Runtime::new()
+    let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(ensure_known_subcommand_tool(
             &argvec("dylint --all"),

@@ -12,7 +12,7 @@ fn windows_replay_preserves_child_failure_without_claiming_a_soldr_fault() {
     ) {
         return;
     }
-    let tmp = tempfile::tempdir().expect("temporary test directory");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temporary test directory");
     let runner = tmp.path().join("cargo-nextest.cmd");
     std::fs::write(
         &runner,

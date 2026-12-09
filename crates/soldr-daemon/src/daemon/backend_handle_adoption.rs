@@ -13,6 +13,7 @@ use crate::daemon::client;
 use crate::daemon::lifecycle::{pid_exe_stem_matches, pid_is_alive};
 use crate::daemon::protocol::PROTOCOL_VERSION;
 use kernal_api::hash::Sha256Hasher;
+use kernal_api::log::tracing;
 use running_process::broker::backend_handle::{BackendHandle, BackendHandleError, DaemonProcess};
 use running_process::broker::backend_lifecycle::identity::IdentityError;
 use running_process::broker::backend_lifecycle::probe::{EndpointProbeError, ProbeError};
@@ -390,7 +391,7 @@ pub fn publish_broker_route_claim(paths: &SoldrPaths, daemon: &DaemonProcess) ->
 
     let directory = generation_state_dir(paths);
     std::fs::create_dir_all(&directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+    let mut temporary = kernal_api::fs::TemporaryFile::new_in(&directory)?;
     let mut encoded = Vec::new();
     daemon
         .encode_probe_identity(&mut encoded)
@@ -429,10 +430,10 @@ fn mirror_to_legacy_slot(paths: &SoldrPaths, keyed: &Path, own_pid: u32) {
             return;
         }
     }
-    let Ok(temporary) = tempfile::NamedTempFile::new_in(soldr_daemon_dir(paths)) else {
+    let Ok(temporary) = kernal_api::fs::TemporaryFile::new_in(soldr_daemon_dir(paths)) else {
         return;
     };
-    let Ok(temporary) = temporary.into_temp_path().keep() else {
+    let Ok(temporary) = temporary.keep() else {
         return;
     };
     if std::fs::copy(keyed, &temporary).is_err()
@@ -564,9 +565,9 @@ fn soldr_daemon_endpoint(paths: &SoldrPaths) -> Endpoint {
 mod tests {
     use super::*;
     use crate::cache_lib::soldr_daemon_dir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use prost::Message as _;
     use running_process::broker::backend_sdk::MuxPoll;
-    use tempfile::TempDir;
 
     /// The daemon identity shape decoded by brokers released before BLAKE3.
     #[derive(Clone, PartialEq, prost::Message)]

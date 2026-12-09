@@ -1,6 +1,6 @@
 use super::*;
 use crate::cache_lib::soldr_daemon_dir;
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 
 #[test]
 fn prune_if_unchanged_keeps_a_claim_replaced_after_the_read() {

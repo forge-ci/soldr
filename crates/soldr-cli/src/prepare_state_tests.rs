@@ -8,7 +8,7 @@ use crate::prepare_cmd::{
 
 #[test]
 fn expected_state_paths_uses_blessed_msvc_xwin_cache() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let attrs = classify_target("x86_64-pc-windows-msvc").expect("classify");
     let xwin_root = blessed_xwin_cache_root(&paths, "x86_64-pc-windows-msvc");
@@ -35,7 +35,7 @@ fn expected_state_paths_uses_blessed_msvc_xwin_cache() {
 
 #[test]
 fn prepare_state_roots_includes_blessed_sdk_root() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let sdk_root = paths.root.join("sdk");
     std::fs::create_dir_all(&sdk_root).expect("mkdir sdk root");
@@ -48,7 +48,7 @@ fn prepare_state_roots_includes_mingw_w64_cross_root() {
     // soldr#3257: `soldr prepare --target x86_64-pc-windows-gnu` on a Linux
     // host fetches `mingw-w64-cross` (not the Windows-host `mingw-w64-gcc`),
     // so it must be captured or the save emits an empty archive.
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let cross_root = paths
         .bin
@@ -67,7 +67,7 @@ fn expected_state_paths_includes_mingw_w64_cross_on_linux_host() {
     if !crate::fetch::mingw_w64_gcc::current_host_supports_mingw_w64_cross() {
         return;
     }
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let attrs = classify_target("x86_64-pc-windows-gnu").expect("classify win-gnu");
     let entries = expected_state_paths(&attrs, &paths).expect("expected paths");
@@ -81,7 +81,7 @@ fn expected_state_paths_includes_mingw_w64_cross_on_linux_host() {
 
 #[test]
 fn gnu_restore_state_uses_the_catalogue_bundle_not_zig() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let attrs = classify_target("aarch64-unknown-linux-gnu").expect("classify GNU");
     assert!(
@@ -102,7 +102,7 @@ fn gnu_restore_state_uses_the_catalogue_bundle_not_zig() {
 
 #[test]
 fn prepare_state_archive_restores_to_a_different_soldr_root() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let source = SoldrPaths::with_root(tmp.path().join("source-soldr"));
     let gnu_marker = source
         .bin

@@ -177,7 +177,7 @@ fn idle_exit_due(
 async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
     let mut missing_image = crate::daemon::lifecycle::MissingImageDetector::default();
     loop {
-        tokio::time::sleep(IDLE_POLL_INTERVAL).await;
+        kernal_api::rt::tokio::time::sleep(IDLE_POLL_INTERVAL).await;
         let inflight = crate::daemon::inflight_compiles::count();
         if inflight > 0 || state.maintenance_activity.is_active() {
             // Restart the idle clock: the timeout counts from the last
@@ -224,7 +224,7 @@ fn own_image_superseded(
 /// a second cadence would only add a knob.
 async fn run_owner_watchdog(state: Arc<State>, owner_pid: u32) {
     loop {
-        tokio::time::sleep(IDLE_POLL_INTERVAL).await;
+        kernal_api::rt::tokio::time::sleep(IDLE_POLL_INTERVAL).await;
         if state.shutdown.is_requested() {
             return;
         }

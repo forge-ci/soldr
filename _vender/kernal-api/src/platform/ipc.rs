@@ -42,6 +42,18 @@
 //! Neither predicate takes an unclassifiable failure as a licence to reclaim an
 //! endpoint: `target_exists` returns the error and `is_stale` reports `false`.
 
+/// Low-level local socket and named pipe types for consumers that own their
+/// transport policy. Prefer the opaque IPC types in this module when they fit.
+#[cfg(feature = "ipc-raw")]
+#[allow(unknown_lints)]
+#[allow(
+    kernal_api_boundary,
+    reason = "raw local transport interoperability is explicitly opt-in"
+)]
+pub mod raw {
+    pub use interprocess::*;
+}
+
 #[cfg(feature = "ipc")]
 pub use crate::{
     ipc_current_user_id as current_user_id, IpcEndpoint as Endpoint,

@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn age_size_active_and_database_contract() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let sibling = SoldrPaths::with_root(temp.path().join("sibling"));
         let db_path = paths.root.join("state.sqlite3");
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn pre_redaction_migration_removes_only_completed_legacy() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         for (id, active) in [(1_u64, false), (2, true)] {
@@ -428,7 +428,7 @@ mod tests {
     fn legacy_session_file_migration_preserves_build_scoped_history() {
         // Regression for #1827: migrate only completed archives and keep
         // their build-scoped stats and sanitized compile journal.
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         let completed = history_root(&paths).join("31");
@@ -486,7 +486,7 @@ mod tests {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let archive = history_root(&paths).join("41");
         let external = temp.path().join("external");
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn abandoned_unfinished_database_row_does_not_block_retention() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         let archive = history_root(&paths).join("23");
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn ended_database_row_does_not_expose_partial_publication() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         let archive = history_root(&paths).join("11");
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn publish_or_discard_drops_an_archive_with_no_payload() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = temp.path().join("42");
 
         // The shape soldr#2186 produced: publication started, every copy
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn publish_or_discard_publishes_an_archive_with_payload() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = temp.path().join("43");
 
         mark_history_publishing(&archive).unwrap();
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn publish_or_discard_tolerates_a_missing_archive() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         // Never created — a discarded archive must not become a hard error if
         // something else already removed it.
         assert!(!publish_or_discard(&temp.path().join("absent")).unwrap());
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn database_failures_block_success_markers() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         let options = HistoryGcOptions::default();
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn delete_failure_restores_archive_paths_for_retry() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let db_path = paths.root.join("state.sqlite3");
         let archive = history_root(&paths).join("17");
@@ -672,7 +672,7 @@ mod tests {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let external = temp.path().join("external");
         std::fs::create_dir_all(external.join("1")).unwrap();

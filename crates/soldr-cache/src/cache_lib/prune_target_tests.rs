@@ -3,8 +3,8 @@
 //! file stays within the project LOC budget.
 
 use super::*;
+use kernal_api::fs::TemporaryDirectory;
 use std::fs::File;
-use tempfile::tempdir;
 
 /// Convert a unix timestamp to a [`std::time::SystemTime`].
 fn system_time_from_unix(seconds: u64) -> std::time::SystemTime {
@@ -83,7 +83,7 @@ fn split_hash_suffix_rejects_no_dash() {
 
 #[test]
 fn single_entry_prefix_is_kept() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let single = target
         .join("debug")
@@ -106,7 +106,7 @@ fn single_entry_prefix_is_kept() {
 
 #[test]
 fn multi_entry_prefix_keeps_newest() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let parent = target.join("debug").join("deps");
     // Use file entries (.rlib) so mtime can be pinned deterministically
@@ -139,7 +139,7 @@ fn multi_entry_prefix_keeps_newest() {
 
 #[test]
 fn non_matching_names_untouched() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     // No hash suffix: should never be scanned.
     let script = target.join("debug").join("build-script.txt");
@@ -162,7 +162,7 @@ fn non_matching_names_untouched() {
 
 #[test]
 fn buckets_are_per_subdirectory() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let fingerprint = target
         .join("debug")
@@ -196,7 +196,7 @@ fn buckets_are_per_subdirectory() {
 
 #[test]
 fn dry_run_does_not_delete() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let parent = target.join("debug").join("deps");
     let older = parent.join("libfoo-aaaaaaaaaaaaa.rlib");
@@ -222,7 +222,7 @@ fn dry_run_does_not_delete() {
 
 #[test]
 fn refuses_when_cargo_lock_is_held() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let parent = target.join("debug").join(".fingerprint");
     let entry = parent.join("foo-aaaaaaaaaaaaa");
@@ -242,7 +242,7 @@ fn refuses_when_cargo_lock_is_held() {
 
 #[test]
 fn refuses_when_profile_cargo_lock_is_held() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let parent = target.join("debug").join(".fingerprint");
     let entry = parent.join("foo-aaaaaaaaaaaaa");
@@ -261,7 +261,7 @@ fn refuses_when_profile_cargo_lock_is_held() {
 
 #[test]
 fn second_run_is_a_no_op() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let parent = target.join("debug").join("deps");
     let older = parent.join("libfoo-aaaaaaaaaaaaa.rlib");
@@ -298,7 +298,7 @@ fn second_run_is_a_no_op() {
 
 #[test]
 fn keep_latest_drops_old_hash_family_across_subdirs() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     // Hash A is the older family; hash B is newer. Each lives in
     // deps/, .fingerprint/, build/.
@@ -352,7 +352,7 @@ fn keep_latest_drops_old_hash_family_across_subdirs() {
 
 #[test]
 fn keep_latest_falls_back_to_entry_mtime_when_fingerprint_missing() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps_a = target.join("debug/deps/libfoo-aaaaaaaaaaaaa.rlib");
     let deps_b = target.join("debug/deps/libfoo-bbbbbbbbbbbbb.rlib");
@@ -380,7 +380,7 @@ fn keep_latest_falls_back_to_entry_mtime_when_fingerprint_missing() {
 
 #[test]
 fn keep_latest_keeps_one_family_when_only_one_hash_exists() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps = target.join("debug/deps/libfoo-aaaaaaaaaaaaa.rlib");
     let fp = target.join("debug/.fingerprint/foo-aaaaaaaaaaaaa/invoked.timestamp");
@@ -402,7 +402,7 @@ fn keep_latest_keeps_one_family_when_only_one_hash_exists() {
 
 #[test]
 fn keep_latest_respects_cargo_lock_guard() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps_a = target.join("debug/deps/libfoo-aaaaaaaaaaaaa.rlib");
     let deps_b = target.join("debug/deps/libfoo-bbbbbbbbbbbbb.rlib");
@@ -424,7 +424,7 @@ fn keep_latest_respects_cargo_lock_guard() {
 
 #[test]
 fn entry_recency_prefers_fingerprint_timestamp() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps_path = target.join("debug/deps/libfoo-aaaaaaaaaaaaa.rlib");
     let fp_path = target.join("debug/.fingerprint/foo-aaaaaaaaaaaaa/invoked.timestamp");
@@ -450,7 +450,7 @@ fn entry_recency_prefers_fingerprint_timestamp() {
 
 #[test]
 fn entry_recency_falls_back_to_entry_mtime() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let entry = PruneTargetEntry {
         path: target.join("debug/deps/libfoo-aaaaaaaaaaaaa.rlib"),

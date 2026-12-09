@@ -52,12 +52,12 @@ pub(super) fn request_sweep(
         return;
     }
     if let Err(error) = touch_auto_gc_marker(marker) {
-        tracing::warn!(%error, "could not reserve auto-GC sweep");
+        kernal_api::log::tracing::warn!(%error, "could not reserve auto-GC sweep");
         return;
     }
     drop(reservation);
     if let Err(error) = launch() {
-        tracing::warn!(%error, "could not launch auto-GC sweep");
+        kernal_api::log::tracing::warn!(%error, "could not launch auto-GC sweep");
     }
 }
 
@@ -69,6 +69,6 @@ pub(super) fn run_reserved_sweep(marker: &std::path::Path, sweep: impl FnOnce())
     };
     sweep();
     if let Err(error) = touch_auto_gc_marker(marker) {
-        tracing::warn!(%error, "could not refresh auto-GC cooldown");
+        kernal_api::log::tracing::warn!(%error, "could not refresh auto-GC cooldown");
     }
 }

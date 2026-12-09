@@ -67,7 +67,7 @@ pub(crate) async fn run(
     // and the prebuilt driver -- touches no stable target tree, so it runs
     // beside Clippy instead of after it. Clippy's code is reported first; the
     // preparation is still awaited so it never outlives the run half-done.
-    let preparing = tokio::spawn(prepare_dylint(factory.dylint.clone()));
+    let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(factory.dylint.clone()));
     let clippy = run_group(&factory, plan, &["clippy"]);
     let prepared = preparing.await.map_err(|error| {
         SoldrError::Other(format!(

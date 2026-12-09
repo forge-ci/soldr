@@ -113,7 +113,7 @@ fn serve_fixture(bundle: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>, thread::J
 
 #[test]
 fn compatibility_sysroot_uses_catalogue_sha_and_target_row() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let env = CatalogueEnvGuard::acquire();
     let bundle = test_bundle(&root.path().display().to_string());
     let bundle_sha256 = trust::sha256_of(&bundle);
@@ -125,7 +125,7 @@ fn compatibility_sysroot_uses_catalogue_sha_and_target_row() {
     );
     env.set(syslib_common::SYSLIB_ASSET_ORIGIN_ENV_VAR, &origin);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");

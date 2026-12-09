@@ -98,6 +98,7 @@
 use crate::build_log_meta::{fetch_timing, sanitize_cwd_slug, utc_compact_timestamp};
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 use crate::daemon::db::{Event, EventKind};
+use kernal_api::log::tracing;
 
 #[cfg(test)]
 use crate::daemon::db;

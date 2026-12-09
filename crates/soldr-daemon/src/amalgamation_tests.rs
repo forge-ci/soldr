@@ -13,7 +13,7 @@ fn write(dir: &Path, name: &str, bytes: usize) -> PathBuf {
 
 #[test]
 fn a_large_translation_unit_is_detected_by_size_alone() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "private-amalgamation.c", 2_000_000);
     let args = vec!["-O3".into(), "-c".into(), "private-amalgamation.c".into()];
 
@@ -26,7 +26,7 @@ fn a_large_translation_unit_is_detected_by_size_alone() {
 
 #[test]
 fn an_ordinary_source_is_not_an_amalgamation() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "util.c", 4_096);
     let args = vec!["-O2".into(), "-c".into(), "util.c".into()];
 
@@ -38,7 +38,7 @@ fn an_ordinary_source_is_not_an_amalgamation() {
 // table useful for a source that grows across versions.
 #[test]
 fn a_known_name_counts_even_when_small() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "sqlite3.c", 1_024);
     let args = vec!["-c".into(), "sqlite3.c".into()];
 
@@ -47,9 +47,9 @@ fn a_known_name_counts_even_when_small() {
 
 #[test]
 fn absolute_source_paths_are_measured_where_they_are() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = write(dir.path(), "big.c", 1_500_000);
-    let elsewhere = tempfile::tempdir().expect("second tempdir");
+    let elsewhere = kernal_api::fs::TemporaryDirectory::new().expect("second tempdir");
     let args = vec!["-c".into(), path.display().to_string()];
 
     assert!(detect(&args, elsewhere.path()).is_some());
@@ -59,7 +59,7 @@ fn absolute_source_paths_are_measured_where_they_are() {
 // "no amalgamation", never an error or a panic.
 #[test]
 fn an_unmeasurable_source_is_simply_not_one() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let args = vec!["-c".into(), "absent.c".into()];
 
     assert_eq!(detect(&args, dir.path()), None);
@@ -69,7 +69,7 @@ fn an_unmeasurable_source_is_simply_not_one() {
 // flag that merely ends in a source-looking extension is still a flag.
 #[test]
 fn flags_are_not_translation_units() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "sqlite3.c", 4_000_000);
     let args = vec!["--include=x.c".into(), "-Wp,-MD,dep.c".into()];
 
@@ -78,7 +78,7 @@ fn flags_are_not_translation_units() {
 
 #[test]
 fn non_source_arguments_are_ignored() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "libbig.a", 5_000_000);
     let args = vec!["-c".into(), "libbig.a".into()];
 
@@ -94,7 +94,7 @@ fn non_source_arguments_are_ignored() {
 
 #[test]
 fn the_notice_names_the_file_and_its_size() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "sqlite3.c", 8_400_000);
     let args = vec!["-O3".into(), "-c".into(), "sqlite3.c".into()];
 
@@ -106,7 +106,7 @@ fn the_notice_names_the_file_and_its_size() {
 
 #[test]
 fn the_notice_gives_the_cause_and_the_remedy() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "sqlite3.c", 8_400_000);
     let args = vec!["-c".to_string(), "sqlite3.c".into()];
 
@@ -124,7 +124,7 @@ fn the_notice_gives_the_cause_and_the_remedy() {
 fn an_ordinary_compile_says_nothing() {
     // A notice on every `cc` invocation would be noise, and noise is how
     // the one that matters gets skipped.
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "util.c", 3_000);
     let args = vec!["-c".to_string(), "util.c".into()];
 
@@ -137,7 +137,7 @@ fn a_rustc_invocation_says_nothing() {
     // work across codegen units inside one invocation, so a large .rs is
     // not the single-process spike a large .c is -- and a notice here
     // would fire on ordinary Rust builds.
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "lib.rs", 4_000_000);
     let args = vec!["--edition=2021".to_string(), "lib.rs".into()];
 
@@ -173,7 +173,7 @@ fn the_compile_path_announces_before_dispatching() {
 // being mistaken for an input.
 #[test]
 fn a_request_shaped_argv_finds_the_input_not_the_compiler() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "sqlite3.c", 8_400_000);
     let args: Vec<String> = [
         "/usr/bin/cc",
@@ -199,7 +199,7 @@ fn a_request_shaped_argv_finds_the_input_not_the_compiler() {
 // compiler and the real amalgamation would go unannounced.
 #[test]
 fn a_compiler_path_is_not_the_translation_unit() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     write(dir.path(), "cc.c", 9_000_000);
     write(dir.path(), "real.c", 2_000_000);
     let compiler = dir.path().join("cc.c").display().to_string();
@@ -489,7 +489,7 @@ impl HostAdmissionClassifier for RecordingSoldrPolicy {
 // hit never reaches the product classifier or takes compiler admission.
 // Keep the test here, against the exact zccache release Soldr embeds, so a
 // future pin cannot silently move the callback ahead of hit detection.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn pinned_embedded_hook_runs_after_cache_hit_classification() {
     use zccache::audit::{AuditId, AuditMode};
     use zccache::embedded::{
@@ -500,7 +500,7 @@ async fn pinned_embedded_hook_runs_after_cache_hit_classification() {
     let Some(compiler) = crate::test_support::find_on_path("cc") else {
         return;
     };
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let source = temp.path().join("host-policy.c");
     let output = temp.path().join("host-policy.o");
     std::fs::write(&source, "int soldr_host_policy(void) { return 1; }\n").expect("source fixture");
@@ -568,7 +568,7 @@ async fn pinned_embedded_hook_runs_after_cache_hit_classification() {
 // Soldr's embedded admission policy.  A pure argv test above cannot catch
 // a future zccache change that drops `--test` or calls the host policy
 // with a non-Rust family on this pipeline.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn pinned_embedded_hook_marks_real_soldr_daemon_test_rustc_exclusive() {
     use zccache::audit::{AuditId, AuditMode};
     use zccache::embedded::{
@@ -588,7 +588,7 @@ async fn pinned_embedded_hook_marks_real_soldr_daemon_test_rustc_exclusive() {
         .expect("read repository rust-toolchain.toml")
         .channel
         .expect("repository rust-toolchain.toml declares a channel");
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = temp.path().join("workspace");
     std::fs::create_dir_all(project.join("src")).expect("create source directory");
     std::fs::write(

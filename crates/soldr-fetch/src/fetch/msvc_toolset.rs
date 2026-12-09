@@ -153,9 +153,9 @@ mod tests {
 
     #[test]
     fn ensure_bundle_rejects_unsupported_host() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
         let err = rt
             .block_on(ensure_msvc_bundle(&paths, "aarch64-pc-windows-msvc"))
             .expect_err("aarch64 host must error until that shape is published");

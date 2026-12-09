@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
-use tokio::sync::Notify;
-use tokio::task::JoinSet;
+use kernal_api::rt::tokio::sync::Notify;
+use kernal_api::rt::tokio::task::JoinSet;
 use url::Url;
 
 use super::catalogue_lookup::MANIFEST_FETCH_TIMEOUT;
@@ -70,7 +70,7 @@ pub(crate) async fn materialize_catalogue_entry(
             } else {
                 cache.join("assets")
             };
-            let mut output = tempfile::NamedTempFile::new_in(output_dir)?;
+            let mut output = kernal_api::fs::TemporaryFile::new_in(output_dir)?;
             let mut hasher = Sha256Hasher::new();
             let mut bytes = 0u64;
             for (part, shared) in parts.iter().zip(shared_parts) {
@@ -301,7 +301,7 @@ impl Drop for PartAdmission {
         // No await is available in Drop.  Spawn is safe here: this object is
         // only created under Tokio by the multipart downloader, and the task
         // releases the logical admission even when cancelled or panicked.
-        tokio::spawn(async move { coordinator.release().await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.release().await });
     }
 }
 
@@ -324,7 +324,7 @@ impl Drop for PartWaiter {
         }
         let coordinator = Arc::clone(&self.coordinator);
         let job = self.job;
-        tokio::spawn(async move { coordinator.cancel_waiter(job).await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.cancel_waiter(job).await });
     }
 }
 
@@ -340,7 +340,7 @@ impl Drop for PartJob {
         }
         let coordinator = Arc::clone(&self.coordinator);
         let job = self.id;
-        tokio::spawn(async move { coordinator.unregister(job).await });
+        kernal_api::rt::tokio::spawn(async move { coordinator.unregister(job).await });
     }
 }
 
@@ -452,7 +452,7 @@ pub(crate) async fn materialize_catalogue_parts(
                 {
                     let delay = window.cooldown;
                     if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                        kernal_api::rt::tokio::time::sleep(delay).await;
                     }
                     ready.push_back(index);
                 } else {
@@ -559,7 +559,7 @@ pub(crate) fn cached_asset(
         let _ = std::fs::remove_file(path);
         return Ok(None);
     }
-    let mut temp = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     std::io::copy(&mut std::fs::File::open(path)?, &mut temp)?;
     temp.flush()?;
     Ok(Some(super::stream_download::DownloadedAsset {
@@ -602,7 +602,7 @@ pub(super) fn promote_cached_asset(
     name: &str,
     source: &Path,
 ) -> Result<(), SoldrError> {
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir)?;
     std::io::copy(&mut std::fs::File::open(source)?, &mut temp)?;
     temp.flush()?;
     promote_named_temp(dir, name, temp)
@@ -611,7 +611,7 @@ pub(super) fn promote_cached_asset(
 fn promote_named_temp(
     dir: &Path,
     name: &str,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
 ) -> Result<(), SoldrError> {
     let final_path = dir.join(name);
     match temp.persist_noclobber(&final_path) {
@@ -638,7 +638,7 @@ impl CacheLock {
             match kernal_api::fs_try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Self(file)),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    kernal_api::rt::tokio::time::sleep(Duration::from_millis(15)).await;
                 }
                 Err(error) => return Err(SoldrError::from(error)),
             }
@@ -857,7 +857,7 @@ fn valid_part_tail_response(
 fn downloaded_from_partial(
     partial: &Path,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
-    let mut temp = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     std::io::copy(&mut std::fs::File::open(partial)?, &mut temp)?;
     temp.flush()?;
     let (sha256, bytes) = sha256_file(partial)?;
@@ -875,7 +875,7 @@ pub(crate) async fn stream_catalogue_asset_body(
     body_timeout: std::time::Duration,
 ) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
     let safe_url = super::stream_download::safe_asset_url(url);
-    tokio::time::timeout(
+    kernal_api::rt::tokio::time::timeout(
         body_timeout,
         super::stream_download::stream_response_to_temp_file(
             response,

@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn leases_coordinate_and_cleanup_stale_files() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let first = BuildActivityLease::acquire(&paths, 1).unwrap();
         let second = BuildActivityLease::acquire(&paths, 2).unwrap();
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn maintenance_defers_for_an_existing_build() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let build = BuildActivityLease::acquire(&paths, 1).unwrap();
         assert!(MaintenanceLease::try_acquire(&paths).unwrap().is_none());
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn root_only_daemon_session_is_visible_to_legacy_gc() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let lease = BuildRootLease::acquire(&paths).unwrap();
         assert!(any_active(&paths).unwrap());
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn build_waits_for_maintenance_then_proceeds() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let ready = temp.path().join("ready");
         let maintenance = MaintenanceLease::try_acquire(&paths).unwrap().unwrap();
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn abrupt_build_process_exit_releases_root_lease() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let ready = temp.path().join("ready");
         let status = std::process::Command::new(std::env::current_exe().unwrap())

@@ -6,22 +6,22 @@ use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _};
 pub fn bind_listener(
     endpoint: &str,
     _backlog: i32,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
     running_process::broker::server::singleton_bind::bind_singleton_with(endpoint, || {
         create_listener(endpoint)
     })
     .map_err(map_bind_singleton_error)
 }
 
-fn create_listener(endpoint: &str) -> io::Result<interprocess::local_socket::tokio::Listener> {
-    use interprocess::local_socket::ListenerOptions;
+fn create_listener(endpoint: &str) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+    use kernal_api::ipc::raw::local_socket::ListenerOptions;
     use std::os::unix::fs::PermissionsExt as _;
 
     let name = running_process::broker::server::singleton_bind::wrap_socket_name(endpoint)
         .map_err(io::Error::other)?;
     let listener = ListenerOptions::new()
         .name(name)
-        .create_tokio_as::<interprocess::os::unix::uds_local_socket::tokio::Listener>()?;
+        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>()?;
     std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener.into())
 }
@@ -40,15 +40,15 @@ fn map_bind_singleton_error(
 }
 
 pub fn duplicate_stream(
-    stream: &interprocess::local_socket::tokio::Stream,
-) -> io::Result<interprocess::local_socket::Stream> {
-    let interprocess::local_socket::tokio::Stream::UdSocket(stream) = stream;
+    stream: &kernal_api::ipc::raw::local_socket::tokio::Stream,
+) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
+    let kernal_api::ipc::raw::local_socket::tokio::Stream::UdSocket(stream) = stream;
     let duplicated = unsafe { libc::fcntl(stream.as_fd().as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if duplicated < 0 {
         return Err(io::Error::last_os_error());
     }
     let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(duplicated) };
-    Ok(interprocess::os::unix::uds_local_socket::Stream::from(owned).into())
+    Ok(kernal_api::ipc::raw::os::unix::uds_local_socket::Stream::from(owned).into())
 }
 
 pub fn retire_endpoint(endpoint: &str) {

@@ -1,5 +1,5 @@
 async fn write_progress(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
     request: &Frame,
     progress: RouteProgress,
 ) -> io::Result<()> {
@@ -21,7 +21,7 @@ async fn write_progress(
 }
 
 async fn write_hello_reply(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
     request: &Frame,
     reply: &HelloReply,
 ) -> io::Result<()> {
@@ -43,9 +43,9 @@ async fn write_hello_reply(
 }
 
 async fn read_frame_async(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
 ) -> io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
+    use kernal_api::rt::tokio::io::AsyncReadExt as _;
     let mut header = [0_u8; 5];
     stream.read_exact(&mut header).await?;
     if header[0] != ENVELOPE_VERSION {
@@ -67,10 +67,10 @@ async fn read_frame_async(
 }
 
 async fn write_frame_async(
-    stream: &mut interprocess::local_socket::tokio::Stream,
+    stream: &mut kernal_api::ipc::raw::local_socket::tokio::Stream,
     frame: &Frame,
 ) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
+    use kernal_api::rt::tokio::io::AsyncWriteExt as _;
     let body = frame.encode_to_vec();
     let len = u32::try_from(body.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "broker frame exceeds u32"))?;
@@ -84,11 +84,11 @@ async fn write_frame_async(
 
 fn bind_listener(
     endpoint: &crate::broker_identity::ResolvedBrokerEndpoint,
-) -> io::Result<interprocess::local_socket::tokio::Listener> {
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
     create_listener(&endpoint.bind_endpoint)
 }
 
-fn create_listener(endpoint: &str) -> io::Result<interprocess::local_socket::tokio::Listener> {
+fn create_listener(endpoint: &str) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
     crate::platform::ipc::broker::bind_listener(endpoint, BROKER_LISTEN_BACKLOG)
 }
 

@@ -39,7 +39,7 @@ fn derives_tool_families() {
 
 #[test]
 fn keeps_current_and_previous_and_reclaims_older_when_stale() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     for v in ["v0.9.40", "v0.9.46", "v0.9.47", "v0.9.48"] {
         mkdir_with_file(&tmp.path().join(v));
@@ -65,7 +65,7 @@ fn keeps_current_and_previous_and_reclaims_older_when_stale() {
 
 #[test]
 fn reclaims_superseded_tool_revisions() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let bin = tmp.path().join("bin");
     let old = bin.join("llvm-21.1.4");
@@ -75,9 +75,9 @@ fn reclaims_superseded_tool_revisions() {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let f = dir.join("bin").join("clang");
         std::fs::write(&f, b"x").unwrap();
-        let t = filetime::FileTime::from_unix_time(1_000_000 + i as i64 * 1000, 0);
+        let t = kernal_api::fs::FileTime::from_unix_time(1_000_000 + i as i64 * 1000, 0);
         for p in [f.clone(), dir.join("bin"), dir.to_path_buf()] {
-            filetime::set_file_times(&p, t, t).unwrap();
+            kernal_api::fs::set_file_times(&p, t, t).unwrap();
         }
     }
     std::fs::write(bin.join("llvm-21.1.4.lock"), b"").unwrap();
@@ -104,16 +104,16 @@ fn splits_packaging_revisions() {
 
 #[test]
 fn directory_reads_do_not_extend_version_retention() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let old = tmp.path().join("v0.9.40");
     mkdir_with_file(&old);
     let before = SystemTime::now() - 30 * DAY;
-    let old_stamp = filetime::FileTime::from_system_time(before);
-    let now_stamp = filetime::FileTime::from_system_time(SystemTime::now());
-    filetime::set_file_times(old.join("shims/rustc"), old_stamp, old_stamp).unwrap();
+    let old_stamp = kernal_api::fs::FileTime::from_system_time(before);
+    let now_stamp = kernal_api::fs::FileTime::from_system_time(SystemTime::now());
+    kernal_api::fs::set_file_times(old.join("shims/rustc"), old_stamp, old_stamp).unwrap();
     for dir in [&old, &old.join("shims")] {
         // A previous GC walk has read these directories, not used the tools.
-        filetime::set_file_times(dir, now_stamp, old_stamp).unwrap();
+        kernal_api::fs::set_file_times(dir, now_stamp, old_stamp).unwrap();
     }
     assert!(is_stale(&old, SystemTime::now(), 14 * DAY));
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
@@ -125,15 +125,15 @@ fn directory_reads_do_not_extend_version_retention() {
 
 #[test]
 fn recently_executed_tool_still_protects_old_version() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     mkdir_with_file(tmp.path());
-    let before = filetime::FileTime::from_system_time(SystemTime::now() - 30 * DAY);
+    let before = kernal_api::fs::FileTime::from_system_time(SystemTime::now() - 30 * DAY);
     for path in [tmp.path().to_path_buf(), tmp.path().join("shims")] {
-        filetime::set_file_times(path, before, before).unwrap();
+        kernal_api::fs::set_file_times(path, before, before).unwrap();
     }
-    filetime::set_file_times(
+    kernal_api::fs::set_file_times(
         tmp.path().join("shims/rustc"),
-        filetime::FileTime::now(),
+        kernal_api::fs::FileTime::now(),
         before,
     )
     .unwrap();

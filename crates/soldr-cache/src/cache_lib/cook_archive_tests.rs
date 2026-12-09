@@ -1,7 +1,7 @@
 use super::*;
 use kernal_api::archive::streaming;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 use std::io::Write;
-use tempfile::TempDir;
 
 #[test]
 fn cook_level_defaults_to_3_and_follows_soldr_zstd_level() {
@@ -316,15 +316,15 @@ fn extract_preserves_fractional_mtime_for_cargo_fingerprints() {
     let source = dir.path().join("release");
     let artifact = source.join("deps").join("libfoo-abc.rlib");
     write_file(&artifact, b"foo\n");
-    let expected = filetime::FileTime::from_unix_time(1_700_000_000, 123_456_700);
-    filetime::set_file_mtime(&artifact, expected).expect("set source mtime");
+    let expected = kernal_api::fs::FileTime::from_unix_time(1_700_000_000, 123_456_700);
+    kernal_api::fs::set_file_mtime(&artifact, expected).expect("set source mtime");
 
     let cook = dir.path().join("cook");
     let packed = pack_cook_archive(&source, &cook).expect("pack");
     let dest = dir.path().join("target");
     extract_skip_existing(&packed.path, &dest).expect("extract");
 
-    let restored = filetime::FileTime::from_last_modification_time(
+    let restored = kernal_api::fs::FileTime::from_last_modification_time(
         &std::fs::metadata(dest.join("release/deps/libfoo-abc.rlib")).expect("restored metadata"),
     );
     assert_eq!(

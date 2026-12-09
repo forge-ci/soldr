@@ -22,7 +22,7 @@ mod tests {
 
     #[test]
     fn atomic_replace_moves_source_bytes_onto_destination() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let source = dir.path().join("source");
         let destination = dir.path().join("destination");
         fs::write(&source, b"new contents").expect("write source");

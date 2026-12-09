@@ -389,8 +389,8 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
 mod tests {
     use super::*;
 
-    fn toolchain_with(libs: &[(&str, &[&str])]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    fn toolchain_with(libs: &[(&str, &[&str])]) -> kernal_api::fs::TemporaryDirectory {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         for (triple, files) in libs {
             let lib = dir.path().join("lib/rustlib").join(triple).join("lib");
             std::fs::create_dir_all(&lib).unwrap();
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_toolchain_for_another_host_is_not_judged_against_this_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let named = dir.path().join("1.98.1-aarch64-apple-darwin");
         assert_eq!(host_of_toolchain_dir(&named, HOST), None);
         let matching = dir.path().join(format!("1.98.1-{HOST}"));
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn an_ad_hoc_target_with_missing_files_is_repaired_or_fails_closed() {
         // soldr#3793: no declared targets; `target add` said "up to date".
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let host = crate::pyo3_detect::host_triple();
         let toolchain = home.path().join(format!("toolchains/1.98.1-{host}"));
         let lib = toolchain.join("lib/rustlib").join(WASM).join("lib");
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn an_unknown_toolchain_dir_is_not_judged() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         verify_added_target_std(home.path(), "1.98.1", WASM, false, &mut |_| {
             panic!("nothing to judge")
         })

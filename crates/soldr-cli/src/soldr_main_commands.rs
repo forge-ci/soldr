@@ -202,7 +202,7 @@ async fn run_prepare_command(
             concurrency,
         );
     }
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let sem = std::sync::Arc::new(kernal_api::rt::tokio::sync::Semaphore::new(concurrency));
     let mut handles = Vec::with_capacity(targets.len());
     for triple in &targets {
         let triple_owned = triple.clone();
@@ -210,7 +210,7 @@ async fn run_prepare_command(
         let save_clone = save.clone();
         let restore_clone = restore.clone();
         let sem_clone = std::sync::Arc::clone(&sem);
-        handles.push(tokio::spawn(async move {
+        handles.push(kernal_api::rt::tokio::spawn(async move {
             let _permit = sem_clone
                 .acquire_owned()
                 .await

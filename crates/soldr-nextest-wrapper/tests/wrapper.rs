@@ -56,7 +56,7 @@ fn the_test_gets_guards_and_a_private_tmpdir_that_is_removed() {
     if !linux() {
         return;
     }
-    let base = tempfile::tempdir().expect("tmp base");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp base");
     let output = wrapped(
         "echo \"$TMPDIR|$SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL|$RUSTUP_AUTO_INSTALL|$SOLDR_TEST_FORBID_TARGET_CONTAINING|${SOLDR_NEXTEST_NATIVE_WRAPPER:-unset}|${SOLDR_NEXTEST_ADMISSION_DIR:-unset}\"; touch \"$TMPDIR/leak\"",
         |command| {
@@ -85,7 +85,7 @@ fn the_test_cannot_see_the_callers_soldr_state() {
     if !linux() {
         return;
     }
-    let base = tempfile::tempdir().expect("tmp base");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp base");
     let caller_home = base.path().join("caller-home");
     let output = wrapped(
         "echo \"$TMPDIR|$HOME|$SOLDR_CACHE_DIR|$XDG_RUNTIME_DIR|$XDG_CONFIG_HOME|$SOLDR_TEST_ISOLATED|$CARGO_HOME\"; test -O \"$XDG_RUNTIME_DIR\" && touch \"$SOLDR_CACHE_DIR/state\"",

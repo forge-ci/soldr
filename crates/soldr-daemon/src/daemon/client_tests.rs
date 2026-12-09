@@ -36,7 +36,7 @@ fn reply_timeout_env_override_fails_fast() {
 
 /// The diagnostic names the request kind and the reason.
 ///
-/// soldr#2844 shipped this through `tracing::warn!`. The wrapper process
+/// soldr#2844 shipped this through `kernal_api::log::tracing::warn!`. The wrapper process
 /// installs no subscriber -- only the daemon does -- so the warning was
 /// emitted into nothing, which the integration test could not catch because it
 /// asserts on the *call's* result and a silent warning changes neither.

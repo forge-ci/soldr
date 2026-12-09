@@ -50,9 +50,9 @@ pub(crate) async fn run_idle_standdown(
 ) {
     let mut idle_since: Option<Instant> = None;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             () = shutdown.wait() => return,
-            _ = tokio::time::sleep(interval) => {}
+            _ = kernal_api::rt::tokio::time::sleep(interval) => {}
         }
         if !is_idle() {
             idle_since = None;
@@ -79,9 +79,9 @@ pub(crate) async fn run_idle_standdown(
 pub(crate) fn spawn_standdown(
     shutdown: &Arc<ShutdownSignal>,
     is_idle: impl FnMut() -> bool + Send + 'static,
-) -> Option<tokio::task::JoinHandle<()>> {
+) -> Option<kernal_api::rt::tokio::task::JoinHandle<()>> {
     idle_exit_window().map(|window| {
-        tokio::spawn(run_idle_standdown(
+        kernal_api::rt::tokio::spawn(run_idle_standdown(
             Arc::clone(shutdown),
             IDLE_CHECK_INTERVAL.min(window),
             window,

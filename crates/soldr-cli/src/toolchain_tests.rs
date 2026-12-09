@@ -122,7 +122,7 @@ fn write_fake_std(toolchain: &Path, triple: &str, with_std: bool) {
 
 #[test]
 fn cargo_prepare_memo_key_covers_every_requirement() {
-    let root = tempfile::tempdir().expect("temp dir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let base = test_memo_key(root.path());
     let variants = [
         {
@@ -168,7 +168,7 @@ fn cargo_prepare_memo_key_covers_every_requirement() {
 
 #[test]
 fn cargo_prepare_memo_rejects_changed_or_missing_toolchain() {
-    let root = tempfile::tempdir().expect("temp dir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let key = test_memo_key(root.path());
     let toolchain = key.rustup_home.join("toolchains").join("1.94.1-test");
     std::fs::create_dir_all(toolchain.join("bin")).expect("create bin");
@@ -186,9 +186,9 @@ fn cargo_prepare_memo_rejects_changed_or_missing_toolchain() {
     );
     write_fake_std(&toolchain, "wasm32-unknown-unknown", false);
     let original = toolchain_identity(&key, &toolchain).expect("initial identity");
-    filetime::set_file_mtime(
+    kernal_api::fs::set_file_mtime(
         &components,
-        filetime::FileTime::from_unix_time(1_800_000_000, 0),
+        kernal_api::fs::FileTime::from_unix_time(1_800_000_000, 0),
     )
     .expect("touch components without changing contents");
     let touched = toolchain_identity(&key, &toolchain).expect("touched identity");
@@ -224,7 +224,7 @@ fn cargo_prepare_memo_rejects_changed_or_missing_toolchain() {
 
 #[test]
 fn cargo_prepare_memo_rejects_ambiguous_alias_toolchains() {
-    let root = tempfile::tempdir().expect("temp dir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let key = test_memo_key(root.path());
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     std::fs::write(&key.rustup_binary, b"rustup").expect("write rustup");
@@ -271,7 +271,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
         TOOLCHAIN_CHANNEL_MANIFEST,
     };
 
-    let root = tempfile::tempdir().expect("temp dir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
     let channel = "nightly-2026-01-18";
     let host = crate::pyo3_detect::host_triple();
     let mut key = test_memo_key(root.path());
@@ -476,7 +476,7 @@ mod pin_requirement_tests {
 
     #[test]
     fn unpinned_workspace_is_refused() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let err = without_opt_out(|| require_toolchain_pin(temp.path()).unwrap_err());
         let rendered = err.to_string();
         assert!(
@@ -495,7 +495,7 @@ mod pin_requirement_tests {
         // every build launched from a subdirectory of a pinned repo --
         // including this workspace's own tests, whose cwd is the package dir
         // while the pin lives at the workspace root.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         std::fs::write(
             temp.path().join("rust-toolchain.toml"),
             b"[toolchain]\nchannel = \"stable\"\n",
@@ -511,7 +511,7 @@ mod pin_requirement_tests {
 
     #[test]
     fn opt_out_env_var_permits_an_unpinned_build() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -535,7 +535,7 @@ mod pin_requirement_tests {
         // sent the lane to the one workaround that is actively wrong:
         // SOLDR_ALLOW_UNPINNED=1, which disables the check for a caller who
         // *is* pinned.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -562,7 +562,7 @@ mod pin_requirement_tests {
         // Exported-but-empty is how a shell leaves a variable it meant to
         // unset. It selects nothing, so it must not read as a pin -- same
         // reasoning as `explicit_falsey_opt_out_still_requires_a_pin`.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -595,7 +595,7 @@ mod pin_requirement_tests {
     #[test]
     fn explicit_falsey_opt_out_still_requires_a_pin() {
         // soldr#3887: an explicit off spelling turns the strict guard on.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -673,7 +673,7 @@ fn pin_args(words: &[&str]) -> Vec<String> {
 
 #[test]
 fn scope_rustup_args_to_pin_walks_ancestors_for_pin() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         root.path().join("rust-toolchain.toml"),
         "[toolchain]\nchannel = \"1.98.1\"\n",
@@ -690,7 +690,7 @@ fn scope_rustup_args_to_pin_walks_ancestors_for_pin() {
 
 #[test]
 fn scope_rustup_args_to_pin_keeps_explicit_toolchain() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         root.path().join("rust-toolchain.toml"),
         "[toolchain]\nchannel = \"1.98.1\"\n",
@@ -703,7 +703,7 @@ fn scope_rustup_args_to_pin_keeps_explicit_toolchain() {
 
 #[test]
 fn scope_rustup_args_to_pin_unchanged_without_manifest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let sub = root.path().join("a");
     std::fs::create_dir_all(&sub).unwrap();
     let input = pin_args(&["target", "add", "x"]);
@@ -715,7 +715,7 @@ fn scope_rustup_args_to_pin_unchanged_without_manifest() {
 fn scope_rustup_args_to_pin_defers_to_rustup_toolchain_env() {
     // soldr#3692: RUSTUP_TOOLCHAIN overrides rust-toolchain.toml in rustup's
     // precedence, so soldr must not inject the manifest pin over it.
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         root.path().join("rust-toolchain.toml"),
         "[toolchain]\nchannel = \"1.98.1\"\n",

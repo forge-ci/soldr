@@ -61,7 +61,7 @@ mod tests {
         let Some(slug) = crate::fetch::cmake_tools::host_slug_for(host) else {
             return;
         };
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
 
         for (tool, version, executable) in [
@@ -89,7 +89,7 @@ mod tests {
         }
 
         // soldr#3783: the project graph must contain cmake for provisioning to run.
-        let project = tempfile::tempdir().expect("project");
+        let project = kernal_api::fs::TemporaryDirectory::new().expect("project");
         std::fs::write(
             project.path().join("Cargo.toml"),
             "[package]\nname = \"x\"\n",
@@ -107,7 +107,7 @@ mod tests {
             env: Vec::new(),
             cargo_args: Vec::new(),
         };
-        tokio::runtime::Runtime::new()
+        kernal_api::rt::tokio::runtime::Runtime::new()
             .expect("runtime")
             .block_on(inject(
                 &args(&["test", "--manifest-path", &manifest]),

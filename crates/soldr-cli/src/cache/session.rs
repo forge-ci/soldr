@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn clear_session_artifacts_removes_existing_files_only() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let zccache_dir = tmp.path();
         std::fs::create_dir_all(zccache_dir.join("logs")).expect("logs dir");
 

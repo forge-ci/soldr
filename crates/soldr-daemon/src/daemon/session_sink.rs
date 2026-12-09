@@ -14,9 +14,9 @@
 
 use std::collections::HashMap;
 
+use kernal_api::rt::tokio::io::{AsyncWrite, AsyncWriteExt};
 use running_process::broker::protocol_v2::{session_frame, SessionExit, SessionFrame};
 use running_process::broker::session_codec::encode_session_frame;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::daemon::compile_sink::CompileOutputSink;
 
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn session_sink_frames_round_trip_through_session_codec() {
-        tokio::runtime::Builder::new_current_thread()
+        kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()

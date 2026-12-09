@@ -104,13 +104,13 @@ mod tests {
     // path, which matters because it runs on an already-failed purge.
     #[test]
     fn an_empty_tree_has_no_holders() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         assert!(holders_under(dir.path()).is_empty());
     }
 
     #[test]
     fn a_missing_directory_yields_no_holders() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         assert!(holders_under(&dir.path().join("gone")).is_empty());
     }
 }
@@ -133,7 +133,7 @@ mod windows_live {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let deps = dir.path().join("debug").join("deps");
         std::fs::create_dir_all(&deps).expect("mkdir");
 

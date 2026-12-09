@@ -17,7 +17,7 @@ fn closure_walk_terminates_on_a_symlink_cycle() {
     // mutually recursive and used `Path::is_dir()`, which FOLLOWS symlinks
     // (unlike `DirEntry::metadata()`, which does not). A directory symlink
     // pointing back at an ancestor therefore recursed until the stack blew.
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let nested = target.path().join("debug").join("deps");
     std::fs::create_dir_all(&nested).expect("mkdir");
     std::fs::write(nested.join("libthing.rlib"), b"x").expect("write");
@@ -46,8 +46,8 @@ fn closure_walk_does_not_escape_the_target_dir() {
     // The walk must not wander outside `target_dir` via a symlink: files
     // found out there were already refused by `add_cargo_closure_path`'s
     // `strip_prefix` guard, but nothing stopped the *directory* recursion.
-    let target = tempfile::tempdir().expect("tempdir");
-    let outside = tempfile::tempdir().expect("tempdir");
+    let target = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let outside = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     std::fs::write(outside.path().join("secret.rlib"), b"x").expect("write");
     std::fs::write(target.path().join("own.rlib"), b"x").expect("write");
 
@@ -118,7 +118,7 @@ fn command_env_override(
 
 #[test]
 fn target_registry_memo_is_not_exported_without_daemon_ack() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     paths.ensure_dirs().expect("soldr dirs");
     let target = root.path().join("workspace").join("target");
@@ -262,7 +262,7 @@ fn zthreads_retry_replays_original_front_door_contract() {
 
 #[test]
 fn target_registry_memo_does_not_export_a_client_side_marker() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     paths.ensure_dirs().expect("soldr dirs");
     let workspace = root.path().join("workspace");
@@ -527,7 +527,7 @@ fn cargo_wait_none_outlives_simulated_former_default() {
 
 #[test]
 fn aborted_build_cleanup_removes_incremental_dirs() {
-    let target = tempfile::tempdir().expect("temp target");
+    let target = kernal_api::fs::TemporaryDirectory::new().expect("temp target");
     let host_incremental = target.path().join("debug").join("incremental");
     let target_incremental = target
         .path()
@@ -555,7 +555,7 @@ fn aborted_build_cleanup_prunes_rmetas_and_incremental_dirs() {
     // build, which is exactly when a failed build strands an rmeta. It now
     // resolves the target directory from the cargo args like every other
     // hook, which is what this test drives via `--target-dir`.
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let target = root.path().join("target");
     let deps = target.join("debug").join("deps");
     let incremental = target.join("debug").join("incremental");
@@ -886,7 +886,7 @@ fn dylint_unavailable_diagnostic_names_host_component_and_remediation() {
 
 #[test]
 fn cached_dylint_link_is_revalidated_and_evicted() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let binary = temp
         .path()
         .join(crate::platform::executable::name::native("dylint-link"));
@@ -1313,7 +1313,7 @@ fn force_managed_cargo_subcommands_parses_truthy_strings_as_true() {
 
 #[test]
 fn cargo_json_closure_includes_artifact_and_matching_fingerprint_tree() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = dir.path().join("target/debug");
     std::fs::create_dir_all(target.join("deps")).unwrap();
     std::fs::create_dir_all(target.join(".fingerprint/serde-abc")).unwrap();
@@ -1341,7 +1341,7 @@ fn cargo_json_closure_includes_artifact_and_matching_fingerprint_tree() {
 
 #[test]
 fn cargo_json_closure_rejects_unknown_messages_for_walker_fallback() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = dir.path().join("target/debug");
     std::fs::create_dir_all(&target).unwrap();
     let json = b"{\"reason\":\"future-cargo-message\"}\n";
@@ -1351,7 +1351,7 @@ fn cargo_json_closure_rejects_unknown_messages_for_walker_fallback() {
 #[test]
 fn find_on_path_locates_executable_in_a_path_dir() {
     let _guard = ENV_LOCK.lock();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let exe_name = crate::platform::executable::name::native("soldr-test-find-on-path-fixture");
     let exe_path = dir.path().join(exe_name);
     std::fs::write(&exe_path, b"#!/bin/sh\nexit 0\n").unwrap();
@@ -1394,7 +1394,7 @@ fn find_on_path_locates_executable_in_a_path_dir() {
 #[test]
 fn find_on_path_returns_none_when_missing() {
     let _guard = ENV_LOCK.lock();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let prev_path = std::env::var_os("PATH").unwrap_or_default();
     let new_path: std::ffi::OsString = dir.path().into();
     unsafe {
@@ -1488,7 +1488,7 @@ fn nextest_archive_zig_target_detects_linux_archive_targets_only() {
 #[test]
 fn nextest_archive_linux_bootstrap_reconstructs_zig_linker_env() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let zig = tmp
         .path()
         .join(crate::platform::executable::name::native("zig"));
@@ -1512,7 +1512,7 @@ fn nextest_archive_linux_bootstrap_reconstructs_zig_linker_env() {
         let mut env = Vec::new();
         let mut cargo_args = Vec::new();
 
-        tokio::runtime::Runtime::new()
+        kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(append_subcommand_transitive_bin_dirs(
                 "nextest",
@@ -1592,7 +1592,7 @@ fn build_env_cache_inputs_include_cross_toolchain_identity() {
 #[test]
 fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let sdk = tmp.path().join("MacOSX.fake.sdk");
     let llvm_bin = tmp.path().join("llvm-bin");
     let fake_dsymutil = llvm_bin.join(crate::platform::executable::name::native("dsymutil"));
@@ -1611,7 +1611,7 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
     let mut env = Vec::new();
     let mut cargo_args = Vec::new();
 
-    tokio::runtime::Runtime::new()
+    kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(append_subcommand_transitive_bin_dirs(
             "nextest",
@@ -1660,7 +1660,7 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
 fn explicit_cross_linker_and_rustflags_override_soldr_fast() {
     let _lock = ENV_LOCK.lock();
     let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
 
     for (target, linker_key, rustflags_key) in [
@@ -1707,7 +1707,7 @@ fn command_target_linker_overrides_parent_environment() {
         "/tmp/parent-linker",
     );
     let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let mut command = std::process::Command::new("cargo");
     command.env(
@@ -1822,7 +1822,7 @@ fn zigbuild_env_overrides_include_cc_and_linker_for_supported_target() {
     ];
     let _guards = remove_env_vars(&expected_keys);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(dir.path().join("soldr"));
     let mut env = Vec::new();
 
@@ -1884,7 +1884,7 @@ fn non_xwin_subcommand_does_not_inject_anything() {
 
 #[test]
 fn zlib_ng_arm_wrapper_written_only_for_aarch64_msvc() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(dir.path().join("soldr"));
 
     // Non-arm / non-msvc triples: no wrapper, no env.
@@ -1946,7 +1946,7 @@ fn journal_miss_reasons_parse_build_scoped_jsonl() {
 
 #[test]
 fn embedded_compile_journal_path_matches_service_layout() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
 
     assert_eq!(
@@ -1960,7 +1960,7 @@ fn embedded_compile_journal_path_matches_service_layout() {
 
 #[test]
 fn miss_reasons_do_not_fall_back_to_full_global_journal() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let global_journal = root.path().join("compile_journal.jsonl");
     std::fs::write(
         &global_journal,
@@ -1977,7 +1977,7 @@ fn miss_reasons_do_not_fall_back_to_full_global_journal() {
 
 #[test]
 fn compile_journal_tail_archive_keeps_current_build_only() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let source = root.path().join("compile_journal.jsonl");
     std::fs::write(&source, "{\"record\":\"old-build\"}\n").expect("write old journal");
     let start_offset = std::fs::metadata(&source).expect("metadata").len();
@@ -2004,7 +2004,7 @@ fn compile_journal_tail_archive_keeps_current_build_only() {
 
 #[test]
 fn compile_journal_tail_waits_for_expected_entries() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let source = root.path().join("compile_journal.jsonl");
     std::fs::write(&source, "old-build\n").expect("write old journal");
     let start_offset = std::fs::metadata(&source).expect("metadata").len();
@@ -2030,7 +2030,7 @@ fn compile_journal_tail_ready_journal_returns_without_sleeping() {
     // "stable" polls (a fixed ~75 ms floor per build) even when the
     // journal already held every expected entry. A complete journal
     // must now return on the first check with ZERO sleeps.
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let source = root.path().join("compile_journal.jsonl");
     std::fs::write(&source, "old-build\n").expect("write old journal");
     let start_offset = std::fs::metadata(&source).expect("metadata").len();
@@ -2057,7 +2057,7 @@ fn compile_journal_tail_partial_trailing_line_is_not_complete() {
     // the journal thread or a concurrent build) — it must not count as
     // a complete entry. Completion of the line on the next poll ends
     // the wait.
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let source = root.path().join("compile_journal.jsonl");
     std::fs::write(&source, "old-build\n").expect("write old journal");
     let start_offset = std::fs::metadata(&source).expect("metadata").len();
@@ -2092,7 +2092,7 @@ fn compile_journal_tail_partial_trailing_line_is_not_complete() {
 
 #[test]
 fn compile_journal_tail_archive_drops_partial_trailing_line() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let source = root.path().join("compile_journal.jsonl");
     std::fs::write(&source, "{\"record\":\"old-build\"}\n").expect("write old journal");
     let start_offset = std::fs::metadata(&source).expect("metadata").len();
@@ -2123,7 +2123,7 @@ fn compile_journal_history_reuses_upstream_secret_fixture() {
         "../../../../tests/fixtures/zccache/compile_journal_env_security_v1.json"
     ))
     .unwrap();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = temp.path().join("compile_journal.jsonl");
     let mut record = serde_json::json!({
         "outcome": "miss",
@@ -2168,7 +2168,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
     // wrapper must keep it verbatim instead of re-deriving it with a
     // full `daemon_events` scan (which here would zero it out —
     // there are no events in this fresh redb).
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let db_path = crate::cache_lib::data_db_path(&paths);
     let mut record = new_build_record(4242, "/repo".to_string(), 1_000);
@@ -2222,7 +2222,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
 fn persist_build_log_history_excludes_stale_legacy_session_files() {
     // Regression for #1827: fixed-name legacy files belong to no current
     // embedded-service build and must never enter per-build history.
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let session_dir = root.path().join("zc");
     std::fs::create_dir_all(&session_dir).expect("session dir");
@@ -2303,7 +2303,7 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
 
 #[test]
 fn build_session_bookkeeping_never_falls_back_to_direct_state_db() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let repo = root.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
@@ -2320,7 +2320,7 @@ fn build_session_bookkeeping_never_falls_back_to_direct_state_db() {
 
 #[test]
 fn build_session_waits_for_root_lease() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let maintenance = crate::cache_lib::build_active::MaintenanceLease::try_acquire(&paths)
         .unwrap()
@@ -2353,7 +2353,7 @@ fn build_session_waits_for_root_lease() {
 
 #[test]
 fn compile_journal_history_uses_effective_embedded_version_root() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let journal = embedded_compile_journal_path(&paths);
     assert_eq!(
@@ -2370,7 +2370,7 @@ fn compile_journal_history_uses_effective_embedded_version_root() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn write_build_log_reflects_seeded_compile_session_events() {
-    let root = tempfile::tempdir().expect("temp root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let cwd_dir = root.path().join("project");
     std::fs::create_dir_all(&cwd_dir).expect("mkdir cwd");
@@ -2508,7 +2508,7 @@ fn compile_fallback_summary_is_concise_and_prints_full_log_path() {
 
 #[test]
 fn stale_fallback_scrub_is_hardlink_safe_and_marker_gated() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = temp.path().join("target");
     let fingerprint = target.join("debug/.fingerprint/demo-123");
     std::fs::create_dir_all(&fingerprint).expect("create fingerprint directory");
@@ -2659,7 +2659,7 @@ mod log_summary_tests;
 fn explicit_reld_replaces_the_blessed_msvc_lld_link_default() {
     let _lock = ENV_LOCK.lock();
     let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "reld");
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let fake = root.path().join("reld-bin").join("reld");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
     std::fs::write(&fake, "#!/bin/sh\n").unwrap();

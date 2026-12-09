@@ -22,6 +22,19 @@
 mod temporary;
 #[cfg(feature = "fs")]
 pub use temporary::{TemporaryDirectory, MAX_TEMP_PREFIX_BYTES};
+#[cfg(feature = "fs")]
+mod temporary_file;
+#[cfg(feature = "fs")]
+pub use temporary_file::{
+    temporary_file, TemporaryFile, TemporaryFileBuilder, TemporaryFilePersistError, TemporaryPath,
+    TemporaryPathPersistError,
+};
+#[cfg(feature = "fs")]
+mod scoped;
+#[cfg(feature = "fs")]
+pub use scoped::{ScopedDirectory, ScopedDirectoryEntry, ScopedOpenOptions};
+#[cfg(feature = "fs")]
+pub mod windows_strings;
 
 /// A descriptor the caller already owns and has asked us to write to.
 ///
@@ -1094,6 +1107,39 @@ pub fn set_file_mtime(path: &Path, time: FileTime) -> io::Result<()> {
     crate::fs_set_file_mtime(path, time.seconds_since_unix_epoch, time.nanoseconds)
 }
 
+/// Set access and modification timestamps on a file or directory by path.
+#[cfg(feature = "fs")]
+pub fn set_file_times(
+    path: impl AsRef<Path>,
+    accessed: FileTime,
+    modified: FileTime,
+) -> io::Result<()> {
+    filetime::set_file_times(
+        path,
+        backend_file_time(accessed),
+        backend_file_time(modified),
+    )
+}
+
+/// Update timestamps on an already open file. An omitted timestamp is preserved.
+#[cfg(feature = "fs")]
+pub fn set_file_handle_times(
+    file: &std::fs::File,
+    accessed: Option<FileTime>,
+    modified: Option<FileTime>,
+) -> io::Result<()> {
+    filetime::set_file_handle_times(
+        file,
+        accessed.map(backend_file_time),
+        modified.map(backend_file_time),
+    )
+}
+
+#[cfg(feature = "fs")]
+fn backend_file_time(time: FileTime) -> filetime::FileTime {
+    filetime::FileTime::from_unix_time(time.unix_seconds(), time.nanoseconds())
+}
+
 // ---------------------------------------------------------------------------
 // Copy
 // ---------------------------------------------------------------------------
@@ -1671,15 +1717,21 @@ impl PatternSet {
 #[derive(Debug, Default)]
 pub struct PatternSetBuilder {
     patterns: Vec<String>,
+    literal_separator: bool,
 }
 
 #[cfg(feature = "fs")]
 impl PatternSetBuilder {
     /// Start with no patterns.
     pub fn new() -> Self {
-        Self {
-            patterns: Vec::new(),
-        }
+        Self::default()
+    }
+
+    /// Require wildcard patterns to match within a single path component,
+    /// except for recursive wildcards such as `**`.
+    pub fn literal_separator(mut self, enabled: bool) -> Self {
+        self.literal_separator = enabled;
+        self
     }
 
     /// Add one glob pattern to the set.
@@ -1696,7 +1748,9 @@ impl PatternSetBuilder {
     pub fn build(self) -> io::Result<PatternSet> {
         let mut builder = globset::GlobSetBuilder::new();
         for pattern in &self.patterns {
-            let glob = globset::Glob::new(pattern)
+            let glob = globset::GlobBuilder::new(pattern)
+                .literal_separator(self.literal_separator)
+                .build()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             builder.add(glob);
         }

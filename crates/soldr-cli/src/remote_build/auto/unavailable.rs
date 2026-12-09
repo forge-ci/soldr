@@ -44,7 +44,7 @@ pub(crate) fn is_fresh(path: &Path, now: SystemTime, ttl: Duration) -> bool {
 pub(crate) fn record(path: &Path, now: SystemTime) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(parent)?;
     writeln!(file, "{}", unix(now))?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn record_is_fresh_until_the_ttl_expires() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = path_in(dir.path());
         let t0 = UNIX_EPOCH + Duration::from_secs(1_000_000);
         assert!(!is_fresh(&path, t0, TTL));
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn garbage_or_future_records_are_not_fresh() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = path_in(dir.path());
         std::fs::write(&path, "nope").unwrap();
         assert!(!is_fresh(&path, SystemTime::now(), TTL));

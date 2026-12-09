@@ -114,9 +114,9 @@ mod tests {
 
     #[test]
     fn ensure_openssl_sysroot_rejects_unknown_target() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let result = tokio::runtime::Runtime::new()
+        let result = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_openssl_sysroot(&paths, "wasm32-unknown-unknown"));
         let err = result.expect_err("unsupported target must error");
@@ -127,7 +127,7 @@ mod tests {
     fn a_completed_bundle_is_reused_without_a_fetch() {
         // The stamp short-circuit is what lets callers seed a fake bundle
         // in no-network tests; pin it for the OpenSSL layout.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         let install_root = paths
             .bin
@@ -137,7 +137,7 @@ mod tests {
             .join("windows-x64");
         std::fs::create_dir_all(install_root.join("package")).expect("package dir");
         std::fs::write(install_root.join(".complete"), "test").expect("stamp");
-        let sysroot = tokio::runtime::Runtime::new()
+        let sysroot = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_openssl_sysroot(&paths, "x86_64-pc-windows-msvc"))
             .expect("seeded bundle");

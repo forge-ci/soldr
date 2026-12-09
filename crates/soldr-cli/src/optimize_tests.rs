@@ -185,7 +185,7 @@ fn platform_above_22h2_threshold_remains_post22h2() {
 
 #[test]
 fn project_scope_errors_when_no_cargo_toml() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let result = resolve_project_target_dir(dir.path(), None);
     assert!(
         result.is_err(),
@@ -195,7 +195,7 @@ fn project_scope_errors_when_no_cargo_toml() {
 
 #[test]
 fn project_scope_resolves_workspace_root_target() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manifest = dir.path().join("Cargo.toml");
     std::fs::write(&manifest, "[package]\nname=\"x\"\nversion=\"0.0.1\"\n").unwrap();
 
@@ -205,7 +205,7 @@ fn project_scope_resolves_workspace_root_target() {
 
 #[test]
 fn project_scope_walks_up_to_find_cargo_toml() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manifest = dir.path().join("Cargo.toml");
     std::fs::write(&manifest, "[package]\nname=\"x\"\nversion=\"0.0.1\"\n").unwrap();
     let nested = dir.path().join("a").join("b").join("c");
@@ -217,7 +217,7 @@ fn project_scope_walks_up_to_find_cargo_toml() {
 
 #[test]
 fn project_scope_uses_explicit_manifest_path() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let manifest_root = dir.path().join("sub");
     std::fs::create_dir_all(&manifest_root).unwrap();
     let manifest = manifest_root.join("Cargo.toml");

@@ -67,10 +67,10 @@ fn io_worker(
     commands: mpsc::Receiver<IoCommand>,
     startup: mpsc::Sender<io::Result<()>>,
 ) {
-    use interprocess::os::windows::named_pipe::{pipe_mode::Bytes, tokio::DuplexPipeStream};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use kernal_api::ipc::raw::os::windows::named_pipe::{pipe_mode::Bytes, tokio::DuplexPipeStream};
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let runtime = match kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
@@ -85,7 +85,7 @@ fn io_worker(
             &runtime,
             DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
                 endpoint.as_str(),
-                interprocess::ConnectWaitMode::Timeout(connect_timeout),
+                kernal_api::ipc::raw::ConnectWaitMode::Timeout(connect_timeout),
             ),
             connect_timeout + crate::platform::wait::PROBE,
         )
@@ -116,7 +116,7 @@ fn io_worker(
             } => {
                 let mut data = vec![0_u8; len];
                 let result = crate::platform::wait::block_on_for(&runtime, async {
-                    tokio::time::timeout(timeout, stream.read(&mut data))
+                    kernal_api::rt::tokio::time::timeout(timeout, stream.read(&mut data))
                         .await
                         .map_err(|_| control_timeout("read", timeout))?
                         .map(|read| {
@@ -133,7 +133,7 @@ fn io_worker(
                 reply,
             } => {
                 let result = crate::platform::wait::block_on_for(&runtime, async {
-                    tokio::time::timeout(timeout, stream.write(&data))
+                    kernal_api::rt::tokio::time::timeout(timeout, stream.write(&data))
                         .await
                         .map_err(|_| control_timeout("write", timeout))?
                 }, timeout + crate::platform::wait::PROBE)
@@ -142,7 +142,7 @@ fn io_worker(
             }
             IoCommand::Flush { timeout, reply } => {
                 let result = crate::platform::wait::block_on_for(&runtime, async {
-                    tokio::time::timeout(timeout, stream.flush())
+                    kernal_api::rt::tokio::time::timeout(timeout, stream.flush())
                         .await
                         .map_err(|_| control_timeout("flush", timeout))?
                 }, timeout + crate::platform::wait::PROBE)
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn missing_pipe_is_bounded_inside_tokio_runtime() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();

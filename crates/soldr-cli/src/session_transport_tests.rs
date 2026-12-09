@@ -144,12 +144,12 @@ fn relayed_diagnostic_suppresses_the_silent_fault_annotation() {
 
 #[test]
 fn accepted_relay_that_never_negotiates_is_bounded() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (mut client, _server) = tokio::io::duplex(64);
+        let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let error = read_negotiated_with_deadlines(
             &mut client,
             1,
@@ -171,13 +171,13 @@ fn accepted_relay_that_never_negotiates_is_bounded() {
 
 #[test]
 fn continuous_progress_is_still_bounded_by_route_ceiling() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (mut client, mut server) = tokio::io::duplex(4096);
-        let writer = tokio::spawn(async move {
+        let (mut client, mut server) = kernal_api::rt::tokio::io::duplex(4096);
+        let writer = kernal_api::rt::tokio::spawn(async move {
             let mut elapsed_ms = 1_u64;
             loop {
                 let progress = crate::broker_server::RouteProgress {
@@ -203,7 +203,7 @@ fn continuous_progress_is_still_bounded_by_route_ceiling() {
                     break;
                 }
                 elapsed_ms += 5;
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
         let error = read_negotiated_with_deadlines(
@@ -234,12 +234,12 @@ fn continuous_progress_is_still_bounded_by_route_ceiling() {
 
 #[test]
 fn compile_service_that_never_publishes_is_bounded() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (mut client, _server) = tokio::io::duplex(64);
+        let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let err = pump_session_output_with_timeout(
             &mut client,
             std::time::Duration::from_millis(20),
@@ -255,7 +255,7 @@ fn compile_service_that_never_publishes_is_bounded() {
 /// A broker that has accepted the connection but answers `delay` after the
 /// Hello: the reply frame a busy-but-alive broker eventually sends.
 async fn late_negotiated_reply(
-    mut server: tokio::io::DuplexStream,
+    mut server: kernal_api::rt::tokio::io::DuplexStream,
     delay: Duration,
     handoff: bool,
 ) {
@@ -263,7 +263,7 @@ async fn late_negotiated_reply(
     use running_process::broker::protocol::{
         hello_reply, Negotiated, PayloadEncoding, CONTROL_PAYLOAD_PROTOCOL,
     };
-    tokio::time::sleep(delay).await;
+    kernal_api::rt::tokio::time::sleep(delay).await;
     let reply = HelloReply {
         result: Some(hello_reply::Result::Negotiated(Negotiated {
             backend_pipe: "late-pipe".to_string(),
@@ -290,7 +290,7 @@ async fn late_negotiated_reply(
     server.write_all(&bytes).await.expect("write reply");
     server.flush().await.expect("flush reply");
     // Hold the stream open so EOF never races the client's read.
-    tokio::time::sleep(Duration::from_secs(60)).await;
+    kernal_api::rt::tokio::time::sleep(Duration::from_secs(60)).await;
 }
 
 /// soldr#3449: a broker that answers 3.4 s after the Hello -- what a loaded
@@ -298,14 +298,14 @@ async fn late_negotiated_reply(
 /// is paused, so the wait costs nothing.
 #[test]
 fn a_busy_broker_answering_after_3_4_seconds_completes_under_the_defaults() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (mut client, server) = tokio::io::duplex(4096);
-        tokio::spawn(late_negotiated_reply(
+        let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+        kernal_api::rt::tokio::spawn(late_negotiated_reply(
             server,
             Duration::from_millis(3400),
             false,
@@ -325,15 +325,15 @@ fn a_busy_broker_answering_after_3_4_seconds_completes_under_the_defaults() {
 /// first-response deadline, well inside the route ceiling.
 #[test]
 fn a_broker_that_never_answers_still_fails_at_the_first_response_deadline() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()
         .expect("runtime");
     runtime.block_on(async {
         let deadlines = crate::broker_deadlines::BrokerDeadlines::defaults();
-        let (mut client, _server) = tokio::io::duplex(64);
-        let started = tokio::time::Instant::now();
+        let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
+        let started = kernal_api::rt::tokio::time::Instant::now();
         let error = read_negotiated_with_deadlines(&mut client, 1, deadlines)
             .await
             .expect_err("a silent broker must fail");
@@ -349,10 +349,10 @@ fn a_broker_that_never_answers_still_fails_at_the_first_response_deadline() {
 }
 
 async fn negotiate_test_reply(handoff: Option<bool>) -> Result<ReadyRoute, SessionError> {
-    let (mut client, server) = tokio::io::duplex(4096);
+    let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
     let _silent_broker = match handoff {
         Some(handoff) => {
-            tokio::spawn(late_negotiated_reply(server, Duration::ZERO, handoff));
+            kernal_api::rt::tokio::spawn(late_negotiated_reply(server, Duration::ZERO, handoff));
             None
         }
         None => Some(server),
@@ -366,10 +366,10 @@ async fn negotiate_test_reply(handoff: Option<bool>) -> Result<ReadyRoute, Sessi
     .map_err(SessionError::pre_output)
 }
 
-#[tokio::test(start_paused = true)]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
 async fn only_handoff_timeout_retries_with_handle_passing_disabled() {
     let mut attempts = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = kernal_api::rt::tokio::time::Instant::now() + Duration::from_secs(60);
     let route = negotiate_with_proxy_retry("test", deadline, |request_handoff| {
         attempts.push(request_handoff);
         negotiate_test_reply(Some(request_handoff))
@@ -389,10 +389,10 @@ async fn only_handoff_timeout_retries_with_handle_passing_disabled() {
     assert_eq!(attempts, [true]);
 }
 
-#[tokio::test(start_paused = true)]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
 async fn a_second_handoff_timeout_is_returned_without_another_attempt() {
     let mut attempts = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = kernal_api::rt::tokio::time::Instant::now() + Duration::from_secs(60);
     let error = negotiate_with_proxy_retry("test", deadline, |request_handoff| {
         attempts.push(request_handoff);
         // A broker that offers handoff again still gets only two attempts.

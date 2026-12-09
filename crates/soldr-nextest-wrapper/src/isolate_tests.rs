@@ -9,7 +9,7 @@ fn env_of(command: &Command, name: &str) -> Option<PathBuf> {
 
 #[test]
 fn every_soldr_state_input_points_inside_the_private_root() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let root = base.path().join("root");
     std::fs::create_dir_all(&root).expect("root");
     let mut command = Command::new("true");
@@ -32,7 +32,7 @@ fn every_soldr_state_input_points_inside_the_private_root() {
 
 #[test]
 fn toolchain_homes_are_reached_through_the_private_home_not_exported() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let mut command = Command::new("true");
     apply(&mut command, base.path()).expect("apply");
     assert_eq!(env_of(&command, "CARGO_HOME"), None);
@@ -56,14 +56,14 @@ fn toolchain_homes_are_reached_through_the_private_home_not_exported() {
 
 #[test]
 fn a_missing_root_fails_instead_of_running_unisolated() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let mut command = Command::new("true");
     assert!(apply(&mut command, &base.path().join("absent")).is_err());
 }
 
 #[test]
 fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let mut command = Command::new("true");
     command.env("SOLDR_BROKER_SERVICE", "soldr-daemon-outer");
     command.env("RUSTC_WRAPPER", "/caller/.soldr/shims/rustc");
@@ -91,7 +91,7 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
 
 #[test]
 fn path_entries_inside_the_callers_soldr_root_are_dropped() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let root = base.path().join(".soldr");
     let shims = root.join("v0.9.49").join("shims");
     std::fs::create_dir_all(&shims).expect("shims");
@@ -115,7 +115,7 @@ fn a_symlinked_path_entry_is_judged_by_its_target() {
     if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
         return;
     }
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let root = base.path().join(".soldr");
     let shims = root.join("shims");
     std::fs::create_dir_all(&shims).expect("shims");
@@ -127,7 +127,7 @@ fn a_symlinked_path_entry_is_judged_by_its_target() {
 
 #[test]
 fn variables_naming_a_program_in_the_callers_root_are_recognized() {
-    let base = tempfile::tempdir().expect("tmp");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let root = base.path().join(".soldr");
     let shims = root.join("bin").join("linker-shims").join("v1");
     std::fs::create_dir_all(&shims).expect("shims");

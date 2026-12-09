@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_child_without_a_toolchain_gets_no_shim() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut command = Command::new("cargo");
         command.env_remove("RUSTUP_TOOLCHAIN");
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_shim_is_content_addressed_and_names_the_toolchain_and_real_cargo() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut command = Command::new("cargo");
         command.env(
@@ -166,7 +166,7 @@ mod tests {
         if windows() {
             return;
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let real = temp.path().join("real-cargo");
         std::fs::write(
             &real,

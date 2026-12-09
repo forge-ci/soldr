@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn missing_extra_tool_fails_naming_the_tool() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let error = plan_extras(
             &[vec![
                 "definitely-not-a-real-tool-3958".into(),
@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn extra_with_a_path_resolves_against_the_workspace_root() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         std::fs::create_dir_all(tmp.path().join("ci")).expect("dir");
         std::fs::write(tmp.path().join("ci/guard.sh"), "").expect("script");
         let planned = plan_extras(&[vec!["ci/guard.sh".into(), "--strict".into()]], tmp.path())

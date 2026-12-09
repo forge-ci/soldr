@@ -39,6 +39,7 @@
 //! `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`, never touching the shared
 //! inode's attributes — so this reuses that.
 
+use kernal_api::log::tracing;
 use std::path::{Path, PathBuf};
 
 use crate::core::SoldrError;
@@ -259,7 +260,7 @@ mod tests {
 
     #[test]
     fn duplicate_emit_paths_follow_last_occurrence_per_kind() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         for (emits, expected) in [
             (
                 vec!["--emit=metadata=old.rmeta,metadata"],
@@ -448,7 +449,7 @@ mod tests {
         // read-only hardlink must become privately writable, while the cache
         // blob keeps both its content and its read-only protection. Before the
         // fix, the direct compiler hit `<file> is not writeable` here.
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cache = root.path().join("cache");
         let out = root.path().join("target/debug/deps");
         std::fs::create_dir_all(&cache).expect("mkdir cache");
@@ -497,7 +498,7 @@ mod tests {
     fn missing_outputs_are_tolerated() {
         // First compile in a fresh target: nothing is materialized yet, so
         // there is nothing protected to detach and this must succeed quietly.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let out = dir.path().join("target/debug/deps");
         let args = argv(&[
             "rustc",

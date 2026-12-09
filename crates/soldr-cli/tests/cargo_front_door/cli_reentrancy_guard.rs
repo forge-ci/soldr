@@ -363,7 +363,7 @@ fn lint_extra_edge_allows_rust_tools_from_front_door_only() {
 
 #[test]
 fn lint_extra_edge_allows_dylint_from_front_door_only() {
-    let empty = tempfile::tempdir().expect("empty working directory");
+    let empty = kernal_api::fs::TemporaryDirectory::new().expect("empty working directory");
     for (role, args, allowed) in [
         ("front-door", ["dylint", "prepare"], true),
         ("front-door", ["dylint", "list"], true),

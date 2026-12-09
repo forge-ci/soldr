@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn prepare_rejects_arguments() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
         let error = runtime

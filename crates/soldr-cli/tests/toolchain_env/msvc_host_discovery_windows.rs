@@ -108,7 +108,7 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
     );
 
     // ----- The contract under test. -----
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
     let applied = rt
         .block_on(ensure_msvc_env_for_native("x86_64-pc-windows-msvc"))
         .expect("discovery should succeed on a Windows host with VS installed");

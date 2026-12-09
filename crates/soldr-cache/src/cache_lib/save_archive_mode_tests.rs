@@ -19,7 +19,7 @@ fn write_dummy(out: &Path) {
 
 #[test]
 fn fresh_archive_gets_plain_create_mode_not_tempfile_private_mode() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let baseline = dir.path().join("baseline");
     File::create(&baseline).unwrap();
     let out = dir.path().join("fresh.tar.zst");
@@ -38,7 +38,7 @@ fn fresh_archive_gets_plain_create_mode_not_tempfile_private_mode() {
 
 #[test]
 fn existing_archive_mode_is_preserved() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let out = dir.path().join("existing.tar.zst");
     std::fs::write(&out, b"old").unwrap();
     restore_mode(&out, Some(0o640)).unwrap();
