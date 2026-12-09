@@ -100,6 +100,11 @@ impl TargetRegistry {
         })
     }
 
+    /// True when backed by a leased daemon-exclusive connection (soldr#4704).
+    pub fn is_daemon_exclusive(&self) -> bool {
+        self.db.is_daemon_exclusive()
+    }
+
     /// Insert or update the row for `path` with the supplied unix timestamp.
     pub fn upsert_with_time(&self, path: &Path, unix_seconds: i64) -> Result<(), RegistryError> {
         let path_str = path_to_string(path);

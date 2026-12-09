@@ -268,9 +268,13 @@ fn spawn_wave_step(
     };
     let mut standard_command;
     let command = if let Some(child) = attestation {
-        child
-            .command
-            .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+        if matches!(step, PlannedStep::Cargo { .. }) {
+            child
+                .command
+                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+        } else {
+            &mut child.command
+        }
     } else {
         standard_command = cargo_step_command(
             ctx.soldr,

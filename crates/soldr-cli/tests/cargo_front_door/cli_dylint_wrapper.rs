@@ -195,8 +195,11 @@ case "${{1:-}}" in
         : > "$toolchain_dir/bin/rustc"
         : > "$toolchain_dir/lib/rustlib/multirust-channel-manifest.toml"
         mkdir -p "$toolchain_dir/lib/rustlib/{host}/lib"
+        printf '%s\n' "rustc-dev-{host}" > "$toolchain_dir/lib/rustlib/components"
         : > "$toolchain_dir/lib/rustlib/{host}/lib/libcore-0123456789abcdef.rlib"
         : > "$toolchain_dir/lib/rustlib/{host}/lib/libstd-0123456789abcdef.rlib"
+        : > "$toolchain_dir/lib/rustlib/{host}/lib/librustc_data_structures-0123456789abcdef.rmeta"
+        : > "$toolchain_dir/lib/rustlib/{host}/lib/librustc_driver-0123456789abcdef.so"
         exit 0
         ;;
     esac

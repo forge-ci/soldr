@@ -150,6 +150,12 @@ fn identity(root: &Path) -> [(&'static str, PathBuf); 7] {
 /// caller has already created (mode 0700). Fails when the layout cannot be
 /// created: a test never runs against the caller's state instead.
 pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
+    if !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("isolation root does not exist: {}", root.display()),
+        ));
+    }
     let home = root.join("h");
     std::fs::create_dir_all(&home)?;
     // The toolchain homes default from HOME and are not soldr state. Resolve
