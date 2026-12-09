@@ -222,9 +222,12 @@ def _run_one(
     return RustLintResult(check, status, elapsed, text)
 
 
+_PREPARE_SOLDR_BIN = "soldr"
+
+
 def _prepare_target(target: str, print_lock: threading.Lock) -> int:
     try:
-        result = run_captured(["soldr", "prepare", "--target", target])
+        result = run_captured([_PREPARE_SOLDR_BIN, "prepare", "--target", target])
         status, output = result.returncode, result.output
     except OSError as error:
         status, output = 1, str(error)
@@ -415,11 +418,17 @@ def run_rust_lint() -> int:
     base_target_dir = Path(
         os.environ.get("CARGO_TARGET_DIR", "").strip() or "target"
     ).resolve()
+    global _PREPARE_SOLDR_BIN
+    _PREPARE_SOLDR_BIN = "soldr"
     if any(check.batch_targets for check in checks):
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
+        soldr_bin = str(source)
+        _PREPARE_SOLDR_BIN = soldr_bin
+        # Retire the bootstrap broker before switching to the source-built soldr
+        # so parallel clippy/dylint workers do not hit broker version skew.
+        subprocess.run([soldr_bin, "broker", "remove"], check=False)
         checks = tuple(
-            replace(check, command=(str(source), *check.command[1:]))
-            for check in checks
+            replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
         )
     return _run_checks(checks, host)
 
