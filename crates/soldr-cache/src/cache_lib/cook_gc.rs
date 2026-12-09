@@ -26,7 +26,7 @@
 //! Every file / redb error is logged via `tracing::warn!` but does
 //! not bubble up — the pass is best-effort.
 
-use crate::cache_lib::cook_archive::{artifact_path_for_sha, cook_cache_dir};
+use crate::cache_lib::cook_archive::{artifact_path_for_sha, cook_cache_dir, unpacked_dir_for_sha};
 use crate::cache_lib::{cook_index, state_db_path};
 use crate::core::{CookConfig, SoldrPaths};
 use std::collections::HashMap;
@@ -235,9 +235,9 @@ fn apply_size_cap(
     }
 }
 
-/// Unlink `<sha256>.tar.zst`, then drop its `cook_index_v2` row.
-/// Keeping the row when unlink fails lets a later pass retry instead of
-/// permanently orphaning an unindexed artifact.
+/// Unlink `<sha256>.tar.zst` and its unpacked sealed base `unpacked/<sha256>/`,
+/// then drop its `cook_index_v2` row. Keeping the row when unlink fails lets a
+/// later pass retry instead of permanently orphaning an unindexed artifact.
 fn apply_eviction(
     db_path: &std::path::Path,
     cook_dir: &std::path::Path,
@@ -254,12 +254,33 @@ fn apply_eviction(
             return false;
         }
     }
+    remove_unpacked_base(cook_dir, &sha256, report);
     match cook_index::evict(db_path, &sha256) {
         Ok(removed) => removed,
         Err(e) => {
             tracing::warn!(error = %e, "cook_evict_pass: redb evict failed");
             report.errors = report.errors.saturating_add(1);
             false
+        }
+    }
+}
+
+fn remove_unpacked_base(
+    cook_dir: &std::path::Path,
+    sha256: &[u8; 32],
+    report: &mut CookEvictReport,
+) {
+    let unpacked = unpacked_dir_for_sha(cook_dir, sha256);
+    match std::fs::remove_dir_all(&unpacked) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                path = %unpacked.display(),
+                "cook_evict_pass: unpacked base removal failed"
+            );
+            report.errors = report.errors.saturating_add(1);
         }
     }
 }

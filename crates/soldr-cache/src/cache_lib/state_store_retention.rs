@@ -122,6 +122,16 @@ pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = &[
 /// Inspect `sqlite_master` on `conn` and verify that every non-internal SQLite
 /// table has a unique declared [`TableRetentionSpec`] and no spec is orphaned.
 pub fn validate_table_retention(conn: &Connection) -> Result<(), Vec<String>> {
+    validate_table_retention_against(conn, "state.sqlite3", TABLE_RETENTION_SPECS)
+}
+
+/// Generic retention validator reusable by standalone SQLite ledgers such as
+/// `snapshots.sqlite3` (soldr#4707).
+pub fn validate_table_retention_against(
+    conn: &Connection,
+    db_label: &str,
+    specs: &[TableRetentionSpec],
+) -> Result<(), Vec<String>> {
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master \
@@ -137,7 +147,7 @@ pub fn validate_table_retention(conn: &Connection) -> Result<(), Vec<String>> {
 
     let mut errors = Vec::new();
     let mut declared = BTreeSet::new();
-    for spec in TABLE_RETENTION_SPECS {
+    for spec in specs {
         if !declared.insert(spec.table) {
             errors.push(format!(
                 "duplicate TableRetentionSpec entry for table `{}`",
@@ -146,7 +156,7 @@ pub fn validate_table_retention(conn: &Connection) -> Result<(), Vec<String>> {
         }
         if !actual_tables.contains(spec.table) {
             errors.push(format!(
-                "TableRetentionSpec declares `{}` but sqlite_master has no such table",
+                "TableRetentionSpec declares `{}` but sqlite_master has no such table in {db_label}",
                 spec.table
             ));
         }
@@ -155,8 +165,7 @@ pub fn validate_table_retention(conn: &Connection) -> Result<(), Vec<String>> {
     for table in &actual_tables {
         if !declared.contains(table.as_str()) {
             errors.push(format!(
-                "table `{table}` in state.sqlite3 has no TableRetentionSpec in \
-                 state_store_retention::TABLE_RETENTION_SPECS (soldr#4703)"
+                "table `{table}` in {db_label} has no TableRetentionSpec (soldr#4703)"
             ));
         }
     }

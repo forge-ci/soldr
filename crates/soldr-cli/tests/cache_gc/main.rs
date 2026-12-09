@@ -11,6 +11,7 @@ mod common;
 mod agent_worktree_share;
 mod cli_cache;
 mod cli_cache_prune;
+mod cli_cache_snapshot;
 mod cli_cache_trim;
 mod cli_gc;
 mod cli_gc_auto_sweep;

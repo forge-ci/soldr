@@ -743,6 +743,81 @@ pub(crate) enum CacheSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Native Git-DAG compiler cache snapshot capture, restore, listing, and GC (soldr#4707).
+    Snapshot(Box<CacheSnapshotArgs>),
+}
+
+/// Arguments for `soldr cache snapshot` (boxed inside `CacheSubcommand` for
+/// the Windows stack-size guard).
+#[derive(Debug, clap::Args)]
+pub(crate) struct CacheSnapshotArgs {
+    #[command(subcommand)]
+    pub(crate) command: CacheSnapshotSubcommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum CacheSnapshotSubcommand {
+    /// Quiesce the embedded daemon, seal an immutable Git-DAG snapshot base,
+    /// and optionally stream a portable PAX `.tar.zst` archive.
+    Capture {
+        /// Workspace root used to read Git commit/tree/origin and toolchain identity.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<std::path::PathBuf>,
+        /// Optional output path for a portable PAX `.tar.zst` archive.
+        #[arg(long, value_name = "FILE")]
+        out: Option<std::path::PathBuf>,
+        /// Zstd compression level (`1..=22`) when `--out` is set.
+        #[arg(
+            long = "zstd-level",
+            value_name = "1..22",
+            default_value_t = 3,
+            value_parser = clap::value_parser!(i32).range(1..=22)
+        )]
+        zstd_level: i32,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a verified compiler snapshot from the local Git-DAG ledger or
+    /// an explicit PAX `.tar.zst` archive via parallel copy-on-write reflinks.
+    Restore {
+        /// Workspace root used for Git-DAG resolution when `--archive` is omitted.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<std::path::PathBuf>,
+        /// Explicit PAX `.tar.zst` snapshot archive to unpack and restore.
+        #[arg(long, value_name = "FILE")]
+        archive: Option<std::path::PathBuf>,
+        /// Quiesce any running daemon and atomically replace an existing embedded store.
+        #[arg(long = "replace-store")]
+        replace_store: bool,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recorded Git-DAG compiler snapshots.
+    List {
+        /// Optional repository URL filter (normalized before matching).
+        #[arg(long, value_name = "URL")]
+        repo: Option<String>,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evict superseded branch snapshots and enforce LRU byte/count caps.
+    Gc {
+        /// Maximum retained bytes across all sealed snapshot bases.
+        #[arg(long = "max-bytes", value_name = "BYTES")]
+        max_bytes: Option<u64>,
+        /// Maximum retained snapshot count across all sealed snapshot bases.
+        #[arg(long = "max-count", value_name = "COUNT")]
+        max_count: Option<usize>,
+        /// Report what would be evicted without deleting anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Trim profile presets for `cache trim-target`. Local keeps everything

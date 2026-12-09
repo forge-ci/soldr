@@ -86,6 +86,98 @@ pub fn artifact_path_for_sha(cook_dir: &Path, sha256: &[u8; 32]) -> PathBuf {
     cook_dir.join(format!("{}.tar.zst", hex_lower(sha256)))
 }
 
+/// Construct the canonical unpacked sealed-base directory
+/// `<cook_cache_dir>/unpacked/<sha256_hex>/` (soldr#4707).
+pub fn unpacked_dir_for_sha(cook_dir: &Path, sha256: &[u8; 32]) -> PathBuf {
+    cook_dir.join("unpacked").join(hex_lower(sha256))
+}
+
+/// Unpack `<sha256>.tar.zst` once into `<cook_dir>/unpacked/<sha256>/` via
+/// atomic immutable publication (`publish_immutable_dir`), preserving exact
+/// PAX nanosecond mtimes and writable `0644`/`0755` modes (soldr#4707).
+pub fn ensure_unpacked_cook_base(
+    archive_path: &Path,
+    cook_dir: &Path,
+    sha256: &[u8; 32],
+) -> Result<(PathBuf, crate::cache_lib::reflink_tree::PublishOutcome), RegistryError> {
+    let unpacked_parent = cook_dir.join("unpacked");
+    let sha_hex = hex_lower(sha256);
+    crate::cache_lib::reflink_tree::publish_immutable_dir(&unpacked_parent, &sha_hex, |staging| {
+        extract_skip_existing(archive_path, staging)
+            .map(|_| ())
+            .map_err(|err| match err {
+                RegistryError::Io(io_err) => io_err,
+                other => std::io::Error::other(other.to_string()),
+            })
+    })
+    .map_err(RegistryError::Io)
+}
+
+/// Hydrate `dest_root` (`target/`) by unpacking `<sha256>.tar.zst` once into
+/// `<cook_dir>/unpacked/<sha256>/` and parallel-reflinking (with regular-copy
+/// fallback, never hardlinking) with `skip_existing = true` (soldr#4707).
+pub fn hydrate_via_unpacked_reflink(
+    archive_path: &Path,
+    cook_dir: &Path,
+    sha256: &[u8; 32],
+    dest_root: &Path,
+) -> Result<(PathBuf, ExtractReport), RegistryError> {
+    let (base_dir, _outcome) = ensure_unpacked_cook_base(archive_path, cook_dir, sha256)?;
+    let report = crate::cache_lib::reflink_tree::materialize_tree_reflink_or_copy(
+        &base_dir,
+        dest_root,
+        crate::cache_lib::reflink_tree::MaterializeOptions {
+            skip_existing: true,
+        },
+    )?;
+    Ok((
+        base_dir,
+        ExtractReport {
+            files_written: report.files_materialized,
+            files_skipped: report.files_skipped,
+            dirs_created: report.dirs_created,
+        },
+    ))
+}
+
+/// Best-effort detection of the `CARGO_HOME` path recorded in dependency `.d`
+/// files inside an unpacked cook base (soldr#4707).
+///
+/// Cargo embeds `<CARGO_HOME>/registry/src/...` paths in `.d` dep-info files;
+/// hydrating an archive cooked under a different `CARGO_HOME` causes Cargo to
+/// report `Dirty: the path to the source changed`.
+pub fn detect_packed_cargo_home(unpacked_base: &Path) -> Option<PathBuf> {
+    const MARKERS: [&str; 2] = ["/registry/src/", "\\registry\\src\\"];
+    for entry in jwalk::WalkDir::new(unpacked_base)
+        .max_depth(4)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("d") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for token in text.split_whitespace() {
+            let trimmed = token.trim_end_matches(':');
+            for marker in MARKERS {
+                if let Some(idx) = trimmed.find(marker) {
+                    let prefix = &trimmed[..idx];
+                    if !prefix.is_empty() {
+                        return Some(PathBuf::from(prefix));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Pack `source_dir` into `<cook_cache_dir>/<sha256>.tar.zst` using
 /// tar + zstd at [`COOK_ZSTD_LEVEL`] with the
 /// [`COOK_ZSTD_LONG_WINDOW`] window log. Writes go through
@@ -623,7 +715,10 @@ pub fn extract_skip_existing(
         // Drop the handle first so the chmod applies to a settled
         // file rather than racing our own open descriptor.
         drop(out);
-        crate::platform::fs::permissions::restore_mode(&dest, mode_bits)?;
+        crate::platform::fs::permissions::restore_mode(
+            &dest,
+            mode_bits.map(|bits| (bits & 0o777) | 0o200),
+        )?;
         if let Some(mtime) = precise_mtime {
             zccache::core::mtime::stamp_mtime(&dest, mtime)?;
         }

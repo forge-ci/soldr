@@ -50,6 +50,8 @@ pub(crate) const SOLDR_FORGE_NODE_CACHE_DIR_ENV: &str = "SOLDR_FORGE_NODE_CACHE_
 ///   daemon, so scrubbed the documented knob is inert on the auto-spawn path
 ///   (same class as soldr#1931).
 /// - `ZCCACHE_LOCK_WATCHDOG` -- the watchdog reads its setting inside the daemon.
+/// - `ZCCACHE_SHARED_DIR` -- soldr#4707. Enables zccache-daemon-core's
+///   `SharedTier::from_env()` inside auto-spawned daemons without scrubbing it.
 pub(crate) const FORWARDED_ZCCACHE_ENV: &[&str] = &[
     "ZCCACHE_INNER_TRACE",
     crate::core::jobs::ZCCACHE_MAX_PARALLEL_COMPILES_ENV_VAR,
@@ -57,6 +59,7 @@ pub(crate) const FORWARDED_ZCCACHE_ENV: &[&str] = &[
     crate::zccache_embedded::CACHE_SIZE_BYTES_ENV,
     crate::zccache_embedded::CACHE_SIZE_PERCENT_ENV,
     zccache::core::config::LOCK_WATCHDOG_ENV,
+    zccache::artifact::SHARED_DIR_ENV,
 ];
 
 /// The environment overlay applied on top of `running-process`'s user

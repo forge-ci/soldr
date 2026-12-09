@@ -12,5 +12,6 @@ mod common;
 mod cli_cook;
 mod cli_dylint_cook;
 mod cook_hydrate_preflight;
+mod cook_hydrate_reflink;
 mod cook_writes_index;
 mod daemon_cook_index;

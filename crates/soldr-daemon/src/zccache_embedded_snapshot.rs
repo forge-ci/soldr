@@ -9,7 +9,8 @@ use zccache::artifact::snapshot::{export_store_snapshot, import_snapshot, Snapsh
 pub const ARCHIVE_PREFIX: &str = "zccache/compiler-snapshot-v1";
 pub const PRIVATE_PREFIX: &str = "zccache/daemon-state";
 
-fn compatibility() -> String {
+/// Stable 64-hex compatibility identity for embedded compiler snapshots.
+pub fn compatibility() -> String {
     // Store format compatibility is separate from compiler compatibility:
     // the backend still checks each compiler context when replaying an object.
     let identity = format!(

@@ -18,6 +18,7 @@ pub(crate) const EMBEDDED_ZCCACHE_VERSION: &str = zccache::core::VERSION;
 mod release_worktree;
 mod report;
 mod session;
+pub(crate) mod snapshot;
 mod store_budget;
 mod trim;
 

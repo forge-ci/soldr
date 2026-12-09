@@ -268,6 +268,63 @@ pub fn cargo_lock_is_gitignored(workspace_root: &Path) -> bool {
     matches!(status, Ok(s) if s.success())
 }
 
+/// Commit, tree, and parent SHAs for `HEAD` in a Git worktree (soldr#4707).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadCommitInfo {
+    pub commit_sha: String,
+    pub tree_hash: String,
+    pub parent_shas: Vec<String>,
+}
+
+/// Return `HEAD`'s full commit SHA, tree hash, and parent SHAs for
+/// `workspace_root`, or `None` when outside a Git repo or on an unborn branch.
+pub fn head_commit_and_tree(workspace_root: &Path) -> Option<HeadCommitInfo> {
+    let repo_root = find_git_worktree_root(workspace_root)?;
+    let raw = run_git(&repo_root, ["show", "-s", "--format=%H%n%T%n%P", "HEAD"])?;
+    let mut lines = raw.lines();
+    let commit_sha = lines.next()?.trim().to_string();
+    let tree_hash = lines.next()?.trim().to_string();
+    if commit_sha.is_empty() || tree_hash.is_empty() {
+        return None;
+    }
+    let parent_shas = lines
+        .next()
+        .map(|line| {
+            line.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(HeadCommitInfo {
+        commit_sha,
+        tree_hash,
+        parent_shas,
+    })
+}
+
+/// Return up to `limit` first-parent ancestor commit SHAs starting at `HEAD`
+/// (distance 0 is `HEAD` itself), or an empty list when outside a Git repo.
+pub fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Some(repo_root) = find_git_worktree_root(workspace_root) else {
+        return Vec::new();
+    };
+    let limit_arg = limit.to_string();
+    let Some(raw) = run_git(
+        &repo_root,
+        ["rev-list", "--first-parent", "-n", &limit_arg, "HEAD"],
+    ) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn run_git<I, S>(repo_root: &Path, args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
@@ -437,5 +494,53 @@ mod tests {
         assert_eq!(lineage.first().map(String::as_str), Some("main"));
         assert_eq!(lineage.iter().filter(|b| b.as_str() == "main").count(), 1);
         assert!(lineage.iter().any(|b| b == "master"));
+    }
+
+    #[test]
+    fn head_commit_and_tree_and_first_parent_ancestors_walk_history() {
+        let dir = init_test_repo();
+        set_local_git_config(dir.path(), "user.name", "Soldr Test");
+        set_local_git_config(dir.path(), "user.email", "test@soldr.invalid");
+
+        // Unborn repo returns None / empty.
+        assert!(head_commit_and_tree(dir.path()).is_none());
+        assert!(first_parent_ancestors(dir.path(), 8).is_empty());
+
+        let commit = |file: &str, body: &str, msg: &str| {
+            std::fs::write(dir.path().join(file), body).expect("write");
+            let add = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["add", file])
+                .status()
+                .expect("git add");
+            assert!(add.success());
+            let ci = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["commit", "-q", "-m", msg])
+                .status()
+                .expect("git commit");
+            assert!(ci.success());
+        };
+
+        commit("a.txt", "one\n", "first");
+        let first = head_commit_and_tree(dir.path()).expect("first commit");
+        assert_eq!(first.commit_sha.len(), 40);
+        assert_eq!(first.tree_hash.len(), 40);
+        assert!(first.parent_shas.is_empty());
+
+        commit("a.txt", "two\n", "second");
+        let second = head_commit_and_tree(dir.path()).expect("second commit");
+        assert_eq!(second.parent_shas, vec![first.commit_sha.clone()]);
+        assert_ne!(second.tree_hash, first.tree_hash);
+
+        let ancestors = first_parent_ancestors(dir.path(), 8);
+        assert_eq!(ancestors, vec![second.commit_sha.clone(), first.commit_sha]);
+        assert_eq!(
+            first_parent_ancestors(dir.path(), 1),
+            vec![second.commit_sha]
+        );
+        assert!(first_parent_ancestors(dir.path(), 0).is_empty());
     }
 }
