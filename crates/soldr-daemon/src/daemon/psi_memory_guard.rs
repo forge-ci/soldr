@@ -148,17 +148,32 @@ impl PsiMemoryController {
 /// deterministic action transitions).
 pub fn apply_action(
     action: PsiMemoryAction,
-    mut set_budget: impl FnMut(u64),
-    mut purge_allocator: impl FnMut(),
+    set_budget: impl FnMut(u64),
+    purge_allocator: impl FnMut(),
 ) {
+    apply_action_with_kv(action, set_budget, || None, purge_allocator);
+}
+
+/// Apply one evaluated [`PsiMemoryAction`] with per-repo Fjall shard eviction
+/// (`FjallMetadataStore::evict_coldest_repo_shard`) alongside
+/// `set_max_memory_bytes()` and `mimalloc_pprof::purge_all(true)`.
+pub fn apply_action_with_kv(
+    action: PsiMemoryAction,
+    mut set_budget: impl FnMut(u64),
+    mut evict_coldest_kv_shard: impl FnMut() -> Option<String>,
+    mut purge_allocator: impl FnMut(),
+) -> Option<String> {
     match action {
-        PsiMemoryAction::Hold => {}
+        PsiMemoryAction::Hold => None,
         PsiMemoryAction::ShrinkAndPurge { new_budget_bytes } => {
             set_budget(new_budget_bytes);
+            let evicted = evict_coldest_kv_shard();
             purge_allocator();
+            evicted
         }
         PsiMemoryAction::Restore { new_budget_bytes } => {
             set_budget(new_budget_bytes);
+            None
         }
     }
 }
@@ -202,11 +217,18 @@ pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<S
                 "psi_memory_guard adjusting zccache RAM budget (soldr#4704)"
             );
         }
-        apply_action(
+        let evicted = apply_action_with_kv(
             action,
             |budget| compile_service.set_max_memory_bytes(budget),
+            || compile_service.evict_coldest_kv_shard(None),
             purge_mimalloc_pages,
         );
+        if let Some(repo) = evicted {
+            tracing::info!(
+                evicted_repo = %repo,
+                "psi_memory_guard evicted coldest Fjall repo shard (soldr#4705)"
+            );
+        }
     }
 }
 
@@ -292,5 +314,47 @@ mod tests {
 
         // Verify the real mimalloc purge call executes cleanly without panic.
         purge_mimalloc_pages();
+    }
+
+    #[test]
+    fn psi_pressure_evicts_coldest_fjall_repo_shard_while_keeping_active_repo_hot() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store =
+            zccache::core::kv_store::FjallMetadataStore::open_default(&tmp.path().join("kv"))
+                .expect("open Fjall KV store");
+        store
+            .put_depgraph_entry("github.com/forge-ci/cold-repo", b"k1", b"cold-val")
+            .unwrap();
+        store
+            .put_depgraph_entry("github.com/forge-ci/active-repo", b"k2", b"hot-val")
+            .unwrap();
+        assert!(store.is_repo_resident("github.com/forge-ci/cold-repo"));
+        assert!(store.is_repo_resident("github.com/forge-ci/active-repo"));
+
+        let mut controller = PsiMemoryController::new(384 * MIB);
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 3.5,
+            available_bytes: Some(100 * MIB),
+            effective_limit_bytes: Some(GIB),
+        });
+        let mut new_budget = None;
+        let mut purged = false;
+        let evicted = apply_action_with_kv(
+            action,
+            |b| new_budget = Some(b),
+            || store.evict_coldest_repo_shard(Some("github.com/forge-ci/active-repo")),
+            || purged = true,
+        );
+        assert_eq!(new_budget, Some(192 * MIB));
+        assert!(purged);
+        assert_eq!(evicted.as_deref(), Some("github.com/forge-ci/cold-repo"));
+        assert!(
+            !store.is_repo_resident("github.com/forge-ci/cold-repo"),
+            "cold repo shard must be evicted from daemon RAM under PSI pressure"
+        );
+        assert!(
+            store.is_repo_resident("github.com/forge-ci/active-repo"),
+            "active compiling repo shard must stay resident in daemon RAM"
+        );
     }
 }

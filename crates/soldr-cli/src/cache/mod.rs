@@ -20,6 +20,7 @@ mod report;
 mod session;
 pub(crate) mod snapshot;
 pub mod snapshot_erofs;
+pub mod snapshot_kv;
 pub mod snapshot_remote;
 mod store_budget;
 mod trim;
