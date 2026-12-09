@@ -111,7 +111,26 @@ const HOUR: u64 = 60 * 60;
 /// The embedded zccache store keeps its own ages upstream, and the 30-day
 /// absolute expiry is unchanged.
 pub const STALENESS_GATE: Duration = Duration::from_secs(72 * HOUR);
+const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
+
+/// `daemon_events` retention constants (soldr#4703).
+pub const DAEMON_EVENTS_FULL_AGE: Duration = Duration::from_secs(7 * DAY);
+pub const DAEMON_EVENTS_PRESSURE_AGE: Duration = Duration::from_secs(DAY);
+pub const DAEMON_EVENTS_MAX_ROWS: u64 = 200_000;
+pub const DAEMON_EVENTS_SIZE_CAP: u64 = 30 * MIB;
+
+/// `daemon_builds` retention constants (soldr#4703).
+pub const DAEMON_BUILDS_FULL_AGE: Duration = Duration::from_secs(14 * DAY);
+pub const DAEMON_BUILDS_MAX_ROWS: u64 = 5_000;
+
+/// `unit_memory_history` retention constant (2× `MAX_IN_MEMORY_UNITS`, soldr#4703).
+pub const UNIT_MEMORY_HISTORY_MAX_ROWS: u64 = 16_384;
+
+/// `verdicts/` retention constants (soldr#4703).
+pub const VERDICTS_FULL_AGE: Duration = Duration::from_secs(7 * DAY);
+pub const VERDICTS_SIZE_CAP: u64 = 64 * MIB;
+pub const VERDICTS_KEEP_NEWEST: u32 = 512;
 
 fn always(_: &GcContext) -> bool {
     true
@@ -123,7 +142,7 @@ fn pressure_or_full(ctx: &GcContext) -> bool {
 
 fn daemon_events(ctx: &GcContext) -> bool {
     match ctx.driver {
-        Driver::Daemon => ctx.tick == TickKind::Full,
+        Driver::Daemon => pressure_or_full(ctx),
         Driver::Cli => ctx.daemon_events_available && !ctx.daemon_live,
         Driver::Both => true,
     }
@@ -191,15 +210,30 @@ pub fn registry() -> Vec<GcCategory> {
             label: "daemon events",
             cost_tier: CostTier::EventLog,
             retention: RetentionPolicy {
-                pressure_age: None,
-                full_age: Some(Duration::from_secs(30 * DAY)),
-                size_cap: None,
+                pressure_age: Some(DAEMON_EVENTS_PRESSURE_AGE),
+                full_age: Some(DAEMON_EVENTS_FULL_AGE),
+                size_cap: Some(DAEMON_EVENTS_SIZE_CAP),
                 min_age_floor: Duration::ZERO,
                 keep_newest: 0,
             },
             last_use: LastUseSource::DbField,
             driver: Driver::Both,
             protect: daemon_events,
+        },
+        GcCategory {
+            id: "verdicts",
+            label: "verdict store",
+            cost_tier: CostTier::EventLog,
+            retention: RetentionPolicy {
+                pressure_age: Some(STALENESS_GATE),
+                full_age: Some(VERDICTS_FULL_AGE),
+                size_cap: Some(VERDICTS_SIZE_CAP),
+                min_age_floor: Duration::ZERO,
+                keep_newest: VERDICTS_KEEP_NEWEST,
+            },
+            last_use: LastUseSource::Mtime,
+            driver: Driver::Daemon,
+            protect: pressure_or_full,
         },
         GcCategory {
             id: "history",
@@ -364,6 +398,7 @@ mod tests {
                 "legacy_zccache",
                 "trash",
                 "daemon_events",
+                "verdicts",
                 "history",
                 "pep517_targets",
                 "pep517_wheels",
@@ -392,10 +427,11 @@ mod tests {
             Some(Duration::from_secs(30 * DAY))
         );
         assert_eq!(by("pep517_targets").keep_newest, 3);
-        assert_eq!(
-            by("daemon_events").older_than,
-            Some(Duration::from_secs(30 * DAY))
-        );
+        assert_eq!(by("daemon_events").older_than, Some(DAEMON_EVENTS_FULL_AGE));
+        assert_eq!(by("daemon_events").size_cap, Some(DAEMON_EVENTS_SIZE_CAP));
+        assert_eq!(by("verdicts").older_than, Some(VERDICTS_FULL_AGE));
+        assert_eq!(by("verdicts").size_cap, Some(VERDICTS_SIZE_CAP));
+        assert_eq!(by("verdicts").keep_newest, VERDICTS_KEEP_NEWEST);
         assert_eq!(
             by("workspace_targets").older_than,
             Some(Duration::from_secs(30 * DAY))
@@ -413,6 +449,7 @@ mod tests {
                 .unwrap()
         };
         for id in [
+            "verdicts",
             "history",
             "pep517_targets",
             "pep517_wheels",
@@ -421,9 +458,10 @@ mod tests {
         ] {
             assert_eq!(by(id).older_than, Some(STALENESS_GATE), "{id}");
         }
-        assert!(actions
-            .iter()
-            .all(|action| action.category_id != "daemon_events"));
+        assert_eq!(
+            by("daemon_events").older_than,
+            Some(DAEMON_EVENTS_PRESSURE_AGE)
+        );
     }
 
     #[test]

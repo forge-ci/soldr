@@ -128,9 +128,9 @@ pub fn append_event(db_path: &Path, event: &Event) -> Result<(), RegistryError> 
 pub fn upsert_build_in(db: &Connection, record: &BuildRecord) -> Result<(), RegistryError> {
     let bytes = prost_tagged_bytes(&wire::build_record_to_wire(record));
     db.execute(
-        "INSERT INTO daemon_builds(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![record.session_id as i64, bytes],
+        "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
+        params![record.session_id as i64, bytes, record.started_at_ms],
     )?;
     Ok(())
 }
@@ -239,14 +239,6 @@ pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
     }
 }
 
-fn raw_event_rows(db: &Connection) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
-    let mut statement = db.prepare("SELECT key, value FROM daemon_events")?;
-    let rows = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
 /// Clear archive payload paths after history retention removes the matching
 /// session directory.  Build timing/cache metadata remains queryable; readers
 /// see `None` instead of a dangling path (#1763).
@@ -285,8 +277,8 @@ pub fn mark_archives_unavailable(
         paths.archived_compile_journal_path = None;
         let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
         tx.execute(
-            "UPDATE daemon_builds SET value = ?2 WHERE key = ?1",
-            params![id as i64, bytes],
+            "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
+            params![id as i64, bytes, record.started_at_ms],
         )?;
         updated += 1;
     }
@@ -339,8 +331,8 @@ pub fn clear_legacy_archive_paths(
         paths.archived_journal_path = None;
         let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
         tx.execute(
-            "UPDATE daemon_builds SET value = ?2 WHERE key = ?1",
-            params![id as i64, bytes],
+            "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
+            params![id as i64, bytes, record.started_at_ms],
         )?;
         updated += 1;
     }
@@ -392,9 +384,9 @@ pub fn finalize_build(
     record.slowest_crate_name = slowest_crate_name;
     let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
     tx.execute(
-        "INSERT INTO daemon_builds(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![session_id as i64, bytes],
+        "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
+        params![session_id as i64, bytes, record.started_at_ms],
     )?;
     tx.commit()?;
     Ok(record)
@@ -404,13 +396,13 @@ pub fn finalize_build(
 /// byte surfaces an `InvalidData` error — the whole-file legacy cleanup
 /// guarantees no such rows exist, so this branch only fires if the file
 /// is corrupted in flight.
-fn decode_build_row(bytes: &[u8]) -> Result<BuildRecord, RegistryError> {
+pub(crate) fn decode_build_row(bytes: &[u8]) -> Result<BuildRecord, RegistryError> {
     let rest = strip_prost_tag(bytes)?;
     let wire = wire::proto::WireBuildRecord::decode(rest).map_err(prost_decode_err)?;
     Ok(wire::build_record_from_wire(wire))
 }
 
-fn decode_event_row(bytes: &[u8]) -> Result<Event, RegistryError> {
+pub(crate) fn decode_event_row(bytes: &[u8]) -> Result<Event, RegistryError> {
     let rest = strip_prost_tag(bytes)?;
     let wire = wire::proto::WireEvent::decode(rest).map_err(prost_decode_err)?;
     wire::event_from_wire(wire).map_err(wire_err)
@@ -536,27 +528,19 @@ pub fn aggregate_session_in(
     Ok((count, slowest_us, slowest_name))
 }
 
-/// Delete `daemon_events` rows older than `cutoff_ms`. Returns the
-/// number of rows removed.
+/// Delete one bounded idle chunk of `daemon_events` rows older than
+/// `cutoff_ms` or exceeding [`crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS`]
+/// using O(log N) binary search over monotonic keys (soldr#4703).
+/// Returns the number of rows removed in this tick (≤5,000).
 pub fn prune_events_older_than(db_path: &Path, cutoff_ms: i64) -> Result<u64, RegistryError> {
-    let db = open_db(db_path)?;
-    let mut to_delete: Vec<i64> = Vec::new();
-    for (id, bytes) in raw_event_rows(&db)? {
-        let event = decode_event_row(&bytes)?;
-        if event.ts_ms < cutoff_ms {
-            to_delete.push(id);
-        }
-    }
-    if to_delete.is_empty() {
-        return Ok(0);
-    }
-    let tx = db.unchecked_transaction()?;
-    let mut removed: u64 = 0;
-    for id in &to_delete {
-        removed += tx.execute("DELETE FROM daemon_events WHERE key = ?1", params![id])? as u64;
-    }
-    tx.commit()?;
-    Ok(removed)
+    let report = crate::daemon::db_prune::prune_events_chunk(
+        db_path,
+        cutoff_ms,
+        Some(crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS),
+        &crate::daemon::db_prune::PruneBudget::events_default(),
+        &|| false,
+    )?;
+    Ok(report.removed)
 }
 
 /// Convenience wrapper used by integration tests and the CLI: derive

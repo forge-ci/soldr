@@ -232,3 +232,84 @@ async fn admission_lookup_waits_for_the_warm_load() {
         .expect("trusted history visible to admission after restart");
     assert_eq!(unit.samples, 5);
 }
+
+#[test]
+fn idle_purge_converges_unit_memory_history_to_cap_and_startup_load_is_bounded() {
+    let db = open_state_db_in_memory().expect("in-memory state db");
+    let total = 18_000_i64;
+    {
+        let tx = db.unchecked_transaction().expect("tx");
+        for i in 1..=total {
+            let key = format!("crate_{i}/hash_{i:06}");
+            let bytes = prost_tagged_bytes(&WireUnitMemory {
+                peak_rss_bytes: 20 * MIB,
+                tree_peak_rss_bytes: 40 * MIB,
+                updated_ms: i * 10,
+                samples: 1,
+            });
+            if i <= 500 {
+                // Legacy rows without updated_ms column.
+                tx.execute(
+                    "INSERT INTO unit_memory_history(key, value) VALUES(?1, ?2)",
+                    params![key, bytes],
+                )
+                .expect("legacy insert");
+            } else {
+                tx.execute(
+                    "INSERT INTO unit_memory_history(key, value, updated_ms) VALUES(?1, ?2, ?3)",
+                    params![key, bytes, i * 10],
+                )
+                .expect("indexed insert");
+            }
+        }
+        tx.commit().expect("commit");
+    }
+
+    // Even before pruning, startup load reads only MAX_IN_MEMORY_UNITS (8,192)
+    // newest rows instead of decoding all 18,000 rows.
+    let bounded = load_recent_in(&db, MAX_IN_MEMORY_UNITS).expect("bounded startup load");
+    assert_eq!(bounded.len(), MAX_IN_MEMORY_UNITS);
+    assert_eq!(
+        bounded.first().expect("newest").1.updated_ms,
+        total * 10,
+        "startup load must start from the newest updated_ms"
+    );
+
+    // Idle chunked purge converges 18,000 rows down to MAX_STORED_UNITS (16,384)
+    // in bounded <=1,000-row chunks.
+    let budget = crate::daemon::db_prune::PruneBudget {
+        max_rows_per_tick: 1_000,
+        sub_chunk_rows: 1_000,
+        max_duration: Duration::from_secs(5),
+    };
+    let mut ticks = 0_u32;
+    loop {
+        ticks += 1;
+        let report = prune_unit_memory_chunk_in(&db, MAX_STORED_UNITS, &budget, &|| false)
+            .expect("prune unit memory");
+        assert!(report.removed <= 1_000);
+        if !report.has_more {
+            break;
+        }
+        assert!(ticks < 10, "unit_memory_history purge failed to converge");
+    }
+
+    let remaining: i64 = db
+        .query_row("SELECT COUNT(*) FROM unit_memory_history", [], |row| {
+            row.get(0)
+        })
+        .expect("count");
+    assert_eq!(remaining as u64, MAX_STORED_UNITS);
+    let min_updated: i64 = db
+        .query_row(
+            "SELECT MIN(updated_ms) FROM unit_memory_history",
+            [],
+            |row| row.get(0),
+        )
+        .expect("min updated");
+    assert_eq!(
+        min_updated,
+        (total - MAX_STORED_UNITS as i64 + 1) * 10,
+        "must retain newest MAX_STORED_UNITS rows"
+    );
+}

@@ -208,17 +208,14 @@ impl Default for BringupRecorder {
     }
 }
 
-/// Open `path` for appending, creating parents. `None` on any failure -- the
-/// caller keeps reporting to stderr.
+/// Open `path` for appending, creating parents and rotating at 5 MiB × 2 files
+/// (soldr#4703). `None` on any failure -- the caller keeps reporting to stderr.
 fn open_append(path: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok()?;
-    }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
+    crate::cache_lib::log_rotate::open_append_rotated(
+        path,
+        crate::cache_lib::log_rotate::TELEMETRY_LOG_MAX_BYTES,
+    )
+    .ok()
 }
 
 /// Render one JSONL record. Pure so its shape is unit-testable without I/O.

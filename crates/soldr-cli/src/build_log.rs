@@ -810,26 +810,28 @@ fn build_compile_items(
     events: &[Event],
     cache_outcomes: &HashMap<String, String>,
 ) -> (Vec<CompileItem>, u64, u64) {
-    let mut items = Vec::new();
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    let mut cpu_ms_total = 0u64;
-
+    let (mut items, mut min_start, mut max_end) = (Vec::new(), None::<i64>, None::<i64>);
+    let (mut min_end, mut max_derived_end, mut cpu_ms_total) = (None::<i64>, None::<i64>, 0u64);
     for event in events {
         match event.kind {
-            EventKind::CompileStart => starts.push(event.ts_ms),
+            EventKind::CompileStart => {
+                min_start = Some(min_start.map_or(event.ts_ms, |m| m.min(event.ts_ms)));
+            }
             EventKind::CompileEnd => {
-                ends.push(event.ts_ms);
                 let duration_ms = event.duration_us.unwrap_or(0) / 1000;
+                let end_ts = event.ts_ms.saturating_add(duration_ms as i64);
+                min_end = Some(min_end.map_or(event.ts_ms, |m| m.min(event.ts_ms)));
+                max_end = Some(max_end.map_or(event.ts_ms, |m| m.max(event.ts_ms)));
+                max_derived_end = Some(max_derived_end.map_or(end_ts, |m| m.max(end_ts)));
                 cpu_ms_total += duration_ms;
                 let crate_name = event
                     .crate_name
                     .clone()
-                    .unwrap_or_else(|| "<unknown>".to_string());
+                    .unwrap_or_else(|| "<unknown>".into());
                 let cache = cache_outcomes
                     .get(&crate_name)
                     .cloned()
-                    .unwrap_or_else(|| "unknown".to_string());
+                    .unwrap_or_else(|| "unknown".into());
                 items.push(CompileItem {
                     crate_name,
                     duration_ms,
@@ -839,12 +841,14 @@ fn build_compile_items(
             _ => {}
         }
     }
-
-    let wall_ms = match (starts.iter().min(), ends.iter().max()) {
-        (Some(min_start), Some(max_end)) => (max_end - min_start).max(0) as u64,
+    let wall_ms = match (min_start, max_end) {
+        (Some(s), Some(e)) => (e - s).max(0) as u64,
+        // soldr#4703: derive wall_ms from CompileEnd when CompileStart is omitted.
+        (None, Some(_)) => min_end
+            .zip(max_derived_end)
+            .map_or(0, |(s, e)| (e - s).max(0) as u64),
         _ => 0,
     };
-
     (items, wall_ms, cpu_ms_total)
 }
 

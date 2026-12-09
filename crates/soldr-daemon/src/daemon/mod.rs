@@ -46,6 +46,9 @@ pub mod db;
 /// soldr#2224 — `spawn_blocking` wrappers so a contended `state.sqlite3`
 /// open never parks a tokio worker thread.
 pub mod db_async;
+/// soldr#4703 — O(log N) binary-search + bounded chunked idle eventual purge
+/// for `daemon_events` and `daemon_builds`.
+pub mod db_prune;
 /// soldr#1857 — the compile/disconnect race and the durable record of
 /// what a lost connection cost. Split out of `server.rs`.
 pub mod disconnect;

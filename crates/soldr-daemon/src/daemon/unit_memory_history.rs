@@ -106,14 +106,14 @@ pub fn record_in(
         samples,
     });
     db.execute(
-        "INSERT INTO unit_memory_history(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![unit_key, bytes],
+        "INSERT INTO unit_memory_history(key, value, updated_ms) VALUES(?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms",
+        params![unit_key, bytes, now_ms],
     )?;
     Ok(())
 }
 
-/// Every recorded unit, for warming an in-memory map at daemon start.
+/// Every recorded unit, for tests and explicit full inspection.
 pub fn load_all_in(db: &Connection) -> Result<Vec<(String, UnitMemory)>, RegistryError> {
     let mut statement = db.prepare("SELECT key, value FROM unit_memory_history")?;
     let rows = statement.query_map([], |row| {
@@ -132,6 +132,171 @@ pub fn load_all_in(db: &Connection) -> Result<Vec<(String, UnitMemory)>, Registr
     Ok(units)
 }
 
+/// Load at most `limit` most recently updated units using the
+/// `unit_memory_history_by_updated` index so daemon startup never reads or
+/// decodes 200K+ stale rows (soldr#4703).
+pub fn load_recent_in(
+    db: &Connection,
+    limit: usize,
+) -> Result<Vec<(String, UnitMemory)>, RegistryError> {
+    let mut statement =
+        db.prepare("SELECT key, value FROM unit_memory_history ORDER BY updated_ms DESC LIMIT ?1")?;
+    let rows = statement.query_map(params![limit as i64], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut units = Vec::new();
+    for row in rows {
+        let (key, bytes) = row?;
+        match decode(&bytes) {
+            Ok(unit) => units.push((key, unit)),
+            Err(error) => eprintln!(
+                "soldr-daemon: unit memory history: skipping undecodable row {key:?}: {error}"
+            ),
+        }
+    }
+    Ok(units)
+}
+
+/// Backfill `updated_ms` on up to `limit` legacy rows where `updated_ms IS NULL`.
+fn backfill_updated_ms_chunk(db: &Connection, limit: usize) -> Result<(u64, u64), RegistryError> {
+    let rows: Vec<(String, Vec<u8>)> = {
+        let mut stmt = db.prepare(
+            "SELECT key, value FROM unit_memory_history WHERE updated_ms IS NULL LIMIT ?1",
+        )?;
+        let iter = stmt.query_map(params![limit as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        iter.collect::<Result<Vec<_>, _>>()?
+    };
+    if rows.is_empty() {
+        return Ok((0, 0));
+    }
+    let tx = db.unchecked_transaction()?;
+    let mut backfilled = 0_u64;
+    let mut deleted_corrupt = 0_u64;
+    for (key, bytes) in &rows {
+        match decode(bytes) {
+            Ok(unit) => {
+                tx.execute(
+                    "UPDATE unit_memory_history SET updated_ms = ?2 WHERE key = ?1",
+                    params![key, unit.updated_ms],
+                )?;
+                backfilled = backfilled.saturating_add(1);
+            }
+            Err(_) => {
+                tx.execute(
+                    "DELETE FROM unit_memory_history WHERE key = ?1",
+                    params![key],
+                )?;
+                deleted_corrupt = deleted_corrupt.saturating_add(1);
+            }
+        }
+    }
+    tx.commit()?;
+    Ok((backfilled, deleted_corrupt))
+}
+
+/// Run one bounded idle purge tick on `unit_memory_history` (soldr#4703).
+///
+/// Lazily backfills `updated_ms` on legacy rows in bounded chunks, then deletes
+/// oldest rows exceeding `max_rows` (default [`MAX_STORED_UNITS`] = 16,384)
+/// in `LIMIT 1000` chunks while honoring `budget` and `should_yield`.
+pub fn prune_unit_memory_chunk_in(
+    db: &Connection,
+    max_rows: u64,
+    budget: &crate::daemon::db_prune::PruneBudget,
+    should_yield: &dyn Fn() -> bool,
+) -> Result<crate::daemon::db_prune::PruneChunkReport, RegistryError> {
+    if should_yield() {
+        return Ok(crate::daemon::db_prune::PruneChunkReport {
+            yielded: true,
+            ..Default::default()
+        });
+    }
+    let started = std::time::Instant::now();
+    let max_per_tick = budget.max_rows_per_tick.max(1);
+    let sub_chunk = budget.sub_chunk_rows.clamp(1, max_per_tick);
+
+    let (backfilled, corrupt_deleted) = backfill_updated_ms_chunk(db, sub_chunk)?;
+    let mut removed = corrupt_deleted;
+    let mut yielded = false;
+
+    let total_indexed: u64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM unit_memory_history WHERE updated_ms IS NOT NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?
+        .max(0) as u64;
+
+    if total_indexed > max_rows && (removed as usize) < max_per_tick {
+        let mut excess = total_indexed - max_rows;
+        while excess > 0 && (removed as usize) < max_per_tick {
+            if should_yield() {
+                yielded = true;
+                break;
+            }
+            if (removed > 0 || backfilled > 0) && started.elapsed() >= budget.max_duration {
+                break;
+            }
+            let remaining_budget = (max_per_tick - removed as usize) as u64;
+            let limit = excess.min(remaining_budget).min(sub_chunk as u64) as i64;
+            let tx = db.unchecked_transaction()?;
+            let deleted = tx.execute(
+                "DELETE FROM unit_memory_history
+                 WHERE key IN (
+                     SELECT key FROM unit_memory_history
+                     WHERE updated_ms IS NOT NULL
+                     ORDER BY updated_ms ASC, key ASC
+                     LIMIT ?1
+                 )",
+                params![limit],
+            )? as u64;
+            tx.commit()?;
+            removed = removed.saturating_add(deleted);
+            excess = excess.saturating_sub(deleted);
+            if deleted == 0 {
+                break;
+            }
+        }
+    }
+
+    let has_nulls: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM unit_memory_history WHERE updated_ms IS NULL LIMIT 1)",
+        [],
+        |row| row.get::<_, i64>(0).map(|v| v != 0),
+    )?;
+    let total_after: u64 = db
+        .query_row("SELECT COUNT(*) FROM unit_memory_history", [], |row| {
+            row.get::<_, i64>(0)
+        })?
+        .max(0) as u64;
+
+    Ok(crate::daemon::db_prune::PruneChunkReport {
+        removed,
+        backfilled,
+        has_more: has_nulls || total_after > max_rows,
+        yielded,
+        lookups: 0,
+    })
+}
+
+/// Convenience wrapper opening `db_path` once and running
+/// [`prune_unit_memory_chunk_in`].
+pub fn prune_unit_memory_chunk(
+    db_path: &std::path::Path,
+    max_rows: u64,
+    budget: &crate::daemon::db_prune::PruneBudget,
+    should_yield: &dyn Fn() -> bool,
+) -> Result<crate::daemon::db_prune::PruneChunkReport, RegistryError> {
+    let db = crate::cache_lib::state_store::open_state_db(db_path)?;
+    prune_unit_memory_chunk_in(&db, max_rows, budget, should_yield)
+}
+
+/// Upper bound on persisted rows kept in `unit_memory_history`
+/// (`2 × MAX_IN_MEMORY_UNITS`, soldr#4703).
+pub const MAX_STORED_UNITS: u64 = crate::cache_lib::gc_policy::UNIT_MEMORY_HISTORY_MAX_ROWS;
+
 /// Bounded so a stalled disk cannot grow memory without limit; a full channel
 /// drops the write, never the compile. The in-memory map still has the value.
 const CHANNEL_CAPACITY: usize = 1024;
@@ -142,7 +307,7 @@ const MAX_BATCH_ROWS: usize = 256;
 /// Upper bound on in-memory history entries kept resident in the daemon
 /// (soldr#4519 P1.1). Older entries are evicted by `updated_ms` so long-lived
 /// daemons cannot grow this map without limit.
-const MAX_IN_MEMORY_UNITS: usize = 8192;
+pub const MAX_IN_MEMORY_UNITS: usize = 8192;
 
 fn prune_excess_units(units: &mut HashMap<String, UnitMemory>) {
     if units.len() <= MAX_IN_MEMORY_UNITS {
@@ -404,7 +569,7 @@ fn load_stored(load_path: &std::path::Path) -> Vec<(String, UnitMemory)> {
             return Vec::new();
         }
     };
-    match load_all_in(&db) {
+    match load_recent_in(&db, MAX_IN_MEMORY_UNITS) {
         Ok(units) => units,
         Err(error) => {
             eprintln!("soldr-daemon: unit memory history: warm load failed: {error}");

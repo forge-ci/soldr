@@ -104,3 +104,42 @@ fn a_store_without_the_column_is_migrated_on_open() {
     let db = open_handle(&path).expect("reopen");
     assert_eq!(list_events_for_session_in(&db, 3).expect("list").len(), 1);
 }
+
+#[test]
+fn prune_events_older_than_is_chunk_bounded_for_large_tables() {
+    let (_dir, path) = store();
+    let db = open_handle(&path).expect("open");
+    let tx = db.unchecked_transaction().expect("tx");
+    let old_bytes = prost_tagged_bytes(&wire::event_to_wire(&event(
+        Some(1),
+        EventKind::CompileEnd,
+        1_000,
+        Some(10),
+    )));
+    let new_bytes = prost_tagged_bytes(&wire::event_to_wire(&event(
+        Some(2),
+        EventKind::CompileEnd,
+        10_000,
+        Some(10),
+    )));
+    for id in 1..=21_000_i64 {
+        let (bytes, sess) = if id <= 15_000 {
+            (&old_bytes, 1_i64)
+        } else {
+            (&new_bytes, 2_i64)
+        };
+        tx.execute(
+            "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+            params![id, bytes, sess],
+        )
+        .expect("seed event");
+    }
+    tx.commit().expect("commit");
+    drop(db);
+
+    let removed_first_tick = prune_events_older_than(&path, 5_000).expect("prune tick 1");
+    assert!(
+        removed_first_tick > 0 && removed_first_tick <= 5_000,
+        "one prune tick must delete in bounded chunks (<= 5_000 rows), got {removed_first_tick}"
+    );
+}

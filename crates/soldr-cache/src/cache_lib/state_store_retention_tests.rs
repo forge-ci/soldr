@@ -1,0 +1,145 @@
+//! RED -> GREEN unit tests for `TableRetentionSpec` CI guard and SQLite
+//! incremental/legacy page reclamation (soldr#4703).
+
+use super::*;
+
+#[test]
+fn all_production_tables_have_retention_specs() {
+    let db = open_state_db_in_memory().expect("open in-memory state db");
+    if let Err(errors) = validate_table_retention(&db) {
+        panic!(
+            "state.sqlite3 retention guard failed:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+}
+
+#[test]
+fn unregistered_table_fails_retention_guard() {
+    let db = open_state_db_in_memory().expect("open in-memory state db");
+    db.execute_batch("CREATE TABLE foo (id INTEGER PRIMARY KEY, payload BLOB NOT NULL);")
+        .expect("create unregistered table");
+    let errors = validate_table_retention(&db)
+        .expect_err("an unregistered table must fail the TableRetentionSpec CI guard");
+    assert!(
+        errors.iter().any(|message| message.contains("foo")),
+        "expected error naming unregistered table `foo`, got: {errors:?}"
+    );
+}
+
+#[test]
+fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("state.sqlite3");
+    let db = open_state_db(&db_path).expect("open fresh db");
+
+    // Seed ~4 MiB of payload across 1,024 rows so SQLite allocates >1,000 pages.
+    let payload = vec![0xABu8; 4096];
+    {
+        let tx = db.unchecked_transaction().expect("tx");
+        for id in 1..=1024_i64 {
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+                rusqlite::params![id, &payload, 1_i64],
+            )
+            .expect("seed event");
+        }
+        tx.commit().expect("commit");
+    }
+    let _: i32 = db
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .expect("checkpoint after seed");
+    let bloated_size = std::fs::metadata(&db_path).expect("bloated meta").len();
+    assert!(
+        bloated_size > 2 * 1024 * 1024,
+        "expected bloated DB > 2 MiB, got {bloated_size}"
+    );
+
+    // Delete 90% of rows in chunks, then run idle incremental vacuum passes.
+    for _ in 0..5 {
+        let deleted = db
+            .execute(
+                "DELETE FROM daemon_events WHERE key IN (
+                     SELECT key FROM daemon_events WHERE key <= 920 ORDER BY key ASC LIMIT 250
+                 )",
+                [],
+            )
+            .expect("chunk delete");
+        if deleted == 0 {
+            break;
+        }
+    }
+
+    let mut total_reclaimed_pages = 0_u64;
+    for _ in 0..8 {
+        let report = reclaim_state_db_pages_in(&db, &|| false).expect("reclaim");
+        assert_eq!(report.auto_vacuum_mode, 2);
+        assert!(!report.full_vacuum_ran);
+        total_reclaimed_pages += report.pages_reclaimed;
+        if report.freelist_after_pages == 0 {
+            break;
+        }
+    }
+    assert!(
+        total_reclaimed_pages > 500,
+        "expected >500 pages reclaimed, got {total_reclaimed_pages}"
+    );
+    let _: i32 = db
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .expect("checkpoint after reclaim");
+    let shrunk_size = std::fs::metadata(&db_path).expect("shrunk meta").len();
+    assert!(
+        shrunk_size < bloated_size / 2,
+        "expected DB to shrink by >50% after incremental_vacuum: before={bloated_size} after={shrunk_size}"
+    );
+}
+
+#[test]
+fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("state.sqlite3");
+
+    // Create a legacy DB explicitly with auto_vacuum = 0 (NONE).
+    {
+        let raw = Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "PRAGMA auto_vacuum = NONE;
+             CREATE TABLE daemon_events (key INTEGER PRIMARY KEY, value BLOB NOT NULL);",
+        )
+        .expect("legacy schema");
+    }
+
+    let db = open_state_db(&db_path).expect("open legacy db");
+    let mode_before: i64 = db
+        .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+        .expect("auto_vacuum before");
+    assert_eq!(mode_before, 0, "existing legacy DB starts at auto_vacuum=0");
+
+    let payload = vec![0xCDu8; 4096];
+    {
+        let tx = db.unchecked_transaction().expect("tx");
+        for id in 1..=256_i64 {
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+                rusqlite::params![id, &payload, 1_i64],
+            )
+            .expect("seed");
+        }
+        tx.commit().expect("commit");
+    }
+    db.execute("DELETE FROM daemon_events WHERE key <= 240", [])
+        .expect("delete");
+
+    // Threshold 256 KiB triggers one-time legacy migration to INCREMENTAL + VACUUM.
+    let report =
+        reclaim_state_db_pages_with_limits(&db, 256, 256 * 1024, &|| false).expect("legacy vacuum");
+    assert!(
+        report.full_vacuum_ran,
+        "expected one-time VACUUM on legacy DB"
+    );
+    assert_eq!(
+        report.auto_vacuum_mode, 2,
+        "DB must now be auto_vacuum=INCREMENTAL"
+    );
+    assert_eq!(report.freelist_after_pages, 0);
+}

@@ -595,6 +595,7 @@ fn status_attempted_at(attempted_at_ms: i64) -> MaintenanceStatus {
         trash: ComponentOutcome::default(),
         workspace_targets: ComponentOutcome::default(),
         daemon_events: ComponentOutcome::default(),
+        verdicts: ComponentOutcome::default(),
         legacy_zccache: ComponentOutcome::default(),
         toolchain_store: ComponentOutcome::default(),
         retired_store_bytes: None,

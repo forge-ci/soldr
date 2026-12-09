@@ -972,14 +972,11 @@ fn emit_ci_endpoint_diagnostics() {
 }
 
 pub(crate) fn open_append(path: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok()?;
-    }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
+    crate::cache_lib::log_rotate::open_append_rotated(
+        path,
+        crate::cache_lib::log_rotate::TELEMETRY_LOG_MAX_BYTES,
+    )
+    .ok()
 }
 
 pub(crate) fn daemon_stdio(log: &std::fs::File) -> DaemonStdio<'_> {

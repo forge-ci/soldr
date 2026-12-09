@@ -354,10 +354,15 @@ mod cancel_on_disconnect_tests {
             .await;
             assert!(matches!(outcome, DispatchOutcome::Completed(Ok(7))));
             let events = flushed_events(&batcher, &db_path, 101).await;
-            assert_eq!(events.len(), 2);
-            assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileStart);
-            assert_eq!(events[1].kind, crate::daemon::db::EventKind::CompileEnd);
-            assert!(events[1].duration_us.is_some());
+            // soldr#4703: CompileStart stays in the bounded in-memory ring
+            // buffer; only CompileEnd is persisted to state.sqlite3.
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileEnd);
+            assert!(events[0].duration_us.is_some());
+            let in_mem = batcher.recent_compile_events();
+            assert_eq!(in_mem.len(), 2);
+            assert_eq!(in_mem[0].kind, crate::daemon::db::EventKind::CompileStart);
+            assert_eq!(in_mem[1].kind, crate::daemon::db::EventKind::CompileEnd);
         });
     }
 
@@ -383,9 +388,12 @@ mod cancel_on_disconnect_tests {
             .await;
             assert!(matches!(outcome, DispatchOutcome::Completed(Err(_))));
             let events = flushed_events(&batcher, &db_path, 102).await;
-            assert_eq!(events.len(), 2);
-            assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileStart);
-            assert_eq!(events[1].kind, crate::daemon::db::EventKind::CompileEnd);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileEnd);
+            let in_mem = batcher.recent_compile_events();
+            assert_eq!(in_mem.len(), 2);
+            assert_eq!(in_mem[0].kind, crate::daemon::db::EventKind::CompileStart);
+            assert_eq!(in_mem[1].kind, crate::daemon::db::EventKind::CompileEnd);
         });
     }
 
@@ -415,9 +423,13 @@ mod cancel_on_disconnect_tests {
             .await;
             assert!(matches!(outcome, DispatchOutcome::ClientDisconnected(_)));
             let events = flushed_events(&batcher, &db_path, 103).await;
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileStart);
-            assert!(events[0].duration_us.is_none());
+            // soldr#4703: CompileStart is not persisted to SQLite; it is still
+            // observed in the in-memory ring buffer, and no CompileEnd is written.
+            assert!(events.is_empty());
+            let in_mem = batcher.recent_compile_events();
+            assert_eq!(in_mem.len(), 1);
+            assert_eq!(in_mem[0].kind, crate::daemon::db::EventKind::CompileStart);
+            assert!(in_mem[0].duration_us.is_none());
         });
     }
 
