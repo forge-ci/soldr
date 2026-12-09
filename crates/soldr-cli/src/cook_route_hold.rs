@@ -42,33 +42,37 @@ pub(crate) fn hold_daemon_route_for_cook() -> Result<String, SoldrError> {
         crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
         &service_name,
     );
-    let ready_route = crate::session_transport::ensure_broker_route(
-        &service_name,
-        crate::DAEMON_START_ROUTE_BUDGET,
-    )
-    .map_err(|err| {
-        SoldrError::Other(format!(
-            "broker could not provide soldr-daemon route {service_name} for soldr cook: {err}"
-        ))
-    })?;
+    let paths = crate::core::SoldrPaths::new()?;
+    let sock = crate::daemon::client::default_sock_path(&paths);
     // A route the broker has just launched answers its first control
     // requests slowly (state store open, image hash); a 2 s status probe
     // against it times out, and the hydrate pre-flight would read that as
     // "no daemon". Wait for status-readiness the way `soldr daemon start`
-    // does.
-    let paths = crate::core::SoldrPaths::new()?;
-    let sock = crate::daemon::client::default_sock_path(&paths);
-    crate::daemon::lifecycle::status_after_negotiated_route(
-        &paths,
-        &sock,
-        &ready_route.backend_pipe,
-        &ready_route.daemon_version,
-        crate::daemon::lifecycle::START_STATUS_READY_TIMEOUT,
-    )
-    .map_err(|err| {
-        SoldrError::Other(format!(
-            "soldr-daemon route {service_name} was published but did not become status-ready for soldr cook: {err}"
-        ))
-    })?;
+    // does, re-negotiating once on a zombie-route `NotRunning`.
+    crate::soldr_main::negotiate_and_await_daemon_route(
+        crate::DAEMON_START_ROUTE_BUDGET,
+        |remaining| {
+            crate::session_transport::ensure_broker_route(&service_name, remaining).map_err(|err| {
+                SoldrError::Other(format!(
+                    "broker could not provide soldr-daemon route {service_name} for soldr cook: {err}"
+                ))
+            })
+        },
+        |ready_route| {
+            crate::daemon::lifecycle::status_after_negotiated_route(
+                &paths,
+                &sock,
+                &ready_route.backend_pipe,
+                &ready_route.daemon_version,
+                crate::daemon::lifecycle::START_STATUS_READY_TIMEOUT,
+            )
+            .map(|_| ())
+        },
+        |err| {
+            SoldrError::Other(format!(
+                "soldr-daemon route {service_name} was published but did not become status-ready for soldr cook: {err}"
+            ))
+        },
+    )?;
     Ok(service_name)
 }

@@ -971,3 +971,90 @@ fn insert_cargo_config_args_after_dylint_separator() {
         ["dylint", "--all", "--", "--config", "k=v", "--workspace", "--target", "x"]
     );
 }
+
+#[test]
+fn negotiate_and_await_daemon_route_renegotiates_once_on_not_running() {
+    use crate::daemon::client::ClientError;
+    use crate::daemon::lifecycle::NegotiatedRouteError;
+    use std::time::Duration;
+
+    let make_err = |error: ClientError| NegotiatedRouteError {
+        error,
+        waited: Duration::from_millis(5),
+        probes: 1,
+        claim_observed: true,
+        claimed_pid: Some(4242),
+        claimed_pid_alive: Some(false),
+    };
+
+    // 1. First route returns NotRunning (zombie-route race) -> re-negotiates once and succeeds.
+    let mut negotiations = 0u32;
+    let mut status_checks = 0u32;
+    negotiate_and_await_daemon_route(
+        Duration::from_secs(5),
+        |_remaining| {
+            negotiations += 1;
+            Ok(negotiations)
+        },
+        |&route_gen| {
+            status_checks += 1;
+            if route_gen == 1 {
+                Err(make_err(ClientError::NotRunning))
+            } else {
+                Ok(())
+            }
+        },
+        |err| SoldrError::Other(err.to_string()),
+    )
+    .expect("second negotiation should succeed after zombie-route NotRunning");
+    assert_eq!(negotiations, 2);
+    assert_eq!(status_checks, 2);
+
+    // 2. Persistent NotRunning retries at most once (2 total attempts) and surfaces the error.
+    let mut negotiations = 0u32;
+    let err = negotiate_and_await_daemon_route(
+        Duration::from_secs(5),
+        |_remaining| {
+            negotiations += 1;
+            Ok(negotiations)
+        },
+        |_| Err(make_err(ClientError::NotRunning)),
+        |err| SoldrError::Other(err.to_string()),
+    )
+    .expect_err("persistent NotRunning must fail after single retry");
+    assert_eq!(negotiations, 2);
+    assert!(err.to_string().contains("claimed_pid=Some(4242)"), "{err}");
+
+    // 3. Non-NotRunning errors do not trigger a second negotiation.
+    let mut negotiations = 0u32;
+    let _ = negotiate_and_await_daemon_route(
+        Duration::from_secs(5),
+        |_remaining| {
+            negotiations += 1;
+            Ok(negotiations)
+        },
+        |_| {
+            Err(make_err(ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "timed out",
+            ))))
+        },
+        |err| SoldrError::Other(err.to_string()),
+    )
+    .expect_err("non-NotRunning error must not retry");
+    assert_eq!(negotiations, 1);
+
+    // 4. Exhausted budget does not retry even on NotRunning.
+    let mut negotiations = 0u32;
+    let _ = negotiate_and_await_daemon_route(
+        Duration::ZERO,
+        |_remaining| {
+            negotiations += 1;
+            Ok(negotiations)
+        },
+        |_| Err(make_err(ClientError::NotRunning)),
+        |err| SoldrError::Other(err.to_string()),
+    )
+    .expect_err("zero budget must not retry");
+    assert_eq!(negotiations, 1);
+}

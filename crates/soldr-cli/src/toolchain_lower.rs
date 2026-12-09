@@ -67,19 +67,91 @@ fn lower_toolchain_add(
     )))
 }
 
+fn effective_rustup_home_for_lower() -> Option<PathBuf> {
+    if let Some(explicit) =
+        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(explicit));
+    }
+    if crate::core::current_scope().is_some() {
+        if let Ok(paths) = crate::core::SoldrPaths::new() {
+            return Some(crate::fetch::managed_rustup_home(&paths));
+        }
+    }
+    crate::toolchain::effective_rustup_home()
+}
+
 pub(crate) fn rustup_component_add(channel: &str, component: &str) -> Result<i32, SoldrError> {
-    if let Some(result) = lower_toolchain_add(channel, &format!("component {component}"), |dir| {
-        crate::core::scope::lower_toolchain_has_component(dir, component)
-    }) {
-        return result;
+    let home = effective_rustup_home_for_lower();
+    rustup_component_add_at(home.as_deref(), channel, component)
+}
+
+/// Like [`rustup_component_add`], pinned to the exact Dylint `home` whose
+/// toolchain directory [`crate::dylint_toolchain_readiness`] probes (soldr#4687).
+pub(crate) fn rustup_component_add_for_dylint(
+    home: &Path,
+    channel: &str,
+    component: &str,
+) -> Result<i32, SoldrError> {
+    rustup_component_add_at(Some(home), channel, component)
+}
+
+/// Remove a component from the writable Dylint toolchain in `home` before
+/// re-adding it to repair a poisoned `lib/rustlib/components` claim (soldr#4687).
+pub(crate) fn rustup_component_remove_for_dylint(
+    home: &Path,
+    channel: &str,
+    component: &str,
+) -> Result<i32, SoldrError> {
+    crate::core::forbid_toolchain_install_tripwire(&format!(
+        "rustup component remove {component} --toolchain {channel}"
+    ))?;
+    let mut command = build_rustup_component_command(Some(home), "remove", channel, component);
+    let status = run_toolchain_command(
+        &mut command,
+        &format!("rustup component remove {component} --toolchain {channel}"),
+    )?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn build_rustup_component_command(
+    home: Option<&Path>,
+    verb: &str,
+    channel: &str,
+    component: &str,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(rustup_binary());
+    command.args(["component", verb, "--toolchain", channel, component]);
+    apply_implicit_toolchain_homes(&mut command);
+    if let Some(home) = home {
+        command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+    }
+    suppress_windows_console_window(&mut command);
+    command
+}
+
+fn rustup_component_add_at(
+    home: Option<&Path>,
+    channel: &str,
+    component: &str,
+) -> Result<i32, SoldrError> {
+    let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
+        !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
+    });
+    if use_lower.is_some() {
+        let host = crate::pyo3_detect::host_triple();
+        if let Some(result) =
+            lower_toolchain_add(channel, &format!("component {component}"), |dir| {
+                crate::core::scope::lower_toolchain_has_component(dir, host, component)
+            })
+        {
+            return result;
+        }
     }
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup component add {component} --toolchain {channel}"
     ))?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["component", "add", "--toolchain", channel, component]);
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
+    let mut command = build_rustup_component_command(home, "add", channel, component);
     let status = run_toolchain_command(
         &mut command,
         &format!("rustup component add {component} --toolchain {channel}"),
@@ -95,7 +167,7 @@ pub(crate) fn rustup_target_add(channel: &str, target: &str) -> Result<i32, Sold
 /// requests into a single rustup invocation so rustup downloads and unpacks
 /// all missing targets concurrently (soldr#4519).
 pub(crate) fn rustup_targets_add(channel: &str, targets: &[String]) -> Result<i32, SoldrError> {
-    let home = crate::toolchain::effective_rustup_home();
+    let home = effective_rustup_home_for_lower();
     rustup_targets_add_at(
         home.as_deref(),
         channel,
@@ -207,6 +279,29 @@ mod tests {
             "",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn build_rustup_component_command_pins_explicit_rustup_home() {
+        let home = Path::new("/tmp/soldr-test-rustup-overlay");
+        let cmd =
+            build_rustup_component_command(Some(home), "add", "nightly-2026-08-15", "rustc-dev");
+        let rustup_home = cmd
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case(crate::core::RUSTUP_HOME_ENV_VAR))
+            .and_then(|(_, v)| v);
+        assert_eq!(rustup_home, Some(home.as_os_str()));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "component",
+                "add",
+                "--toolchain",
+                "nightly-2026-08-15",
+                "rustc-dev"
+            ]
+        );
     }
 
     #[test]

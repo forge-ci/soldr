@@ -178,6 +178,7 @@ fn stub_installed_toolchain(rustup_home: &Path, channel: &str) {
 }
 
 fn write_ready_toolchain(dir: &Path) {
+    let host = crate::pyo3_detect::host_triple();
     std::fs::create_dir_all(dir.join("bin")).expect("create stub bin dir");
     std::fs::create_dir_all(dir.join("lib/rustlib")).expect("create stub manifest dir");
     std::fs::write(
@@ -192,13 +193,36 @@ fn write_ready_toolchain(dir: &Path) {
     )
     .expect("write stub manifest");
     // soldr#3376: a directory named for this host must carry its std files.
-    let lib = dir
-        .join("lib/rustlib")
-        .join(crate::pyo3_detect::host_triple())
-        .join("lib");
+    let lib = dir.join("lib/rustlib").join(host).join("lib");
     std::fs::create_dir_all(&lib).expect("create stub std dir");
     std::fs::write(lib.join("libcore-0123456789abcdef.rlib"), b"core").expect("stub libcore");
     std::fs::write(lib.join("libstd-0123456789abcdef.rlib"), b"std").expect("stub libstd");
+    // soldr#4687: a ready Dylint toolchain carries both its components manifest
+    // and the minimal on-disk payloads for rustc-dev, rust-src, and llvm-tools.
+    std::fs::write(
+        dir.join("lib/rustlib/components"),
+        format!("rustc-dev-{host}\nrust-src\nllvm-tools-preview-{host}\n"),
+    )
+    .expect("write stub components manifest");
+    write_dylint_component_payloads(dir, host);
+}
+
+fn write_dylint_component_payloads(dir: &Path, host: &str) {
+    let lib = dir.join("lib/rustlib").join(host).join("lib");
+    std::fs::create_dir_all(&lib).expect("create host lib dir");
+    std::fs::write(
+        lib.join("librustc_data_structures-0123456789abcdef.rmeta"),
+        b"rmeta",
+    )
+    .expect("stub rustc_data_structures");
+    std::fs::write(lib.join("librustc_driver-0123456789abcdef.so"), b"driver")
+        .expect("stub rustc_driver");
+    let core_src = dir.join("lib/rustlib/src/rust/library/core/src");
+    std::fs::create_dir_all(&core_src).expect("create rust-src core dir");
+    std::fs::write(core_src.join("lib.rs"), b"// core").expect("stub core lib.rs");
+    let host_bin = dir.join("lib/rustlib").join(host).join("bin");
+    std::fs::create_dir_all(&host_bin).expect("create host bin dir");
+    std::fs::write(host_bin.join("llvm-objcopy"), b"objcopy").expect("stub llvm-objcopy");
 }
 
 fn stub_partial_toolchain(rustup_home: &Path, channel: &str) -> PathBuf {
@@ -1030,5 +1054,210 @@ fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
     assert_eq!(
         active_scope_channel().as_deref(),
         Some("nightly-2026-08-15")
+    );
+}
+
+// -----------------------------------------------------------------
+// soldr#4687 — Dylint component payload verification, marker guard,
+// and poisoned-manifest repair under the per-home rustup lock.
+// -----------------------------------------------------------------
+
+#[test]
+fn required_components_ready_and_prepared_marker_reject_poisoned_rustc_dev_manifest() {
+    let soldr_root = tempfile::tempdir().expect("soldr root tempdir");
+    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let plan = sample_plan();
+    let host = crate::pyo3_detect::host_triple();
+    let toolchain_dir = rustup_home
+        .path()
+        .join("toolchains")
+        .join(format!("{}-{host}", plan.channel));
+    write_ready_toolchain(&toolchain_dir);
+    write_prepared_marker_at(soldr_root.path(), "1.94", &plan, false).expect("write marker");
+
+    // Baseline: manifest + payload present -> ready and marker hits.
+    assert!(
+        crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+            rustup_home.path(),
+            &plan.channel,
+            REQUIRED_COMPONENTS,
+        )
+    );
+    assert_eq!(
+        load_prepared_marker_from(
+            soldr_root.path(),
+            rustup_home.path(),
+            "1.94",
+            Duration::from_secs(60 * 60),
+            SystemTime::now(),
+        ),
+        Some(plan.clone())
+    );
+
+    // Poisoned state: lib/rustlib/components still lists rustc-dev, but its
+    // payload files are missing.
+    let host_lib = toolchain_dir.join("lib/rustlib").join(host).join("lib");
+    std::fs::remove_file(host_lib.join("librustc_data_structures-0123456789abcdef.rmeta"))
+        .expect("remove rustc_data_structures");
+    std::fs::remove_file(host_lib.join("librustc_driver-0123456789abcdef.so"))
+        .expect("remove rustc_driver");
+
+    assert!(
+        !crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+            rustup_home.path(),
+            &plan.channel,
+            REQUIRED_COMPONENTS,
+        ),
+        "poisoned manifest without rustc-dev payload must not pass readiness"
+    );
+    assert_eq!(
+        load_prepared_marker_from(
+            soldr_root.path(),
+            rustup_home.path(),
+            "1.94",
+            Duration::from_secs(60 * 60),
+            SystemTime::now(),
+        ),
+        None,
+        "cached prepared marker must not bypass missing rustc-dev payload"
+    );
+
+    // Restoring both payload files restores readiness and marker hits.
+    std::fs::write(
+        host_lib.join("librustc_data_structures-0123456789abcdef.rmeta"),
+        b"rmeta",
+    )
+    .expect("restore rustc_data_structures");
+    assert!(
+        !crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+            rustup_home.path(),
+            &plan.channel,
+            REQUIRED_COMPONENTS,
+        ),
+        "missing librustc_driver must still fail readiness"
+    );
+    std::fs::write(
+        host_lib.join("librustc_driver-0123456789abcdef.so"),
+        b"driver",
+    )
+    .expect("restore rustc_driver");
+    assert!(
+        crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+            rustup_home.path(),
+            &plan.channel,
+            REQUIRED_COMPONENTS,
+        )
+    );
+    assert_eq!(
+        load_prepared_marker_from(
+            soldr_root.path(),
+            rustup_home.path(),
+            "1.94",
+            Duration::from_secs(60 * 60),
+            SystemTime::now(),
+        ),
+        Some(plan)
+    );
+}
+
+#[test]
+fn ensure_dylint_components_repairs_poisoned_manifest_and_fails_fast_on_readonly_lower() {
+    let rustup_home = tempfile::tempdir().expect("rustup home tempdir");
+    let channel = "nightly-2026-08-15";
+    let host = "x86_64-unknown-linux-gnu";
+    let toolchain_dir = rustup_home
+        .path()
+        .join("toolchains")
+        .join(format!("{channel}-{host}"));
+    std::fs::create_dir_all(toolchain_dir.join("bin")).unwrap();
+    std::fs::create_dir_all(toolchain_dir.join("lib/rustlib")).unwrap();
+    std::fs::write(
+        toolchain_dir
+            .join("bin")
+            .join(crate::platform::executable::name::native("rustc")),
+        b"stub",
+    )
+    .unwrap();
+    std::fs::write(
+        toolchain_dir.join(TOOLCHAIN_CHANNEL_MANIFEST),
+        b"manifest-version = '2'\n",
+    )
+    .unwrap();
+    let host_lib = toolchain_dir.join("lib/rustlib").join(host).join("lib");
+    std::fs::create_dir_all(&host_lib).unwrap();
+    std::fs::write(host_lib.join("libcore-0123456789abcdef.rlib"), b"core").unwrap();
+    std::fs::write(host_lib.join("libstd-0123456789abcdef.rlib"), b"std").unwrap();
+    std::fs::write(
+        toolchain_dir.join("lib/rustlib/components"),
+        format!("rustc-dev-{host}\nrust-src\nllvm-tools-preview-{host}\n"),
+    )
+    .unwrap();
+    // Seed rust-src and llvm-tools payloads, leaving rustc-dev poisoned.
+    let core_src = toolchain_dir.join("lib/rustlib/src/rust/library/core/src");
+    std::fs::create_dir_all(&core_src).unwrap();
+    std::fs::write(core_src.join("lib.rs"), b"// core").unwrap();
+    let host_bin = toolchain_dir.join("lib/rustlib").join(host).join("bin");
+    std::fs::create_dir_all(&host_bin).unwrap();
+    std::fs::write(host_bin.join("llvm-objcopy"), b"objcopy").unwrap();
+
+    // 1. Stamped read-only lower fails fast with ToolchainLowerReadOnly.
+    let stamp = toolchain_dir.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP);
+    std::fs::write(&stamp, b"complete").unwrap();
+    let err = crate::dylint_toolchain_readiness::ensure_dylint_components_ready_at(
+        rustup_home.path(),
+        channel,
+        host,
+        REQUIRED_COMPONENTS,
+        &mut |_| panic!("must not remove from read-only lower"),
+        &mut |_| panic!("must not add to read-only lower"),
+    )
+    .expect_err("stamped lower missing rustc-dev payload must fail fast");
+    assert!(
+        matches!(err, SoldrError::ToolchainLowerReadOnly(ref e) if e.what == "component rustc-dev"),
+        "expected ToolchainLowerReadOnly for rustc-dev, got {err:?}"
+    );
+    std::fs::remove_file(&stamp).unwrap();
+
+    // 2. Writable toolchain with poisoned rustc-dev runs remove THEN add and verifies payload.
+    let events = std::cell::RefCell::new(Vec::new());
+    crate::dylint_toolchain_readiness::ensure_dylint_components_ready_at(
+        rustup_home.path(),
+        channel,
+        host,
+        REQUIRED_COMPONENTS,
+        &mut |component| {
+            events.borrow_mut().push(format!("remove:{component}"));
+            Ok(0)
+        },
+        &mut |component| {
+            events.borrow_mut().push(format!("add:{component}"));
+            if component == "rustc-dev" {
+                std::fs::create_dir_all(&host_lib).unwrap();
+                std::fs::write(host_lib.join("librustc_data_structures-1.rmeta"), b"r").unwrap();
+                std::fs::write(host_lib.join("librustc_driver-1.so"), b"d").unwrap();
+            }
+            Ok(0)
+        },
+    )
+    .expect("poisoned rustc-dev must be repaired");
+    assert_eq!(
+        events.into_inner(),
+        vec!["remove:rustc-dev", "add:rustc-dev"]
+    );
+
+    // 3. If add exits 0 without restoring the payload, fail closed instead of returning Ok.
+    std::fs::remove_file(host_lib.join("librustc_driver-1.so")).unwrap();
+    let err = crate::dylint_toolchain_readiness::ensure_dylint_components_ready_at(
+        rustup_home.path(),
+        channel,
+        host,
+        REQUIRED_COMPONENTS,
+        &mut |_| Ok(0),
+        &mut |_| Ok(0),
+    )
+    .expect_err("missing payload after exit-zero add must error");
+    assert!(
+        err.to_string().contains("on-disk payload is still missing"),
+        "{err}"
     );
 }
