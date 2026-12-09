@@ -63,11 +63,12 @@ async fn dispatch_build_command(
         Commands::Proxy { command } => {
             exit_with(crate::proxy_cmd::run(command).await.map_err(Into::into))
         }
-        Commands::Attestation { command } => exit_with(
-            crate::attestation_stats::run(command)
-                .await
-                .map_err(Into::into),
-        ),
+        Commands::Tailnet { command } => {
+            exit_with(crate::tailnet_cmd::run(command).await.map(|()| 0))
+        }
+        Commands::Attestation { command } => {
+            exit_with(crate::attestation_stats::run(command).await.map_err(Into::into))
+        }
         Commands::Build { args } => {
             run_blessed_build(args, cache_enabled, trust_inherited_soldr_env).await
         }
@@ -223,6 +224,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         Commands::Build { .. }
         | Commands::Attestation { .. }
         | Commands::Proxy { .. }
+        | Commands::Tailnet { .. }
         | Commands::Remote(_)
         | Commands::Pair
         | Commands::Blaze { .. }
