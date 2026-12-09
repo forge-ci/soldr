@@ -208,6 +208,20 @@ impl Drop for Fixture {
     }
 }
 
+fn fixture_logs(cache_root: &Path, home_root: &Path) -> String {
+    let mut out = String::new();
+    for path in [
+        cache_root.join("daemon-spawn.log"),
+        cache_root.join("daemon-bringup.log"),
+        home_root.join(".soldr/broker/broker-spawn.log"),
+    ] {
+        if let Ok(text) = fs::read_to_string(&path) {
+            out.push_str(&format!("\n--- {} ---\n{}", path.display(), text));
+        }
+    }
+    out
+}
+
 #[test]
 fn daemon_kill_invalidates_only_its_route_and_one_replacement_launches() {
     if skip_on_windows() {
@@ -246,8 +260,9 @@ fn daemon_kill_invalidates_only_its_route_and_one_replacement_launches() {
     let restart = run_soldr(&["daemon", "start"], &fx.cache_root, &fx.home_root);
     assert!(
         restart.status.success() && wait_for_running(&fx.cache_root, &fx.home_root),
-        "restart after kill failed: {}",
-        String::from_utf8_lossy(&restart.stderr)
+        "restart after kill failed: {}{}",
+        String::from_utf8_lossy(&restart.stderr),
+        fixture_logs(&fx.cache_root, &fx.home_root),
     );
     let new_daemon = daemon_pid(&fx.cache_root).expect("replacement route claim");
     assert_ne!(

@@ -62,7 +62,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
         with:
           repository: zackees/ci.yml
-          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
+          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
           path: .ci-lint
           sparse-checkout: ci_lint
           persist-credentials: false

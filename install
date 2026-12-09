@@ -73,8 +73,7 @@ if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && { [ -e .venv ] || [ -L .venv ]; }; th
   fi
 fi
 
-# Keep lint tools on a supported interpreter while Python 3.14 typeshed
-# support in the pinned mypy release is incomplete.
+# Keep lint tools on Python 3.13 to match ci/local_gate.py.
 uv venv "$VENV_DIR" --python 3.13 --allow-existing --no-project
 uv pip install --python "$VENV_DIR" \
   "maturin>=1.7,<2" \
@@ -84,9 +83,5 @@ uv pip install --python "$VENV_DIR" \
   "PyYAML>=6.0,<7" \
   "types-PyYAML>=6.0,<7" \
   "ruff>=0.12,<0.13" \
-  "isort>=6.0,<7" \
-  "flake8>=7.3,<8" \
-  "pylint>=4.0,<5" \
-  "mypy>=1.18,<1.20" \
-  "pyright>=1.1.400,<2" \
+  "basedpyright==1.40.2" \
   "matplotlib>=3.10,<4"

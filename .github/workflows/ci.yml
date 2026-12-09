@@ -207,7 +207,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         with:
           repository: zackees/ci.yml
-          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
+          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint
@@ -1848,7 +1848,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zackees/ci.yml
-          ref: 178b6fc4039dc50a6a3e230540ab9c0e33b2766f
+          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint

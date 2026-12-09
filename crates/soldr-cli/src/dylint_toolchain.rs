@@ -25,7 +25,7 @@ use crate::dylint_toolchain_readiness::{
 };
 #[cfg(test)]
 use crate::toolchain_readiness::TOOLCHAIN_CHANNEL_MANIFEST;
-use crate::{apply_implicit_toolchain_homes, resolve_toolchain_binary_for_channel, rustup_binary};
+use crate::{apply_implicit_toolchain_homes, resolve_toolchain_binary_for_channel};
 
 #[path = "dylint_toolchain_marker.rs"]
 mod marker;
@@ -565,9 +565,10 @@ fn load_prepared_marker_from(
     }
     let contents = std::fs::read_to_string(&path).ok()?;
     let plan = parse_marker_identity(contents.lines().next()?)?;
-    if !matches!(
-        dylint_toolchain_readiness_at(rustup_home, &plan.channel),
-        DylintToolchainReadiness::Ready { .. }
+    if !crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+        rustup_home,
+        &plan.channel,
+        REQUIRED_COMPONENTS,
     ) {
         return None;
     }
@@ -849,46 +850,35 @@ fn validate_identity(channel: &str, identity: &NightlyIdentity) -> Result<(), So
 
 fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
-    ensure_dylint_toolchain_ready_at(&manager_home, &plan.channel, || {
-        crate::toolchain_lower::install_dylint_toolchain(&plan.channel)
-    })?;
-    if crate::dylint_toolchain_readiness::required_components_ready_on_disk(
+    crate::dylint_target::with_dylint_rustup_lock(
         &manager_home,
-        &plan.channel,
-        REQUIRED_COMPONENTS,
-    ) {
-        return Ok(());
-    }
-    let installed = installed_components(&plan.channel).unwrap_or_default();
-    for component in REQUIRED_COMPONENTS {
-        if !installed.iter().any(|line| line.starts_with(component)) {
-            let code = crate::toolchain::rustup_component_add(&plan.channel, component)?;
-            if code != 0 {
-                return Err(SoldrError::Other(format!(
-                    "rustup failed to add {component} to {} (exit {code}). If rustup output above says `detected conflict`, run `soldr rustup toolchain uninstall {}` then rerun `soldr dylint`.",
-                    plan.channel, plan.channel
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn installed_components(channel: &str) -> Result<Vec<String>, SoldrError> {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["component", "list", "--toolchain", channel, "--installed"]);
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let output = command_output_with_timeout(&mut command, "rustup component list for Dylint")?;
-    if !output.status.success() {
-        return Ok(Vec::new());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect())
+        "another Dylint toolchain or component install",
+        || {
+            ensure_dylint_toolchain_ready_at(&manager_home, &plan.channel, || {
+                crate::toolchain_lower::install_dylint_toolchain(&plan.channel)
+            })?;
+            crate::dylint_toolchain_readiness::ensure_dylint_components_ready_at(
+                &manager_home,
+                &plan.channel,
+                crate::pyo3_detect::host_triple(),
+                REQUIRED_COMPONENTS,
+                &mut |component| {
+                    crate::toolchain_lower::rustup_component_remove_for_dylint(
+                        &manager_home,
+                        &plan.channel,
+                        component,
+                    )
+                },
+                &mut |component| {
+                    crate::toolchain_lower::rustup_component_add_for_dylint(
+                        &manager_home,
+                        &plan.channel,
+                        component,
+                    )
+                },
+            )
+        },
+    )
 }
 
 fn verify_installed_identity(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {

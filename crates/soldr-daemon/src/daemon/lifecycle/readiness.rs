@@ -50,13 +50,17 @@ pub struct NegotiatedRouteError {
     /// wait. `false` means the daemon never got as far as publishing its
     /// identity, which points at daemon start-up, not at the control endpoint.
     pub claim_observed: bool,
+    /// The PID from the most recently observed matching route claim, if any.
+    pub claimed_pid: Option<u32>,
+    /// Whether `claimed_pid` was alive at the time the readiness wait failed.
+    pub claimed_pid_alive: Option<bool>,
 }
 
 impl std::fmt::Display for NegotiatedRouteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "waited {:.1}s across {} status probes; matching route claim was {}: {:?}",
+            "waited {:.1}s across {} status probes; matching route claim was {} (claimed_pid={:?}, claimed_pid_alive={:?}): {:?}",
             self.waited.as_secs_f64(),
             self.probes,
             if self.claim_observed {
@@ -64,6 +68,8 @@ impl std::fmt::Display for NegotiatedRouteError {
             } else {
                 "never observed"
             },
+            self.claimed_pid,
+            self.claimed_pid_alive,
             self.error,
         )
     }
@@ -76,6 +82,8 @@ struct RetryOutcome {
     waited: Duration,
     probes: u32,
     claim_observed: bool,
+    claimed_pid: Option<u32>,
+    claimed_pid_alive: Option<bool>,
 }
 
 fn retry_status_until_ready<F, R, L>(
@@ -93,9 +101,14 @@ where
     let started = Instant::now();
     let mut probes = 0u32;
     let mut claim_observed = false;
+    let mut claimed_pid = None;
+    let mut claimed_pid_alive = None;
     let result = loop {
         let expected = retiring_route_is_verified();
-        claim_observed |= expected.is_some();
+        if let Some((pid, _)) = expected {
+            claim_observed = true;
+            claimed_pid = Some(pid);
+        }
         probes += 1;
         match status() {
             Ok(status)
@@ -108,10 +121,11 @@ where
                 std::thread::sleep(Duration::from_millis(25));
             }
             Ok(status) => {
+                claimed_pid_alive = claimed_pid.map(&mut pid_is_alive);
                 break Err(crate::daemon::client::ClientError::Protocol(format!(
                     "status generation pid={} generation={} did not match the verified route claim",
                     status.pid, status.generation
-                )))
+                )));
             }
             // soldr#3126: on the negotiated path the caller has just been told
             // by the broker that the route is published and is explicitly
@@ -137,14 +151,19 @@ where
             // the control-endpoint pool warms up) must be retried while the
             // claimed daemon process is still alive; if the process has exited,
             // fail immediately instead of burning the 120 s budget.
-            Err(crate::daemon::client::ClientError::NotRunning)
-                if require_verified_identity
-                    && expected.is_some_and(|(pid, _)| pid_is_alive(pid))
-                    && started.elapsed() < timeout =>
-            {
-                std::thread::sleep(Duration::from_millis(25));
+            Err(crate::daemon::client::ClientError::NotRunning) if require_verified_identity => {
+                let alive = expected.map(|(pid, _)| pid_is_alive(pid));
+                claimed_pid_alive = alive.or_else(|| claimed_pid.map(&mut pid_is_alive));
+                if alive == Some(true) && started.elapsed() < timeout {
+                    std::thread::sleep(Duration::from_millis(25));
+                } else {
+                    break Err(crate::daemon::client::ClientError::NotRunning);
+                }
             }
-            Err(error) => break Err(error),
+            Err(error) => {
+                claimed_pid_alive = claimed_pid.map(&mut pid_is_alive);
+                break Err(error);
+            }
         }
     };
     RetryOutcome {
@@ -152,6 +171,8 @@ where
         waited: started.elapsed(),
         probes,
         claim_observed,
+        claimed_pid,
+        claimed_pid_alive,
     }
 }
 
@@ -198,6 +219,38 @@ where
     .result
 }
 
+#[cfg(test)]
+pub(crate) fn status_after_negotiated_route_with_liveness<F, R, L>(
+    status: F,
+    retiring_route_is_verified: R,
+    pid_is_alive: L,
+    timeout: Duration,
+) -> Result<crate::daemon::protocol::StatusInfo, NegotiatedRouteError>
+where
+    F: FnMut() -> Result<crate::daemon::protocol::StatusInfo, crate::daemon::client::ClientError>,
+    R: FnMut() -> Option<(u32, u64)>,
+    L: FnMut(u32) -> bool,
+{
+    let outcome = retry_status_until_ready(
+        status,
+        retiring_route_is_verified,
+        pid_is_alive,
+        timeout,
+        true,
+    );
+    match outcome.result {
+        Ok(status) => Ok(status),
+        Err(error) => Err(NegotiatedRouteError {
+            error,
+            waited: outcome.waited,
+            probes: outcome.probes,
+            claim_observed: outcome.claim_observed,
+            claimed_pid: outcome.claimed_pid,
+            claimed_pid_alive: outcome.claimed_pid_alive,
+        }),
+    }
+}
+
 pub fn status_after_route_ready(
     paths: &SoldrPaths,
     sock_path: &Path,
@@ -232,6 +285,8 @@ pub fn status_after_negotiated_route(
             waited: outcome.waited,
             probes: outcome.probes,
             claim_observed: outcome.claim_observed,
+            claimed_pid: outcome.claimed_pid,
+            claimed_pid_alive: outcome.claimed_pid_alive,
         }),
     }
 }

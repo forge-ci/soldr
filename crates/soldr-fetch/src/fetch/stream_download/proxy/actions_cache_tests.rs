@@ -20,13 +20,66 @@ struct Fixture {
     stats: Arc<ProxyStats>,
 }
 
-async fn serve_fixture_archive(socket: &mut TcpStream, head: &Head, archive_reads: &AtomicU64) {
-    assert!(head.header("authorization").is_none());
-    if head.method == "GET" && head.target.contains("versionid=large-broken") {
-        archive_reads.fetch_add(1, Ordering::Relaxed);
-        respond_status(socket, 412).await.unwrap();
+fn injected_block_error_status(head: &Head, start: u64, flaky_503: &AtomicU64) -> Option<u16> {
+    if head.method != "GET" {
+        return None;
+    }
+    if head.target.contains("versionid=large-broken") {
+        return Some(412);
+    }
+    if start != 8 << 20 {
+        return None;
+    }
+    if head.target.contains("versionid=large-etag-changed") {
+        return Some(412);
+    }
+    if head.target.contains("versionid=large-block1-503")
+        || (head.target.contains("versionid=large-flaky")
+            && flaky_503.fetch_add(1, Ordering::Relaxed) == 0)
+    {
+        return Some(503);
+    }
+    None
+}
+
+async fn write_fixture_archive_body(
+    socket: &mut TcpStream,
+    head: &Head,
+    start: u64,
+    size: u64,
+    large: bool,
+    flaky_truncated: &AtomicU64,
+) {
+    if head.target.contains("versionid=large-flaky")
+        && start == 16 << 20
+        && flaky_truncated.fetch_add(1, Ordering::Relaxed) == 0
+    {
+        socket.write_all(&[7u8; 4096]).await.unwrap();
         return;
     }
+    if large {
+        let block = vec![7u8; 1 << 20];
+        let mut remaining = size as usize;
+        while remaining > 0 {
+            let count = remaining.min(block.len());
+            socket.write_all(&block[..count]).await.unwrap();
+            remaining -= count;
+        }
+    } else if head.target.contains("versionid=broken") {
+        socket.write_all(b"bad").await.unwrap();
+    } else {
+        socket.write_all(b"archive").await.unwrap();
+    }
+}
+
+async fn serve_fixture_archive(
+    socket: &mut TcpStream,
+    head: &Head,
+    archive_reads: &AtomicU64,
+    flaky_503: &AtomicU64,
+    flaky_truncated: &AtomicU64,
+) {
+    assert!(head.header("authorization").is_none());
     let large = head.target.contains("versionid=large");
     let length = if large { LARGE_ARCHIVE } else { 7 };
 
@@ -37,6 +90,11 @@ async fn serve_fixture_archive(socket: &mut TcpStream, head: &Head, archive_read
         }
         None => (0, length as u64 - 1, "200 OK"),
     };
+    if let Some(error_status) = injected_block_error_status(head, start, flaky_503) {
+        archive_reads.fetch_add(1, Ordering::Relaxed);
+        respond_status(socket, error_status).await.unwrap();
+        return;
+    }
     let size = end - start + 1;
     let range = if status.starts_with("206") {
         format!("Content-Range: bytes {start}-{end}/{length}\r\n")
@@ -48,19 +106,7 @@ async fn serve_fixture_archive(socket: &mut TcpStream, head: &Head, archive_read
     if head.method == "GET" {
         assert_eq!(head.header("if-match"), Some("\"v1\""));
         archive_reads.fetch_add(1, Ordering::Relaxed);
-        if large {
-            let block = vec![7u8; 1 << 20];
-            let mut remaining = size as usize;
-            while remaining > 0 {
-                let count = remaining.min(block.len());
-                socket.write_all(&block[..count]).await.unwrap();
-                remaining -= count;
-            }
-        } else if head.target.contains("versionid=broken") {
-            socket.write_all(b"bad").await.unwrap();
-        } else {
-            socket.write_all(b"archive").await.unwrap();
-        }
+        write_fixture_archive_body(socket, head, start, size, large, flaky_truncated).await;
     } else {
         assert_eq!(head.method, "HEAD");
     }
@@ -77,6 +123,23 @@ fn fixture_origin_entry(head: &Head, hit: u64) -> Value {
         "ok": true, "matchedKey": "existing",
         "signedDownloadUrl": format!("https://fixture.blob.core.windows.net/archive?versionid={generation}&sig={hit}")
     })
+}
+
+fn fixture_lookup_reply(head: &Head, lookup: &Value, hits: u64) -> Value {
+    match lookup["key"].as_str() {
+        Some(
+            key @ ("broken" | "large-broken" | "large-flaky" | "large-etag-changed"
+            | "large-block1-503" | "large"),
+        ) => json!({
+            "ok": true,
+            "matchedKey": key,
+            "signedDownloadUrl": format!("https://fixture.blob.core.windows.net/archive?versionid={key}&sig=fixture"),
+        }),
+        Some("existing") if head.header("authorization") != Some("Bearer denied") => {
+            fixture_origin_entry(head, hits)
+        }
+        _ => json!({"ok": false, "origin": true}),
+    }
 }
 
 impl Fixture {
@@ -101,13 +164,22 @@ impl Fixture {
         let hits = Arc::clone(&upstream);
         let archive_gets = Arc::new(AtomicU64::new(0));
         let archive_reads = Arc::clone(&archive_gets);
+        let flaky_503 = Arc::new(AtomicU64::new(0));
+        let flaky_truncated = Arc::new(AtomicU64::new(0));
         tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let head = super::super::read_head(&mut socket).await.unwrap();
                 if head.target.starts_with("/archive?") || head.target.starts_with("/archive.zip?")
                 {
-                    serve_fixture_archive(&mut socket, &head, &archive_reads).await;
+                    serve_fixture_archive(
+                        &mut socket,
+                        &head,
+                        &archive_reads,
+                        &flaky_503,
+                        &flaky_truncated,
+                    )
+                    .await;
                     continue;
                 }
                 let body = blob::read_body(&mut socket, &head, 4096).await.unwrap();
@@ -135,28 +207,7 @@ impl Fixture {
                     }
                     continue;
                 }
-                let reply = if lookup["key"] == "broken" {
-                    json!({
-                        "ok": true, "matchedKey": "broken",
-                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=broken&sig=fixture"
-                    })
-                } else if lookup["key"] == "large-broken" {
-                    json!({
-                        "ok": true, "matchedKey": "large-broken",
-                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=large-broken&sig=fixture"
-                    })
-                } else if lookup["key"] == "large" {
-                    json!({
-                        "ok": true, "matchedKey": "large",
-                        "signedDownloadUrl": "https://fixture.blob.core.windows.net/archive?versionid=large&sig=fixture"
-                    })
-                } else if lookup["key"] == "existing"
-                    && head.header("authorization") != Some("Bearer denied")
-                {
-                    fixture_origin_entry(&head, hits.load(Ordering::Relaxed))
-                } else {
-                    json!({"ok": false, "origin": true})
-                };
+                let reply = fixture_lookup_reply(&head, &lookup, hits.load(Ordering::Relaxed));
                 send_json(&mut socket, reply).await.unwrap();
             }
         });
@@ -595,6 +646,119 @@ async fn cache_v2_large_archive_falls_back_before_delivering_any_local_ranges() 
         assert_eq!((status, bytes.as_slice()), (307, b"".as_slice()));
     }
     assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 1);
+    assert!(!fixture.store.path().join("actions-origin").exists());
+}
+
+#[tokio::test]
+async fn cache_v2_large_archive_retries_transient_503_and_truncated_block_mid_stream() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    fixture.job("second", "forge-ci/soldr", MAIN, &[]);
+    let cold = fixture.restore("first", "large-flaky", VERSION, &[]).await;
+    let url = cold["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+
+    let (status, data) = fixture.http("GET", url, "", b"").await;
+    assert_eq!(status, 200);
+    assert_eq!(data.len(), LARGE_ARCHIVE);
+    assert!(data.iter().all(|byte| *byte == 7));
+    drop(data);
+
+    // 17 blocks + 1 retry for HTTP 503 on block 1 + 1 retry for truncated body on block 2.
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 19);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_retries
+            .load(Ordering::Relaxed),
+        2
+    );
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_failures
+            .load(Ordering::Relaxed),
+        0
+    );
+    fixture.stats.persist(fixture.store.path()).unwrap();
+    let snapshot: Value =
+        serde_json::from_slice(&fs::read(fixture.store.path().join("stats.json")).unwrap())
+            .unwrap();
+    assert_eq!(snapshot["actions_archive_block_retries"], 2);
+    assert_eq!(snapshot["actions_archive_block_failures"], 0);
+
+    // Completed archive is published and served locally without more origin GETs.
+    let warm = fixture.restore("second", "large-flaky", VERSION, &[]).await;
+    let warm_url = warm["signedDownloadUrl"].as_str().unwrap();
+    assert!(warm_url.contains("/get/"));
+    let (status, bytes) = fixture
+        .http("GET", warm_url, "Range: bytes=0-3\r\n", b"")
+        .await;
+    assert_eq!((status, bytes.as_slice()), (206, &[7; 4][..]));
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 19);
+}
+
+#[tokio::test]
+async fn cache_v2_large_archive_generation_mismatch_mid_stream_fails_fast_and_counts_failure() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    let cold = fixture
+        .restore("first", "large-etag-changed", VERSION, &[])
+        .await;
+    let url = cold["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+
+    // Block 0 succeeds (8 MiB sent), block 1 returns HTTP 412 -> fail fast without retry.
+    let (status, data) = fixture.http("GET", url, "", b"").await;
+    assert_eq!(status, 200);
+    assert_eq!(data.len(), 8 << 20);
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_retries
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_failures
+            .load(Ordering::Relaxed),
+        1
+    );
+    assert!(!fixture.store.path().join("actions-origin").exists());
+}
+
+#[tokio::test]
+async fn cache_v2_large_archive_persistent_block_failure_retries_bounded_and_counts_failure() {
+    let fixture = Fixture::start().await;
+    fixture.job("first", "forge-ci/soldr", MAIN, &[]);
+    let cold = fixture
+        .restore("first", "large-block1-503", VERSION, &[])
+        .await;
+    let url = cold["signedDownloadUrl"].as_str().unwrap();
+    assert!(url.contains("/origin/"));
+
+    // Block 0 succeeds (8 MiB sent), block 1 returns HTTP 503 on every attempt (3 tries).
+    let (status, data) = fixture.http("GET", url, "", b"").await;
+    assert_eq!(status, 200);
+    assert_eq!(data.len(), 8 << 20);
+    assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 4);
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_retries
+            .load(Ordering::Relaxed),
+        2
+    );
+    assert_eq!(
+        fixture
+            .stats
+            .actions_archive_block_failures
+            .load(Ordering::Relaxed),
+        1
+    );
     assert!(!fixture.store.path().join("actions-origin").exists());
 }
 

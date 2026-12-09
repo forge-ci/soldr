@@ -221,7 +221,8 @@ mod status_retry_tests {
     use crate::core::SoldrPaths;
     use crate::daemon::client::ClientError;
     use crate::daemon::lifecycle::{
-        append_lifecycle_event_with, latest_shutdown_phase, status_with_retiring_retry,
+        append_lifecycle_event_with, latest_shutdown_phase,
+        status_after_negotiated_route_with_liveness, status_with_retiring_retry,
         status_with_retiring_retry_and_liveness, LifecycleDetails,
     };
     use crate::daemon::protocol::StatusInfo;
@@ -467,6 +468,41 @@ mod status_retry_tests {
             attempts, 1,
             "exited daemon must fail fast instead of burning readiness budget"
         );
+    }
+
+    #[test]
+    fn negotiated_route_error_records_claimed_pid_and_liveness_in_display() {
+        let err = status_after_negotiated_route_with_liveness(
+            || Err(ClientError::NotRunning),
+            || Some((4242, 7)),
+            |_pid| false,
+            Duration::from_secs(5),
+        )
+        .expect_err("exited daemon must return NegotiatedRouteError");
+        assert!(matches!(err.error, ClientError::NotRunning));
+        assert!(err.claim_observed);
+        assert_eq!(err.claimed_pid, Some(4242));
+        assert_eq!(err.claimed_pid_alive, Some(false));
+        let rendered = err.to_string();
+        assert!(rendered.contains("claimed_pid=Some(4242)"), "{rendered}");
+        assert!(
+            rendered.contains("claimed_pid_alive=Some(false)"),
+            "{rendered}"
+        );
+
+        let no_claim = status_after_negotiated_route_with_liveness(
+            || Err(ClientError::NotRunning),
+            || None,
+            |_pid| true,
+            Duration::from_secs(5),
+        )
+        .expect_err("unclaimed NotRunning must return NegotiatedRouteError");
+        assert!(!no_claim.claim_observed);
+        assert_eq!(no_claim.claimed_pid, None);
+        assert_eq!(no_claim.claimed_pid_alive, None);
+        let rendered = no_claim.to_string();
+        assert!(rendered.contains("claimed_pid=None"), "{rendered}");
+        assert!(rendered.contains("claimed_pid_alive=None"), "{rendered}");
     }
 
     #[test]

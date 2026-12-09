@@ -20,6 +20,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "forge_env.py"
 GOLDEN_CONTRACT = REPO_ROOT / "tests" / "fixtures" / "forge_env_contract_v1.json"
 
@@ -1185,3 +1186,26 @@ def test_lint_job_uses_forge_env_probe_and_cook_contract() -> None:
     assert lint_job.index("zackees/setup-soldr@") < lint_job.index(
         "forge_env.py select"
     )
+
+
+def test_auto_release_build_jobs_use_forge_env_caching_contract() -> None:
+    release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    sections = {
+        "build": release_text.split("  build:\n", 1)[1].split("  build_sdist:\n", 1)[0],
+        "build_sdist": release_text.split("  build_sdist:\n", 1)[1].split(
+            "  smoke_macos_x64:\n", 1
+        )[0],
+        "dev_build": release_text.split("  dev_build:\n", 1)[1].split(
+            "  dev_publish:\n", 1
+        )[0],
+    }
+    for name, body in sections.items():
+        assert "forge_env.py probe" in body, f"{name} missing forge_env.py probe"
+        assert "forge_env.py select" in body, f"{name} missing forge_env.py select"
+        assert "forge_env.py release" in body, f"{name} missing forge_env.py release"
+        assert "cache: ${{ env.FORGE_COOK == 'on' }}" in body, (
+            f"{name} must enable forge-ci node caching via FORGE_COOK"
+        )
+        assert body.index("forge_env.py probe") < body.index("zackees/setup-soldr@")
+        assert body.index("zackees/setup-soldr@") < body.index("forge_env.py select")
+        assert body.index("forge_env.py select") < body.index("forge_env.py release")

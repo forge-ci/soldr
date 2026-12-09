@@ -133,12 +133,26 @@ pub(crate) fn partial_dylint_toolchain_error(
     ))
 }
 
-/// Fast-path check against rustup's on-disk `lib/rustlib/components` manifest,
-/// skipping a `rustup component list` subprocess when every required Dylint
-/// component is already installed (soldr#4519 P0.0 S3).
+/// Fast-path check against rustup's on-disk `lib/rustlib/components` manifest
+/// AND each component's on-disk payload, skipping `rustup component` calls when
+/// every required Dylint component is genuinely installed (soldr#4519, #4687).
 pub(crate) fn required_components_ready_on_disk(
     manager_home: &Path,
     channel: &str,
+    required: &[&str],
+) -> bool {
+    required_components_ready_on_disk_for_host(
+        manager_home,
+        channel,
+        crate::pyo3_detect::host_triple(),
+        required,
+    )
+}
+
+pub(crate) fn required_components_ready_on_disk_for_host(
+    manager_home: &Path,
+    channel: &str,
+    host: &str,
     required: &[&str],
 ) -> bool {
     let DylintToolchainReadiness::Ready { directory, .. } =
@@ -146,12 +160,99 @@ pub(crate) fn required_components_ready_on_disk(
     else {
         return false;
     };
-    let Ok(content) = std::fs::read_to_string(directory.join("lib/rustlib/components")) else {
-        return false;
-    };
     required.iter().all(|component| {
-        content
-            .lines()
-            .any(|line| line.trim().starts_with(component))
+        crate::core::scope::toolchain_manifest_has_component(&directory, component)
+            && crate::core::scope::component_payload_present(&directory, host, component)
     })
+}
+
+/// Ensure every component in `required` is installed AND has its on-disk
+/// payload present for `host` under `manager_home` (soldr#4687).
+///
+/// Must be called under the per-`RUSTUP_HOME` Dylint rustup lock.
+/// - If a component's payload is missing from a stamped read-only lower
+///   toolchain, fails fast with [`SoldrError::ToolchainLowerReadOnly`].
+/// - If `lib/rustlib/components` already claims the component is installed on a
+///   writable toolchain while its payload is missing (the poisoned/raced state),
+///   invokes `remove_component` before `add_component`, then re-verifies the
+///   payload before returning `Ok(())`.
+pub(crate) fn ensure_dylint_components_ready_at(
+    manager_home: &Path,
+    channel: &str,
+    host: &str,
+    required: &[&str],
+    remove_component: &mut dyn FnMut(&str) -> Result<i32, SoldrError>,
+    add_component: &mut dyn FnMut(&str) -> Result<i32, SoldrError>,
+) -> Result<(), SoldrError> {
+    let directory = match dylint_toolchain_readiness_at(manager_home, channel) {
+        DylintToolchainReadiness::Ready { directory, .. } => directory,
+        DylintToolchainReadiness::Partial {
+            qualified,
+            directory,
+            missing,
+        } => {
+            return Err(partial_dylint_toolchain_error(
+                &qualified, &directory, &missing,
+            ))
+        }
+        DylintToolchainReadiness::Missing => {
+            return Err(SoldrError::Other(format!(
+                "Dylint toolchain {channel} is missing under {}",
+                manager_home.display()
+            )))
+        }
+    };
+    let is_stamped_lower = directory
+        .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+        .is_file();
+
+    for component in required {
+        let manifest_present =
+            crate::core::scope::toolchain_manifest_has_component(&directory, component);
+        let payload_present =
+            crate::core::scope::component_payload_present(&directory, host, component);
+        if manifest_present && payload_present {
+            continue;
+        }
+        if is_stamped_lower {
+            let lower = crate::core::toolchain_lower()
+                .unwrap_or_else(|| {
+                    std::fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone())
+                })
+                .display()
+                .to_string();
+            return Err(SoldrError::ToolchainLowerReadOnly(
+                crate::core::ReadOnlyLowerError {
+                    what: format!("component {component}"),
+                    channel: channel.to_string(),
+                    lower,
+                },
+            ));
+        }
+        if !payload_present && manifest_present {
+            if !crate::core::quiet::diagnostics_suppressed() {
+                eprintln!(
+                    "soldr: Dylint toolchain {channel} lists {component} in lib/rustlib/components \
+                     but its payload is missing; removing and reinstalling {component} (soldr#4687)"
+                );
+            }
+            // A failed removal is non-fatal (the component may already be half-gone);
+            // still propagate hard errors like the install tripwire.
+            let _ = remove_component(component)?;
+        }
+        let code = add_component(component)?;
+        if code != 0 {
+            return Err(SoldrError::Other(format!(
+                "rustup failed to add {component} to {channel} (exit {code}). If rustup output above says `detected conflict`, run `soldr rustup toolchain uninstall {channel}` then rerun `soldr dylint`."
+            )));
+        }
+        if !crate::core::scope::component_payload_present(&directory, host, component) {
+            return Err(SoldrError::Other(format!(
+                "rustup reported success adding {component} to {channel}, but its on-disk payload \
+                 is still missing under {}",
+                directory.display()
+            )));
+        }
+    }
+    Ok(())
 }

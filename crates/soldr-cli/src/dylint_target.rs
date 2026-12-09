@@ -282,15 +282,40 @@ where
     result
 }
 
-/// The Dylint target-install lock. soldr#4308: with `SOLDR_SCOPE` set it
+/// The Dylint rustup-mutation lock. soldr#4308: with `SOLDR_SCOPE` set it
 /// lives under the scope root instead of beside the Rustup home.
-fn dylint_targets_lock_path(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
+///
+/// Shared between toolchain/component installation (`dylint_toolchain`) and
+/// cross-target `rust-std` installation (`dylint_target`) so rustup never
+/// mutates a shared `RUSTUP_HOME` concurrently (soldr#4687).
+pub(crate) fn dylint_targets_lock_path(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
     if crate::core::current_scope().is_none() {
         return Ok(home.join(".soldr-dylint-targets.lock"));
     }
     let locks = crate::core::SoldrPaths::new()?.root.join("locks");
     std::fs::create_dir_all(&locks)?;
     Ok(locks.join("dylint-targets.lock"))
+}
+
+/// Run `operation` while holding the per-`RUSTUP_HOME` exclusive Dylint rustup
+/// lock (soldr#4687). Releases the lock before returning.
+pub(crate) fn with_dylint_rustup_lock<T, F>(
+    home: &Path,
+    description: &str,
+    operation: F,
+) -> Result<T, SoldrError>
+where
+    F: FnOnce() -> Result<T, SoldrError>,
+{
+    let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
+    crate::platform::wait::lock_exclusive_announced(
+        &rustup_lock,
+        crate::platform::wait::LONG_LOCK,
+        description,
+    )?;
+    let result = operation();
+    kernal_api::fs_unlock(&rustup_lock)?;
+    result
 }
 
 /// Directory of the per-(channel, target) install locks (soldr#4317). Like

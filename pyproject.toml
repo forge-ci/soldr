@@ -113,6 +113,8 @@ include = [
     { path = "_vender/petgraph/**/*", format = "sdist" },
     { path = "_vender/protox-parse/**/*", format = "sdist" },
     { path = "_vender/hashlink/**/*", format = "sdist" },
+    { path = "_vender/zccache/Cargo.toml", format = "sdist" },
+    { path = "_vender/zccache/crates/**/*", format = "sdist" },
 ]
 exclude = [
     "target/**",

@@ -70,28 +70,85 @@ class SdistInspection:
     failures: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class NestedWorkspaceManifests:
+    """Nested `[workspace]` roots and member manifests enclosing local path deps."""
+
+    roots: tuple[str, ...]
+    members: tuple[str, ...]
+
+
 def workspace_version(repo_root: Path = REPO_ROOT) -> str:
     """Read `[workspace.package].version` from root `Cargo.toml`."""
     data = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
     return str(data["workspace"]["package"]["version"])
 
 
-def required_manifest_paths(repo_root: Path = REPO_ROOT) -> tuple[str, ...]:
-    """Every workspace member and local `[patch]` Cargo.toml required by Cargo."""
+def _collect_nested_workspace_manifests(
+    repo_root: Path, rel_paths: Sequence[str]
+) -> NestedWorkspaceManifests:
+    """Find enclosing nested `[workspace]` roots and member manifests for local deps."""
+    roots: set[str] = set()
+    members: set[str] = set()
+    resolved_root = repo_root.resolve()
+    for rel in rel_paths:
+        cur = (repo_root / rel).parent.resolve()
+        while cur != resolved_root and resolved_root in cur.parents:
+            candidate = cur / "Cargo.toml"
+            if candidate.is_file():
+                doc = tomllib.loads(candidate.read_text(encoding="utf-8"))
+                ws = doc.get("workspace")
+                if isinstance(ws, dict):
+                    ws_rel = cur.relative_to(resolved_root).as_posix()
+                    roots.add(f"{ws_rel}/Cargo.toml")
+                    for member in ws.get("members", []):
+                        if isinstance(member, str):
+                            members.add(f"{ws_rel}/{member.rstrip('/')}/Cargo.toml")
+                    break
+            cur = cur.parent
+    return NestedWorkspaceManifests(
+        roots=tuple(sorted(roots)),
+        members=tuple(sorted(members)),
+    )
+
+
+def nested_workspace_roots(repo_root: Path = REPO_ROOT) -> tuple[str, ...]:
+    """Every nested `[workspace]` root `Cargo.toml` enclosing a local path dep."""
+    direct = _direct_manifest_paths(repo_root)
+    return _collect_nested_workspace_manifests(repo_root, direct).roots
+
+
+def _path_dep_manifests(table: object) -> list[str]:
+    if not isinstance(table, dict):
+        return []
+    manifests: list[str] = []
+    for spec in table.values():
+        if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+            manifests.append(f"{spec['path'].rstrip('/')}/Cargo.toml")
+    return manifests
+
+
+def _direct_manifest_paths(repo_root: Path) -> list[str]:
     data = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
     required: list[str] = []
-    for member in data.get("workspace", {}).get("members", []):
-        required.append(f"{member.rstrip('/')}/Cargo.toml")
-    for section in data.get("patch", {}).values():
-        if not isinstance(section, dict):
-            continue
-        for spec in section.values():
-            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
-                required.append(f"{spec['path'].rstrip('/')}/Cargo.toml")
-    for spec in data.get("workspace", {}).get("dependencies", {}).values():
-        if isinstance(spec, dict) and isinstance(spec.get("path"), str):
-            required.append(f"{spec['path'].rstrip('/')}/Cargo.toml")
-    return tuple(sorted(set(required)))
+    workspace = data.get("workspace")
+    if isinstance(workspace, dict):
+        for member in workspace.get("members", []):
+            if isinstance(member, str):
+                required.append(f"{member.rstrip('/')}/Cargo.toml")
+        required.extend(_path_dep_manifests(workspace.get("dependencies")))
+    patch = data.get("patch")
+    if isinstance(patch, dict):
+        for section in patch.values():
+            required.extend(_path_dep_manifests(section))
+    return required
+
+
+def required_manifest_paths(repo_root: Path = REPO_ROOT) -> tuple[str, ...]:
+    """Every workspace member, local dep/patch, and enclosing nested workspace manifest."""
+    direct = _direct_manifest_paths(repo_root)
+    nested = _collect_nested_workspace_manifests(repo_root, direct)
+    return tuple(sorted(set(direct) | set(nested.roots) | set(nested.members)))
 
 
 def _strip_archive_root(member_name: str, expected_prefix: str) -> str:
@@ -195,6 +252,46 @@ def _maturin_command(out_dir: Path, maturin_bin: str | None) -> list[str]:
     ]
 
 
+def verify_sdist_cargo_metadata(
+    sdist_path: Path,
+    *,
+    expected_version: str,
+    repo_root: Path = REPO_ROOT,
+    run: Runner = _default_runner,
+) -> list[str]:
+    """Extract `sdist_path` and verify offline `cargo metadata --no-deps` parses every workspace."""
+    version = expected_version.lstrip("v")
+    manifests = ("Cargo.toml", *nested_workspace_roots(repo_root))
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="soldr-sdist-meta-") as tmp:
+        with tarfile.open(sdist_path, "r:gz") as archive:
+            archive.extractall(tmp, filter="data")
+        extracted_root = Path(tmp) / f"soldr-{version}"
+        if not extracted_root.is_dir():
+            return [f"extracted sdist missing top-level dir soldr-{version}/"]
+        for rel in manifests:
+            manifest = extracted_root / rel
+            if not manifest.is_file():
+                failures.append(f"extracted sdist missing manifest: {rel}")
+                continue
+            res = run(
+                [
+                    "cargo",
+                    "metadata",
+                    "--offline",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                    "--manifest-path",
+                    str(manifest),
+                ]
+            )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or "").strip()
+                failures.append(f"cargo metadata failed for {rel}: {detail}")
+    return failures
+
+
 def build_sdist(
     out_dir: Path,
     *,
@@ -202,6 +299,7 @@ def build_sdist(
     repo_root: Path = REPO_ROOT,
     maturin_bin: str | None = None,
     max_bytes: int = MAX_SDIST_BYTES,
+    verify_cargo: bool = True,
     run: Runner = _default_runner,
 ) -> SdistInspection:
     """Build the sdist into `out_dir` and enforce all completeness/size checks."""
@@ -226,11 +324,27 @@ def build_sdist(
                 f"expected 1 sdist archive in {out_dir}, found {[p.name for p in matches]}",
             ),
         )
-    return inspect_sdist(
+    inspection = inspect_sdist(
         matches[0],
         expected_version=expected_version,
         repo_root=repo_root,
         max_bytes=max_bytes,
+    )
+    if inspection.failures or not verify_cargo:
+        return inspection
+    cargo_failures = verify_sdist_cargo_metadata(
+        matches[0],
+        expected_version=expected_version,
+        repo_root=repo_root,
+        run=run,
+    )
+    if not cargo_failures:
+        return inspection
+    return SdistInspection(
+        path=inspection.path,
+        size_bytes=inspection.size_bytes,
+        member_count=inspection.member_count,
+        failures=(*inspection.failures, *cargo_failures),
     )
 
 
@@ -252,6 +366,11 @@ def smoke_sdist(
         bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
         python_exe = bin_dir / ("python.exe" if os.name == "nt" else "python")
         soldr_exe = bin_dir / ("soldr.exe" if os.name == "nt" else "soldr")
+        # Installing an explicit `.tar.gz` archive path always builds `soldr`
+        # from source. Do not pass `--no-binary soldr`: `soldr` dogfoods itself
+        # as its PEP 517 build backend (`build-system.requires = ["soldr>=..."]`),
+        # and `--no-binary soldr` would also forbid resolving the build-backend
+        # wheel in the isolated build environment.
         install_res = run(
             [
                 "uv",
@@ -259,14 +378,12 @@ def smoke_sdist(
                 "install",
                 "--python",
                 str(python_exe),
-                "--no-binary",
-                "soldr",
                 str(sdist_path),
             ]
         )
         if install_res.returncode != 0:
             return [
-                "uv pip install --no-binary soldr failed: "
+                "uv pip install from sdist failed: "
                 f"{(install_res.stderr or install_res.stdout).strip()}"
             ]
         if not soldr_exe.is_file() and shutil.which(str(soldr_exe)) is None:
@@ -297,7 +414,9 @@ def main(argv: list[str] | None = None) -> int:
     smoke_p = sub.add_parser(
         "smoke", help="Install sdist in a clean venv and check --version"
     )
-    smoke_p.add_argument("--sdist", type=Path, required=True)
+    sdist_group = smoke_p.add_mutually_exclusive_group(required=True)
+    sdist_group.add_argument("--sdist", type=Path)
+    sdist_group.add_argument("--dist", type=Path)
     smoke_p.add_argument("--version", default=None)
 
     args = parser.parse_args(argv)
@@ -321,12 +440,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    failures = smoke_sdist(args.sdist, expected_version=version)
+    sdist_path = (
+        args.sdist if args.sdist is not None else args.dist / f"soldr-{version}.tar.gz"
+    )
+    failures = smoke_sdist(sdist_path, expected_version=version)
     if failures:
         for failure in failures:
             print(f"::error::{failure}", file=sys.stderr)
         return 1
-    print(f"Source-install smoke passed for {args.sdist.name} (soldr {version})")
+    print(f"Source-install smoke passed for {sdist_path.name} (soldr {version})")
     return 0
 
 
