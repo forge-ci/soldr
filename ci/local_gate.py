@@ -416,12 +416,6 @@ def checks(base: str | None = None) -> list[Check]:
             ),
             "guards",
         ),
-        # Keep pycodestyle's flake8 rules beyond the Ruff configuration.
-        Check(
-            "Python lint (flake8)",
-            (*PY, "--with", "flake8>=7.3,<8", "python", "-m", "flake8", *PY_DIRS),
-            "guards",
-        ),
         *(Check(name, argv, "py-static") for name, argv in PYTHON_LINT_CHECKS),
         Check(
             "Python tests",

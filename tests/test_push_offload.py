@@ -21,7 +21,7 @@ from soldr._process import run_captured
 
 ROOT = Path(__file__).resolve().parents[1]
 PUSH_SCRIPT = ROOT / "push"
-TEST_LINTER_PIN = "zackees/ci.yml@178b6fc4039dc50a6a3e230540ab9c0e33b2766f"
+TEST_LINTER_PIN = "zackees/ci.yml@396051e5a3739cfb2d21814f9ea62f532e46ac14"
 
 
 @dataclass(frozen=True)
