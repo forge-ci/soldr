@@ -251,15 +251,27 @@ fn helper_death_entry_point() {
     }
     enable();
     let helper = helper_pid().expect("helper");
+    let marker_dir = kernal_api::fs::TemporaryDirectory::new().expect("marker dir");
+    let marker = marker_dir.path().join("started");
+    let killer_marker = marker.clone();
     let killer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+        // Wait until the child is actually running inside the helper so heavy
+        // CI load cannot kill the helper before dispatch (which would fall back
+        // to in-process `sleep 600` for the full 120s deadline).
+        let wait_deadline = Instant::now() + Duration::from_secs(15);
+        while !killer_marker.exists() && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         // SAFETY: plain kill of the helper this process started.
         unsafe { libc::kill(helper as libc::pid_t, libc::SIGKILL) };
     });
     let started = Instant::now();
     let result = run_bounded_command(
-        SpawnSpec::new("sleep")
-            .arg("600")
+        SpawnSpec::new("sh")
+            .arg("-c")
+            .arg("touch \"$1\"; exec sleep 600")
+            .arg("_")
+            .arg(&marker)
             .kill_when_owner_dies(true),
         Duration::from_secs(120),
         1024,
