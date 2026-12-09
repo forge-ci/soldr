@@ -65,6 +65,9 @@ use std::ops::Deref;
 use std::path::Path;
 use std::time::Duration;
 
+pub use crate::cache_lib::state_store_exclusive::{
+    idle_wal_checkpoint_passive_in, DaemonExclusiveGuard, DAEMON_MMAP_SIZE_BYTES,
+};
 pub use crate::cache_lib::state_store_retention::{
     reclaim_state_db_pages, reclaim_state_db_pages_in, reclaim_state_db_pages_with_limits,
     validate_table_retention, PageReclaimReport, TableRetentionKind, TableRetentionSpec,
@@ -95,21 +98,43 @@ pub fn state_db_open_count() -> u64 {
     OPEN_COUNT.with(|count| count.get())
 }
 
-/// Owns one SQLite connection to the shared state store. Derefs to
-/// [`Connection`] so call sites read as plain rusqlite code.
+enum StateDbInner {
+    Owned(Connection),
+    Exclusive(crate::cache_lib::state_store_exclusive::ExclusiveLease),
+}
+
+/// Owns one SQLite connection (or a leased handle to the daemon's single
+/// `locking_mode=EXCLUSIVE` connection, soldr#4704). Derefs to [`Connection`]
+/// so call sites read as plain rusqlite code.
 pub struct StateDbHandle {
-    conn: Connection,
+    inner: StateDbInner,
+}
+
+impl StateDbHandle {
+    /// True when this handle is leased from the process's active
+    /// [`DaemonExclusiveGuard`] rather than an independent connection.
+    #[must_use]
+    pub fn is_daemon_exclusive(&self) -> bool {
+        matches!(self.inner, StateDbInner::Exclusive(_))
+    }
 }
 
 impl Deref for StateDbHandle {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        &self.conn
+        match &self.inner {
+            StateDbInner::Owned(conn) => conn,
+            StateDbInner::Exclusive(lease) => lease,
+        }
     }
 }
 
 fn sqlite_io(error: rusqlite::Error) -> std::io::Error {
     std::io::Error::other(format!("sqlite: {}", describe_sqlite_error(&error)))
+}
+
+pub(crate) fn sqlite_io_pub(error: rusqlite::Error) -> std::io::Error {
+    sqlite_io(error)
 }
 
 /// True for the two `rusqlite::Error` shapes SQLite uses for write
@@ -177,7 +202,9 @@ pub fn open_state_db_in_memory() -> std::io::Result<StateDbHandle> {
     conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
         .map_err(sqlite_io)?;
     ensure_schema(&conn).map_err(sqlite_io)?;
-    Ok(StateDbHandle { conn })
+    Ok(StateDbHandle {
+        inner: StateDbInner::Owned(conn),
+    })
 }
 
 /// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
@@ -208,7 +235,21 @@ fn retry_on_busy<T>(
     }
 }
 
+pub(crate) fn retry_on_busy_pub<T>(
+    busy: Duration,
+    op: impl FnMut() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    retry_on_busy(busy, op)
+}
+
 fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
+    if let Some(leased) = crate::cache_lib::state_store_exclusive::try_lease_exclusive(path, busy) {
+        let lease = leased?;
+        OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        return Ok(StateDbHandle {
+            inner: StateDbInner::Exclusive(lease),
+        });
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -254,7 +295,17 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     }
     retry_on_busy(busy, || ensure_schema(&conn)).map_err(sqlite_io)?;
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    Ok(StateDbHandle { conn })
+    Ok(StateDbHandle {
+        inner: StateDbInner::Owned(conn),
+    })
+}
+
+pub(crate) fn ensure_schema_pub(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_schema(conn)
+}
+
+pub(crate) fn remove_legacy_redb_sibling_pub(path: &Path) {
+    remove_legacy_redb_sibling(path);
 }
 
 /// Every table in the shared store, created idempotently at open. One

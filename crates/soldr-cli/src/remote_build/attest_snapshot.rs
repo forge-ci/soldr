@@ -225,6 +225,13 @@ impl SnapshotStore {
             Connection::open(self.root.join("snapshots.sqlite3")).map_err(io::Error::other)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(io::Error::other)?;
+        // soldr#4704: WAL + synchronous=OFF avoids per-write fsync stalls on
+        // disposable local snapshot catalogs while keeping busy_timeout=5000ms.
+        let _mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(io::Error::other)?;
+        conn.execute_batch("PRAGMA synchronous=OFF;")
+            .map_err(io::Error::other)?;
         Ok(conn)
     }
 

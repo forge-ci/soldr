@@ -382,6 +382,7 @@ async fn run_once_with_lease_state(
                 kind,
                 now,
                 do_pressure_cleanup,
+                scheduled,
                 force_toolchain_backfill,
                 &shutdown,
             )
@@ -654,12 +655,17 @@ struct LocalOutcomes {
     toolchain_store: ComponentOutcome,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal maintenance worker entry point"
+)]
 fn run_local_components(
     paths: &SoldrPaths,
     db_path: &Path,
     kind: MaintenanceKind,
     now: SystemTime,
     pressure: bool,
+    scheduled: bool,
     force_toolchain_backfill: bool,
     shutdown: &ShutdownSignal,
 ) -> LocalOutcomes {
@@ -758,8 +764,17 @@ fn run_local_components(
         }
     }
     if has_action("daemon_events") {
-        out.daemon_events =
-            state_db_purge::run_idle_state_db_purge(paths, db_path, kind, now, pressure, shutdown);
+        // Defer scheduled background table pruning on the immediate t=0 startup
+        // tick so fresh daemon bringup never races immediate CLI queries (e.g.
+        // `soldr logs show`), while explicit `run_once` / `run_manual_root`
+        // passes and all subsequent 5-minute idle ticks purge immediately.
+        let run_db_purge =
+            !scheduled || read_status(paths).is_some() || read_last_full_attempt(paths).is_some();
+        if run_db_purge {
+            out.daemon_events = state_db_purge::run_idle_state_db_purge(
+                paths, db_path, kind, now, pressure, shutdown,
+            );
+        }
     }
     out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
     out

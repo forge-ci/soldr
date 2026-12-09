@@ -108,7 +108,9 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
         std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     }
 
-    let in_file = File::open(opts.archive).map_err(|e| io(opts.archive, e))?;
+    let in_file = soldr_platform::fs::page_cache::PageCacheFile::new(
+        File::open(opts.archive).map_err(|e| io(opts.archive, e))?,
+    );
     let buf = BufReader::with_capacity(16 * 1024 * 1024, in_file);
     let zstd_reader = kernal_api::archive::streaming::ZstdDecoder::new(buf).map_err(SaveLoadError::Zstd)?;
     let mut tar_reader = kernal_api::archive::streaming::TarArchive::new(zstd_reader);

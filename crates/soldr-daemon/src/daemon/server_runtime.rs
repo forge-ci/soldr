@@ -299,23 +299,33 @@ async fn run_async_recording(
 
     // Database initialization runs concurrently on the blocking pool. It is
     // not a prerequisite for broker readiness or SESSION compile execution.
+    // soldr#4704: acquire `DaemonExclusiveGuard` so `soldr-daemon` is the sole
+    // `locking_mode=EXCLUSIVE; WAL; synchronous=OFF; mmap_size=256MiB` owner
+    // of `state.sqlite3` for the lifetime of this process.
     let startup_db_path = db_path.clone();
     let db_result = tokio::task::spawn_blocking(move || {
-        let touched = TargetRegistry::open(&startup_db_path).map(|_| ());
+        let exclusive =
+            crate::cache_lib::state_store::DaemonExclusiveGuard::acquire(&startup_db_path)?;
         let _ = db::ensure_initialized(&startup_db_path);
         let _ = cook_index::ensure_initialized(&startup_db_path);
-        touched
+        Ok::<_, std::io::Error>(exclusive)
     })
     .await;
-    let db_result = db_result
-        .map_err(|error| ServerError::Io(std::io::Error::other(error.to_string())))
-        .and_then(|result| result.map_err(ServerError::Registry));
-    if let Err(error) = db_result {
-        compile_handle.abort();
-        session_handle.abort();
-        handoff_handle.abort();
-        return Err(error);
-    }
+    let _exclusive_db = match db_result {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(error)) => {
+            compile_handle.abort();
+            session_handle.abort();
+            handoff_handle.abort();
+            return Err(ServerError::Io(error));
+        }
+        Err(error) => {
+            compile_handle.abort();
+            session_handle.abort();
+            handoff_handle.abort();
+            return Err(ServerError::Io(std::io::Error::other(error.to_string())));
+        }
+    };
     // soldr#4354: index legacy `daemon_events` rows once, after startup init
     // owns the schema (racing it on a fresh store returned SQLITE_BUSY), so
     // per-build reads stop decoding the whole table.
@@ -394,6 +404,13 @@ async fn run_async_recording(
         crate::daemon::maintenance::run_loop(maintenance_context).await;
     });
 
+    // soldr#4704: Linux PSI + cgroup memory.high -> zccache budget + mimalloc purge.
+    let psi_service = Arc::clone(&state.compile_service);
+    let psi_shutdown = Arc::clone(&state.shutdown);
+    let psi_guard_handle = tokio::spawn(async move {
+        crate::daemon::psi_memory_guard::run_loop(psi_service, psi_shutdown).await;
+    });
+
     // soldr#3038 / soldr#3057: opt-in, fail-fast RSS ceiling watchdog.
     // Spawned only when `SOLDR_DAEMON_RSS_CEILING_BYTES` parses to a
     // positive byte count, so an ordinary daemon start (the overwhelming
@@ -459,9 +476,10 @@ async fn run_async_recording(
     // constructed above, before the accept loop that makes the daemon
     // observably ready is spawned.
     let term_paths = paths.clone();
+    let term_state = Arc::clone(&state);
     tokio::spawn(async move {
         if terminate_signal.await {
-            fast_exit_on_signal(&term_paths, "SIGTERM");
+            fast_exit_on_signal(&term_paths, &term_state, "SIGTERM").await;
         }
     });
 
@@ -475,6 +493,7 @@ async fn run_async_recording(
     accept_handle.abort();
     session_handle.abort();
     handoff_handle.abort();
+    psi_guard_handle.abort();
     finish_graceful_shutdown(
         &paths,
         &state,
@@ -619,86 +638,30 @@ fn record_compiles_cut(paths: &SoldrPaths, reason: &str) {
     crate::daemon::lifecycle::append_lifecycle_event(paths, "shutdown-cut-compiles");
 }
 
-/// SIGTERM's fast-exit path (soldr#3059). Never returns.
+/// SIGTERM fast-exit path with strict ≤250 ms dirty-buffer flush (soldr#3059 /
+/// soldr#4704). Never returns.
 ///
-/// Called directly from the SIGTERM-wait task above, NOT via
-/// `state.shutdown.request()`. That distinction is load-bearing, not
-/// stylistic: the ordinary shutdown flag is read exactly once, by the
-/// `state.shutdown.wait()` call near the top of `run_async`'s teardown. If
-/// a graceful drain triggered by something else — idle timeout, owner
-/// death, an explicit `soldr daemon stop` — is already in flight when
-/// SIGTERM arrives (the realistic escalation case: a supervisor asks
-/// nicely, then insists), that `wait()` call has already returned and
-/// nothing re-reads the flag again. Setting it a second time would be
-/// silently absorbed, and the daemon would keep draining until the 240s
-/// watchdog — exactly the slow-then-killed outcome this path exists to
-/// avoid. Calling `std::process::exit` straight from this task instead
-/// fires unconditionally, at any point in the daemon's life, regardless of
-/// what else is running — the same shape `rss_ceiling::die_on_breach` uses
-/// to call `std::process::exit` directly rather than routing through
-/// `ShutdownSignal`, for the same reason: a process in a state that
-/// justifies skipping the graceful path cannot wait for that path's own
-/// machinery to notice.
-///
-/// Ordered so the one genuinely corruption-preventing step happens first
-/// and cannot be skipped by an early return:
-///
-/// 1. Append `died-signal-fast` to the lifecycle JSONL soldr owns outright
-///    (`crate::daemon::lifecycle::append_lifecycle_event` — the same
-///    writer `died-idle` / `died-shutdown` already use, not a
-///    reimplementation). This one line is both the shutdown-reason record
-///    *and* the end-of-stream marker the owner asked for: because its
-///    reason string carries the existing `died-*` prefix,
-///    `detect_unclean_shutdown` (`lifecycle/journal_hygiene.rs`) already
-///    recognizes it as a deliberate exit rather than a crash needing an
-///    `unclean-shutdown-detected` record on the next start — see
-///    `journal_hygiene_tests::dead_pid_with_died_signal_fast_record_is_not_reported`.
-///
-///    `compile_journal.jsonl` was considered instead, or as well — it is
-///    the append-only stream a reader most needs to trust — but it is
-///    written by a background thread inside the *vendored* zccache crate
-///    via un-atomic, multi-`write()` `writeln!` calls, with no public API
-///    to request a bounded flush or to have it write a marker of its own.
-///    Appending to it from a second, soldr-owned file handle while that
-///    thread might be mid-write would be a new corruption source this
-///    path must not introduce, so it is left untouched. A reader who wants
-///    to know whether a given daemon generation's compile journal is
-///    complete gets the answer from the lifecycle event instead:
-///    `died-signal-fast` means "this generation exited without draining
-///    its compile journal — trust it only up to whatever it had already
-///    written before this signal, and do not assume a clean-looking last
-///    line means nothing more was coming."
-/// 2. `eprintln!` naming the signal, the pid, and what was (the marker)
-///    and was not (the state DB, the embedded compile cache) flushed.
-/// 3. `std::process::exit(1)`.
-///
-/// Deliberately skipped, with justification rather than silent omission:
-///
-/// - `maintenance_handle` — explicitly out of scope: it can hold the root
-///   maintenance lease through an in-progress destructive `spawn_blocking`
-///   deletion pass with no cancellation point.
-/// - `state.event_batcher.shutdown()` — an unbounded await on a SQLite
-///   write via a `oneshot` ack. SQLite's own crash safety (WAL) means an
-///   abrupt exit here loses at most the not-yet-flushed tail and never
-///   corrupts the file, so skipping it degrades to "a bit more cold," not
-///   "broken."
-/// - `shutdown_compile_service` — the embedded zccache drain: an untimed
-///   publication write barrier plus an index-writer join. Same
-///   crash-safety argument, and the same reason a real memory-ceiling
-///   breach (`die_on_breach` above) also skips straight past it.
-///
-/// Neither skipped step writes anything append-only and otherwise
-/// unprotected the way `compile_journal.jsonl` is — which is exactly why
-/// that file (via the lifecycle event referencing it) needed a marker and
-/// these do not.
-fn fast_exit_on_signal(paths: &SoldrPaths, signal_name: &str) -> ! {
+/// Flushes only in-RAM dirty buffers (`EventBatcher` + `UnitMemoryHistory`)
+/// sequentially to OS page cache inside [`SIGTERM_FAST_FLUSH_BUDGET`] (250 ms,
+/// zero compaction, zero `fsync`, zero waiting on maintenance deletion workers),
+/// appends `died-signal-fast`, and exits.
+async fn fast_exit_on_signal(paths: &SoldrPaths, state: &Arc<State>, signal_name: &str) -> ! {
     record_compiles_cut(paths, signal_name);
+    let report = crate::daemon::sigterm_flush::flush_dirty_buffers_bounded(
+        &state.event_batcher,
+        state.compile_service.unit_memory_history(),
+        crate::daemon::sigterm_flush::SIGTERM_FAST_FLUSH_BUDGET,
+    )
+    .await;
     crate::daemon::lifecycle::append_lifecycle_event(paths, "died-signal-fast");
     eprintln!(
-        "soldr-daemon: {signal_name} received (pid {pid}); taking the fast-exit path \
-         (soldr#3059) instead of the graceful drain -- lifecycle end-of-stream marker \
-         'died-signal-fast' written; state DB and embedded compile-cache drains \
-         skipped (unbounded, not corruption-risking); exiting 1",
+        "soldr-daemon: {signal_name} received (pid {pid}); bounded fast-flush \
+         (soldr#4704) elapsed_ms={} events_flushed={} unit_memory_flushed={} \
+         timed_out={}; 'died-signal-fast' written; exiting 1",
+        report.elapsed.as_millis(),
+        report.events_flushed,
+        report.unit_memory_flushed,
+        report.timed_out,
         pid = std::process::id(),
     );
     std::process::exit(1);

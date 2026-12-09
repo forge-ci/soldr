@@ -71,6 +71,8 @@ pub mod lifecycle;
 pub mod maintenance;
 pub(crate) mod other_generations;
 pub mod protocol;
+/// soldr#4704 — Linux PSI + cgroup `memory.high` -> zccache eviction + mimalloc purge.
+pub mod psi_memory_guard;
 /// soldr#3561 — converge route requests on the generation's claimed daemon.
 pub mod route_claim_convergence;
 pub(crate) mod route_claim_prune;
@@ -99,6 +101,8 @@ pub(crate) mod session_serve;
 /// broker-relayed SESSION wire.
 pub(crate) mod session_sink;
 pub mod shutdown_signal;
+/// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
+pub mod sigterm_flush;
 pub mod unit_memory_history;
 /// soldr#1838 Phase 1 -- progressive heartbeats so a long daemon wait
 /// says what it is waiting on instead of going silent to the backstop.

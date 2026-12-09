@@ -11,4 +11,5 @@
 //! soldr cargo nextest run --profile perf
 //! ```
 
+mod daemon_exclusive_db_perf;
 mod state_db_purge_perf;

@@ -49,6 +49,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+/// Default RAM budget for the embedded zccache service (384 MiB, soldr#4519 /
+/// soldr#4704). Dynamically lowered under Linux PSI / cgroup memory pressure
+/// and restored on relief by `daemon::psi_memory_guard`.
+pub const DEFAULT_ZCCACHE_MAX_MEMORY_BYTES: u64 = 384 * 1024 * 1024;
+
 use running_process::broker::backend_handle::DaemonProcess;
 use zccache::audit::AuditMode;
 use zccache::core::NormalizedPath;
@@ -305,7 +310,7 @@ impl SoldrZccacheService {
         .await
         .map_err(|e| EmbeddedServiceError::Start(e.to_string()))?;
         // soldr#4519 (P1.1): cap embedded zccache RAM budget to 384 MiB (down from 1 GiB).
-        svc.set_max_memory_bytes(384 * 1024 * 1024);
+        svc.set_max_memory_bytes(DEFAULT_ZCCACHE_MAX_MEMORY_BYTES);
         let zccache_start_ms = zccache_started.elapsed().as_millis() as u64;
         Ok(Self {
             inner: Arc::new(svc),
@@ -327,6 +332,17 @@ impl SoldrZccacheService {
     /// Where [`SoldrZccacheService::start`] spent its time (soldr#3174).
     pub fn start_timings(&self) -> ServiceStartTimings {
         self.start_timings
+    }
+
+    /// Dynamically adjust the embedded zccache service's RAM budget (soldr#4704).
+    pub fn set_max_memory_bytes(&self, max_memory_bytes: u64) {
+        self.inner.set_max_memory_bytes(max_memory_bytes);
+    }
+
+    /// Borrow the daemon's per-unit memory history handle (for bounded SIGTERM
+    /// dirty-buffer flushing, soldr#4704).
+    pub fn unit_memory_history(&self) -> &crate::daemon::unit_memory_history::UnitMemoryHistory {
+        &self.unit_history
     }
 
     /// The compile limit this service started with — the number now baked

@@ -27,6 +27,7 @@ pub mod prune_target;
 pub mod save;
 pub mod state_db;
 pub mod state_store;
+pub mod state_store_exclusive;
 pub mod state_store_retention;
 pub mod strip_target;
 pub mod target_registry;

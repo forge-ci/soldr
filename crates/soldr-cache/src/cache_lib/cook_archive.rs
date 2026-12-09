@@ -135,7 +135,7 @@ pub fn pack_cook_archive_at_level(
     let pid = std::process::id();
     let temp_path = tmp_dir.join(format!("cook-{pid}-{nanos}.tar.zst.tmp"));
 
-    let temp_file = File::create(&temp_path)?;
+    let temp_file = soldr_platform::fs::page_cache::PageCacheFile::new(File::create(&temp_path)?);
     let mut encoder = streaming::ZstdEncoder::new(temp_file, level).map_err(io_err)?;
     if cook_uses_long_window(level) {
         encoder.long_distance_matching(true).map_err(io_err)?;
@@ -256,7 +256,7 @@ fn pax_mtime(
 }
 
 fn hash_file(path: &Path) -> Result<([u8; 32], u64), RegistryError> {
-    let mut file = File::open(path)?;
+    let mut file = soldr_platform::fs::page_cache::PageCacheFile::new(File::open(path)?);
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
@@ -564,7 +564,7 @@ pub fn extract_skip_existing(
     archive_path: &Path,
     dest_root: &Path,
 ) -> Result<ExtractReport, RegistryError> {
-    let file = File::open(archive_path)?;
+    let file = soldr_platform::fs::page_cache::PageCacheFile::new(File::open(archive_path)?);
     let decoder = streaming::ZstdDecoder::new(file).map_err(io_err)?;
     let mut archive = streaming::TarArchive::new(decoder);
     let mut report = ExtractReport::default();

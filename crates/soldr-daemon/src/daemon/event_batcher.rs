@@ -254,7 +254,12 @@ impl BatchSink for PersistentWriter {
             }
         };
         write_batch_on(&handle, batch)?;
-        self.conn = Some(handle);
+        // soldr#4704: when leased from `DaemonExclusiveGuard`, release the
+        // lease immediately so sibling daemon tasks can share the single
+        // exclusive connection without waiting for `WRITER_IDLE_CLOSE`.
+        if !handle.is_daemon_exclusive() {
+            self.conn = Some(handle);
+        }
         Ok(())
     }
 
@@ -274,9 +279,15 @@ impl BatchSink for PersistentWriter {
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
             .map_err(std::io::Error::other)?;
         if busy != 0 {
+            if conn.is_daemon_exclusive() {
+                self.conn = None;
+            }
             return Err(std::io::Error::other(
                 "state database WAL checkpoint was blocked",
             ));
+        }
+        if conn.is_daemon_exclusive() {
+            self.conn = None;
         }
         soldr_platform::durability::record_published(db_path);
         Ok(())

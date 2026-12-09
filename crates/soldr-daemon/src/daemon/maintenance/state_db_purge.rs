@@ -118,6 +118,16 @@ pub(super) fn run_idle_state_db_purge(
         }
     }
 
+    // soldr#4704: idle-only non-blocking WAL checkpoint (yields immediately if
+    // a compile arrives so compiles never stall behind checkpointing).
+    if !should_yield() {
+        if let Err(error) =
+            crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(&db, &should_yield)
+        {
+            errors.push(format!("wal_checkpoint: {error}"));
+        }
+    }
+
     if !errors.is_empty() {
         outcome.error = Some(errors.join("; "));
     }

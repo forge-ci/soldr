@@ -1,0 +1,296 @@
+//! Linux PSI + cgroup `memory.high` -> zccache eviction + mimalloc purge
+//! controller (soldr#4704).
+//!
+//! Runs on a 2-second cadence matching [`crate::daemon::rss_ceiling::RSS_SAMPLE_INTERVAL`].
+//! When host/cgroup memory pressure rises (`memory.some >= 2.0`) or effective
+//! cgroup/host memory headroom drops below 15%, this controller dynamically
+//! lowers the embedded zccache RAM budget via `set_max_memory_bytes()` (shedding
+//! cold state while keeping the active compiling repo hot) and triggers a forced
+//! mimalloc purge (`purge_all(true)` -> `madvise(MADV_DONTNEED)`). Once pressure
+//! subsides with hysteresis (`memory.some < 1.0` and headroom >= 25%), it
+//! restores the normal budget.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use soldr_platform::host::pressure::{HostPressure, PressureSampler};
+
+use crate::daemon::maintenance::ShutdownSignal;
+use crate::zccache_embedded::{SoldrZccacheService, DEFAULT_ZCCACHE_MAX_MEMORY_BYTES};
+
+/// 2-second sampling cadence matching `rss_ceiling::RSS_SAMPLE_INTERVAL`.
+pub const PSI_TICK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Floor zccache RAM budget under memory pressure (64 MiB), keeping the
+/// currently compiling repo's hot entries resident while evicting cold entries.
+pub const PRESSURE_ZCCACHE_MIN_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Trigger threshold on Linux PSI `memory.some` avg10 (%).
+pub const PSI_MEMORY_SOME_TRIGGER: f64 = 2.0;
+
+/// Relief threshold on Linux PSI `memory.some` avg10 (%) for hysteresis.
+pub const PSI_MEMORY_SOME_RELIEF: f64 = 1.0;
+
+/// Trigger threshold on effective available memory ratio (`available / limit`).
+pub const HEADROOM_LOW_RATIO: f64 = 0.15;
+
+/// Relief threshold on effective available memory ratio for hysteresis.
+pub const HEADROOM_RELIEF_RATIO: f64 = 0.25;
+
+/// Normalized inputs extracted from [`HostPressure`] (pure so unit tests can
+/// inject synthetic PSI / cgroup headroom without touching `/proc`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsiMemorySample {
+    pub memory_some_avg10: f64,
+    pub available_bytes: Option<u64>,
+    pub effective_limit_bytes: Option<u64>,
+}
+
+impl PsiMemorySample {
+    #[must_use]
+    pub fn from_host_pressure(sample: &HostPressure) -> Self {
+        Self {
+            memory_some_avg10: sample.memory.some,
+            available_bytes: sample.available_bytes,
+            effective_limit_bytes: sample.effective_memory_limit_bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn available_ratio(&self) -> Option<f64> {
+        let avail = self.available_bytes?;
+        let limit = self.effective_limit_bytes.filter(|&limit| limit > 0)?;
+        Some((avail as f64) / (limit as f64))
+    }
+}
+
+/// Decision emitted by [`PsiMemoryController::evaluate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PsiMemoryAction {
+    /// No budget change needed.
+    Hold,
+    /// Lower zccache budget to `new_budget_bytes` and purge mimalloc pages.
+    ShrinkAndPurge { new_budget_bytes: u64 },
+    /// Pressure subsided; restore zccache budget to `new_budget_bytes`.
+    Restore { new_budget_bytes: u64 },
+}
+
+/// Pure hysteresis state machine governing dynamic zccache memory bounds.
+#[derive(Debug, Clone)]
+pub struct PsiMemoryController {
+    base_budget_bytes: u64,
+    min_budget_bytes: u64,
+    current_budget_bytes: u64,
+    under_pressure: bool,
+    purge_count: u64,
+}
+
+impl PsiMemoryController {
+    #[must_use]
+    pub fn new(base_budget_bytes: u64) -> Self {
+        let min_budget_bytes = PRESSURE_ZCCACHE_MIN_MEMORY_BYTES.min(base_budget_bytes);
+        Self {
+            base_budget_bytes,
+            min_budget_bytes,
+            current_budget_bytes: base_budget_bytes,
+            under_pressure: false,
+            purge_count: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn current_budget_bytes(&self) -> u64 {
+        self.current_budget_bytes
+    }
+
+    #[must_use]
+    pub fn under_pressure(&self) -> bool {
+        self.under_pressure
+    }
+
+    #[must_use]
+    pub fn purge_count(&self) -> u64 {
+        self.purge_count
+    }
+
+    /// Evaluate one PSI + cgroup headroom sample and return the required action.
+    pub fn evaluate(&mut self, sample: PsiMemorySample) -> PsiMemoryAction {
+        let ratio = sample.available_ratio();
+        let psi_high = sample.memory_some_avg10 >= PSI_MEMORY_SOME_TRIGGER;
+        let headroom_low = ratio.is_some_and(|r| r < HEADROOM_LOW_RATIO);
+
+        if psi_high || headroom_low {
+            self.under_pressure = true;
+            let next_budget = (self.current_budget_bytes / 2).max(self.min_budget_bytes);
+            self.current_budget_bytes = next_budget;
+            self.purge_count = self.purge_count.saturating_add(1);
+            return PsiMemoryAction::ShrinkAndPurge {
+                new_budget_bytes: next_budget,
+            };
+        }
+
+        let psi_clear = sample.memory_some_avg10 < PSI_MEMORY_SOME_RELIEF;
+        let headroom_clear = ratio.is_none_or(|r| r >= HEADROOM_RELIEF_RATIO);
+        if self.under_pressure && psi_clear && headroom_clear {
+            self.under_pressure = false;
+            self.current_budget_bytes = self.base_budget_bytes;
+            return PsiMemoryAction::Restore {
+                new_budget_bytes: self.base_budget_bytes,
+            };
+        }
+
+        PsiMemoryAction::Hold
+    }
+}
+
+/// Apply one evaluated [`PsiMemoryAction`] against injectable budget/purge
+/// hooks (separated so tests can verify both the real mimalloc purge and
+/// deterministic action transitions).
+pub fn apply_action(
+    action: PsiMemoryAction,
+    mut set_budget: impl FnMut(u64),
+    mut purge_allocator: impl FnMut(),
+) {
+    match action {
+        PsiMemoryAction::Hold => {}
+        PsiMemoryAction::ShrinkAndPurge { new_budget_bytes } => {
+            set_budget(new_budget_bytes);
+            purge_allocator();
+        }
+        PsiMemoryAction::Restore { new_budget_bytes } => {
+            set_budget(new_budget_bytes);
+        }
+    }
+}
+
+/// Trigger mimalloc's forced collection + OS page purge (`madvise(MADV_DONTNEED)`
+/// on Linux) through the vendored `zccache::mimalloc_pprof` binding.
+pub fn purge_mimalloc_pages() {
+    let _report = zccache::mimalloc_pprof::purge_all(true);
+}
+
+/// Long-running daemon task polling Linux PSI + cgroup headroom every 2s.
+/// Exits immediately on non-Linux hosts where `PressureSampler` is unsupported.
+pub async fn run_loop(compile_service: Arc<SoldrZccacheService>, shutdown: Arc<ShutdownSignal>) {
+    if !PressureSampler::supported() {
+        return;
+    }
+    let mut sampler = PressureSampler::primed();
+    let mut controller = PsiMemoryController::new(DEFAULT_ZCCACHE_MAX_MEMORY_BYTES);
+    let mut interval = tokio::time::interval(PSI_TICK_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = shutdown.wait() => break,
+            _ = interval.tick() => {}
+        }
+        if shutdown.is_requested() {
+            break;
+        }
+        let Some(pressure) = sampler.sample() else {
+            continue;
+        };
+        let sample = PsiMemorySample::from_host_pressure(&pressure);
+        let action = controller.evaluate(sample);
+        if action != PsiMemoryAction::Hold {
+            tracing::info!(
+                ?action,
+                psi_memory_some = sample.memory_some_avg10,
+                available_ratio = sample.available_ratio(),
+                "psi_memory_guard adjusting zccache RAM budget (soldr#4704)"
+            );
+        }
+        apply_action(
+            action,
+            |budget| compile_service.set_max_memory_bytes(budget),
+            purge_mimalloc_pages,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn psi_and_headroom_breach_shrinks_budget_triggers_purge_and_restores_on_relief() {
+        let base = 384 * MIB;
+        let mut controller = PsiMemoryController::new(base);
+        let mut applied_budgets = Vec::new();
+        let mut purges = 0_u32;
+
+        // Healthy baseline -> Hold.
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 0.2,
+            available_bytes: Some(8 * GIB),
+            effective_limit_bytes: Some(16 * GIB),
+        });
+        assert_eq!(action, PsiMemoryAction::Hold);
+        assert_eq!(controller.current_budget_bytes(), base);
+
+        // Synthetic PSI breach (memory.some >= 2.0) -> shrink to 192 MiB + purge.
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 2.5,
+            available_bytes: Some(8 * GIB),
+            effective_limit_bytes: Some(16 * GIB),
+        });
+        assert_eq!(
+            action,
+            PsiMemoryAction::ShrinkAndPurge {
+                new_budget_bytes: 192 * MIB
+            }
+        );
+        apply_action(action, |b| applied_budgets.push(b), || purges += 1);
+        assert_eq!(applied_budgets, vec![192 * MIB]);
+        assert_eq!(purges, 1);
+
+        // Synthetic cgroup headroom breach (< 15%) -> further shrink to 96 MiB + purge.
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 0.5,
+            available_bytes: Some(100 * MIB),
+            effective_limit_bytes: Some(GIB),
+        });
+        assert_eq!(
+            action,
+            PsiMemoryAction::ShrinkAndPurge {
+                new_budget_bytes: 96 * MIB
+            }
+        );
+        apply_action(action, |b| applied_budgets.push(b), || purges += 1);
+        assert_eq!(purges, 2);
+
+        // Hysteresis band (headroom 20% < 25% relief) -> Hold (no flapping).
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 0.4,
+            available_bytes: Some(200 * MIB),
+            effective_limit_bytes: Some(GIB),
+        });
+        assert_eq!(action, PsiMemoryAction::Hold);
+        assert!(controller.under_pressure());
+
+        // Full relief (PSI < 1.0 and headroom >= 25%) -> Restore to 384 MiB.
+        let action = controller.evaluate(PsiMemorySample {
+            memory_some_avg10: 0.1,
+            available_bytes: Some(512 * MIB),
+            effective_limit_bytes: Some(GIB),
+        });
+        assert_eq!(
+            action,
+            PsiMemoryAction::Restore {
+                new_budget_bytes: base
+            }
+        );
+        apply_action(action, |b| applied_budgets.push(b), || purges += 1);
+        assert_eq!(applied_budgets, vec![192 * MIB, 96 * MIB, base]);
+        assert_eq!(purges, 2, "restore must not trigger extra purge");
+        assert!(!controller.under_pressure());
+
+        // Verify the real mimalloc purge call executes cleanly without panic.
+        purge_mimalloc_pages();
+    }
+}

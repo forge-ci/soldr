@@ -311,3 +311,25 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
         vec![b'C'; 2048]
     );
 }
+
+#[test]
+fn snapshot_store_opens_sqlite_in_wal_with_synchronous_off() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = SnapshotStore::open(dir.path()).expect("open store");
+    let conn = store.db().expect("open db");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("journal_mode");
+    let synchronous: i64 = conn
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .expect("synchronous");
+    assert_eq!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "snapshots.sqlite3 must run in WAL mode (soldr#4704)"
+    );
+    assert_eq!(
+        synchronous, 0,
+        "snapshots.sqlite3 must run with synchronous=OFF (0) (soldr#4704)"
+    );
+}
