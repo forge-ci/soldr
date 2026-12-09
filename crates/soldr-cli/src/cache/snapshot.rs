@@ -458,7 +458,8 @@ async fn run_restore(
         ancestor_distance,
     } = selected;
 
-    let base_dir = snapshot_base_dir(&paths, &selected_key);
+    let base_dir =
+        super::snapshot_read_through::resolve_effective_base_dir(&bases_dir, &selected_key);
     let base_zccache = base_dir.join(ZCCACHE_SUBDIR);
     verify_zccache_snapshot_dir(&base_zccache)?;
     let (zccache_seed, mat_report) = seed_embedded_store(&paths, &base_zccache, replace_store)?;
