@@ -314,6 +314,9 @@ def cmd_package(args: argparse.Namespace) -> int:
     version = workspace_version(Path("Cargo.toml"))
     run = [sys.executable]
     stage = package_steps(args.target, version, args.commit, {})[0]
+    if args.build_dir:
+        # The dev x86_64 build lands in the dev profile directory.
+        stage = [*stage, "--release-dir", args.build_dir]
     subprocess.run([*run, *stage], check=True)
     env_file = Path("dist/support.env")
     env_file.parent.mkdir(parents=True, exist_ok=True)
@@ -454,6 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     package.add_argument("--target", required=True)
     package.add_argument("--commit", required=True)
     package.add_argument("--out", required=True)
+    package.add_argument(
+        "--build-dir", help="directory holding the built soldr (default: release)"
+    )
     version = sub.add_parser("version")
     version.add_argument("--cargo-toml", default="Cargo.toml")
     prune = sub.add_parser("prune")
