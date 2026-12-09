@@ -8,7 +8,7 @@
 //! Two further problems follow from using the OS temp dir directly:
 //!
 //! * **Nothing reclaims it.** A `temp_dir().join(...)` plus `create_dir_all`
-//!   leaves the directory behind forever. Only [`tempfile::TempDir`] cleans up
+//!   leaves the directory behind forever. Only [`kernal_api::fs::TemporaryDirectory`] cleans up
 //!   on drop, and it cleans up whichever root it was created in.
 //! * **Renames stop being atomic.** A "write to temp, rename into the cache"
 //!   sequence is only atomic while both ends live on one filesystem. With the
@@ -29,8 +29,7 @@
 //! outside everything that walks the cache.
 //!
 //! This module only *locates* the root. Callers create directories inside it
-//! with `tempfile::Builder::new().tempdir_in(...)` so cleanup stays RAII —
-//! `tempfile` is deliberately not a runtime dependency of this crate.
+//! with `kernal_api::fs::TemporaryDirectory::in_directory` so cleanup stays RAII.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -227,7 +226,7 @@ mod tests {
 
     #[test]
     fn replacing_a_file_with_a_dir_leaves_a_directory() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("blocking");
         std::fs::write(&path, "not a directory").expect("seed file");
 
@@ -251,7 +250,7 @@ mod tests {
     // defect was not.
     #[test]
     fn an_open_handle_does_not_block_the_swap() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("held-open");
         std::fs::write(&path, "not a directory").expect("seed file");
 
@@ -268,7 +267,7 @@ mod tests {
     // litter next to the directory it made room for.
     #[test]
     fn the_swap_leaves_no_sibling_behind() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("blocking");
         std::fs::write(&path, "not a directory").expect("seed file");
 
@@ -290,7 +289,7 @@ mod tests {
     // instead of stalling until the deadline and then blaming delete-pending.
     #[test]
     fn a_missing_file_fails_immediately_rather_than_looping() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let path = dir.path().join("absent");
 
         let started = Instant::now();

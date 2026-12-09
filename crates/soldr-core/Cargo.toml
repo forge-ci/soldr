@@ -27,8 +27,5 @@ libc = "0.2"
 # physical-core topology on Windows without adding a heavier crate.
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
 
-[dev-dependencies]
-tempfile = { workspace = true }
-
 [lints]
 workspace = true

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use kernal_api::fs::{PatternSet, PatternSetBuilder};
 
 use super::profiles::{Profile, WorkspaceConfig};
 
@@ -169,11 +169,11 @@ pub(crate) fn parse_status(raw: &[u8]) -> BTreeMap<String, Dirty> {
         .collect()
 }
 
-fn globset(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<GlobSet, String> {
-    let mut builder = GlobSetBuilder::new();
+fn globset(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<PatternSet, String> {
+    let mut builder = PatternSetBuilder::new();
     for pattern in patterns {
         let pattern = pattern.as_ref();
-        builder.add(Glob::new(pattern).map_err(|err| format!("bad glob `{pattern}`: {err}"))?);
+        builder = builder.add_pattern(pattern);
     }
     builder.build().map_err(|err| err.to_string())
 }
@@ -181,8 +181,8 @@ fn globset(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<GlobSe
 /// Which repo paths feed a key.
 struct Selection {
     package_roots: Vec<String>,
-    include: GlobSet,
-    exclude: GlobSet,
+    include: PatternSet,
+    exclude: PatternSet,
 }
 
 impl Selection {

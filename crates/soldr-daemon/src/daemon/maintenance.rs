@@ -4,6 +4,7 @@ use crate::cache_lib::gc::{self, GcOptions};
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
 use crate::daemon::{db, history_gc};
+use kernal_api::log::tracing;
 
 /// The shared cooperative shutdown primitive, re-exported at its original
 /// path (soldr#3158 moved it to `daemon::shutdown_signal` when the broker
@@ -216,8 +217,8 @@ async fn run_loop_inner<F, Fut>(
     let mut last_full_attempt = read_last_full_attempt(paths).or_else(|| read_last_full(paths));
     // The first tick is immediate.  An absent/overdue full marker yields an
     // immediate catch-up; otherwise startup still receives a pressure pass.
-    let mut interval = tokio::time::interval(interval_duration);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut interval = kernal_api::rt::tokio::time::interval(interval_duration);
+    interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
     // soldr#1987: a daemon whose own executable was deleted keeps the
     // root-ownership lock forever, and nothing external can clear it --
     // `soldr daemon stop` probes the pipe while the orphan holds the
@@ -225,7 +226,7 @@ async fn run_loop_inner<F, Fut>(
     // again, so it stands down itself.
     let mut missing_image = crate::daemon::lifecycle::MissingImageDetector::default();
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = shutdown.wait() => break,
             _ = interval.tick() => {}
         }

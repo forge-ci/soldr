@@ -615,7 +615,7 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let fake_sdk = tmp.path().join("FakeMacOSX.sdk");
         std::fs::create_dir_all(&fake_sdk).expect("mk");
         let _guard = EnvVarGuard::set(SDKROOT_ENV_VAR, &fake_sdk);
@@ -724,7 +724,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _shape = EnvVarGuard::remove(APPLE_SDK_SHAPE_ENV_VAR);
         let _version = EnvVarGuard::remove(APPLE_SDK_VERSION_ENV_VAR);
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
 
         let x86 = sdk_dir_for_target(&paths, Some("x86_64-apple-darwin"));
@@ -833,7 +833,7 @@ mod tests {
             version: "14.5".to_string(),
             shape: AppleSdkShape::ThinX86_64,
         };
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stamp = temp.path().join(".complete");
         std::fs::write(&stamp, "14.5 darwin-x86_64").expect("write legacy stamp");
         assert!(
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn validate_extracted_sdk_requires_readable_header_and_framework_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let sdk = temp.path().join("MacOSX14.5.sdk");
         let pthread = sdk.join("usr/include/pthread.h");
         let headers = sdk.join("System/Library/Frameworks/CoreFoundation.framework/Headers");
@@ -863,7 +863,7 @@ mod tests {
 
     #[test]
     fn find_extracted_sdk_dir_accepts_single_sdk_dir() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let expected = tmp.path().join("MacOSX14.5.sdk");
         let fallback = tmp.path().join("SomeOtherName.sdk");
         std::fs::create_dir_all(&fallback).expect("sdk dir");
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn find_extracted_sdk_dir_accepts_nested_sdk_dir() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let expected = tmp.path().join("MacOSX14.5.sdk");
         let nested = tmp
             .path()
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn find_extracted_sdk_dir_accepts_conan_package_sdk_root() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let expected = tmp.path().join("MacOSX14.5.sdk");
         let sdk = tmp.path().join("package").join("sdk");
         std::fs::create_dir_all(sdk.join("System")).expect("System dir");
@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn find_extracted_sdk_dir_prefers_expected_name_when_nested() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let expected = tmp.path().join("MacOSX14.5.sdk");
         let wanted = tmp.path().join("thin").join("MacOSX14.5.sdk");
         let other = tmp.path().join("other").join("MacOSX15.2.sdk");
@@ -963,7 +963,7 @@ mod tests {
             let encoder = builder.into_inner().expect("finish tar");
             encoder.finish().expect("finish zstd");
         }
-        let dest = tempfile::tempdir().expect("dest");
+        let dest = kernal_api::fs::TemporaryDirectory::new().expect("dest");
         extract_tar_zst_tree(std::io::Cursor::new(raw), dest.path()).expect("extract");
         assert!(!dest
             .path()
@@ -991,7 +991,7 @@ mod tests {
             let encoder = builder.into_inner().expect("finish tar");
             encoder.finish().expect("finish zstd");
         }
-        let dest = tempfile::tempdir().expect("dest");
+        let dest = kernal_api::fs::TemporaryDirectory::new().expect("dest");
         let err =
             extract_tar_zst_tree(std::io::Cursor::new(raw), dest.path()).expect_err("must reject");
         assert!(err.to_string().contains("unsafe path"));

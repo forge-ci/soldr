@@ -155,8 +155,8 @@ fn effective_env(command: &Command, key: &str) -> Option<OsString> {
 mod tests {
     use super::*;
 
-    fn home_with(dirs: &[&str]) -> tempfile::TempDir {
-        let home = tempfile::tempdir().unwrap();
+    fn home_with(dirs: &[&str]) -> kernal_api::fs::TemporaryDirectory {
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         for dir in dirs {
             std::fs::create_dir_all(home.path().join("toolchains").join(dir)).unwrap();
         }
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_probe_gets_the_ancestor_pin_and_the_installed_directory_name() {
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(
             root.path().join("rust-toolchain.toml"),
             "[toolchain]\nchannel = \"nightly-2026-05-28\"\n",

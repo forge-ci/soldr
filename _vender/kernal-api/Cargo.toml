@@ -142,9 +142,14 @@ terminal-input = []
 # matching genuinely need a maintained backend -- there is no std equivalent,
 # and the on-disk correctness cost of a hand-rolled reflink ioctl is high --
 # so those three stay private dependencies behind this facade.
-fs = ["dep:dirs", "dep:globset", "dep:jwalk", "dep:reflink-copy", "dep:tempfile"]
+fs = ["dep:cap-fs-ext", "dep:cap-std", "dep:dirs", "dep:filetime", "dep:globset", "dep:jwalk", "dep:reflink-copy", "dep:tempfile", "dep:widestring"]
 # Native disk accounting without the general-purpose filesystem dependencies.
 fs-scan = []
+# Logging interoperability for applications that install their own subscribers.
+log-tracing = ["dep:tracing"]
+log-appender = ["dep:tracing-appender"]
+log-subscriber = ["tracing-subscriber/env-filter"]
+log-console = ["dep:console-subscriber"]
 # Filesystem-change-notification primitive: watcher construction and event
 # classification only, not debouncing, ignore-lists, or cache-invalidation
 # policy. Linux and macOS privately adapt the exact-pinned `notify` release;
@@ -154,6 +159,11 @@ fs-scan = []
 fs-watch = ["dep:notify"]
 ipc = ["dep:dirs", "dep:interprocess"]
 ipc-async = ["ipc", "interprocess/tokio", "tokio/net"]
+# Low-level transport interoperability for consumers with their own IPC boundary.
+ipc-raw = ["ipc-async"]
+# Shared runtime vocabulary for applications that already use Tokio end to end.
+rt = ["tokio/full", "dep:futures-util", "futures-util/std", "dep:bytes"]
+rt-test-util = ["rt", "tokio/test-util"]
 session-relay = ["ipc-async"]
 # Direct-daemon identity is opt-in.  It keeps the frozen running-process v1
 # probe/sidecar/mux implementation private while applications keep ownership
@@ -435,6 +445,9 @@ zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate
 openssl = { version = "=0.10.81", features = ["vendored"], optional = true }
 tempfile = { version = "3.20.0", optional = true }
 cap-std = { version = "=4.0.3", optional = true }
+cap-fs-ext = { version = "=4.0.3", optional = true }
+filetime = { version = "0.2.29", optional = true }
+widestring = { version = "=1.2.1", optional = true }
 thiserror = "=2.0.20"
 # Private `gfx-egui` backend. eframe owns the winit event loop and the
 # egui-wgpu renderer; the other four are named so their versions are pinned
@@ -451,6 +464,7 @@ tonic = { version = "=0.14.6", default-features = false, features = [
   "transport",
 ], optional = true }
 tracing = { version = "=0.1.44", optional = true }
+tracing-appender = { version = "=0.2.5", optional = true }
 tracing-subscriber = { version = "=0.3.23", optional = true }
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"], optional = true }
 url = { version = "=2.5.8", optional = true }

@@ -505,6 +505,58 @@ pub fn replace_file(tmp: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// Move `from` to `to` only if nothing exists at `to`, failing with
+/// `AlreadyExists` otherwise: `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, which is atomic and never leaves a second
+/// link, so no fallback is needed.
+///
+/// The temporary attribute a staged file carries is cleared first so the
+/// published file is ordinary, and restored if the move fails.
+pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_TEMPORARY, INVALID_FILE_ATTRIBUTES, MOVEFILE_WRITE_THROUGH,
+    };
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let from_w = wide(from);
+    let to_w = wide(to);
+    // SAFETY: both paths are NUL-terminated and outlive every call.
+    unsafe {
+        let attributes = GetFileAttributesW(from_w.as_ptr());
+        if attributes == INVALID_FILE_ATTRIBUTES {
+            return Err(io::Error::last_os_error());
+        }
+        let temporary = attributes & FILE_ATTRIBUTE_TEMPORARY != 0;
+        if temporary {
+            let cleared = attributes & !FILE_ATTRIBUTE_TEMPORARY;
+            let cleared = if cleared == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                cleared
+            };
+            if SetFileAttributesW(from_w.as_ptr(), cleared) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH) == 0 {
+            let error = io::Error::last_os_error();
+            if temporary {
+                let _ = SetFileAttributesW(from_w.as_ptr(), attributes);
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// Make a directory entry created by [`replace_file`] durable.
 ///
 /// The flush already happened, on whichever path the caller took:

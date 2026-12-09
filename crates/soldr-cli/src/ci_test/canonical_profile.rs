@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn canonical_ci_plan_clippy_and_test_steps_share_the_profile() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         for selection in [
             "features = 'all'\npackages = 'workspace'\nexclude = ['skip']",
             "features = ['b', 'a']\npackages = ['b', 'a']\ndefault-features = false\ndev-targets = false\ntarget = 'implicit'",
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn canonical_ci_plan_without_profile_is_byte_for_byte_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []").unwrap();
         let mut stages = [
             stage(
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn canonical_ci_repeating_canonical_scope_does_not_duplicate_flags() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(dir.path().join("Cargo.toml"), "[workspace.metadata.soldr.cargo]\ndefault-features = false\npackages = ['a']\nfeatures = ['base']").unwrap();
         let mut invocation = invocation();
         invocation.scope.packages = vec!["a".into()];
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn canonical_ci_explicit_scope_reaches_runtime_enforcement() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
             "[workspace.metadata.soldr.cargo]\nfeatures = ['base']",

@@ -136,6 +136,7 @@ pub use fs::{
     ensure_dir_private as fs_ensure_dir_private,
     open_shared_append as fs_open_shared_append,
     decode_path_bytes as fs_decode_path_bytes,
+    rename_noclobber as fs_rename_noclobber,
     replace_file as fs_replace_file, sync_directory as fs_sync_directory,
     user_config_dir as fs_user_config_dir,
     user_data_dir as fs_user_data_dir, encode_path_bytes as fs_encode_path_bytes,

@@ -220,15 +220,14 @@ fn prune_stale_sibling_shim_dirs(base: &Path, keep_key: &str, max_idle: std::tim
 
 fn build_shim_dir_for(tools: &[&str]) -> Result<ShimDirGuard, SoldrError> {
     let soldr_bin = crate::shim_materialize::soldr_binary_source()?;
-    let dir = tempfile::Builder::new()
-        .prefix("soldr-shims-")
-        .tempdir()
-        .map_err(SoldrError::Io)?;
+    let dir =
+        kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "soldr-shims-")
+            .map_err(SoldrError::Io)?;
     let dir_path = dir.path().to_path_buf();
     // Defuse the tempdir auto-cleanup; ShimDirGuard owns removal so
     // the lifetime matches the child process duration regardless of
     // panic / early return paths.
-    let _ = dir.keep();
+    let _ = dir.persist();
     for tool in tools {
         write_shim(&dir_path, tool, &soldr_bin)?;
     }
@@ -363,7 +362,7 @@ mod tests {
 
     #[test]
     fn trampoline_execs_the_real_binary_in_place() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let exe = repaired_wheel_layout(tmp.path());
         let body = trampoline_shim_body(&exe);
 
@@ -401,7 +400,7 @@ mod tests {
 
     #[test]
     fn repaired_wheel_layout_takes_the_trampoline_path() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let exe = repaired_wheel_layout(tmp.path());
         assert!(
             soldr_core::self_relocate::exe_depends_on_bundled_wheel_libs(&exe),
@@ -423,7 +422,7 @@ mod tests {
     /// startup-latency work (#1831/#1834) regresses for everyone.
     #[test]
     fn ordinary_layout_still_materializes_the_binary() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let exe = tmp.path().join("soldr-plain");
         std::fs::write(&exe, b"PLAIN-SOLDR-BYTES").unwrap();
         assert!(!soldr_core::self_relocate::exe_depends_on_bundled_wheel_libs(&exe));
@@ -478,7 +477,7 @@ mod tests {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cmd = system_cmd_exe();
         assert!(cmd.is_file(), "missing {}", cmd.display());
 
@@ -573,7 +572,7 @@ mod tests {
 
     #[test]
     fn persistent_shim_dir_reuses_existing_complete_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("base");
         let bin = fake_soldr_bin(temp.path(), b"stub");
         let tools: &[&str] = &["cargo", "rustc"];
@@ -595,7 +594,7 @@ mod tests {
 
     #[test]
     fn persistent_shim_dir_rebuilds_when_a_shim_file_is_missing() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("base");
         let bin = fake_soldr_bin(temp.path(), b"stub");
         let tools: &[&str] = &["cargo", "rustc"];
@@ -619,7 +618,7 @@ mod tests {
 
     #[test]
     fn persistent_shim_dir_guard_survives_drop() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("base");
         let bin = fake_soldr_bin(temp.path(), b"stub");
         let tools: &[&str] = &["cargo"];
@@ -638,7 +637,7 @@ mod tests {
 
     #[test]
     fn persistent_shim_dir_prunes_stale_sibling_keys() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("base");
         let bin_path = temp.path().join("fake-soldr-bin");
         std::fs::write(&bin_path, b"stub").expect("write fake binary");
@@ -674,7 +673,7 @@ mod tests {
     fn persistent_shim_dir_keeps_a_sibling_another_binary_is_using() {
         // Two soldr binaries share one root (installed soldr + a source build
         // in the local gate). Neither may delete the other's live shim dir.
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("base");
         let installed = temp.path().join("installed-soldr");
         let source_built = temp.path().join("source-soldr-build");

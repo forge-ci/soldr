@@ -206,7 +206,7 @@ fn build_and_install_driver_from_source(
         }
     }
 
-    let tempdir = tempfile::tempdir()
+    let tempdir = kernal_api::fs::TemporaryDirectory::new()
         .map_err(|error| SoldrError::Other(format!("driver build tempdir failed: {error}")))?;
     let package = tempdir.path();
     std::fs::write(

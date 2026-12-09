@@ -66,7 +66,7 @@ fn cargo_subcommand(command: &[String]) -> Option<&str> {
 /// A started prefetch. Join it before the tail group so the policy stages find
 /// the cache warm and never race it for the package-cache lock.
 pub(super) struct PolicyPrefetch {
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<kernal_api::rt::tokio::task::JoinHandle<()>>,
 }
 
 impl PolicyPrefetch {
@@ -85,7 +85,7 @@ impl PolicyPrefetch {
             return Self { task: None };
         }
         Self {
-            task: Some(tokio::spawn(prefetch(specs))),
+            task: Some(kernal_api::rt::tokio::spawn(prefetch(specs))),
         }
     }
 

@@ -1,3 +1,4 @@
+use kernal_api::log::tracing;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -81,15 +82,17 @@ pub(crate) async fn run(command: AttestationCommand) -> io::Result<i32> {
 }
 
 fn retain_recent_records(state: Arc<Server>) {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    kernal_api::rt::tokio::spawn(async move {
+        let mut interval =
+            kernal_api::rt::tokio::time::interval(std::time::Duration::from_secs(3600));
+        interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
             let state = Arc::clone(&state);
-            let result =
-                tokio::task::spawn_blocking(move || prune(&open(&state.database)?, unix_ms()))
-                    .await;
+            let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                prune(&open(&state.database)?, unix_ms())
+            })
+            .await;
             if !matches!(result, Ok(Ok(()))) {
                 tracing::warn!("could not prune expired attestation statistics");
             }
@@ -203,7 +206,11 @@ async fn accept(state: Arc<Server>, request: Request) -> Response {
     if !valid_event(&event, now) {
         return ingestion_ack(422);
     }
-    match tokio::task::spawn_blocking(move || insert(&open(&state.database)?, &event, now)).await {
+    match kernal_api::rt::tokio::task::spawn_blocking(move || {
+        insert(&open(&state.database)?, &event, now)
+    })
+    .await
+    {
         Ok(Ok(true)) => ingestion_ack(201),
         Ok(Ok(false)) => ingestion_ack(204),
         _ => status(503),
@@ -233,7 +240,7 @@ async fn stats(state: Arc<Server>, request: Request) -> Response {
     {
         return status(400);
     }
-    match tokio::task::spawn_blocking(move || {
+    match kernal_api::rt::tokio::task::spawn_blocking(move || {
         let database = open(&state.database).map_err(io::Error::other)?;
         let stats = query(&database, start, end).map_err(io::Error::other)?;
         serde_json::to_string(&stats).map_err(io::Error::other)
@@ -257,9 +264,9 @@ mod tests {
     use super::*;
     use kernal_api::http::{Client, Limits, Request};
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn stats_http_separates_credentials_and_deduplicates_worker_events() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let database = scratch.path().join("stats.sqlite");
         let read = "read";
         let write = "write";
@@ -268,7 +275,9 @@ mod tests {
             .await
             .unwrap();
         let address = server.local_addr().unwrap();
-        let task = tokio::spawn(server.serve(move |request| route(state.clone(), request)));
+        let task = kernal_api::rt::tokio::spawn(
+            server.serve(move |request| route(state.clone(), request)),
+        );
         let client = Client::new(Limits::default()).unwrap();
         let origin = format!("http://{address}");
         let stats_url = format!("{origin}/v1/attestations/stats");
@@ -294,7 +303,7 @@ mod tests {
             .unwrap();
         let proxy_client =
             soldr_fetch::fetch::RemoteBuildHttpClient::new(proxy.local_addr().unwrap()).unwrap();
-        let proxy_task = tokio::spawn(proxy.serve(|_| async { status(400) }));
+        let proxy_task = kernal_api::rt::tokio::spawn(proxy.serve(|_| async { status(400) }));
         assert!(super::super::outbox::deliver(&outbox, &proxy_client, write)
             .await
             .is_err());

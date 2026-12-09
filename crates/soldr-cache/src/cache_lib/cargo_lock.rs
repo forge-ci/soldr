@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn persistent_unlocked_lock_is_idle() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let lock = temp.path().join(".cargo-lock");
         fs::File::create(&lock).unwrap();
         assert!(matches!(
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn held_lock_is_active() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let lock = temp.path().join(".cargo-lock");
         let holder = fs::File::create(&lock).unwrap();
         let _guard = kernal_api::platform::fs::try_lock_exclusive(&holder).unwrap();

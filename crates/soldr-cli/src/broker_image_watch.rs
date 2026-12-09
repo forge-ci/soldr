@@ -49,9 +49,9 @@ pub(crate) async fn run_home_watch<F>(
 {
     let mut detector = crate::daemon::lifecycle::MissingImageDetector::default();
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             () = shutdown.wait() => return,
-            () = tokio::time::sleep(interval) => {}
+            () = kernal_api::rt::tokio::time::sleep(interval) => {}
         }
         if detector.observe(present()) {
             // Loud on purpose: a broker that exits on its own would otherwise

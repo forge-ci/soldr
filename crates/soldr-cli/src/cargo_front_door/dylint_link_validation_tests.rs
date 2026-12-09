@@ -50,7 +50,7 @@ fn dylint_link_exiting_one_with_the_msvc_banner_is_accepted() {
     // dylint-link forwards `/?` to link.exe, which prints its banner and
     // usage and exits non-zero. Rejecting that made `soldr cargo dylint`
     // unrunnable on Windows.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let shim = write_shim(dir.path(), "dylint-link", MSVC_BANNER);
 
     validate_dylint_path_binary(&shim, "dylint-link", "6.0.3")
@@ -64,7 +64,7 @@ fn dylint_link_exiting_one_without_a_banner_is_still_rejected() {
     }
     // The #2432 binary-or-exit-1 invariant: a genuinely unusable pair still
     // fails with the actionable diagnostic.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let shim = write_shim(dir.path(), "dylint-link", "LINK : fatal error LNK1181");
 
     let error = validate_dylint_path_binary(&shim, "dylint-link", "6.0.3")
@@ -89,7 +89,7 @@ fn the_msvc_banner_allowance_does_not_leak_to_cargo_dylint() {
     }
     // `cargo-dylint` is an ordinary CLI; it must still be judged by a clean
     // `--version` / `--help` exit, so banner-shaped output buys it nothing.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let shim = write_shim(dir.path(), "cargo-dylint", MSVC_BANNER);
 
     assert!(
@@ -104,7 +104,7 @@ fn a_healthy_unix_style_dylint_link_still_passes_on_version() {
         return;
     }
     // Unix linkers answer `--version` cleanly; that fast path must survive.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let path = dir.path().join("dylint-link");
     std::fs::write(&path, "#!/bin/sh\necho 'dylint-link 6.0.3'\nexit 0\n").unwrap();
     let source = std::fs::metadata(&path).unwrap().permissions();
@@ -119,7 +119,7 @@ fn a_healthy_unix_style_dylint_link_still_passes_on_version() {
 /// now carries the component's own stderr.
 #[test]
 fn cargo_dylint_probe_failure_names_its_stderr() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let shim = crate::core::tool_output::write_fake_tool(
         dir.path(),
         "cargo-dylint",

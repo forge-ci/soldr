@@ -8,14 +8,17 @@ fn shutdown_signal_survives_before_accept_loop_waits() {
     let shutdown = crate::daemon::shutdown_signal::ShutdownSignal::default();
     request_shutdown(&shutdown);
 
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
         .block_on(async {
-            tokio::time::timeout(std::time::Duration::from_millis(100), shutdown.wait())
-                .await
-                .expect("an early shutdown signal must survive until someone waits");
+            kernal_api::rt::tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                shutdown.wait(),
+            )
+            .await
+            .expect("an early shutdown signal must survive until someone waits");
         });
 }
 
@@ -32,7 +35,7 @@ fn shutdown_request_reaches_every_serve_loop_waiter() {
     let shutdown = Arc::new(crate::daemon::shutdown_signal::ShutdownSignal::default());
     let woken = Arc::new(AtomicUsize::new(0));
 
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -43,18 +46,18 @@ fn shutdown_request_reaches_every_serve_loop_waiter() {
                 .map(|_| {
                     let shutdown = Arc::clone(&shutdown);
                     let woken = Arc::clone(&woken);
-                    tokio::spawn(async move {
+                    kernal_api::rt::tokio::spawn(async move {
                         shutdown.wait().await;
                         woken.fetch_add(1, Ordering::Release);
                     })
                 })
                 .collect();
-            tokio::task::yield_now().await;
+            kernal_api::rt::tokio::task::yield_now().await;
 
             request_shutdown(&shutdown);
 
             for waiter in waiters {
-                tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+                kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
                     .await
                     .expect("one shutdown request must reach every serve_loop waiter")
                     .expect("waiter task must not panic");
@@ -81,7 +84,7 @@ fn windows_handoff_ready_uses_async_original_pipe() {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -131,7 +134,7 @@ fn windows_handoff_ready_uses_async_original_pipe() {
                 assert_eq!(ack.token, vec![1, 2, 3, 4]);
             };
 
-            tokio::join!(server, client);
+            kernal_api::rt::tokio::join!(server, client);
         });
 }
 
@@ -216,9 +219,9 @@ fn macos_listener_restricts_socket_permissions_after_bind() {
         return;
     }
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let socket = temp.path().join("soldr-broker.sock");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::platform::sync::Mutex;
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 
 // Env-mutating tests are serialized — `auto_hydrate_enabled`
 // reads `SOLDR_COOK_AUTO_HYDRATE` from the process environment.

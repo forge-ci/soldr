@@ -83,6 +83,7 @@
 
 use crate::core::SoldrPaths;
 use crate::daemon::maintenance::ShutdownSignal;
+use kernal_api::log::tracing;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -629,9 +630,9 @@ pub async fn run_watchdog(
         ..Default::default()
     };
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             _ = shutdown.wait() => return,
-            _ = tokio::time::sleep(RSS_SAMPLE_INTERVAL) => {}
+            _ = kernal_api::rt::tokio::time::sleep(RSS_SAMPLE_INTERVAL) => {}
         }
         if shutdown.is_requested() {
             return;
@@ -715,7 +716,7 @@ mod tests {
 
     #[test]
     fn status_round_trips_through_json() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         assert!(read_status(&paths).is_none(), "no status written yet");
 
@@ -800,7 +801,7 @@ mod tests {
     /// `std::process::exit`.
     #[test]
     fn write_breach_dump_produces_every_promised_artifact() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let pid = std::process::id();
 
@@ -903,7 +904,7 @@ mod tests {
     /// same time.
     #[test]
     fn breach_dump_names_the_compiles_that_were_in_flight() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let pid = std::process::id();
 

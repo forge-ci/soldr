@@ -41,7 +41,7 @@ pub(crate) struct SoldrBackendLauncher {
     /// (soldr#3836) nor blocks unrelated broker routes.
     placement_locks: Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
     route_deadlines: Mutex<HashMap<String, std::time::Instant>>,
-    progress: tokio::sync::broadcast::Sender<LauncherProgress>,
+    progress: kernal_api::rt::tokio::sync::broadcast::Sender<LauncherProgress>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,7 +58,7 @@ struct PlacedImage {
 
 impl SoldrBackendLauncher {
     pub(crate) fn new() -> Self {
-        let (progress, _) = tokio::sync::broadcast::channel(256);
+        let (progress, _) = kernal_api::rt::tokio::sync::broadcast::channel(256);
         Self {
             placed_images: Mutex::new(HashMap::new()),
             placement_locks: Mutex::new(HashMap::new()),
@@ -102,7 +102,9 @@ impl SoldrBackendLauncher {
         Ok(())
     }
 
-    pub(crate) fn subscribe_progress(&self) -> tokio::sync::broadcast::Receiver<LauncherProgress> {
+    pub(crate) fn subscribe_progress(
+        &self,
+    ) -> kernal_api::rt::tokio::sync::broadcast::Receiver<LauncherProgress> {
         self.progress.subscribe()
     }
 

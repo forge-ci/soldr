@@ -147,7 +147,7 @@ pub(crate) fn gate_linking_compile(rustc_argv: &[String]) -> Result<(), String> 
             let install_dir = install_dir.to_path_buf();
             // A dedicated thread: the caller may already be inside a runtime.
             let handle = std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
+                let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;

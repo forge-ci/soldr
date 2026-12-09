@@ -530,7 +530,7 @@ mod secure_directory_tests {
     /// No cfg-gating: the same assertions run on every host.
     #[test]
     fn preexisting_broker_directories_are_repaired_to_private() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let exe_dir = tmp.path().join("broker-install");
         let lease_dir = tmp.path().join("broker-lease");
         let sock_dir = tmp.path().join("broker-sock");

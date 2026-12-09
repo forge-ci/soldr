@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn build_volume_path_prefers_target_when_present() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cwd = tmp.path();
         let target = cwd.join("target");
         std::fs::create_dir_all(&target).expect("create target");
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn build_volume_path_falls_back_to_cwd_when_target_missing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let cwd = tmp.path();
         let target = cwd.join("target");
         let resolved = build_volume_path(cwd, Some(&target));

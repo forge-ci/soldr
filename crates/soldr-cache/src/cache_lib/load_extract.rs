@@ -116,7 +116,7 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
     let mut tar_reader = kernal_api::archive::streaming::TarArchive::new(zstd_reader);
     // Belt-and-suspenders (soldr#1144): historically we set
     // preserve_mtime(false) here on the theory that our per-worker
-    // filetime::set_file_mtime path would handle the restore. That
+    // kernal_api::fs::set_file_mtime path would handle the restore. That
     // path only runs for the parallel-extract dispatch; if any code
     // path drains via tar's own unpack (e.g. a future refactor, an
     // error-recovery fallback, or a mtimes_only load whose payload

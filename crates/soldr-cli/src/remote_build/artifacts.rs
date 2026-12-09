@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::{stream, TryStreamExt};
-use globset::{GlobBuilder, GlobSetBuilder};
+use kernal_api::fs::{DirectoryWalk, PatternSetBuilder};
 use kernal_api::hash::{sha256_reader, Sha256Hasher};
 use kernal_api::http_server::Response;
+use kernal_api::rt::bytes::Bytes;
+use kernal_api::rt::futures_util::{stream, TryStreamExt};
+use kernal_api::rt::tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use super::snapshot::relative_path;
 use super::wire::{self, Blob, Fetch};
@@ -61,23 +61,18 @@ pub(super) fn inventory_json(
     request: Fetch,
     artifact_streams: u8,
 ) -> io::Result<Vec<u8>> {
-    let mut builder = GlobSetBuilder::new();
+    let mut builder = PatternSetBuilder::new().literal_separator(true);
     for glob in request.globs {
-        builder.add(
-            GlobBuilder::new(&glob)
-                .literal_separator(true)
-                .build()
-                .map_err(io::Error::other)?,
-        );
+        builder = builder.add_pattern(&glob);
     }
-    let globs = builder.build().map_err(io::Error::other)?;
+    let globs = builder.build()?;
     let mut entries = Vec::new();
-    for entry in jwalk::WalkDir::new(output).skip_hidden(false) {
-        let entry = entry.map_err(io::Error::other)?;
-        if !entry.file_type().is_file() {
+    for entry in DirectoryWalk::new(output.to_path_buf()).walk() {
+        let entry = entry?;
+        if !entry.is_file() {
             continue;
         }
-        let absolute = entry.path();
+        let absolute = entry.into_path();
         let path = absolute.strip_prefix(output).map_err(io::Error::other)?;
         if !globs.is_match(path) {
             continue;
@@ -157,8 +152,8 @@ pub(super) fn serve_file(
     let mime_type = artifact_mime_type(Path::new(path));
     let mut file = open_artifact(output, path)?;
     let (tx, rx) = mpsc::channel(CHUNK_QUEUE);
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let runtime = kernal_api::rt::tokio::runtime::Handle::current();
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         let writer = ChunkWriter {
             tx: &tx,
             runtime: &runtime,
@@ -192,7 +187,7 @@ pub(super) fn serve_file(
 
 struct ChunkWriter<'a> {
     tx: &'a mpsc::Sender<io::Result<Vec<u8>>>,
-    runtime: &'a tokio::runtime::Handle,
+    runtime: &'a kernal_api::rt::tokio::runtime::Handle,
 }
 
 impl ChunkWriter<'_> {
@@ -242,7 +237,7 @@ pub(super) async fn download(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let staging = Arc::new(tempfile::tempdir_in(parent)?);
+    let staging = Arc::new(kernal_api::fs::TemporaryDirectory::new_in(parent)?);
     stream::iter(list.files.into_iter().map(Ok))
         .try_for_each_concurrent(parallel, |entry| {
             download_one(client, session, Arc::clone(&staging), entry, false)
@@ -254,7 +249,7 @@ pub(super) async fn download(
 pub(super) async fn download_test_executable(
     client: &Client,
     session: &str,
-    staging: Arc<tempfile::TempDir>,
+    staging: Arc<kernal_api::fs::TemporaryDirectory>,
     path: String,
     size_bytes: u64,
     sha256: String,
@@ -277,19 +272,19 @@ pub(super) async fn download_test_executable(
         true,
     )
     .await?;
-    tokio::fs::rename(staged, &executable).await?;
+    kernal_api::rt::tokio::fs::rename(staged, &executable).await?;
     Ok(executable)
 }
 
 async fn download_one(
     client: &Client,
     session: &str,
-    staging: Arc<tempfile::TempDir>,
+    staging: Arc<kernal_api::fs::TemporaryDirectory>,
     entry: Entry,
     accept_identity: bool,
 ) -> io::Result<()> {
     let path = staging.path().join(relative_path(&entry.path)?);
-    let mut response = tokio::time::timeout(
+    let mut response = kernal_api::rt::tokio::time::timeout(
         IO_IDLE,
         client.http.get_stream(
             &format!("/v1/sessions/{session}/artifact"),
@@ -311,12 +306,14 @@ async fn download_one(
         )));
     }
     let (tx, rx) = mpsc::channel(CHUNK_QUEUE);
-    let writer = tokio::task::spawn_blocking(move || {
+    let writer = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let _staging = staging;
         save(path, &entry, rx, compressed)
     });
     let transfer = async {
-        while let Some(chunk) = tokio::time::timeout(IO_IDLE, response.next_chunk()).await?? {
+        while let Some(chunk) =
+            kernal_api::rt::tokio::time::timeout(IO_IDLE, response.next_chunk()).await??
+        {
             if tx.send(Ok(Bytes::from_owner(chunk))).await.is_err() {
                 break;
             }
@@ -342,11 +339,11 @@ fn save(
 ) -> io::Result<()> {
     let parent = super::server::parent(&path)?;
     fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(parent)?;
     let chunks = ChunkReader {
         rx,
         current: Cursor::new(Bytes::new()),
-        runtime: tokio::runtime::Handle::current(),
+        runtime: kernal_api::rt::tokio::runtime::Handle::current(),
     };
     let mut reader: Box<dyn Read> = if compressed {
         Box::new(streaming::ZstdDecoder::new(chunks)?)
@@ -387,7 +384,7 @@ fn save(
 struct ChunkReader {
     rx: mpsc::Receiver<io::Result<Bytes>>,
     current: Cursor<Bytes>,
-    runtime: tokio::runtime::Handle,
+    runtime: kernal_api::rt::tokio::runtime::Handle,
 }
 
 impl Read for ChunkReader {

@@ -324,7 +324,7 @@ pub(crate) async fn run(args: &[String], cache_enabled: bool) -> Result<i32, Sol
         return Ok(0);
     }
 
-    let recipe_dir = tempfile::tempdir()?;
+    let recipe_dir = kernal_api::fs::TemporaryDirectory::new()?;
     let recipe_path = recipe_dir.path().join("recipe.json");
     // soldr#3518: journaled to disk before chef's in-place reconstruction.
     let source_guard = crate::cook_source_journal::CookSourceGuard::begin(&root)?;

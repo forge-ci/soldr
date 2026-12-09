@@ -28,7 +28,7 @@ compile future completing and the bytes reaching the wrapper's stdio.
 Two things happen in that window and neither used to leave a trace: a
 mid-compile client disconnect (recorded only into `compile_trace`, which
 is inert unless `SOLDR_DAEMON_TRACE` is set) and a failure writing the
-reply frames (a `tracing::warn!` on a detached daemon, i.e. nowhere).
+reply frames (a `kernal_api::log::tracing::warn!` on a detached daemon, i.e. nowhere).
 
 Both now append a row to
 `<cache>/soldr-daemon/logs/compile-delivery.jsonl`, always on, one event

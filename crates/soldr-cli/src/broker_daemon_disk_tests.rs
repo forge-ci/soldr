@@ -1,21 +1,21 @@
 //! Unit tests for broker daemon-disk reclamation (soldr#3251).
 
 use super::*;
-use filetime::{set_file_mtime, FileTime};
+use kernal_api::fs::{set_file_mtime, FileTime};
 use std::path::PathBuf;
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    _temp: kernal_api::fs::TemporaryDirectory,
     routes: PathBuf,
     services: PathBuf,
     now: SystemTime,
 }
 
 fn fixture() -> Fixture {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let routes = temp.path().join("routes");
     let services = temp.path().join("services");
     fs::create_dir_all(&routes).expect("routes root");

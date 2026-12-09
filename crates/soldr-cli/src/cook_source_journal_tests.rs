@@ -8,8 +8,8 @@ const MANIFEST: &str = "[package]\nname = \"soldr_dylints\"\nversion = \"0.4.2\"
 const LIB_RS: &str = "pub fn dylint_version() -> &'static str {\n    \"0.1.0\"\n}\n";
 
 /// A one-crate workspace inside a git checkout (journal under `.git/`).
-fn workspace(git: bool) -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
+fn workspace(git: bool) -> kernal_api::fs::TemporaryDirectory {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
     if git {
@@ -84,7 +84,7 @@ fn killed_cook_is_restored_by_the_next_invocation() {
 #[test]
 fn recovery_is_found_from_a_parent_directory() {
     // ci-test cooks `dylints/<lib>` while a later build runs at the repo root.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
     let nested = tmp.path().join("dylints/soldr_dylints");
     std::fs::create_dir_all(nested.join("src")).unwrap();

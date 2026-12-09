@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 /// A workspace whose CI script violates `canonical-cargo-invocation`.
-fn fixture(violating: bool) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn fixture(violating: bool) -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     std::fs::write(
         root.join("Cargo.toml"),

@@ -45,9 +45,9 @@ fn cook_help_describes_supported_flags() {
 #[test]
 fn cook_fails_when_no_cargo_toml_above_cwd() {
     // Run with a cwd that has no Cargo.toml at any depth above it. We pick
-    // tempfile::tempdir which is usually under the system temp root — no
+    // TemporaryDirectory::new which is usually under the system temp root — no
     // ancestor will contain Cargo.toml.
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let output = Command::new(common::soldr_bin())
         .arg("cook")
         .arg("--prepare-only")
@@ -68,7 +68,7 @@ fn cook_fails_when_no_cargo_toml_above_cwd() {
 
 #[test]
 fn cook_rejects_cook_only_without_recipe_path() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     std::fs::write(
         tmp.path().join("Cargo.toml"),
         "[package]\nname = \"smoke\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
@@ -90,7 +90,7 @@ fn cook_rejects_cook_only_without_recipe_path() {
 
 #[test]
 fn cook_rejects_unknown_flag_before_passthrough_separator() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     std::fs::write(
         tmp.path().join("Cargo.toml"),
         "[package]\nname = \"smoke\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
@@ -119,7 +119,7 @@ fn cook_prepare_only_against_example_project_runs_end_to_end() {
     }
 
     // A bare-minimum cargo project so cargo-chef has something to read.
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     std::fs::write(
         tmp.path().join("Cargo.toml"),
         "[package]\nname = \"smoke\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
@@ -185,7 +185,7 @@ fn cook_post_build_is_significantly_faster() {
         return;
     }
 
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path();
 
     // A minimal but non-trivial project: serde_json pulls in serde +

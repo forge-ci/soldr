@@ -258,6 +258,7 @@ use std::time::Duration;
 use crate::core::SoldrError;
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::http::{Chunk, Client, Limits, Method, Protocol, Request, Response};
+use kernal_api::rt::tokio;
 
 pub(crate) const ASSET_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const ASSET_HEADER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -537,7 +538,7 @@ pub(crate) fn with_json_body<T: serde::Serialize>(
 
 #[derive(Debug)]
 pub(crate) struct DownloadedAsset {
-    pub(crate) file: tempfile::NamedTempFile,
+    pub(crate) file: kernal_api::fs::TemporaryFile,
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
     pub(crate) shared: bool,
@@ -788,7 +789,7 @@ async fn stream_response_to_temp_file_inner_direct(
     let mut permit = pool.acquire().await;
     permit.mark_streaming();
 
-    let mut file = tempfile::NamedTempFile::new_in(soldr_core::core::ensure_temp_root())?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(soldr_core::core::ensure_temp_root())?;
     let mut hasher = Sha256Hasher::new();
     let mut bytes = 0_u64;
     let started = tokio::time::Instant::now();
@@ -941,10 +942,10 @@ pub(crate) use super::segmented_download::{
 
 #[cfg(test)]
 mod websocket_tests {
-    use super::open_signal_websocket;
+    use super::{open_signal_websocket, tokio};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn websocket_upgrade_preserves_buffered_bytes() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/signal", listener.local_addr().unwrap());

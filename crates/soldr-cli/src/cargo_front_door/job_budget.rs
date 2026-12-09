@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn cgroup_fixture_captures_peak_swap_and_oom_counters() {
-        let dir = tempfile::tempdir().expect("cgroup fixture");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
         std::fs::write(dir.path().join("memory.current"), "1073741824\n").unwrap();
         std::fs::write(dir.path().join("memory.peak"), "4294967296\n").unwrap();
         std::fs::write(dir.path().join("memory.max"), "8589934592\n").unwrap();
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn cgroup_max_uses_memavailable_fallback() {
-        let dir = tempfile::tempdir().expect("cgroup fixture");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
         std::fs::write(dir.path().join("memory.current"), "1073741824\n").unwrap();
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         let meminfo = dir.path().join("meminfo");

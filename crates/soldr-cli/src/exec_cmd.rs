@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn find_on_path_locates_executable() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let exe = tmp
             .path()
             .join(crate::platform::executable::name::native("myexe"));

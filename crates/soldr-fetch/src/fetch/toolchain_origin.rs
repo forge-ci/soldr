@@ -265,7 +265,7 @@ async fn fetch_redirect_manifest(manifest_url: &str) -> Result<(String, Vec<Stri
         })?;
         Ok((body, origins))
     };
-    tokio::time::timeout(REDIRECT_FETCH_TIMEOUT, attempt)
+    kernal_api::rt::tokio::time::timeout(REDIRECT_FETCH_TIMEOUT, attempt)
         .await
         .map_err(|_| SoldrError::Network("redirect manifest fetch timed out".into()))?
 }
@@ -380,7 +380,7 @@ pub fn write_redirect_cache(
         "manifest_url": manifest_url,
         "manifest": body,
     });
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temporary = kernal_api::fs::TemporaryFile::new_in(parent)?;
     std::io::Write::write_all(&mut temporary, record.to_string().as_bytes())?;
     temporary
         .persist(cache_file)

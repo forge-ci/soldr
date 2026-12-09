@@ -495,7 +495,7 @@ mod tests {
     /// `trim-target` unusable on every checkout that had ever been built.
     #[test]
     fn a_stale_cargo_lock_file_does_not_block_the_trim() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let target = dir.path().join("target");
         touch(&target.join("release").join(".cargo-lock"));
 
@@ -506,7 +506,7 @@ mod tests {
     /// The guard that matters is the held lock, and it still refuses.
     #[test]
     fn a_held_cargo_lock_still_refuses_the_trim() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let target = dir.path().join("target");
         let lock = target.join("release").join(".cargo-lock");
         touch(&lock);

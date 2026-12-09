@@ -287,8 +287,8 @@ fn write_service_definition_v2_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use running_process::broker::protocol_v2::ServiceDefinitionLoader;
-    use tempfile::TempDir;
 
     fn fake_daemon_binary(root: &Path) -> PathBuf {
         let binary = root.join(
@@ -386,8 +386,8 @@ mod tests {
         )
         .build();
         let path = write_service_definition_v2_atomic(&service_root, &definition).expect("write");
-        let aged = filetime::FileTime::from_unix_time(1_000_000_000, 0);
-        filetime::set_file_mtime(&path, aged).expect("age the registration");
+        let aged = kernal_api::fs::FileTime::from_unix_time(1_000_000_000, 0);
+        kernal_api::fs::set_file_mtime(&path, aged).expect("age the registration");
         let bytes_before = std::fs::read(&path).expect("read registration");
 
         let renewed =
@@ -399,7 +399,7 @@ mod tests {
             bytes_before,
             "an unchanged re-registration must not rewrite the definition"
         );
-        let modified = filetime::FileTime::from_last_modification_time(
+        let modified = kernal_api::fs::FileTime::from_last_modification_time(
             &std::fs::metadata(&path).expect("registration metadata"),
         );
         assert!(

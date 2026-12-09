@@ -49,11 +49,12 @@ fn skip_unless_in_container(test_name: &str) -> bool {
     true
 }
 
-fn unique_temp_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix(&format!("soldr-cook-{label}-"))
-        .tempdir()
-        .expect("create cook test directory")
+fn unique_temp_dir(label: &str) -> kernal_api::fs::TemporaryDirectory {
+    kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        &format!("soldr-cook-{label}-"),
+    )
+    .expect("create cook test directory")
 }
 
 fn soldr_daemon_bin() -> PathBuf {
@@ -500,7 +501,7 @@ fn status_response_decodes_as_expected_variant() {
 /// independent writer holding its state database for three seconds.
 #[test]
 fn cook_record_waits_for_sqlite_writer_and_returns_the_committed_row() {
-    let fixture = tempfile::tempdir().expect("fixture");
+    let fixture = kernal_api::fs::TemporaryDirectory::new().expect("fixture");
     let root = fixture.path().join("cache");
     let home = fixture.path().join("home");
     std::fs::create_dir_all(&home).expect("home");

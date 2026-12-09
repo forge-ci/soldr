@@ -2,6 +2,7 @@
 //! verifiers and mutable-index revalidation, through a real `soldr proxy`
 //! over a loopback upstream that counts requests per path.
 
+use kernal_api::rt::tokio;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -78,8 +79,11 @@ fn route(mode: Mode, verifier: Verifier, ttl_secs: u64) -> Routes {
     }
 }
 
-async fn start(upstream: &str, routes: Routes) -> (String, Arc<ProxyStats>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+async fn start(
+    upstream: &str,
+    routes: Routes,
+) -> (String, Arc<ProxyStats>, kernal_api::fs::TemporaryDirectory) {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = Proxy::bind_with_routes(
         "127.0.0.1:0".parse().unwrap(),
         dir.path().to_path_buf(),

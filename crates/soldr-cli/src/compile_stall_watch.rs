@@ -42,12 +42,12 @@ where
     let Some(interval) = interval else {
         return work.await;
     };
-    tokio::pin!(work);
+    kernal_api::rt::tokio::pin!(work);
     let mut elapsed = Duration::ZERO;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             output = &mut work => return output,
-            () = tokio::time::sleep(interval) => {
+            () = kernal_api::rt::tokio::time::sleep(interval) => {
                 elapsed += interval;
                 on_stall(elapsed).await;
             }
@@ -60,26 +60,26 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
     let Some(threshold) = stall_dump_interval(std::env::var(STALL_DUMP_ENV).ok().as_deref()) else {
         return Ok(work.await);
     };
-    tokio::pin!(work);
+    kernal_api::rt::tokio::pin!(work);
     let mut classifier = StallClassifier::default();
     let token = std::process::id().to_string();
     let mut informed = false;
     let mut disconnected_since = None;
     loop {
-        tokio::select! {
+        kernal_api::rt::tokio::select! {
             biased;
             output = &mut work => return Ok(output),
-            () = tokio::time::sleep(Duration::from_secs(5).min(threshold)) => {}
+            () = kernal_api::rt::tokio::time::sleep(Duration::from_secs(5).min(threshold)) => {}
         }
         let probe_started = std::time::Instant::now();
         let since = disconnected_since.unwrap_or(probe_started);
         let budget =
             crate::session_transport::compile_liveness_deadline().saturating_sub(since.elapsed());
-        let probe = tokio::task::spawn_blocking(daemon_progress);
-        let status = tokio::select! {
+        let probe = kernal_api::rt::tokio::task::spawn_blocking(daemon_progress);
+        let status = kernal_api::rt::tokio::select! {
             biased;
             output = &mut work => return Ok(output),
-            result = tokio::time::timeout(budget, probe) => result
+            result = kernal_api::rt::tokio::time::timeout(budget, probe) => result
                 .map_err(|elapsed| std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed))
                 .and_then(|r| r.map_err(std::io::Error::other))
                 .and_then(|r| r),
@@ -132,7 +132,7 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
             }
         }
         if let Some(reason) = elapsed {
-            let dump = tokio::task::spawn_blocking(|| {
+            let dump = kernal_api::rt::tokio::task::spawn_blocking(|| {
                 let paths = crate::core::SoldrPaths::new().map_err(std::io::Error::other)?;
                 crate::cook_watchdog_dump::write_stall_dump(&paths, "compile-reply")
             })
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn hook_fires_per_interval_and_work_still_completes() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
@@ -393,7 +393,7 @@ mod tests {
         let fired = AtomicU32::new(0);
         let output = rt.block_on(await_with_stall_hook(
             async {
-                tokio::time::sleep(Duration::from_secs(35)).await;
+                kernal_api::rt::tokio::time::sleep(Duration::from_secs(35)).await;
                 7
             },
             Some(Duration::from_secs(10)),
@@ -408,14 +408,14 @@ mod tests {
 
     #[test]
     fn disabled_interval_never_fires() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
             .unwrap();
         let fired = AtomicU32::new(0);
         rt.block_on(await_with_stall_hook(
-            async { tokio::time::sleep(Duration::from_secs(900)).await },
+            async { kernal_api::rt::tokio::time::sleep(Duration::from_secs(900)).await },
             None,
             |_| {
                 fired.fetch_add(1, Ordering::SeqCst);

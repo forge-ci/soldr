@@ -13,8 +13,8 @@ fn put(store: &Path, body: &[u8], age_secs: u64) -> String {
     digest
 }
 
-fn store() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn store() -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir_all(dir.path().join("tmp")).unwrap();
     dir
 }

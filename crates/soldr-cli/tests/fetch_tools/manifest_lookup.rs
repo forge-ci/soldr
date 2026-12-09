@@ -24,10 +24,10 @@
 
 use std::sync::Arc;
 
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
+use kernal_api::rt::tokio::runtime::Runtime;
 use soldr_cli::fetch::manifest_lookup::{AssetTransport, ManifestEntry, ManifestIndex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::runtime::Runtime;
 
 /// Spin up an HTTP/1.1 listener that returns `body` to the first
 /// connection it receives, then shuts down. Used by the sha256
@@ -38,7 +38,7 @@ async fn spawn_one_shot_payload_server(body: Vec<u8>) -> String {
     let addr = listener.local_addr().expect("local_addr");
     let url = format!("http://{}/payload.zip", addr);
     let body = Arc::new(body);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         if let Ok((mut sock, _)) = listener.accept().await {
             let mut buf = [0u8; 1024];
             let _ = sock.read(&mut buf).await;
@@ -63,7 +63,7 @@ async fn spawn_one_shot_payload_server(body: Vec<u8>) -> String {
 /// drive the pure `from_json` / `lookup` APIs and a direct download — so the
 /// runtime is per-test only to keep each test's failure self-contained.
 fn rt() -> Runtime {
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")

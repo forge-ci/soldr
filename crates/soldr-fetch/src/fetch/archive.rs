@@ -304,9 +304,10 @@ async fn download_and_extract_with_pin_inner(
     }
 
     std::fs::create_dir_all(&paths.bin)?;
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(".{cache_name}-{version}.staging-"))
-        .tempdir_in(&paths.bin)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        &paths.bin,
+        &format!(".{cache_name}-{version}.staging-"),
+    )?;
     let staging_dir = staging.path();
 
     let main_binary_name = desired_binaries
@@ -710,7 +711,7 @@ mod tests {
     // path, producing a file the shell tried to parse as a script.
     #[test]
     fn extract_tar_xz_finds_binary_in_per_triple_dir_layout() {
-        let dest = tempfile::tempdir().expect("tempdir");
+        let dest = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let payload = b"\x7fELF\x02\x01\x01\x00 fake cargo-zigbuild binary payload";
         let tarball = build_tarball("cargo-zigbuild", payload);
         let xz = xz_compress(&tarball);
@@ -772,7 +773,7 @@ mod tests {
 
     #[test]
     fn staged_tool_promotion_replaces_only_complete_directory() {
-        let parent = tempfile::tempdir().expect("tempdir");
+        let parent = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let destination = parent.path().join("tool-1");
         let staging = parent.path().join("staging");
         std::fs::create_dir_all(&destination).unwrap();
@@ -787,7 +788,7 @@ mod tests {
 
     #[test]
     fn failed_stage_promotion_restores_existing_installation() {
-        let parent = tempfile::tempdir().expect("tempdir");
+        let parent = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let destination = parent.path().join("tool-1");
         std::fs::create_dir_all(&destination).unwrap();
         std::fs::write(destination.join("tool"), b"old").unwrap();
@@ -804,7 +805,7 @@ mod tests {
     fn concurrent_fetches_of_same_tool_both_succeed() {
         let target = TargetTriple::host().expect("host triple");
         for round in 0..40 {
-            let root = tempfile::tempdir().expect("tempdir");
+            let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
             let paths = SoldrPaths::with_root(root.path().to_path_buf());
             let entry = catalogue_fixture(&paths, "fixture-tool", b"fixture tool payload");
             let barrier = std::sync::Barrier::new(4);
@@ -812,9 +813,10 @@ mod tests {
                 let handles: Vec<_> = (0..4)
                     .map(|_| {
                         scope.spawn(|| {
-                            let runtime = tokio::runtime::Builder::new_current_thread()
-                                .build()
-                                .expect("runtime");
+                            let runtime =
+                                kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+                                    .build()
+                                    .expect("runtime");
                             barrier.wait();
                             runtime
                                 .block_on(extract_catalogue_asset_with_pin(

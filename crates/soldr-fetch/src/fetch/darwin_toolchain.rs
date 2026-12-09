@@ -258,9 +258,7 @@ async fn ensure_from_index(
         validate_layout(&root, sdk)?;
         return Ok(result);
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".staging-")
-        .tempdir_in(&parent)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(&parent, ".staging-")?;
     for (unit, dest) in units.iter().zip(["llvm", "runtime", "swift", "apple"]) {
         let dir = staging.path().join(dest);
         std::fs::create_dir_all(&dir)?;

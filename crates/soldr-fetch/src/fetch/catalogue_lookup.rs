@@ -291,7 +291,7 @@ pub const MAX_CACHED_CONFIGS: usize = 8;
 type CatalogueEntries = Vec<(CatalogueConfig, CatalogueSlot)>;
 
 /// One configuration's catalogue, fetched at most once per residency.
-type CatalogueSlot = Arc<tokio::sync::OnceCell<Arc<FetchedCatalogue>>>;
+type CatalogueSlot = Arc<kernal_api::rt::tokio::sync::OnceCell<Arc<FetchedCatalogue>>>;
 
 /// A parsed catalogue and the exact document URL that served it.
 ///

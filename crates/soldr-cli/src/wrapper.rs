@@ -7,6 +7,7 @@
 use crate::core::{suppress_windows_console_window, SoldrError};
 use crate::resolve_toolchain_binary;
 use crate::startup_profile::WrapperProfile;
+use kernal_api::log::tracing;
 
 /// Known toolchain binaries that cargo may invoke through RUSTC_WRAPPER
 /// or RUSTC_WORKSPACE_WRAPPER. When soldr is set as a wrapper, cargo
@@ -519,7 +520,7 @@ fn try_publish_stdin_source(path: &std::path::Path, bytes: &[u8]) -> Result<bool
     }
 
     let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+    let mut tmp = kernal_api::fs::TemporaryFile::new_in(parent).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             return PublishError::RootVanished;
         }
@@ -649,7 +650,7 @@ mod tests {
         let bytes = format!("fn main() {{ let _ = {nonce}; }}\n");
         // soldr#2006: an explicit root, not the process-wide memoized one --
         // otherwise another test's TempDir can own it and delete it under us.
-        let root = tempfile::tempdir().expect("scratch root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("scratch root");
         let file = materialize_stdin_source_in(root.path(), bytes.as_bytes()).unwrap();
         let hash = zccache::hash::hash_bytes(bytes.as_bytes()).to_hex();
         let name = file.path().file_name().unwrap().to_string_lossy();
@@ -669,7 +670,7 @@ mod tests {
             .as_nanos();
         // soldr#2006: an explicit root, not the process-wide memoized one --
         // otherwise another test's TempDir can own it and delete it under us.
-        let root = tempfile::tempdir().expect("scratch root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("scratch root");
         let a = materialize_stdin_source_in(
             root.path(),
             format!("const A: u128 = {nonce};\n").as_bytes(),

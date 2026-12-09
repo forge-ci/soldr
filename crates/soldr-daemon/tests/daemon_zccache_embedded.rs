@@ -16,7 +16,7 @@ fn legacy_sweep_purges_a_dangling_link_instead_of_pinning_the_store() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let candidate = paths.cache.join("zccache/v0.0.1");
     std::fs::create_dir_all(&candidate).unwrap();
@@ -37,7 +37,7 @@ fn working_fake_compiler_probe_is_accepted() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let compiler = temp.path().join("fake-compiler");
     std::fs::write(
         &compiler,

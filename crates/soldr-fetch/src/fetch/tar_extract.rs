@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn unpack_tar_makes_dir_symlinks_traversable() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let dest = tmp.path();
         let tarball = synthetic_sysroot_tar();
         let mut archive = streaming::TarArchive::new(Cursor::new(tarball));
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn unpack_tar_materializes_posix_apple_links() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let dest = tmp.path();
         let mut archive = streaming::TarArchive::new(Cursor::new(synthetic_apple_sdk_tar()));
         unpack_tar(&mut archive, dest).expect("unpack");
@@ -288,7 +288,7 @@ mod tests {
     fn unpack_tar_ignores_escaping_symlink_copy() {
         // A link whose target escapes dest must not break extraction and
         // must never be materialized as a copy of a host file.
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(tmp.path().join("secret.txt"), "outside").unwrap();

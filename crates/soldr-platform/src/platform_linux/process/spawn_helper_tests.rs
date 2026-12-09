@@ -125,7 +125,7 @@ fn missing_program_is_a_spawn_error() {
 #[test]
 fn bounded_timeout_kills_the_child_and_its_group() {
     enable();
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let pidfile = dir.path().join("grandchild.pid");
     let script = format!("sleep 600 & echo $! > {}; wait", pidfile.display());
     let started = Instant::now();
@@ -164,7 +164,7 @@ fn output_limit_kills_the_child() {
 
 #[test]
 fn killing_the_owner_kills_the_helper_and_its_children() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut owner = reentry("platform_linux::process::spawn_helper::tests::owner_entry_point")
         .env(OWNER_ENV, dir.path())
         .stdout(std::process::Stdio::null())
@@ -186,7 +186,7 @@ fn killing_the_owner_kills_the_helper_and_its_children() {
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")

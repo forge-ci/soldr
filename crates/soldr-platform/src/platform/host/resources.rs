@@ -338,7 +338,7 @@ mod snapshot_tests {
 
     #[test]
     fn snapshot_canonically_captures_memory_swap_pids_and_group_oom_kills() {
-        let dir = tempfile::tempdir().expect("cgroup fixture");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
         for (name, value) in [
             ("memory.current", "1073741824\n"),
             ("memory.peak", "4294967296\n"),
@@ -368,7 +368,7 @@ mod snapshot_tests {
 
     #[test]
     fn max_is_unbounded_and_missing_oom_keys_are_unknown() {
-        let dir = tempfile::tempdir().expect("cgroup fixture");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         std::fs::write(dir.path().join("memory.events"), "oom 4\n").unwrap();
         let snapshot = HostResourceSnapshot::read_at(dir.path(), &dir.path().join("missing"));
@@ -379,7 +379,7 @@ mod snapshot_tests {
     #[test]
     fn inactive_page_cache_is_headroom_not_usage() {
         // soldr#4012 host: 16 GiB limit, 15.6 GB charged, 11.6 GB inactive file.
-        let dir = tempfile::tempdir().expect("cgroup fixture");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
         std::fs::write(dir.path().join("memory.max"), "17179869184\n").unwrap();
         std::fs::write(dir.path().join("memory.current"), "15580610560\n").unwrap();
         std::fs::write(

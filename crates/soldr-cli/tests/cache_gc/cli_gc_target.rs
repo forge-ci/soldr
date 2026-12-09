@@ -29,7 +29,7 @@ fn seed_workspace(root: &Path, name: &str, target_bytes: usize) -> PathBuf {
 
 #[test]
 fn gc_target_dry_run_json_shape_is_stable() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = tmp.path();
     let small = seed_workspace(root, "small", 4 * 1024);
     let large = seed_workspace(root, "large", 1024 * 1024);
@@ -83,7 +83,7 @@ fn gc_target_dry_run_json_shape_is_stable() {
 
 #[test]
 fn gc_target_purge_yes_deletes_target_dirs() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = tmp.path();
     let alpha = seed_workspace(root, "alpha", 8 * 1024);
     let beta = seed_workspace(root, "beta", 16 * 1024);
@@ -127,7 +127,7 @@ fn gc_target_purge_yes_deletes_target_dirs() {
 
 #[test]
 fn gc_target_empty_root_reports_zero() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = tmp.path();
 
     let output = Command::new(soldr_bin())

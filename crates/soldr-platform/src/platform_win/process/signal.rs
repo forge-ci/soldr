@@ -16,7 +16,7 @@
 //!   exists (not a soldr daemon, or a daemon predating this mechanism)
 //!   the caller falls back to `TerminateProcess`.
 //!
-//! The waiter is a plain `std::thread`, not `tokio::task::spawn_blocking`:
+//! The waiter is a plain `std::thread`, not `kernal_api::rt::tokio::task::spawn_blocking`:
 //! the daemon drops its runtime after `block_on` returns on the graceful
 //! path, and a runtime drop joins the blocking pool — a thread parked
 //! forever in `WaitForSingleObject` would wedge that shutdown. A detached
@@ -138,7 +138,7 @@ pub fn wait_for_terminate_signal() -> impl Future<Output = bool> {
         let Ok(event) = event else {
             return false;
         };
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let (tx, rx) = kernal_api::rt::tokio::sync::oneshot::channel::<bool>();
         // A failed thread spawn drops `tx`, so `rx` resolves to `false`
         // and the daemon runs without the hook.
         let _ = std::thread::Builder::new()

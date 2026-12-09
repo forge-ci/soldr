@@ -503,7 +503,7 @@ mod tests {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             return;
         }
-        let root = tempfile::tempdir().expect("fixture directory");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture directory");
         let pid_file = root.path().join("descendant.pid");
         let error = command_output_with_timeout_duration(
             Command::new("sh")

@@ -12,8 +12,8 @@ const SPEC_MANIFEST: &str = r#"{
   }
 }"#;
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -217,7 +217,7 @@ fn explicit_and_builtin_plans_resolve_without_any_request() {
 
 #[test]
 fn cache_round_trips_and_is_keyed_by_manifest_url() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let file = dir.path().join("nested").join(REDIRECT_CACHE_FILE_NAME);
     let body = manifest_with(&["https://new.example/soldr-toolchain"]);
     write_redirect_cache(&file, "https://r.example/m.json", &body).unwrap();
@@ -252,7 +252,7 @@ fn cache_round_trips_and_is_keyed_by_manifest_url() {
 fn unreachable_manifest_falls_back_to_cache_then_builtins() {
     let rt = runtime();
     let url = refused_url();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let file = dir.path().join(REDIRECT_CACHE_FILE_NAME);
 
     let no_cache = rt.block_on(resolve_redirect_origins(&url, Some(&file)));

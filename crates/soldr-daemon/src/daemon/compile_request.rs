@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn supplied_cargo_target_dir_is_used_not_process_env() {
-        let b = tempfile::tempdir().expect("tempdir");
+        let b = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let got = resolve_workspace_target_dir_with(&[], Some(b.path().as_os_str()), None);
         assert_eq!(got, Some(std::fs::canonicalize(b.path()).unwrap()));
     }
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn lifecycle_target_dir_comes_from_request_env() {
-        let b = tempfile::TempDir::new().unwrap();
+        let b = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let env = vec![
             session_env(),
             (
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn lifecycle_target_dir_falls_back_to_out_dir_cachedir_tag() {
-        let a = tempfile::TempDir::new().unwrap();
+        let a = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(
             a.path().join("CACHEDIR.TAG"),
             b"Signature: 8a477f597d28d172789f06886806bc55",

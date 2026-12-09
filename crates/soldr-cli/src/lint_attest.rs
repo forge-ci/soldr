@@ -647,7 +647,7 @@ fn execute(
         autofixed: Vec::new(),
     };
     let json = serde_json::to_string(&evidence).map_err(error)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
     writeln!(temp, "{json}").map_err(error)?;
     temp.persist(dir.join(format!("{tree}.json")))
         .map_err(error)?;

@@ -314,7 +314,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn canonical_diagnostic_preserves_the_design_text_and_indentation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace.metadata.soldr.cargo]\nfeatures = 'all'\nunify = 'off'",

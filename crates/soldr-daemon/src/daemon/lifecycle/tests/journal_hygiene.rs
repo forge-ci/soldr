@@ -5,7 +5,7 @@ mod journal_hygiene_tests {
 
     use crate::core::SoldrPaths;
     use crate::daemon::lifecycle::*;
-    use tempfile::TempDir;
+    use kernal_api::fs::TemporaryDirectory as TempDir;
 
     fn temp_paths() -> (TempDir, SoldrPaths) {
         let tmp = TempDir::new().expect("tempdir");

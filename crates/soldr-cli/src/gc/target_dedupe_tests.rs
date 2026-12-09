@@ -33,7 +33,7 @@ fn write_old(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
     let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(old)).unwrap();
+    kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(old)).unwrap();
 }
 
 fn opts(store: &Path) -> DedupeOptions {
@@ -59,7 +59,7 @@ fn identical_deps_across_worktrees_share_storage() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let payload = vec![7u8; 64 * 1024];
     let a = tmp.path().join("wt-a/target");
     let b = tmp.path().join("wt-b/target");
@@ -112,7 +112,7 @@ fn build_script_out_is_never_hardlinked() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let payload = vec![3u8; 32 * 1024];
     let a = tmp.path().join("wt-a/target");
     let b = tmp.path().join("wt-b/target");
@@ -134,7 +134,7 @@ fn young_small_and_active_targets_are_skipped() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let a = tmp.path().join("wt-a/target");
     let b = tmp.path().join("wt-b/target");
     let rel = "debug/deps/libdep-1.rlib";
@@ -164,7 +164,7 @@ fn dry_run_reports_without_touching_files() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let a = tmp.path().join("wt-a/target");
     let b = tmp.path().join("wt-b/target");
     let rel = "debug/deps/libdep-9.rmeta";
@@ -189,7 +189,7 @@ fn deduped_deps_stay_writable_for_a_forced_rebuild() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let payload = vec![4u8; 16 * 1024];
     let a = tmp.path().join("wt-a/target");
     let b = tmp.path().join("wt-b/target");
@@ -217,7 +217,7 @@ fn legacy_readonly_hardlinked_deps_are_detached() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = tmp.path().join("store");
     let a = tmp.path().join("wt-a/target");
     let rel = "debug/deps/libdep-7.rlib";
@@ -258,7 +258,7 @@ fn orphaned_hardlink_blobs_are_pruned() {
     if !host_supported() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = tmp.path().join("store");
     // A legacy blob nothing links to any more.
     write_old(&store.join("hard/ab/abcdef"), &[9u8; 8192]);

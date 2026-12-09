@@ -5,11 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, OpenOptions},
-};
+use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 
 use super::wire::{Action, Blob, Capabilities, Start};
 use super::{artifacts, control, snapshot, Client};
@@ -223,14 +219,14 @@ async fn try_run_remote(
         return Ok(Some(code));
     }
 
-    let staging = tempfile::tempdir_in(&root)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(&root)?;
     let output = staging.path().join("artifacts");
     let executable = output.join(&relative);
     artifacts::download(&client, &session.id, &output, vec![relative]).await?;
     finish_client_timing(&root, &session.id, started, attestation_ms, true);
     // Keep the downloaded executable alive until the user's program exits.
     crate::exit_guard::mark_spoke();
-    let status = tokio::process::Command::new(&executable)
+    let status = kernal_api::rt::tokio::process::Command::new(&executable)
         .args(&parsed.trailing)
         .status()
         .await;
@@ -290,12 +286,12 @@ async fn receive_build(client: &Client, root: &Path, session: &str) -> io::Resul
 async fn download_attestation(client: &Client, root: &Path, session: &str) -> io::Result<()> {
     let session = super::server::key(session, 32)?;
     crate::exit_guard::mark_spoke();
-    let staging = tempfile::tempdir_in(root)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(root)?;
     let output = staging.path().join("artifacts");
     artifacts::download(client, session, &output, vec!["attestation.json".into()]).await?;
 
-    let source = Dir::open_ambient_dir(&output, ambient_authority())?;
-    let local = Dir::open_ambient_dir(root, ambient_authority())?;
+    let source = ScopedDirectory::open(&output)?;
+    let local = ScopedDirectory::open(root)?;
     let target = local_target(&local, Path::new("target"))?;
     let attestations = local_target(&target, Path::new("forge-ci-attestations"))?;
     let name = format!("{session}.json");
@@ -370,9 +366,9 @@ fn record_client_timing(
     use std::io::Write as _;
 
     let session = super::server::key(session, 32)?;
-    let local = Dir::open_ambient_dir(root, ambient_authority())?;
+    let local = ScopedDirectory::open(root)?;
     let target = local_target(&local, Path::new("target"))?;
-    let mut options = cap_std::fs::OpenOptions::new();
+    let mut options = ScopedOpenOptions::new();
     options.write(true).create_new(true);
     let receipt =
         crate::attestation_stats::client_receipt(session, attestation_ms, total_ms, downloaded)?;
@@ -681,7 +677,7 @@ where
 }
 
 async fn probe_request<T>(request: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    tokio::time::timeout(PROBE_DEADLINE, request)
+    kernal_api::rt::tokio::time::timeout(PROBE_DEADLINE, request)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "worker probe expired"))?
 }
@@ -836,7 +832,10 @@ async fn workspace_subdirectory(root: &Path, cwd: &Path) -> Option<String> {
         .env_remove("MAKEFLAGS")
         .env_remove("CARGO_MAKEFLAGS")
         .current_dir(cwd);
-    let result = tokio::process::Command::from(probe).output().await.ok()?;
+    let result = kernal_api::rt::tokio::process::Command::from(probe)
+        .output()
+        .await
+        .ok()?;
     let manifest = std::str::from_utf8(&result.stdout)
         .ok()?
         .trim_end_matches(['\r', '\n']);
@@ -874,11 +873,11 @@ async fn download_target(
     session: &str,
     mode: BuildMode,
 ) -> io::Result<()> {
-    let local = Dir::open_ambient_dir(root, ambient_authority())?;
-    let staging = tempfile::tempdir_in(root)?;
+    let local = ScopedDirectory::open(root)?;
+    let staging = kernal_api::fs::TemporaryDirectory::new_in(root)?;
     let out = staging.path().join("artifacts");
     artifacts::download(client, session, &out, vec!["target/**".into()]).await?;
-    let source = Dir::open_ambient_dir(&out, ambient_authority())?;
+    let source = ScopedDirectory::open(&out)?;
     let remote = match source.open_dir_nofollow("target") {
         Ok(remote) => remote,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -897,7 +896,7 @@ async fn download_target(
     publish_build_products(&remote, &target, true)
 }
 
-fn local_target(parent: &Dir, name: &Path) -> io::Result<Dir> {
+fn local_target(parent: &ScopedDirectory, name: &Path) -> io::Result<ScopedDirectory> {
     match parent.create_dir(name) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -906,11 +905,15 @@ fn local_target(parent: &Dir, name: &Path) -> io::Result<Dir> {
     parent.open_dir_nofollow(name)
 }
 
-fn publish_build_products(source: &Dir, local: &Dir, top_level: bool) -> io::Result<()> {
+fn publish_build_products(
+    source: &ScopedDirectory,
+    local: &ScopedDirectory,
+    top_level: bool,
+) -> io::Result<()> {
     for entry in source.entries()? {
         let entry = entry?;
         let name = entry.file_name();
-        if !entry.file_type()?.is_dir() || name.to_string_lossy().starts_with('.') {
+        if entry.kind()? != ContextPathKind::Directory || name.to_string_lossy().starts_with('.') {
             continue;
         }
         let path = Path::new(&name);
@@ -925,18 +928,18 @@ fn publish_build_products(source: &Dir, local: &Dir, top_level: bool) -> io::Res
     Ok(())
 }
 
-fn publish_locked_profile(source: &Dir, local: &Dir) -> io::Result<()> {
-    let mut options = OpenOptions::new();
+fn publish_locked_profile(source: &ScopedDirectory, local: &ScopedDirectory) -> io::Result<()> {
+    let mut options = ScopedOpenOptions::new();
     options
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .follow(FollowSymlinks::No);
+        .no_follow();
     let mut locks = Vec::new();
     // Cargo uses separate build and artifact locks on newer toolchains.
     for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
-        let lock = local.open_with(name, &options)?.into_std();
+        let lock = local.open_with(name, &options)?;
         lock.try_lock().map_err(|error| {
             io::Error::other(format!(
                 "Could not lock local Cargo outputs ({name}): {error}"
@@ -947,18 +950,22 @@ fn publish_locked_profile(source: &Dir, local: &Dir) -> io::Result<()> {
     publish_profile_products(source, local, true)
 }
 
-fn publish_profile_products(source: &Dir, local: &Dir, include_examples: bool) -> io::Result<()> {
+fn publish_profile_products(
+    source: &ScopedDirectory,
+    local: &ScopedDirectory,
+    include_examples: bool,
+) -> io::Result<()> {
     for entry in source.entries()? {
         let entry = entry?;
         let name = entry.file_name();
         let path = Path::new(&name);
-        let kind = entry.file_type()?;
-        if kind.is_file()
+        let kind = entry.kind()?;
+        if kind == ContextPathKind::RegularFile
             && !name.to_string_lossy().starts_with('.')
             && path.extension().is_none_or(|extension| extension != "d")
         {
             source.rename(path, local, path)?;
-        } else if include_examples && name == "examples" && kind.is_dir() {
+        } else if include_examples && name == "examples" && kind == ContextPathKind::Directory {
             publish_profile_products(
                 &source.open_dir_nofollow(path)?,
                 &local_target(local, path)?,

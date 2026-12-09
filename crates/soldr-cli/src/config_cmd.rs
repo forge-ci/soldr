@@ -111,7 +111,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), SoldrError> {
         .parent()
         .ok_or_else(|| err(format!("config path {} has no parent", path.display())))?;
     std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut tmp = kernal_api::fs::TemporaryFile::new_in(dir)?;
     std::io::Write::write_all(&mut tmp, text.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| SoldrError::Io(e.error))?;

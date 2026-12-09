@@ -3,7 +3,7 @@ use crate::common::*;
 use serde_json::{json, Value};
 
 fn plan(selection: &str) -> Value {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(dir.path().join("dylints/lint")).unwrap();
     std::fs::write(dir.path().join("Cargo.toml"), format!(
         "[workspace]\nmembers = []\n[workspace.metadata.dylint]\nlibraries = [{{path = 'dylints/*'}}]\n[workspace.metadata.soldr.cargo]\n{selection}"

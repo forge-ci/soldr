@@ -1,3 +1,4 @@
+use kernal_api::log::tracing;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -61,9 +62,9 @@ fn start_sender(root: &Path, tracker: Arc<LiveTracker>) -> io::Result<()> {
         pipeline.outbox_pending = initial_pending;
         pipeline.last_delivery_error = None;
     });
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    kernal_api::rt::tokio::spawn(async move {
+        let mut interval = kernal_api::rt::tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
         let mut last_error_log: Option<(String, Instant)> = None;
         loop {
             interval.tick().await;
@@ -175,7 +176,7 @@ pub(super) fn enqueue(directory: &Path, event: &Completion) -> io::Result<()> {
     if pending(directory)?.take(MAX_PENDING).count() == MAX_PENDING {
         return Err(io::Error::other("attestation stats outbox is full"));
     }
-    let mut staging = tempfile::NamedTempFile::new_in(directory)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(directory)?;
     serde_json::to_writer(&mut staging, event)?;
     staging.flush()?;
     soldr_platform::durability::sync_before_publish(staging.as_file())?;
@@ -203,7 +204,7 @@ pub(super) async fn deliver(
     let mut delivered = 0;
     for entry in pending(directory)?.take(64) {
         let body = fs::read(entry.path())?;
-        let response = tokio::time::timeout(
+        let response = kernal_api::rt::tokio::time::timeout(
             Duration::from_secs(3),
             client.post_stream(
                 "/v1/attestations/completions",

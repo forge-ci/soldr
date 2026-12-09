@@ -30,7 +30,7 @@ fn version_command_prints_workspace_version() {
 
 #[test]
 fn version_command_emits_versioned_json() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("selected-root");
     let output = Command::new(common::soldr_bin())
         .args(["version", "--json"])

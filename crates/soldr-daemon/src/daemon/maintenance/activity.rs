@@ -3,6 +3,7 @@
 use crate::cache_lib::build_active::MaintenanceLease;
 use crate::core::SoldrPaths;
 use crate::platform::sync::Mutex;
+use kernal_api::log::tracing;
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -80,13 +81,13 @@ impl MaintenanceActivity {
 
     /// Keep the embedded store's awaited blocking work alive independently
     /// of cancellation of the maintenance loop's waiter.
-    pub(super) fn store<F>(&self, work: F) -> tokio::task::JoinHandle<F::Output>
+    pub(super) fn store<F>(&self, work: F) -> kernal_api::rt::tokio::task::JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         let activity = self.enter();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             let _activity = activity;
             work.await
         })
@@ -99,7 +100,7 @@ impl MaintenanceActivity {
     ) -> io::Result<T> {
         let slot = self.blocking.try_reserve()?;
         let activity = self.enter();
-        let (send, receive) = tokio::sync::oneshot::channel();
+        let (send, receive) = kernal_api::rt::tokio::sync::oneshot::channel();
         self.blocking.submit(Box::new(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .map_err(|_| io::Error::other("maintenance worker panicked"));
@@ -178,9 +179,9 @@ mod tests {
     use super::*;
     use crate::cache_lib::build_active::BuildRootLease;
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn store_pass_leaves_the_maintenance_lease_available() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let acquired = acquire_after_store_pass(&paths, async {
             assert!(MaintenanceLease::try_acquire(&paths).unwrap().is_some());
@@ -191,9 +192,9 @@ mod tests {
         assert!(MaintenanceLease::try_acquire(&paths).unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn local_sweep_defers_to_a_build_started_during_the_store_pass() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut build = None;
         let acquired = acquire_after_store_pass(&paths, async {
@@ -207,7 +208,7 @@ mod tests {
 
     #[test]
     fn the_full_store_backoff_is_independent_of_local_cleanup() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let now = SystemTime::now();
         assert!(claim_full_store_attempt(&paths, now));
@@ -225,24 +226,24 @@ mod tests {
         assert!(!full_store_pass_completed(&paths, now + FULL_INTERVAL));
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn cancelled_awaiter_keeps_worker_busy_and_root_exclusive() {
         cancelled_worker(true).await;
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn cancelled_store_worker_stays_busy_without_blocking_builds() {
         cancelled_worker(false).await;
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn cancelled_store_awaiter_keeps_async_store_busy_until_done() {
         let activity = MaintenanceActivity::default();
         let worker_activity = activity.clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let waiter = tokio::spawn(async move {
+        let (started_tx, started_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let (done_tx, done_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let waiter = kernal_api::rt::tokio::spawn(async move {
             worker_activity
                 .store(async move {
                     started_tx.send(()).unwrap();
@@ -257,9 +258,9 @@ mod tests {
         let busy = activity.is_active();
         release_tx.send(()).unwrap();
         done_rx.await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while activity.is_active() {
-                tokio::task::yield_now().await;
+                kernal_api::rt::tokio::task::yield_now().await;
             }
         })
         .await
@@ -267,13 +268,13 @@ mod tests {
         assert!(busy, "the store must outlive its cancelled waiter");
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn blocking_passes_reuse_one_thread_and_reject_overlap() {
         let activity = MaintenanceActivity::default();
         let current = std::thread::current().id();
-        let (started, running) = tokio::sync::oneshot::channel();
+        let (started, running) = kernal_api::rt::tokio::sync::oneshot::channel();
         let (release, finish) = mpsc::channel();
-        let first = tokio::spawn({
+        let first = kernal_api::rt::tokio::spawn({
             let activity = activity.clone();
             async move {
                 activity
@@ -301,7 +302,7 @@ mod tests {
         assert_eq!(next, worker_thread);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn failed_mock_pass_releases_worker_for_next_pass() {
         let activity = MaintenanceActivity::default();
         let result = activity.worker(None, || panic!("mock pass failure")).await;
@@ -314,15 +315,15 @@ mod tests {
     }
 
     async fn cancelled_worker(exclusive: bool) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let lease = exclusive.then(|| MaintenanceLease::try_acquire(&paths).unwrap().unwrap());
         let activity = MaintenanceActivity::default();
         let worker_activity = activity.clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (started_tx, started_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
+        let (done_tx, done_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let task = kernal_api::rt::tokio::spawn(async move {
             worker_activity
                 .worker(lease, move || {
                     started_tx.send(()).unwrap();
@@ -335,24 +336,27 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let busy = activity.is_active();
-        let (acquired_tx, mut acquired_rx) = tokio::sync::oneshot::channel();
-        let (attempt_tx, attempt_rx) = tokio::sync::oneshot::channel();
-        let build = tokio::task::spawn_blocking(move || {
+        let (acquired_tx, mut acquired_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let (attempt_tx, attempt_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let build = kernal_api::rt::tokio::task::spawn_blocking(move || {
             let _ = attempt_tx.send(());
             let lease = BuildRootLease::acquire(&paths).unwrap();
             let _ = acquired_tx.send(());
             lease
         });
         attempt_rx.await.unwrap();
-        let blocked = tokio::time::timeout(std::time::Duration::from_millis(50), &mut acquired_rx)
-            .await
-            .is_err();
+        let blocked = kernal_api::rt::tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            &mut acquired_rx,
+        )
+        .await
+        .is_err();
         release_tx.send(()).unwrap();
         done_rx.await.unwrap();
         build.await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while activity.is_active() {
-                tokio::task::yield_now().await;
+                kernal_api::rt::tokio::task::yield_now().await;
             }
         })
         .await

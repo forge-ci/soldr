@@ -40,7 +40,7 @@ fn sample_marker() -> DylintDriverBuildMarker {
 
 #[test]
 fn marker_round_trips_through_disk() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let marker_path = temp.path().join(DRIVER_BUILD_MARKER_NAME);
     let marker = sample_marker();
 
@@ -57,7 +57,7 @@ fn marker_write_is_atomic_replace_not_append() {
     // the temp-file + rename replaces rather than corrupts/append the
     // existing file (soldr#2349, mirroring dylint_cook.rs's
     // `replace_marker_file` contract).
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let marker_path = temp.path().join(DRIVER_BUILD_MARKER_NAME);
 
     let first = local_driver_build_marker(&sample_plan(), "6.0.3", "x86_64-unknown-linux-gnu");
@@ -143,7 +143,7 @@ fn sample_driver_dir(paths: &SoldrPaths, plan: &DylintToolchainPlan) -> PathBuf 
 fn skip_is_refused_when_marker_matches_but_binary_is_absent() {
     let _g = ENV_LOCK.lock();
     let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
     let driver_dir = sample_driver_dir(&paths, &plan);
@@ -169,7 +169,7 @@ fn skip_is_refused_when_binary_exists_but_fails_the_probe() {
     // ultimately gates it, not file presence alone.
     let _g = ENV_LOCK.lock();
     let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
     let driver_dir = sample_driver_dir(&paths, &plan);
@@ -190,7 +190,7 @@ fn skip_is_refused_when_binary_exists_but_fails_the_probe() {
 fn skip_is_refused_when_marker_is_absent_even_if_something_is_on_disk() {
     let _g = ENV_LOCK.lock();
     let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
     let driver_dir = sample_driver_dir(&paths, &plan);
@@ -287,7 +287,7 @@ fn absent_trust_mode_defaults_to_permitting_the_local_build_fallback() {
 
 #[test]
 fn driver_build_lock_is_exclusive_within_the_process() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let driver_dir = temp.path().join("driver-dir");
     std::fs::create_dir_all(&driver_dir).unwrap();
 
@@ -401,7 +401,7 @@ fn command_paths(command: &std::process::Command, key: &str) -> Vec<PathBuf> {
     std::env::split_paths(&value).collect()
 }
 
-fn fake_rustc_for_driver_runtime(temp: &tempfile::TempDir) -> PathBuf {
+fn fake_rustc_for_driver_runtime(temp: &kernal_api::fs::TemporaryDirectory) -> PathBuf {
     let rustc = temp.path().join("toolchain").join("bin").join("rustc");
     std::fs::create_dir_all(rustc.parent().expect("rustc has a parent")).unwrap();
     std::fs::write(&rustc, b"").unwrap();
@@ -414,7 +414,7 @@ fn linux_driver_runtime_path_puts_toolchain_then_nix_then_inherited_loader_paths
         return;
     }
     let _g = ENV_LOCK.lock();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
     let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
@@ -446,7 +446,7 @@ fn linux_driver_runtime_path_ignores_an_empty_nix_loader_path() {
         return;
     }
     let _g = ENV_LOCK.lock();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
     let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
@@ -475,7 +475,7 @@ fn linux_driver_runtime_path_ignores_an_unset_nix_loader_path() {
         return;
     }
     let _g = ENV_LOCK.lock();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
     let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
@@ -594,7 +594,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
 fn absent_driver_probes_as_no_usable_driver() {
     let _g = ENV_LOCK.lock();
     let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
 
@@ -611,7 +611,7 @@ fn absent_driver_probes_as_no_usable_driver() {
 /// plan's rustc pointed at a stand-in so the probe itself -- not toolchain
 /// resolution -- is what the test measures. The guards stay alive with it.
 struct ProbeFixture {
-    temp: tempfile::TempDir,
+    temp: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     plan: DylintToolchainPlan,
     _unset: crate::EnvVarGuard,
@@ -620,7 +620,7 @@ struct ProbeFixture {
 
 fn probe_fixture(script: &str) -> ProbeFixture {
     let unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
     let fake_rustc = temp.path().join("toolchain").join("bin").join("rustc");
@@ -724,7 +724,7 @@ fn slow_first_probe_is_retried_and_the_driver_is_usable() {
     let version = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
         .and_then(|spec| spec.pinned_version)
         .expect("cargo-dylint registry pin");
-    let warm = tempfile::tempdir().unwrap();
+    let warm = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let marker = warm.path().join("warm");
     let fixture = probe_fixture(&format!(
         "#!/bin/sh\nif [ -e '{m}' ]; then echo 'dylint-driver {version}'; exit 0; fi\n: > '{m}'\nexec sleep 5\n",
@@ -749,7 +749,7 @@ fn slow_first_probe_is_retried_and_the_driver_is_usable() {
 /// directory`); this asserts the rename-over ordering directly.
 #[test]
 fn driver_install_renames_over_the_destination_without_deleting_it_first() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let destination = temp.path().join("dylint-driver-real");
     let temporary = temp.path().join(".dylint-driver-real.part-test");
     std::fs::write(&destination, b"old-driver").unwrap();
@@ -774,7 +774,7 @@ fn driver_install_renames_over_the_destination_without_deleting_it_first() {
 /// has actually failed while it is still in the way.
 #[test]
 fn replace_installed_file_falls_back_to_remove_then_rename_when_rename_refuses() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let destination = temp.path().join("dylint-driver");
     let temporary = temp.path().join(".dylint-driver.part-test");
     std::fs::write(&destination, b"old-driver").unwrap();

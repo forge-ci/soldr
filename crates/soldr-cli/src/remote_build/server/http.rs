@@ -27,7 +27,7 @@ struct RunnerState {
 }
 
 pub(in crate::remote_build) async fn serve(
-    listener: tokio::net::TcpListener,
+    listener: kernal_api::rt::tokio::net::TcpListener,
     root: PathBuf,
     auth: RunnerAuth,
     slot_limit: Option<u32>,
@@ -201,7 +201,7 @@ async fn handle(
             result.map(|_| ())
         });
     }
-    match tokio::task::spawn_blocking(move || {
+    match kernal_api::rt::tokio::task::spawn_blocking(move || {
         access.check_operation(&root, &operation)?;
         if let Some(id) = operation.strip_prefix("run/") {
             let id = key(id, 32)?;
@@ -327,7 +327,7 @@ async fn get_artifact(
 async fn artifact_response(
     task: impl FnOnce() -> io::Result<Response> + Send + 'static,
 ) -> Response {
-    match tokio::task::spawn_blocking(task).await {
+    match kernal_api::rt::tokio::task::spawn_blocking(task).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => request_error(error),
         Err(error) => text(500, error.to_string()),

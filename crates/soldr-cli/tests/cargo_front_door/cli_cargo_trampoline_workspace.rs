@@ -110,7 +110,7 @@ fn rewrite_preserving_stat(path: &Path, transform: impl FnOnce(Vec<u8>) -> Vec<u
     let rewritten = transform(fs::read(path).expect("read before rewrite"));
     assert_eq!(rewritten.len(), metadata.len() as usize);
     fs::write(path, rewritten).expect("rewrite file");
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(modified))
+    kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(modified))
         .expect("restore mtime");
 }
 

@@ -89,7 +89,7 @@ fn bench_save_load_io() {
         (grab("rchar:"), grab("wchar:"))
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
 
     // Phase A ("mixed"): 10_000 x 4 KiB + 3 x 64 MiB — realistic bundle
     // shape where compression cost shares the stage with per-file work.
@@ -190,7 +190,7 @@ fn bench_save_load_io() {
 #[test]
 #[ignore = "perf sanity; opt in with --ignored"]
 fn perf_roundtrip_realistic() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let ws = dir.path().join("workspace");
     let cache = dir.path().join("cache");
     let cache_restored = dir.path().join("cache_restored");

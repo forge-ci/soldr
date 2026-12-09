@@ -33,7 +33,7 @@ fn manifest_disable_env_var_bypasses_lookup() {
         "http://127.0.0.1:1/never-bound.json",
     );
 
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");

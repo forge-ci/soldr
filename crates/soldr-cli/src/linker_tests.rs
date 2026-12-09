@@ -21,7 +21,7 @@ fn linux_driver_shim_execs_an_absolute_clang_never_a_bare_one() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let mut injection = LinkerInjection::clang_with_fuse("lld");
     materialize_linker_driver_shim(&paths, LINUX, &mut injection, Some(fake_clang())).unwrap();
@@ -249,7 +249,7 @@ fn fast_on_linux_without_reld_falls_back_to_lld() {
 
 #[test]
 fn linux_driver_shim_preserves_build_rustflags_and_is_content_addressed() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let mut injection = LinkerInjection::clang_with_ld_path("/managed/reld with space");
 
@@ -273,7 +273,7 @@ fn linker_driver_shim_forwards_the_driver_argument_and_linker_argv() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let fake_bin = temp.path().join("fake bin");
     std::fs::create_dir_all(&fake_bin).unwrap();
     let log = temp.path().join("clang-argv.txt");
@@ -334,7 +334,7 @@ fn fast_on_apple_uses_reld_via_clang_ld_path() {
 /// precedence (which would replace a project's own `[build] rustflags`).
 #[test]
 fn apple_reld_driver_argument_moves_into_a_linker_shim() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().to_path_buf());
     let mut injection = resolve_for_target(LinkerChoice::Reld, MAC_ARM).unwrap();
     inject_resolved_reld(&mut injection, Path::new("/managed/reld")).unwrap();
@@ -543,7 +543,7 @@ fn linker_failure_classifier_ignores_non_linker_failures() {
 
 #[test]
 fn fallback_record_is_idempotent_and_corruption_tolerant() {
-    let root = tempfile::tempdir().expect("temporary soldr root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary soldr root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     record_pep517_fallback(&paths, Some("key-a")).expect("record fallback");
     record_pep517_fallback(&paths, Some("key-a")).expect("record duplicate fallback");
@@ -585,7 +585,7 @@ fn extract_ld_path_reads_the_linker_name() {
 
 #[test]
 fn project_target_linker_is_read_from_cargo_config() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config.toml"),
@@ -600,7 +600,7 @@ fn project_target_linker_is_read_from_cargo_config() {
 
 #[test]
 fn project_target_rustflags_array_is_joined() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config.toml"),
@@ -615,7 +615,7 @@ fn project_target_rustflags_array_is_joined() {
 
 #[test]
 fn project_target_config_ignores_other_triples() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config.toml"),
@@ -627,7 +627,7 @@ fn project_target_config_ignores_other_triples() {
 
 #[test]
 fn project_target_config_ignores_empty_values() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config.toml"),
@@ -639,14 +639,14 @@ fn project_target_config_ignores_empty_values() {
 
 #[test]
 fn project_target_config_missing_file_is_none() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     assert!(target_config_value_in_root(root.path(), LINUX, "linker").is_none());
     assert!(target_config_value_in_root(root.path(), LINUX, "rustflags").is_none());
 }
 
 #[test]
 fn project_target_config_dot_cargo_config_without_extension_is_read() {
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config"),
@@ -672,7 +672,7 @@ fn write_cargo_toml_metadata(root: &Path, body: &str) {
 
 #[test]
 fn resolve_project_choice_env_wins_over_everything() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"reld\"\n",
@@ -698,7 +698,7 @@ fn resolve_project_choice_env_wins_over_everything() {
 
 #[test]
 fn resolve_project_choice_cargo_config_wins_over_metadata_and_user_config() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"reld\"\n",
@@ -720,7 +720,7 @@ fn resolve_project_choice_cargo_config_wins_over_metadata_and_user_config() {
 
 #[test]
 fn resolve_project_choice_metadata_wins_over_user_config() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_toml_metadata(
         root.path(),
         "[package]\nname = \"x\"\nversion = \"0\"\n\n[package.metadata.soldr]\nlinker = \"mold\"\n",
@@ -734,7 +734,7 @@ fn resolve_project_choice_metadata_wins_over_user_config() {
 
 #[test]
 fn resolve_project_choice_package_metadata_fallback_when_no_workspace() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_toml_metadata(
         root.path(),
         "[package]\nname = \"x\"\nversion = \"0\"\n\n[package.metadata.soldr]\nlinker = \"rust-lld\"\n",
@@ -747,7 +747,7 @@ fn resolve_project_choice_package_metadata_fallback_when_no_workspace() {
 
 #[test]
 fn resolve_project_choice_invalid_metadata_value_errors() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_toml_metadata(
         root.path(),
         "[package]\nname = \"x\"\nversion = \"0\"\n\n[package.metadata.soldr]\nlinker = \"gold\"\n",
@@ -758,7 +758,7 @@ fn resolve_project_choice_invalid_metadata_value_errors() {
 
 #[test]
 fn resolve_project_choice_user_config_when_nothing_else_declares() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     let selection = resolve_project_choice(None, Some("mold"), Some(LINUX), root.path(), None)
         .expect("resolve");
     assert_eq!(selection.choice, LinkerChoice::Mold);
@@ -767,7 +767,7 @@ fn resolve_project_choice_user_config_when_nothing_else_declares() {
 
 #[test]
 fn resolve_project_choice_default_when_nothing_declares_anything() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     let selection =
         resolve_project_choice(None, None, Some(LINUX), root.path(), None).expect("resolve");
     assert_eq!(selection.choice, LinkerChoice::Fast);
@@ -777,7 +777,7 @@ fn resolve_project_choice_default_when_nothing_declares_anything() {
 
 #[test]
 fn resolve_project_choice_bare_reld_rustflags_is_detected() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=--ld-path=reld\"]\n",
@@ -795,7 +795,7 @@ fn resolve_project_choice_bare_reld_rustflags_is_detected() {
 
 #[test]
 fn resolve_project_choice_absolute_path_reld_linker_is_not_bare() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"/opt/reld/bin/reld\"\n",
@@ -812,7 +812,7 @@ fn resolve_project_choice_absolute_path_reld_linker_is_not_bare() {
 
 #[test]
 fn resolve_project_choice_other_declared_linker_suppresses_default_without_reld() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"cc\"\n",
@@ -825,8 +825,8 @@ fn resolve_project_choice_other_declared_linker_suppresses_default_without_reld(
 
 #[test]
 fn resolve_project_choice_reads_cargo_home_config_when_project_has_none() {
-    let root = tempfile::tempdir().expect("project root");
-    let cargo_home = tempfile::tempdir().expect("cargo home");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
+    let cargo_home = kernal_api::fs::TemporaryDirectory::new().expect("cargo home");
     std::fs::write(
         cargo_home.path().join("config.toml"),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"reld\"\n",
@@ -850,8 +850,8 @@ fn resolve_project_choice_reads_cargo_home_config_when_project_has_none() {
 
 #[test]
 fn resolve_project_choice_project_config_wins_over_cargo_home() {
-    let root = tempfile::tempdir().expect("project root");
-    let cargo_home = tempfile::tempdir().expect("cargo home");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
+    let cargo_home = kernal_api::fs::TemporaryDirectory::new().expect("cargo home");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"cc\"\n",
@@ -876,7 +876,7 @@ fn resolve_project_choice_project_config_wins_over_cargo_home() {
 
 #[test]
 fn resolve_project_choice_missing_cargo_toml_is_not_an_error() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     let selection = resolve_project_choice(None, Some("mold"), Some(LINUX), root.path(), None)
         .expect("resolve");
     assert_eq!(selection.choice, LinkerChoice::Mold);
@@ -885,7 +885,7 @@ fn resolve_project_choice_missing_cargo_toml_is_not_an_error() {
 
 #[test]
 fn resolve_project_choice_no_target_skips_cargo_config_lookup() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"reld\"\n",
@@ -913,7 +913,7 @@ fn project_target_config_matches_cfg_sections() {
     // `target_config_value_in_root`, which previously matched only exact
     // triple keys and silently ignored them. An exact-triple section in
     // the same file still wins over the cfg form (cargo's precedence).
-    let root = tempfile::tempdir().expect("temporary project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temporary project root");
     std::fs::create_dir_all(root.path().join(".cargo")).expect("create .cargo dir");
     std::fs::write(
         root.path().join(".cargo/config.toml"),
@@ -945,7 +945,7 @@ fn the_lld_requirement_follows_the_driver_argument_and_lld_must_be_reachable() {
     assert!(driver_arg_needs_lld_for_tests("-fuse-ld=lld"));
     assert!(!driver_arg_needs_lld_for_tests("--ld-path=/managed/reld"));
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let bin = temp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let clang = bin.join("clang");
@@ -1011,7 +1011,7 @@ fn an_unavailable_managed_llvm_falls_back_to_the_system_clang_with_a_warning() {
 /// `dylint-link` for the lint build.
 #[test]
 fn resolve_project_choice_honors_the_universal_cfg_all_section() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.'cfg(all())']\nlinker = \"dylint-link\"\n",
@@ -1036,7 +1036,7 @@ fn resolve_project_choice_honors_the_universal_cfg_all_section() {
 /// the section key changes nothing about the value's meaning.
 #[test]
 fn resolve_project_choice_sees_a_bare_reld_declared_under_cfg_all() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(root.path(), "[target.'cfg(all())']\nlinker = \"reld\"\n");
     let selection =
         resolve_project_choice(None, None, Some(LINUX), root.path(), None).expect("resolve");
@@ -1055,7 +1055,7 @@ fn resolve_project_choice_sees_a_bare_reld_declared_under_cfg_all() {
 /// linker and asserts the triple's value is the one classified.
 #[test]
 fn an_exact_triple_section_outranks_cfg_all_in_the_same_file() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.'cfg(all())']\nlinker = \"dylint-link\"\n\n\
@@ -1080,7 +1080,7 @@ fn an_exact_triple_section_outranks_cfg_all_in_the_same_file() {
 /// even when the workspace itself declares nothing.
 #[test]
 fn lint_library_roots_contribute_their_cargo_configs() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     let lint = root.path().join("lints").join("fixture");
     write_cargo_config(&lint, "[target.'cfg(all())']\nlinker = \"dylint-link\"\n");
     let selection = resolve_project_choice_with_lint_roots(
@@ -1100,7 +1100,7 @@ fn lint_library_roots_contribute_their_cargo_configs() {
 /// stays the first place looked at, unchanged from before soldr#3483.
 #[test]
 fn no_lint_roots_keeps_the_workspace_root_lookup_unchanged() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"reld\"\n",
@@ -1121,7 +1121,7 @@ fn no_lint_roots_keeps_the_workspace_root_lookup_unchanged() {
 /// cases.
 #[test]
 fn cfg_all_rustflags_bare_dylint_link_is_detected_for_every_target() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.'cfg(all())']\nrustflags = [\"-C\", \"linker=dylint-link\"]\n",
@@ -1138,7 +1138,7 @@ fn cfg_all_rustflags_bare_dylint_link_is_detected_for_every_target() {
 /// field itself rather than rustflags.
 #[test]
 fn cfg_all_bare_dylint_linker_field_is_detected() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.'cfg(all())']\nlinker = \"dylint-link\"\n",
@@ -1169,7 +1169,7 @@ fn ordinary_project_without_dylint_link_never_detects() {
         "[target.'cfg(all())']\nrustflags = [\"-C\", \"target-cpu=native\"]\n",
         "[target.x86_64-unknown-linux-gnu]\nlinker = \"cc\"\n",
     ] {
-        let root = tempfile::tempdir().expect("project root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
         write_cargo_config(root.path(), body);
         assert!(
             !project_config_declares_dylint_link(Some(LINUX), root.path(), None, &[]),
@@ -1192,7 +1192,7 @@ fn absolute_linker_paths_are_never_treated_as_bare_dylint_link() {
         "[target.'cfg(all())']\nlinker = \"/usr/bin/cc\"\n",
         "[target.'cfg(all())']\nrustflags = [\"-C\", \"linker=/opt/dylint/bin/dylint-link\"]\n",
     ] {
-        let root = tempfile::tempdir().expect("project root");
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
         write_cargo_config(root.path(), body);
         assert!(
             !project_config_declares_dylint_link(Some(LINUX), root.path(), None, &[]),
@@ -1206,7 +1206,7 @@ fn absolute_linker_paths_are_never_treated_as_bare_dylint_link() {
 /// resolution (no `--target`, no host known) matches nothing in it.
 #[test]
 fn exact_triple_dylint_link_matches_only_its_own_target() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     write_cargo_config(
         root.path(),
         "[target.x86_64-pc-windows-msvc]\nlinker = \"dylint-link\"\n",
@@ -1238,7 +1238,7 @@ fn exact_triple_dylint_link_matches_only_its_own_target() {
 /// read itself.
 #[test]
 fn declared_lint_root_config_is_detected_only_when_layered() {
-    let root = tempfile::tempdir().expect("project root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
     let lint = root.path().join("lints").join("fixture");
     write_cargo_config(
         &lint,
@@ -1264,8 +1264,8 @@ fn declared_lint_root_config_is_detected_only_when_layered() {
 /// participates like every other reader using it.
 #[test]
 fn cargo_home_config_contributes_dylint_link_detection() {
-    let root = tempfile::tempdir().expect("project root");
-    let cargo_home = tempfile::tempdir().expect("cargo home");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("project root");
+    let cargo_home = kernal_api::fs::TemporaryDirectory::new().expect("cargo home");
     std::fs::write(
         cargo_home.path().join("config.toml"),
         "[target.'cfg(all())']\nlinker = \"dylint-link\"\n",

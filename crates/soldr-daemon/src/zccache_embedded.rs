@@ -284,7 +284,7 @@ impl SoldrZccacheService {
                 service_name: Some("soldr-daemon".into()),
                 // zccache#922: explicitly keep background maintenance and
                 // index tasks on the soldr-daemon runtime.
-                handle: Some(tokio::runtime::Handle::current()),
+                handle: Some(kernal_api::rt::tokio::runtime::Handle::current()),
             },
             // zccache#923 — None preserves the prior behavior where
             // only `shutdown(ShutdownMode::Force)` aborts in-flight

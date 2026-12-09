@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use tokio::time::Instant;
+use kernal_api::rt::tokio::time::Instant;
 
 use running_process::broker::capabilities::CAP_HANDLE_PASSING;
 use running_process::broker::protocol_v2::{SessionFrame, SessionStart};
@@ -131,7 +131,7 @@ async fn negotiate_session(
             Err(error)
                 if request_handoff && hello_attempt < 3 && broker_hello_retryable(&error) =>
             {
-                tokio::time::sleep(busy_jitter()).await;
+                kernal_api::rt::tokio::time::sleep(busy_jitter()).await;
             }
             Err(error) => return Err(SessionError::pre_output(error)),
         }

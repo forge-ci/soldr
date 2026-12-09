@@ -42,8 +42,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use kernal_api::{hash::Sha256Hasher, http::Client};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 
 use super::{is_mirrored_host, MIRROR_SHA256_HEADER};
 use crate::fetch::stream_download::{

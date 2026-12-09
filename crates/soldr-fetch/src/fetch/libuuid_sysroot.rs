@@ -129,9 +129,9 @@ mod tests {
 
     #[test]
     fn ensure_rejects_unknown_target() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let result = tokio::runtime::Runtime::new()
+        let result = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_libuuid_sysroot(&paths, "x86_64-unknown-linux-musl"));
         assert!(matches!(

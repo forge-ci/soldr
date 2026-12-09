@@ -190,7 +190,7 @@ fn explicit_job_limits_are_stamped_without_normalization() {
 
 #[test]
 fn nextest_execution_injects_the_cargo_restoring_test_runner() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let runner = directory.path().join("soldr-ci-test-runner");
     std::fs::write(&runner, b"runner").unwrap();
     let mut command = Command::new("unused");
@@ -211,7 +211,7 @@ fn nextest_execution_injects_the_cargo_restoring_test_runner() {
 
 #[test]
 fn only_nextest_execution_receives_the_memory_admission_controls() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let admission = super::super::test_pressure::NextestAdmission::new(
         directory.path(),
         super::super::test_admission::resolve(
@@ -247,7 +247,7 @@ fn only_nextest_execution_receives_the_memory_admission_controls() {
 
 #[test]
 fn cargo_restoring_runner_is_not_injected_into_nextest_compilation() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let runner = directory.path().join("soldr-ci-test-runner");
     std::fs::write(&runner, b"runner").unwrap();
     let mut command = Command::new("unused");
@@ -295,7 +295,7 @@ fn doctests_and_policy_tail_really_overlap() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("barrier directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("barrier directory");
     let stages = [
         test_stage("doctests"),
         test_stage("cargo-deny-bans"),
@@ -339,7 +339,7 @@ fn failed_policy_tail_stage_cancels_doctest_process_tree() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("cancellation directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("cancellation directory");
     let stages = [test_stage("doctests"), test_stage("cargo-audit")];
     let scripts = BTreeMap::from([
         (
@@ -372,7 +372,7 @@ fn nextest_compilation_and_dylint_compilation_really_overlap() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("barrier directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("barrier directory");
     let nextest_compile = test_stage("nextest-compile");
     let libraries = [test_stage("dylint-library-one")];
     let workspace = test_stage("dylint-workspace");
@@ -410,7 +410,7 @@ fn nextest_execution_and_dylint_ui_really_start_before_either_branch_can_finish(
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("barrier directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("barrier directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one")];
     let scripts = BTreeMap::from([
@@ -448,7 +448,7 @@ fn nextest_failure_lets_the_dylint_branch_finish_and_reports_it() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one"), test_stage("dylint-test-two")];
     let scripts = BTreeMap::from([
@@ -485,7 +485,7 @@ fn dylint_failure_stops_its_branch_but_lets_nextest_finish() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one"), test_stage("dylint-test-two")];
     let scripts = BTreeMap::from([
@@ -520,7 +520,7 @@ fn the_first_failure_wins_when_both_branches_fail() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one")];
     let scripts = BTreeMap::from([
@@ -545,7 +545,7 @@ fn branch_join_waits_for_both_terminal_stages() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one")];
     let scripts = BTreeMap::from([
@@ -583,7 +583,7 @@ fn second_branch_spawn_failure_cancels_the_first_branch() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("spawn directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("spawn directory");
     let nextest = test_stage("nextest");
     let ui_tests = [test_stage("dylint-test-one")];
     let scripts = BTreeMap::from([
@@ -711,7 +711,7 @@ fn nextest_execution_starts_while_dylint_workspace_analysis_runs() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("barrier directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("barrier directory");
     let nextest_compile = test_stage("nextest-compile");
     let nextest = test_stage("nextest");
     let libraries = [test_stage("dylint-library-one")];
@@ -768,7 +768,7 @@ fn nextest_compile_failure_skips_execution_but_finishes_the_dylint_branch() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest_compile = test_stage("nextest-compile");
     let nextest = test_stage("nextest");
     let libraries = [test_stage("dylint-library-one")];
@@ -819,7 +819,7 @@ fn a_failed_dylint_library_is_not_recorded_as_built() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("join directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("join directory");
     let nextest_compile = test_stage("nextest-compile");
     let nextest = test_stage("nextest");
     let libraries = [test_stage("dylint-library-one")];
@@ -863,7 +863,7 @@ fn every_started_peer_hook_is_closed_on_error_paths() {
     if !posix_fixture_available() {
         return;
     }
-    let directory = tempfile::tempdir().expect("spawn directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("spawn directory");
     let nextest_compile = test_stage("nextest-compile");
     let nextest = test_stage("nextest");
     let libraries = [test_stage("dylint-library-one")];
@@ -937,7 +937,7 @@ impl nextest_resident_lease::ResidentLeaseController for &CountingLease {
 /// release exactly what they acquired when it exits.
 #[test]
 fn nextest_execution_hooks_scope_the_lease_and_monitor_to_the_nextest_stage() {
-    let base = tempfile::tempdir().expect("admission base");
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("admission base");
     let mut inputs = super::super::test_admission::AdmissionInputs::from_process();
     inputs.explicit = None;
     inputs.logical_cpus = 4;
@@ -976,7 +976,7 @@ fn nextest_execution_hooks_scope_the_lease_and_monitor_to_the_nextest_stage() {
 
 #[test]
 fn report_summary_groups_repeated_normalized_identities() {
-    let directory = tempfile::tempdir().expect("report directory");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("report directory");
     let path = directory.path().join("events.jsonl");
     std::fs::write(
         &path,
@@ -997,7 +997,7 @@ fn report_summary_groups_repeated_normalized_identities() {
 
 #[test]
 fn material_artifacts_skip_bookkeeping_and_list_real_files_in_order() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = root.path().join("target");
     std::fs::create_dir_all(target.join("debug/deps")).expect("dirs");
     std::fs::write(target.join(".rustc_info.json"), "{}").expect("write");

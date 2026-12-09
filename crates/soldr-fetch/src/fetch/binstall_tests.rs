@@ -5,10 +5,10 @@
 use super::*;
 use crate::fetch::binstall_template::{self, PkgFmt, TemplateVars};
 use kernal_api::archive::streaming;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 use std::collections::HashMap;
 use std::io::Write as _;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const CRATE: &str = "fixture-bin";
 const VERSION: &str = "1.2.3";
@@ -44,13 +44,13 @@ fn crate_file(cargo_toml: &str) -> Vec<u8> {
 
 /// Serve `routes` (HEAD + GET); every other path is 404.
 fn serve(listener: TcpListener, routes: HashMap<String, Vec<u8>>) {
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
             let routes = routes.clone();
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut buf = vec![0_u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -82,7 +82,7 @@ fn serve(listener: TcpListener, routes: HashMap<String, Vec<u8>>) {
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     target: TargetTriple,
     crates_base: String,
@@ -94,7 +94,7 @@ struct Fixture {
 async fn fixture(pkg_url: &str, pkg_fmt: Option<&str>, asset_suffix: &str, zstd: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().expect("host triple");
     let binary = archive::desired_binary_names(&[CRATE], &target)
@@ -135,8 +135,8 @@ async fn fixture(pkg_url: &str, pkg_fmt: Option<&str>, asset_suffix: &str, zstd:
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
@@ -369,7 +369,7 @@ const WRONG_KEY_SIG: &[u8] =
 const TEST_PUBKEY: &str = include_str!("../../tests/fixtures/binstall_minisign/test.pub");
 
 struct Served {
-    _root: tempfile::TempDir,
+    _root: kernal_api::fs::TemporaryDirectory,
     paths: SoldrPaths,
     target: TargetTriple,
     crates_base: String,
@@ -380,7 +380,7 @@ struct Served {
 async fn serve_crate(extra_toml: &str, routes: Vec<(String, Vec<u8>)>) -> Served {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().expect("host triple");
     let cargo_toml = format!(

@@ -74,7 +74,7 @@ fn a_daemon_with_no_home_at_all_is_still_reported() {
 
 #[test]
 fn a_missing_home_is_flagged_and_an_existing_one_is_not() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let present = temp.path().join("present");
     std::fs::create_dir_all(&present).expect("mkdir");
     let gone = temp.path().join("gone");
@@ -150,7 +150,7 @@ fn the_toast_names_the_counts_the_remedy_and_the_silencer() {
 
 #[test]
 fn the_scripted_process_table_round_trips_through_json() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let file = temp.path().join("procs.json");
     let records = vec![record(7, "/x/.soldr/broker/soldr-broker", Some("/x"))];
     std::fs::write(&file, serde_json::to_vec(&records).expect("json")).expect("write");
@@ -160,7 +160,7 @@ fn the_scripted_process_table_round_trips_through_json() {
 
 #[test]
 fn a_fresh_stamp_is_fresh_and_an_old_one_is_not() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let stamp = temp.path().join("a").join("b").join(TOAST_STAMP_FILE);
     assert!(!stamp_is_fresh(&stamp, Duration::from_secs(60)));
     touch_stamp(&stamp);

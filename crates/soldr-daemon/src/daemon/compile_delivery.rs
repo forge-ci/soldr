@@ -14,7 +14,7 @@
 //!   [`crate::daemon::compile_trace`], which is inert unless
 //!   `SOLDR_DAEMON_TRACE` is set — off in every real build;
 //! - a failure writing the reply frames returned `Err` up to a
-//!   `tracing::warn!` that goes nowhere on a detached daemon.
+//!   `kernal_api::log::tracing::warn!` that goes nowhere on a detached daemon.
 //!
 //! So the one artifact that would distinguish "rustc rejected your
 //! code" from "soldr lost a compile it had already finished" did not
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn record_appends_one_parseable_row_per_event() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = paths_for(temp.path());
 
         record(
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn log_path_is_under_the_daemon_state_logs_dir() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = paths_for(temp.path());
         let path = compile_delivery_log_path(&paths);
         assert!(path.ends_with("compile-delivery.jsonl"), "{path:?}");

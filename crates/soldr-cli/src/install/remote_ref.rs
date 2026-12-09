@@ -125,7 +125,7 @@ mod tests {
     /// commit, and the cache key must be the real sha.
     #[test]
     fn new_upstream_commit_is_used_on_reinstall() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         git(&work, &["init", "-q", "-b", "main"]);

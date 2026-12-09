@@ -112,7 +112,7 @@ pub fn discover_rustup(paths: &SoldrPaths) -> Option<PathBuf> {
 
 /// Sync wrapper around the async bootstrap. Spawns a short-lived Tokio current-
 /// thread runtime on a dedicated OS thread so the call works whether the caller
-/// is inside an existing runtime (`#[tokio::main]`) or not.
+/// is inside an existing runtime (`#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]`) or not.
 pub fn auto_bootstrap_if_missing_blocking(
     paths: &SoldrPaths,
 ) -> Result<AutoBootstrapOutcome, SoldrError> {
@@ -168,7 +168,7 @@ pub async fn auto_bootstrap_if_missing(
     // to hold a runtime thread.
     let report = {
         let paths_clone = SoldrPaths::with_root(paths.root.clone());
-        tokio::task::spawn_blocking(move || {
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
             with_bootstrap_lock(&paths_clone, || bootstrap_rustup_blocking(&paths_clone))
         })
         .await
@@ -568,7 +568,7 @@ fn run_rustup_init(
 
 /// Run `fut` to completion on a fresh tokio current-thread runtime spawned on
 /// a dedicated OS thread. Works whether the caller is already inside a tokio
-/// runtime (it is, when reached from `#[tokio::main]`) or not.
+/// runtime (it is, when reached from `#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]`) or not.
 fn run_blocking<F, T>(fut: F) -> Result<T, SoldrError>
 where
     F: std::future::Future<Output = Result<T, SoldrError>> + Send + 'static,
@@ -577,7 +577,7 @@ where
     let handle = std::thread::Builder::new()
         .name("soldr-bootstrap".into())
         .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| SoldrError::Other(format!("bootstrap: tokio init failed: {e}")))?;
@@ -717,7 +717,7 @@ mod tests {
         if which_on_path("rustup").is_some() {
             return;
         }
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let _guard = EnvVarGuard::set(NO_BOOTSTRAP_ENV_VAR, "1");
         match auto_bootstrap_if_missing_blocking(&paths).unwrap() {
@@ -781,8 +781,8 @@ mod tests {
 mod bootstrap_lock_tests {
     use super::*;
 
-    fn temp_paths(label: &str) -> (tempfile::TempDir, SoldrPaths) {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+    fn temp_paths(label: &str) -> (kernal_api::fs::TemporaryDirectory, SoldrPaths) {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = dir.path().join(label);
         std::fs::create_dir_all(&root).expect("root");
         let paths = SoldrPaths::with_root(root);

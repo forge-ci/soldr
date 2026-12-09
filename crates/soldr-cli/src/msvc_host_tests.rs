@@ -279,7 +279,7 @@ fn opted_out_recognizes_off_zero_false() {
 
 #[test]
 fn pick_highest_sdk_version_skips_partial_installs() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let inc = tmp.path().join("Include");
     // 10.0.19041.0 — half-installed, missing ucrt/
     std::fs::create_dir_all(inc.join("10.0.19041.0").join("um")).unwrap();
@@ -299,7 +299,7 @@ fn pick_highest_sdk_version_skips_partial_installs() {
 
 #[test]
 fn pick_highest_sdk_version_errors_on_empty_install() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // Only Include/ exists, but no version subdirs with um+ucrt.
     std::fs::create_dir_all(tmp.path().join("Include")).unwrap();
     std::fs::create_dir_all(tmp.path().join("Include").join("10.0.0.0").join("um")).unwrap();
@@ -313,7 +313,7 @@ fn ensure_msvc_env_for_native_is_noop_on_non_msvc_target() {
     // This test runs on every platform and proves the early-out
     // for non-MSVC targets. Even on Windows, asking for a
     // non-MSVC target must skip discovery.
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
     let applied = rt
         .block_on(ensure_msvc_env_for_native("x86_64-unknown-linux-gnu"))
         .expect("noop should not error");
@@ -410,7 +410,7 @@ fn config_pins_rust_lld_handles_malformed_toml_silently() {
 
 #[test]
 fn project_pins_rust_lld_walks_ancestors() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // Put .cargo/config.toml at the parent level and CWD two levels deep.
     let parent = tmp.path().join("repo");
     let nested = parent.join("crates").join("inner");
@@ -433,7 +433,7 @@ linker = "rust-lld.exe"
 
 #[test]
 fn project_pins_rust_lld_no_config_is_false() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     assert!(
         !project_pins_rust_lld_for_msvc(tmp.path()),
         "empty directory tree must return false"
@@ -445,7 +445,7 @@ fn ensure_msvc_env_for_native_is_noop_on_non_windows_host() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let rt = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
     let applied = rt
         .block_on(ensure_msvc_env_for_native("x86_64-pc-windows-msvc"))
         .expect("noop should not error");

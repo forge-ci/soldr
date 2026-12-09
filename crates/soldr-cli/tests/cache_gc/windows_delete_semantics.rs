@@ -47,7 +47,7 @@ fn read_only_files_do_not_block_a_recursive_delete() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = temp.path().join("target");
     let deps = target
         .join("x86_64-pc-windows-msvc")
@@ -77,7 +77,7 @@ fn read_only_files_do_not_block_a_single_file_delete() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let file = temp.path().join("libfoo.rlib");
     fs::write(&file, b"x").expect("write");
     make_read_only(&file);
@@ -100,7 +100,7 @@ fn a_read_only_directory_does_not_block_its_parents_delete() {
     ) {
         return;
     }
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = temp.path().join("target");
     let nested = target.join("debug").join("incremental");
     fs::create_dir_all(&nested).expect("mkdir");

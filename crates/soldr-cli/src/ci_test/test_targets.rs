@@ -398,8 +398,8 @@ mod tests {
 
     /// A workspace whose single member holds `count` top-level test files —
     /// the shape soldr#2936 exists to notice.
-    fn workspace_with_top_level_tests(count: u64) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn workspace_with_top_level_tests(count: u64) -> kernal_api::fs::TemporaryDirectory {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", VIRTUAL_ROOT);
         write(dir.path(), "crates/alpha/Cargo.toml", ALPHA);
         for index in 0..count {
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn counts_link_targets_not_test_functions() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", VIRTUAL_ROOT);
         write(dir.path(), "crates/alpha/Cargo.toml", ALPHA);
         // One target: a standalone file, however many `#[test]`s it holds.
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn autotests_false_leaves_only_the_declared_targets() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", VIRTUAL_ROOT);
         let manifest = format!("{ALPHA}autotests = false\n{EXPLICIT_TEST}");
         write(dir.path(), "crates/alpha/Cargo.toml", &manifest);
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn an_explicit_entry_for_a_discovered_file_is_one_target() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", VIRTUAL_ROOT);
         let manifest = format!("{ALPHA}{EXPLICIT_TEST}");
         write(dir.path(), "crates/alpha/Cargo.toml", &manifest);
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn excluded_members_and_virtual_roots_contribute_nothing() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let root = format!("{VIRTUAL_ROOT}exclude = [\"crates/beta\"]\n");
         write(dir.path(), "Cargo.toml", &root);
         write(dir.path(), "crates/alpha/Cargo.toml", ALPHA);
@@ -471,7 +471,7 @@ mod tests {
     /// workspace, because its stages compile the whole workspace.
     #[test]
     fn a_member_directory_resolves_up_to_the_workspace_root() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", VIRTUAL_ROOT);
         write(dir.path(), "crates/alpha/Cargo.toml", ALPHA);
         write(dir.path(), "crates/alpha/tests/one.rs", "");
@@ -490,7 +490,7 @@ mod tests {
     /// A single-crate repo is its own workspace and still gets a census.
     #[test]
     fn a_lone_package_counts_its_own_targets() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         write(dir.path(), "Cargo.toml", ALPHA);
         write(dir.path(), "tests/one.rs", "");
         write(dir.path(), "tests/two.rs", "");

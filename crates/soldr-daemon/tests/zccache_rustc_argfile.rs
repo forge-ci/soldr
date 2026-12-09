@@ -74,7 +74,7 @@ fn long_rustc_args() -> Vec<String> {
 
 #[test]
 fn rustc_argfile_reader_keeps_every_line_as_one_argument() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let args = long_rustc_args();
     assert!(args.iter().map(|arg| arg.len() + 1).sum::<usize>() >= LONG_COMMAND_LINE);
     let at_arg = write_cargo_argfile(dir.path(), &args);
@@ -100,7 +100,7 @@ fn rustc_argfile_reader_keeps_every_line_as_one_argument() {
 
 #[test]
 fn rustc_argfile_does_not_expand_nested_at_lines() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     // `@missing` is a literal argument inside a rustc argfile; rustc never
     // opens it, so expansion must not try to read it either.
     let args = vec!["--cfg".to_owned(), "@missing".to_owned()];
@@ -127,7 +127,7 @@ fn rustc_argfile_does_not_expand_nested_at_lines() {
 
 #[test]
 fn rustc_spill_writer_round_trips_through_the_rustc_reader() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let args = long_rustc_args();
     let spilled = write_response_file_if_needed(&args, dir.path(), CompilerFamily::Rustc)
         .expect("write spill response file");
@@ -153,7 +153,7 @@ fn rustc_spill_writer_round_trips_through_the_rustc_reader() {
 fn rustc_spill_writer_refuses_arguments_with_newlines() {
     // rustc's format cannot carry a newline inside an argument, so zccache
     // must fall back to passing argv directly rather than split it.
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let mut args = long_rustc_args();
     args.push("--cfg".to_owned());
     args.push("line one\nline two".to_owned());

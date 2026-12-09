@@ -18,13 +18,13 @@ const FRESH_UNIX_SECS: i64 = 1_700_000_000;
 const MAIN_RS: &[u8] = b"fn main() {}\n";
 
 fn set_mtime_secs(path: &Path, secs: i64) {
-    let time = filetime::FileTime::from_unix_time(secs, 0);
-    filetime::set_file_mtime(path, time).expect("set mtime");
+    let time = kernal_api::fs::FileTime::from_unix_time(secs, 0);
+    kernal_api::fs::set_file_mtime(path, time).expect("set mtime");
 }
 
-fn mtime_of(path: &Path) -> filetime::FileTime {
+fn mtime_of(path: &Path) -> kernal_api::fs::FileTime {
     let meta = std::fs::metadata(path).expect("stat");
-    filetime::FileTime::from_last_modification_time(&meta)
+    kernal_api::fs::FileTime::from_last_modification_time(&meta)
 }
 
 /// Write `content` to `<ws>/src/main.rs` stamped with the OLD mtime and
@@ -47,7 +47,7 @@ fn recorded_main_rs(ws: &Path, content: &[u8]) -> (PathBuf, SourceFile) {
 
 #[test]
 fn changed_same_size_source_is_never_stamped_old() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (path, entry) = recorded_main_rs(ws.path(), MAIN_RS);
 
     // Same byte count, different content: only the hash can catch this.
@@ -67,7 +67,7 @@ fn changed_same_size_source_is_never_stamped_old() {
 
 #[test]
 fn unchanged_source_gets_recorded_mtime() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (path, entry) = recorded_main_rs(ws.path(), MAIN_RS);
 
     // Simulate a checkout stamping a fresh mtime over identical content.
@@ -82,7 +82,7 @@ fn unchanged_source_gets_recorded_mtime() {
 
 #[test]
 fn resized_source_is_size_mismatch_and_keeps_fresh_mtime() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (path, entry) = recorded_main_rs(ws.path(), MAIN_RS);
 
     std::fs::write(&path, b"fn main() { /* grew */ }\n").expect("grow main.rs");
@@ -95,7 +95,7 @@ fn resized_source_is_size_mismatch_and_keeps_fresh_mtime() {
 
 #[test]
 fn missing_source_is_missing() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let entry = SourceFile {
         path: "src/absent.rs".to_string(),
         mtime_ms: OLD_MTIME_MS,
@@ -109,7 +109,7 @@ fn missing_source_is_missing() {
 
 #[test]
 fn malformed_stored_hash_never_applies() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let (path, mut entry) = recorded_main_rs(ws.path(), MAIN_RS);
     set_mtime_secs(&path, FRESH_UNIX_SECS);
     // A malformed (too-short) stored hash: 16 bytes instead of 32.
@@ -127,7 +127,7 @@ fn malformed_stored_hash_never_applies() {
 
 #[test]
 fn escaping_manifest_path_is_never_stamped() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let ws = root.path().join("ws");
     std::fs::create_dir_all(&ws).expect("mkdir ws");
     let outside = root.path().join("outside.rs");
@@ -147,7 +147,7 @@ fn escaping_manifest_path_is_never_stamped() {
 
 #[test]
 fn adapter_clamps_negative_mtime_and_hex_encodes_hash() {
-    let ws = tempfile::tempdir().expect("tempdir");
+    let ws = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let path = ws.path().join("file.txt");
     std::fs::write(&path, b"hello\n").expect("write file.txt");
     let blake3 = hash_file(&path).expect("hash").to_vec();
@@ -226,13 +226,13 @@ fn legacy_wire_timestamp_still_decodes_and_replays() {
 
 #[test]
 fn changed_source_with_same_size_and_exact_mtime_is_never_replayed() {
-    let ws = tempfile::tempdir().unwrap();
+    let ws = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let (path, mut entry) = recorded_main_rs(ws.path(), MAIN_RS);
     entry.mtime_ns = Some(OLD_MTIME_MS * 1_000_000 + 251_336_800);
     std::fs::write(&path, b"fn xain() {}\n").unwrap();
-    filetime::set_file_mtime(
+    kernal_api::fs::set_file_mtime(
         &path,
-        filetime::FileTime::from_system_time(ns_to_systime(entry.mtime_ns.unwrap())),
+        kernal_api::fs::FileTime::from_system_time(ns_to_systime(entry.mtime_ns.unwrap())),
     )
     .unwrap();
     let before = mtime_of(&path);

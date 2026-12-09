@@ -1,6 +1,6 @@
 use super::*;
 use crate::daemon::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE;
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 
 fn write_claim(
     dir: &std::path::Path,

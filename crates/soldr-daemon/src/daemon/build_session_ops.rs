@@ -178,8 +178,8 @@ mod finalize_build_session_tests {
     use super::finalize_build_session;
     use crate::daemon::db::{self, Event, EventKind};
     use crate::daemon::event_batcher::{write_batch, EventBatcher};
+    use kernal_api::fs::TemporaryDirectory as TempDir;
     use std::time::Instant;
-    use tempfile::TempDir;
 
     fn compile_pair(session: u64, name: &str, dur_us: u64, ts_ms: i64) -> [Event; 2] {
         let base = Event {
@@ -230,7 +230,7 @@ mod finalize_build_session_tests {
 
     #[test]
     fn finalize_uses_daemon_owned_aggregate_not_history_scan() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
@@ -299,7 +299,7 @@ mod finalize_build_session_tests {
 
     #[test]
     fn finalize_falls_back_to_scan_when_daemon_missed_session_start() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");
@@ -337,7 +337,7 @@ mod finalize_build_session_tests {
     // only exactness is asserted so shared-CPU noise cannot flake CI.
     #[test]
     fn finalize_scaling_evidence_across_history_sizes() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio rt");

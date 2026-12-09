@@ -30,7 +30,7 @@ impl Status {
             signal_url: signal_url.into(),
             detail: detail.into(),
         };
-        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        let mut staged = kernal_api::fs::TemporaryFile::new_in(dir)?;
         staged.write_all(&status.encode_to_vec())?;
         staged.persist(dir.join("status.pb"))?;
         Ok(())

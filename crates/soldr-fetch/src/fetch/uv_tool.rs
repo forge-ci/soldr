@@ -131,9 +131,9 @@ mod tests {
 
     #[test]
     fn ensure_uv_bundle_rejects_unsupported_host() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let err = tokio::runtime::Runtime::new()
+        let err = kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(ensure_uv_bundle(&paths, "wasm32-unknown-unknown"))
             .expect_err("unsupported host must error");

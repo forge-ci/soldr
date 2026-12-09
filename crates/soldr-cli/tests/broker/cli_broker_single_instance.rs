@@ -49,7 +49,7 @@ fn broker_bind_endpoint(home: &Path) -> String {
 fn already_bound_endpoint_reports_cli_diagnostic_and_exit_75() {
     let home = common::unique_temp_dir("broker-single-home");
     let endpoint = broker_bind_endpoint(&home);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("broker endpoint runtime");

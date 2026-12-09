@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use cap_fs_ext::DirExt;
-use cap_std::{ambient_authority, fs::Dir};
-use globset::{GlobBuilder, GlobSetBuilder};
+use kernal_api::fs::ScopedDirectory;
+use kernal_api::fs::{DirectoryWalk, PatternSetBuilder};
 use prost::Message;
 
 use crate::attestation_stats::live::{LiveTracker, Stage};
@@ -176,7 +175,7 @@ fn persist_blob(root: &Path, hash: &str, data: &[u8]) -> io::Result<()> {
         return Err(io::Error::other("uploaded blob does not match its digest"));
     }
     let directory = root.join("blobs");
-    let mut staging = tempfile::NamedTempFile::new_in(&directory)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(&directory)?;
     staging.write_all(data)?;
     staging.persist(directory.join(hash))?;
     Ok(())
@@ -608,7 +607,7 @@ fn publish_result(
     transcript.publish(output, result.exit_code)?;
 
     // Fetch uses the atomically published attestation as its readiness signal.
-    let mut staging = tempfile::NamedTempFile::new_in(output)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(output)?;
     staging.write_all(&result.attestation)?;
     staging.persist(output.join("attestation.json"))?;
     archive.mark_ready();
@@ -624,7 +623,7 @@ fn publish_result(
 
 struct Transcript {
     start: std::time::Instant,
-    file: tempfile::NamedTempFile,
+    file: kernal_api::fs::TemporaryFile,
     writer: std::sync::Arc<crate::platform::sync::Mutex<std::io::BufWriter<fs::File>>>,
     sink: Option<std::sync::Arc<control::Sink>>,
     live: Option<(std::sync::Arc<LiveTracker>, String)>,
@@ -644,7 +643,7 @@ impl Transcript {
         sink: Option<std::sync::Arc<control::Sink>>,
         live: Option<(std::sync::Arc<LiveTracker>, String)>,
     ) -> io::Result<Self> {
-        let file = tempfile::NamedTempFile::new_in(session)?;
+        let file = kernal_api::fs::TemporaryFile::new_in(session)?;
         let writer = std::io::BufWriter::new(file.reopen()?);
         Ok(Self {
             start: std::time::Instant::now(),
@@ -758,8 +757,8 @@ fn warm_cook(
     use crate::cache_lib::cook_archive;
 
     let run = || -> io::Result<String> {
-        let archives = tempfile::tempdir_in(output)?;
-        let target = tempfile::tempdir_in(&lease.workspace)?;
+        let archives = kernal_api::fs::TemporaryDirectory::new_in(output)?;
+        let target = kernal_api::fs::TemporaryDirectory::new_in(&lease.workspace)?;
         let result = bounded_postprocessing(
             runner_soldr(soldr, cache_root)
                 .current_dir(source)
@@ -963,11 +962,11 @@ pub(super) fn parent(path: &Path) -> io::Result<&Path> {
 fn create_link(path: &Path, data: &[u8]) -> io::Result<()> {
     let target = std::str::from_utf8(data).map_err(io::Error::other)?;
     let target = relative_path(target)?;
-    let directory = Dir::open_ambient_dir(parent(path)?, ambient_authority())?;
+    let directory = ScopedDirectory::open(parent(path)?)?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("missing remote symlink file name"))?;
-    DirExt::symlink(&directory, target, name)
+    directory.symlink(target, name)
 }
 
 pub(super) fn write_file(path: &Path, data: &[u8], executable: bool) -> io::Result<()> {
@@ -983,24 +982,19 @@ pub(super) fn write_file(path: &Path, data: &[u8], executable: bool) -> io::Resu
 }
 
 fn fetch(output: &Path, request: Fetch) -> io::Result<Vec<u8>> {
-    let mut builder = GlobSetBuilder::new();
+    let mut builder = PatternSetBuilder::new().literal_separator(true);
     for pattern in request.globs {
-        builder.add(
-            GlobBuilder::new(&pattern)
-                .literal_separator(true)
-                .build()
-                .map_err(io::Error::other)?,
-        );
+        builder = builder.add_pattern(&pattern);
     }
-    let patterns = builder.build().map_err(io::Error::other)?;
+    let patterns = builder.build()?;
     let mut files = Vec::new();
     let mut size = 0_u64;
-    for entry in jwalk::WalkDir::new(output).skip_hidden(false) {
-        let entry = entry.map_err(io::Error::other)?;
-        if !entry.file_type().is_file() {
+    for entry in DirectoryWalk::new(output.to_path_buf()).walk() {
+        let entry = entry?;
+        if !entry.is_file() {
             continue;
         }
-        let absolute = entry.path();
+        let absolute = entry.into_path();
         let path = absolute.strip_prefix(output).map_err(io::Error::other)?;
         if !patterns.is_match(path) {
             continue;

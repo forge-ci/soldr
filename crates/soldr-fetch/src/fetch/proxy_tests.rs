@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
 
 use super::catalogue_model::Part;
 use super::catalogue_transport::materialize_catalogue_part;
@@ -26,11 +26,11 @@ async fn spawn_upstream(body: impl Into<Arc<[u8]>>, delay: Duration) -> (String,
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
     let body = body.into();
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);
             let body = Arc::clone(&body);
-            tokio::spawn(async move {
+            kernal_api::rt::tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 2048];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -39,7 +39,7 @@ async fn spawn_upstream(body: impl Into<Arc<[u8]>>, delay: Duration) -> (String,
                         Ok(read) => request.extend_from_slice(&chunk[..read]),
                     }
                 }
-                tokio::time::sleep(delay).await;
+                kernal_api::rt::tokio::time::sleep(delay).await;
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -69,8 +69,10 @@ fn part() -> Part {
 }
 
 /// Start a proxy over `upstream`; returns its base URL, stats and store.
-async fn start_proxy(upstream: &str) -> (String, Arc<ProxyStats>, tempfile::TempDir) {
-    let store = tempfile::tempdir().unwrap();
+async fn start_proxy(
+    upstream: &str,
+) -> (String, Arc<ProxyStats>, kernal_api::fs::TemporaryDirectory) {
+    let store = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let proxy = Proxy::bind(
         "127.0.0.1:0".parse().unwrap(),
         store.path().to_path_buf(),
@@ -80,13 +82,13 @@ async fn start_proxy(upstream: &str) -> (String, Arc<ProxyStats>, tempfile::Temp
     .unwrap();
     let base = format!("http://{}", proxy.local_addr().unwrap());
     let stats = proxy.stats();
-    tokio::spawn(proxy.serve());
+    kernal_api::rt::tokio::spawn(proxy.serve());
     (base, stats, store)
 }
 
 /// One client download into a fresh client cache, returning the bytes.
 async fn client_download() -> Result<Vec<u8>, crate::core::SoldrError> {
-    let cache = tempfile::tempdir().unwrap();
+    let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(cache.path().join("parts")).unwrap();
     let asset = materialize_catalogue_part(cache.path(), &part()).await?;
     Ok(std::fs::read(asset.path()).unwrap())
@@ -112,8 +114,8 @@ fn walk(dir: &std::path::Path) -> usize {
     })
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -280,7 +282,7 @@ fn concurrent_misses_share_one_upstream_fetch() {
         let (upstream, count) = spawn_upstream(BODY, Duration::from_millis(300)).await;
         let (mirror, _stats, _store) = start_proxy(&upstream).await;
         let _env = MirrorEnv::set(&mirror, true);
-        let (a, b, c, d) = tokio::join!(
+        let (a, b, c, d) = kernal_api::rt::tokio::join!(
             client_download(),
             client_download(),
             client_download(),

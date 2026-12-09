@@ -12,7 +12,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 #[test]
 fn dedupe_links_extra_homes_and_deduplicates_duplicate_paths() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let base_home = root.path().join("base-rustup");
     let extra_home = root.path().join("extra-rustup");

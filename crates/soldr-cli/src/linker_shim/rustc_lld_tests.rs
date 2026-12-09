@@ -126,7 +126,7 @@ mod config_scan {
 
     #[test]
     fn a_parent_config_with_link_self_contained_is_doubt() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         write_config(
             temp.path(),
             "[build]\nrustflags = [\"-C\", \"link-self-contained=no\"]\n",
@@ -138,7 +138,7 @@ mod config_scan {
 
     #[test]
     fn linker_features_in_a_config_is_doubt() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         write_config(
             temp.path(),
             "[build]\nrustflags = [\"-Clinker-features=-lld\"]\n",
@@ -148,7 +148,7 @@ mod config_scan {
 
     #[test]
     fn a_config_argument_is_doubt() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         in_dir(temp.path(), || {
             assert!(mentions(&args(&[
                 "build",
@@ -165,7 +165,7 @@ mod config_scan {
 
     #[test]
     fn a_manifest_path_directory_config_is_doubt() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let project = temp.path().join("proj");
         write_config(
             &project,
@@ -186,7 +186,7 @@ mod config_scan {
 
     #[test]
     fn a_benign_config_leaves_the_shortcut_on() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         write_config(
             temp.path(),
             "[build]\njobs = 4\nrustflags = [\"-C\", \"opt-level=2\"]\n",

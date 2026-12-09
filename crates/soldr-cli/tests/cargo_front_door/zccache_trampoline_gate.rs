@@ -12,15 +12,15 @@ struct EntryEnv {
     /// soldr#3193: first field, so it drops first -- `broker stop` runs
     /// while the fixture HOME below still exists.
     _broker: common::BrokerHomeGuard,
-    cache_dir: tempfile::TempDir,
-    home_dir: tempfile::TempDir,
+    cache_dir: kernal_api::fs::TemporaryDirectory,
+    home_dir: kernal_api::fs::TemporaryDirectory,
     namespace: String,
 }
 
 impl EntryEnv {
     fn new(tag: &str) -> Self {
-        let cache_dir = tempfile::tempdir().expect("create temp cache dir");
-        let home_dir = tempfile::tempdir().expect("create temp home dir");
+        let cache_dir = kernal_api::fs::TemporaryDirectory::new().expect("create temp cache dir");
+        let home_dir = kernal_api::fs::TemporaryDirectory::new().expect("create temp home dir");
         Self {
             _broker: common::BrokerHomeGuard::new(cache_dir.path(), home_dir.path()),
             cache_dir,

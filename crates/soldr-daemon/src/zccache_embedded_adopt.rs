@@ -22,6 +22,7 @@
 //! the bootstrap's contexts, so both lanes missed every unit (soldr#3882).
 
 use super::*;
+use kernal_api::log::tracing;
 
 /// The daemon image's lineage label ([`image_lineage`]), set by the broker's
 /// service definition.
@@ -284,8 +285,12 @@ mod tests {
         root
     }
 
-    fn fixture() -> (tempfile::TempDir, SoldrPaths, std::path::PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
+    fn fixture() -> (
+        kernal_api::fs::TemporaryDirectory,
+        SoldrPaths,
+        std::path::PathBuf,
+    ) {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
         let parent = paths.cache.join("zccache").join("daemon-state");
         std::fs::create_dir_all(&parent).unwrap();
