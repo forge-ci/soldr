@@ -91,6 +91,10 @@ skip = [
     # derive_arbitrary (via zip 2.4's arbitrary feature chain) holds syn 2
     # while the proc-macro ecosystem moves to syn 3.
     { name = "syn" },
+    # flume 0.12.0 (via zackees/fjall 3.1.12, soldr#4705) pins spin 0.9 while
+    # the rest of the workspace uses spin 0.10. Pin the exception to 0.9.9 so
+    # any third version remains a ratchet failure.
+    { name = "spin", version = "=0.9.9" },
 ]
 
 # ---- rustls feature guard (soldr#3785) -----------------------------------

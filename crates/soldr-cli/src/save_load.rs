@@ -190,8 +190,17 @@ fn quiesce_embedded_state_before_save(cache_dir: &Path) -> Result<(), String> {
     if !archive_contains_embedded_cache(cache_dir, &embedded_root)? {
         return Ok(());
     }
+    quiesce_embedded_daemon(&paths, "soldr save")
+}
 
-    let sock = crate::daemon::server::server_sock_path(&paths);
+/// Checkpoint the embedded zccache service and wait for graceful daemon
+/// shutdown so on-disk store files are quiescent before snapshot export or
+/// store replacement (soldr#4707).
+pub(crate) fn quiesce_embedded_daemon(
+    paths: &crate::core::SoldrPaths,
+    caller_label: &str,
+) -> Result<(), String> {
+    let sock = crate::daemon::server::server_sock_path(paths);
     match crate::daemon::client::flush_caches(&sock) {
         Ok(report) if report.is_complete() => {}
         Ok(report) => Err(format!(
@@ -212,7 +221,7 @@ fn quiesce_embedded_state_before_save(cache_dir: &Path) -> Result<(), String> {
         }
     };
     let outcome = crate::daemon::lifecycle::wait_for_shutdown_responder(
-        &paths,
+        paths,
         &sock,
         responder,
         crate::daemon::lifecycle::GRACEFUL_SHUTDOWN_WAIT_TIMEOUT,
@@ -227,7 +236,7 @@ fn quiesce_embedded_state_before_save(cache_dir: &Path) -> Result<(), String> {
         ));
     }
     eprintln!(
-        "soldr save: embedded zccache state checkpointed and daemon generation {} quiesced",
+        "{caller_label}: embedded zccache state checkpointed and daemon generation {} quiesced",
         responder.generation
     );
     Ok(())

@@ -15,7 +15,8 @@
 
 use super::cook_hydrate_profile::hydrate_profile_name;
 use crate::cache_lib::cook_archive::{
-    self, compute_recipe_hash_proxy, extract_skip_existing, quarantine_artifact, sha_abbrev,
+    self, compute_recipe_hash_proxy, cook_cache_dir, detect_packed_cargo_home,
+    hydrate_via_unpacked_reflink, quarantine_artifact, sha_abbrev, unpacked_dir_for_sha,
     verify_sha256,
 };
 use crate::core::git::{branch_lineage, origin_url};
@@ -286,12 +287,23 @@ fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> 
     };
 
     let artifact = PathBuf::from(&path);
+    let cook_dir = cook_cache_dir(paths);
+    let unpacked_base = unpacked_dir_for_sha(&cook_dir, &sha256);
     let target_dir = resolve_target_dir(&manifest_dir, args);
     let (restore_outcome, restore_elapsed_ms) = timed_verified_extract(
-        || verify_sha256(&artifact, &sha256),
+        || {
+            if unpacked_base.is_dir() {
+                Ok(true)
+            } else {
+                verify_sha256(&artifact, &sha256)
+            }
+        },
         || {
             std::fs::create_dir_all(&target_dir).ok()?;
-            extract_skip_existing(&artifact, &target_dir).ok()
+            let (base_dir, report) =
+                hydrate_via_unpacked_reflink(&artifact, &cook_dir, &sha256, &target_dir).ok()?;
+            warn_if_cargo_home_mismatch(&base_dir);
+            Some(report)
         },
     );
     let report = match restore_outcome {
@@ -394,6 +406,33 @@ fn green_hydrate_prefix() -> String {
 
 fn yellow_warning_prefix() -> String {
     crate::color_choice::paint_stderr("soldr cook: warning:", crate::color_choice::YELLOW)
+}
+
+fn current_cargo_home() -> Option<PathBuf> {
+    if let Some(env_val) = std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(env_val));
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join(concat!(".car", "go")))
+}
+
+fn warn_if_cargo_home_mismatch(unpacked_base: &Path) {
+    let Some(packed) = detect_packed_cargo_home(unpacked_base) else {
+        return;
+    };
+    let Some(current) = current_cargo_home() else {
+        return;
+    };
+    let norm_packed = std::fs::canonicalize(&packed).unwrap_or(packed);
+    let norm_current = std::fs::canonicalize(&current).unwrap_or(current);
+    if norm_packed != norm_current {
+        eprintln!(
+            "{} cook archive built under CARGO_HOME={} but current CARGO_HOME={}; Cargo may rebuild dependencies (Dirty: the path to the source changed)",
+            yellow_warning_prefix(),
+            norm_packed.display(),
+            norm_current.display(),
+        );
+    }
 }
 
 /// Resolve auto-hydrate setting with the documented precedence.

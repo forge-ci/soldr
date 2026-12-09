@@ -20,15 +20,21 @@ pub mod cook_index;
 pub mod dir_footprint;
 pub mod gc;
 pub mod gc_policy;
+pub mod log_rotate;
 pub mod path_safety;
 pub mod pep517_gc;
 pub mod prune_target;
+pub mod reflink_tree;
 pub mod save;
+pub mod snapshot_store;
 pub mod state_db;
 pub mod state_store;
+pub mod state_store_exclusive;
+pub mod state_store_retention;
 pub mod strip_target;
 pub mod target_registry;
 pub mod trash_gc;
+pub mod verdict_gc;
 pub mod zstd_level;
 
 /// Directory for the auto-GC structured log (`~/.soldr/logs/auto-gc.log`).

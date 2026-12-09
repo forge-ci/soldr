@@ -218,3 +218,29 @@ runtime, so compile-runtime workers parked in the embedded cache's synchronous
 hit path (store-lock waits, artifact materialization) no longer delay the ACK.
 If the signature reappears, the broker log above says which side was late.
 
+## Linux RAM bounds & Dell NixOS companion knobs (soldr#4704, extending #4012)
+
+`soldr-daemon` runs a 2-second PSI + cgroup v2 headroom controller
+(`daemon::psi_memory_guard`) that lowers `zccache`'s in-memory budget via
+`set_max_memory_bytes()` and calls `mimalloc_pprof::purge_all(true)` whenever
+`memory.some >= 2.0` or effective cgroup/host headroom drops below 15%,
+restoring the default 384 MiB budget once pressure clears (`memory.some < 1.0`
+and headroom >= 25%). Archive streams (`save_archive`, `load_extract`,
+`cook_archive`) issue `posix_fadvise(POSIX_FADV_DONTNEED)` every 16 MiB and on
+close to avoid polluting the host page cache.
+
+On Dell NixOS fleet hosts, pair the in-daemon guard with a dedicated daemon
+cgroup slice and compressed swap so memory pressure hits `memory.high`
+gracefully before host OOM:
+
+- **Dedicated systemd daemon scope/slice**: `MemoryHigh=1G` (soft throttle
+  that raises cgroup `memory.pressure` PSI so `psi_memory_guard` evicts cold
+  zccache state and purges mimalloc pages cleanly) and `OOMScoreAdj=+300`
+  (prefer killing the disposable cache daemon over build workers or system
+  services if hard OOM occurs).
+- **Compressed swap (`zram` / `zswap` with `zstd`)**: enable `zramSwap`
+  (`algorithm = "zstd"`) or kernel `zswap.compressor=zstd` so cold daemon
+  pages compress ~3–4× instead of thrashing NVMe under transient compiler
+  spikes.
+
+

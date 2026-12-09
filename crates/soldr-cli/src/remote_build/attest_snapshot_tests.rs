@@ -311,3 +311,104 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
         vec![b'C'; 2048]
     );
 }
+
+#[test]
+fn snapshot_store_opens_sqlite_in_wal_with_synchronous_off() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = SnapshotStore::open(dir.path()).expect("open store");
+    let conn = store.db().expect("open db");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("journal_mode");
+    let synchronous: i64 = conn
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .expect("synchronous");
+    assert_eq!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "snapshots.sqlite3 must run in WAL mode (soldr#4704)"
+    );
+    assert_eq!(
+        synchronous, 0,
+        "snapshots.sqlite3 must run with synchronous=OFF (0) (soldr#4704)"
+    );
+}
+
+#[test]
+fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let store_root = root.path().join("store");
+    let src_target = root.path().join("src-target");
+    let bin_file = src_target.join("debug/build/demo/build-script-build");
+    fs::create_dir_all(bin_file.parent().expect("parent")).expect("mkdir");
+    fs::write(&bin_file, b"#!/bin/sh\necho ok\n").expect("write");
+    crate::platform::fs::permissions::restore_mode(&bin_file, Some(0o755)).expect("chmod");
+    let exact_ts = UNIX_EPOCH + Duration::new(1_700_123_456, 789_012_000);
+    let exact_ft = zccache::core::mtime::FileTime::from_system_time(exact_ts);
+    zccache::core::mtime::stamp_mtime(&bin_file, exact_ft).expect("stamp mtime");
+
+    let key = sample_key(&"deadbeef".repeat(5));
+
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let store_root = store_root.clone();
+        let src_target = src_target.clone();
+        let key = key.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let store = SnapshotStore::open(&store_root).expect("open store");
+            barrier.wait();
+            store.freeze(&src_target, &key, "main", SnapshotBackend::Auto, Some(1000))
+        }));
+    }
+
+    let mut frozen = Vec::new();
+    for h in handles {
+        frozen.push(
+            h.join()
+                .expect("join")
+                .expect("concurrent freeze must succeed"),
+        );
+    }
+    assert_eq!(frozen.len(), 4);
+    let key_id = frozen[0].key_id.clone();
+
+    // Zero leftover `.staging-*` directories under bases/.
+    let leftover: Vec<_> = fs::read_dir(store_root.join("bases"))
+        .expect("read bases")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(leftover.is_empty(), "zero leftover staging dirs allowed");
+
+    // Checkout writable delta and verify exact ns mtime + writable +x permissions.
+    let store = SnapshotStore::open(&store_root).expect("open store");
+    let checkout_dir = root.path().join("checkout-target");
+    store
+        .checkout_delta_layer_1(
+            &key_id,
+            &checkout_dir,
+            1024 * 1024,
+            SnapshotBackend::Auto,
+            Some(2000),
+        )
+        .expect("checkout writable");
+
+    let out_bin = checkout_dir.join("debug/build/demo/build-script-build");
+    let out_mtime = fs::metadata(&out_bin)
+        .expect("meta")
+        .modified()
+        .expect("mtime")
+        .duration_since(UNIX_EPOCH)
+        .expect("epoch");
+    assert_eq!(out_mtime.as_secs(), 1_700_123_456);
+    assert_eq!(out_mtime.subsec_nanos(), 789_012_000);
+    if let Some(mode) = crate::platform::fs::permissions::mode(&out_bin) {
+        assert_ne!(mode & 0o200, 0, "checked-out file must be writable");
+        assert_ne!(mode & 0o111, 0, "checked-out executable must keep +x");
+    }
+}

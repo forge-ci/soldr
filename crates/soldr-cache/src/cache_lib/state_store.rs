@@ -65,6 +65,15 @@ use std::ops::Deref;
 use std::path::Path;
 use std::time::Duration;
 
+pub use crate::cache_lib::state_store_exclusive::{
+    idle_wal_checkpoint_passive_in, DaemonExclusiveGuard, DAEMON_MMAP_SIZE_BYTES,
+};
+pub use crate::cache_lib::state_store_retention::{
+    reclaim_state_db_pages, reclaim_state_db_pages_in, reclaim_state_db_pages_with_limits,
+    validate_table_retention, PageReclaimReport, TableRetentionKind, TableRetentionSpec,
+    INCREMENTAL_VACUUM_PAGES, LEGACY_VACUUM_THRESHOLD_BYTES, TABLE_RETENTION_SPECS,
+};
+
 /// Busy timeout for correctness-critical openers: a writer waits up to
 /// this long for a concurrent writer's transaction to finish.
 pub const REQUIRED_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -89,21 +98,43 @@ pub fn state_db_open_count() -> u64 {
     OPEN_COUNT.with(|count| count.get())
 }
 
-/// Owns one SQLite connection to the shared state store. Derefs to
-/// [`Connection`] so call sites read as plain rusqlite code.
+enum StateDbInner {
+    Owned(Connection),
+    Exclusive(crate::cache_lib::state_store_exclusive::ExclusiveLease),
+}
+
+/// Owns one SQLite connection (or a leased handle to the daemon's single
+/// `locking_mode=EXCLUSIVE` connection, soldr#4704). Derefs to [`Connection`]
+/// so call sites read as plain rusqlite code.
 pub struct StateDbHandle {
-    conn: Connection,
+    inner: StateDbInner,
+}
+
+impl StateDbHandle {
+    /// True when this handle is leased from the process's active
+    /// [`DaemonExclusiveGuard`] rather than an independent connection.
+    #[must_use]
+    pub fn is_daemon_exclusive(&self) -> bool {
+        matches!(self.inner, StateDbInner::Exclusive(_))
+    }
 }
 
 impl Deref for StateDbHandle {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        &self.conn
+        match &self.inner {
+            StateDbInner::Owned(conn) => conn,
+            StateDbInner::Exclusive(lease) => lease,
+        }
     }
 }
 
 fn sqlite_io(error: rusqlite::Error) -> std::io::Error {
     std::io::Error::other(format!("sqlite: {}", describe_sqlite_error(&error)))
+}
+
+pub(crate) fn sqlite_io_pub(error: rusqlite::Error) -> std::io::Error {
+    sqlite_io(error)
 }
 
 /// True for the two `rusqlite::Error` shapes SQLite uses for write
@@ -168,8 +199,12 @@ pub fn open_state_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle> 
 pub fn open_state_db_in_memory() -> std::io::Result<StateDbHandle> {
     let mut conn = Connection::open_in_memory().map_err(sqlite_io)?;
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
+    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
+        .map_err(sqlite_io)?;
     ensure_schema(&conn).map_err(sqlite_io)?;
-    Ok(StateDbHandle { conn })
+    Ok(StateDbHandle {
+        inner: StateDbInner::Owned(conn),
+    })
 }
 
 /// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
@@ -200,7 +235,21 @@ fn retry_on_busy<T>(
     }
 }
 
+pub(crate) fn retry_on_busy_pub<T>(
+    busy: Duration,
+    op: impl FnMut() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    retry_on_busy(busy, op)
+}
+
 fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
+    if let Some(leased) = crate::cache_lib::state_store_exclusive::try_lease_exclusive(path, busy) {
+        let lease = leased?;
+        OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        return Ok(StateDbHandle {
+            inner: StateDbInner::Exclusive(lease),
+        });
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -212,6 +261,17 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     // can flip it back to the default deferred behavior.
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     conn.busy_timeout(busy).map_err(sqlite_io)?;
+    // soldr#4703: enable incremental auto-vacuum on brand-new databases before
+    // the first page is written so idle ticks can reclaim freed pages via
+    // `PRAGMA incremental_vacuum(256)` without a blocking full `VACUUM`.
+    retry_on_busy(busy, || {
+        let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if page_count == 0 {
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        }
+        Ok(())
+    })
+    .map_err(sqlite_io)?;
     // WAL lets readers and writers overlap. Defer disk barriers and
     // checkpoints to the daemon’s explicit persistence boundaries.
     let _mode: String = retry_on_busy(busy, || {
@@ -235,7 +295,17 @@ fn open_with(path: &Path, busy: Duration) -> std::io::Result<StateDbHandle> {
     }
     retry_on_busy(busy, || ensure_schema(&conn)).map_err(sqlite_io)?;
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    Ok(StateDbHandle { conn })
+    Ok(StateDbHandle {
+        inner: StateDbInner::Owned(conn),
+    })
+}
+
+pub(crate) fn ensure_schema_pub(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_schema(conn)
+}
+
+pub(crate) fn remove_legacy_redb_sibling_pub(path: &Path) {
+    remove_legacy_redb_sibling(path);
 }
 
 /// Every table in the shared store, created idempotently at open. One
@@ -260,8 +330,9 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
              value INTEGER NOT NULL
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS daemon_builds (
-             key   INTEGER PRIMARY KEY,
-             value BLOB NOT NULL
+             key           INTEGER PRIMARY KEY,
+             value         BLOB NOT NULL,
+             started_at_ms INTEGER
          );
          CREATE TABLE IF NOT EXISTS daemon_events (
              key        INTEGER PRIMARY KEY,
@@ -277,35 +348,56 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
              value BLOB NOT NULL
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS unit_memory_history (
-             key   TEXT PRIMARY KEY,
-             value BLOB NOT NULL
+             key        TEXT PRIMARY KEY,
+             value      BLOB NOT NULL,
+             updated_ms INTEGER
          ) WITHOUT ROWID;",
     )?;
-    ensure_event_session_index(conn)
+    ensure_indexed_column(
+        conn,
+        "daemon_events",
+        "session_id",
+        "daemon_events_by_session",
+    )?;
+    ensure_indexed_column(
+        conn,
+        "daemon_builds",
+        "started_at_ms",
+        "daemon_builds_by_started",
+    )?;
+    ensure_indexed_column(
+        conn,
+        "unit_memory_history",
+        "updated_ms",
+        "unit_memory_history_by_updated",
+    )
 }
 
-/// soldr#4354: `daemon_events.session_id` lets a build's events be read by
-/// index instead of decoding the whole table. Stores created before the
-/// column get it added here. `NULL` marks a row not yet indexed (written by
-/// an older binary); readers still decode those, and the daemon backfills
-/// them once at startup.
-fn ensure_event_session_index(conn: &Connection) -> rusqlite::Result<()> {
+/// Idempotently add an indexed `INTEGER` column to an existing table
+/// (soldr#4354 `daemon_events.session_id`, soldr#4703
+/// `daemon_builds.started_at_ms` and `unit_memory_history.updated_ms`).
+fn ensure_indexed_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    index: &str,
+) -> rusqlite::Result<()> {
     let has_column: bool = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('daemon_events') WHERE name = 'session_id'",
+        &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"),
         [],
         |row| row.get::<_, i64>(0).map(|count| count > 0),
     )?;
     if !has_column {
-        match conn.execute_batch("ALTER TABLE daemon_events ADD COLUMN session_id INTEGER") {
+        match conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER")) {
             Ok(()) => {}
             // Another process added it between the check and the ALTER.
             Err(error) if error.to_string().contains("duplicate column") => {}
             Err(error) => return Err(error),
         }
     }
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS daemon_events_by_session ON daemon_events(session_id)",
-    )
+    conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {index} ON {table}({column})"
+    ))
 }
 
 /// Delete a legacy redb store sitting beside the SQLite file. One-time
@@ -531,6 +623,20 @@ mod tests {
         assert_eq!(count, 2, "both a's and b's rows must be present");
     }
 
+    #[test]
+    fn fresh_state_db_enables_incremental_auto_vacuum() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("state.sqlite3");
+        let handle = open_state_db(&db_path).expect("open");
+        let mode: i64 = handle
+            .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+            .expect("pragma auto_vacuum");
+        assert_eq!(
+            mode, 2,
+            "fresh state.sqlite3 must enable PRAGMA auto_vacuum = INCREMENTAL (2)"
+        );
+    }
+
     /// RED -> GREEN for soldr#4684: concurrent cold opens on a brand-new
     /// `state.sqlite3` (e.g. daemon startup racing `TargetRegistry::open`
     /// against `UnitMemoryHistory::load_stored` or `EventBatcher`) must never
@@ -573,3 +679,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_store_retention_tests.rs"]
+mod retention_tests;

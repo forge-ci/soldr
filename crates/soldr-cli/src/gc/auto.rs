@@ -28,7 +28,8 @@ use schedule::{auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touc
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const AUTO_GC_DISABLE_ENV_VAR: &str = "SOLDR_AUTO_GC_DISABLED";
 /// Retain daemon event rows for 30 days when no daemon owns this root.
-const DAEMON_EVENT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const DAEMON_EVENT_TTL_MS: i64 =
+    crate::cache_lib::gc_policy::DAEMON_EVENTS_FULL_AGE.as_millis() as i64;
 /// soldr#1900: age at which an entry under `<cache>/tmp` is reclaimed.
 ///
 /// Scratch is pinned to the cache volume so it can be swept from one place

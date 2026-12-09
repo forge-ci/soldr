@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime};
 mod activity;
 mod persistence;
 mod retired_status;
+mod state_db_purge;
 mod toolchain_backfill;
 pub use activity::MaintenanceActivity;
 use persistence::{
@@ -35,7 +36,6 @@ use persistence::{
 
 pub const PRESSURE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub const FULL_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const EVENT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 // soldr#3079: the shared soldr-owned staleness gate, not a copy of it.
 const PRESSURE_STALE_AGE: Duration = crate::cache_lib::gc_policy::STALENESS_GATE;
 const FULL_STALE_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -104,6 +104,9 @@ pub struct MaintenanceStatus {
     pub trash: ComponentOutcome,
     pub workspace_targets: ComponentOutcome,
     pub daemon_events: ComponentOutcome,
+    /// Verdict store (`<root>/verdicts/`) GC outcome (soldr#4703).
+    #[serde(default)]
+    pub verdicts: ComponentOutcome,
     pub legacy_zccache: ComponentOutcome,
     /// Toolchain store dedupe backfill and unreferenced-object GC (soldr#4518).
     /// Absent in status files written before this field existed.
@@ -156,6 +159,7 @@ impl MaintenanceStatus {
             trash: ComponentOutcome::default(),
             workspace_targets: ComponentOutcome::default(),
             daemon_events: ComponentOutcome::default(),
+            verdicts: ComponentOutcome::default(),
             legacy_zccache: ComponentOutcome::default(),
             toolchain_store: ComponentOutcome::default(),
             retired_store_bytes: None,
@@ -286,6 +290,7 @@ fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
             &status.trash,
             &status.workspace_targets,
             &status.daemon_events,
+            &status.verdicts,
             &status.legacy_zccache,
             &status.toolchain_store,
         ]
@@ -377,6 +382,7 @@ async fn run_once_with_lease_state(
                 kind,
                 now,
                 do_pressure_cleanup,
+                scheduled,
                 force_toolchain_backfill,
                 &shutdown,
             )
@@ -409,6 +415,7 @@ fn apply_local_outcomes(
     status.trash = local.trash;
     status.workspace_targets = local.workspace_targets;
     status.daemon_events = local.daemon_events;
+    status.verdicts = local.verdicts;
     status.legacy_zccache = local.legacy_zccache;
     status.toolchain_store = local.toolchain_store;
     if local_components_succeeded(status) {
@@ -643,16 +650,22 @@ struct LocalOutcomes {
     trash: ComponentOutcome,
     workspace_targets: ComponentOutcome,
     daemon_events: ComponentOutcome,
+    verdicts: ComponentOutcome,
     legacy_zccache: ComponentOutcome,
     toolchain_store: ComponentOutcome,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal maintenance worker entry point"
+)]
 fn run_local_components(
     paths: &SoldrPaths,
     db_path: &Path,
     kind: MaintenanceKind,
     now: SystemTime,
-    _pressure: bool,
+    pressure: bool,
+    scheduled: bool,
     force_toolchain_backfill: bool,
     shutdown: &ShutdownSignal,
 ) -> LocalOutcomes {
@@ -751,12 +764,19 @@ fn run_local_components(
         }
     }
     if has_action("daemon_events") {
-        let cutoff = unix_millis(now).saturating_sub(EVENT_RETENTION.as_millis() as i64);
-        match db::prune_events_older_than(db_path, cutoff) {
-            Ok(removed) => out.daemon_events.items_removed = removed,
-            Err(error) => out.daemon_events.error = Some(error.to_string()),
+        // Defer scheduled background table pruning on the immediate t=0 startup
+        // tick so fresh daemon bringup never races immediate CLI queries (e.g.
+        // `soldr logs show`), while explicit `run_once` / `run_manual_root`
+        // passes and all subsequent 5-minute idle ticks purge immediately.
+        let run_db_purge =
+            !scheduled || read_status(paths).is_some() || read_last_full_attempt(paths).is_some();
+        if run_db_purge {
+            out.daemon_events = state_db_purge::run_idle_state_db_purge(
+                paths, db_path, kind, now, pressure, shutdown,
+            );
         }
     }
+    out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
     out
 }
 

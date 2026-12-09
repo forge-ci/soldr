@@ -74,7 +74,7 @@ use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -109,6 +109,13 @@ const CHANNEL_CAPACITY: usize = 4096;
 /// overflow the entry with the oldest last-observed timestamp is
 /// evicted; its finalization then falls back to the state-DB scan.
 const MAX_TRACKED_SESSIONS: usize = 128;
+
+/// Upper bound on per-unit compile events (`CompileStart` / `CompileEnd`) kept
+/// in the daemon's in-memory diagnostic ring buffer (soldr#4703).
+/// `CompileStart` rows are no longer persisted to `state.sqlite3`, cutting
+/// SQLite event write volume in half while keeping recent per-unit compile
+/// lifecycle events inspectable in memory.
+const MAX_RECENT_COMPILE_EVENTS: usize = 1024;
 
 /// Upper bound on rows retained in memory while the state DB refuses
 /// writes (soldr#3688). Past this the oldest rows are dropped and counted
@@ -194,6 +201,7 @@ impl SessionAggregate {
 }
 
 type SessionAggregates = Arc<Mutex<HashMap<u64, SessionAggregate>>>;
+type RecentCompileEvents = Arc<Mutex<VecDeque<Event>>>;
 
 /// The synchronous persistence operation, owned by the single writer thread
 /// (soldr#4344). It is injectable so the retention contract can be tested
@@ -246,7 +254,12 @@ impl BatchSink for PersistentWriter {
             }
         };
         write_batch_on(&handle, batch)?;
-        self.conn = Some(handle);
+        // soldr#4704: when leased from `DaemonExclusiveGuard`, release the
+        // lease immediately so sibling daemon tasks can share the single
+        // exclusive connection without waiting for `WRITER_IDLE_CLOSE`.
+        if !handle.is_daemon_exclusive() {
+            self.conn = Some(handle);
+        }
         Ok(())
     }
 
@@ -266,9 +279,15 @@ impl BatchSink for PersistentWriter {
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
             .map_err(std::io::Error::other)?;
         if busy != 0 {
+            if conn.is_daemon_exclusive() {
+                self.conn = None;
+            }
             return Err(std::io::Error::other(
                 "state database WAL checkpoint was blocked",
             ));
+        }
+        if conn.is_daemon_exclusive() {
+            self.conn = None;
         }
         soldr_platform::durability::record_published(db_path);
         Ok(())
@@ -396,6 +415,10 @@ pub struct EventBatcher {
     /// entry via [`take_session_aggregate`](Self::take_session_aggregate)
     /// instead of scanning the whole `daemon_events` table.
     aggregates: SessionAggregates,
+    /// soldr#4703: bounded in-memory ring buffer for fine-grained per-unit
+    /// compile events (`CompileStart` / `CompileEnd`). `CompileStart` rows
+    /// live here and in `aggregates` rather than bloating `state.sqlite3`.
+    recent_compile_events: RecentCompileEvents,
     stats: Arc<BatcherStats>,
 }
 
@@ -429,8 +452,17 @@ impl EventBatcher {
         Self {
             tx,
             aggregates: Arc::new(Mutex::new(HashMap::new())),
+            recent_compile_events: Arc::new(Mutex::new(VecDeque::with_capacity(
+                MAX_RECENT_COMPILE_EVENTS,
+            ))),
             stats,
         }
+    }
+
+    /// Snapshot of recent per-unit compile events (`CompileStart` / `CompileEnd`)
+    /// retained in the daemon's bounded in-memory ring buffer (soldr#4703).
+    pub fn recent_compile_events(&self) -> Vec<Event> {
+        self.recent_compile_events.lock().iter().cloned().collect()
     }
 
     /// Total rows dropped since start because the state DB stayed
@@ -457,6 +489,22 @@ impl EventBatcher {
     /// events.
     pub async fn record(&self, event: Event) -> Result<(), EventBatcherError> {
         self.observe_for_aggregate(&event);
+        if matches!(event.kind, EventKind::CompileStart | EventKind::CompileEnd) {
+            let mut ring = self.recent_compile_events.lock();
+            if ring.len() >= MAX_RECENT_COMPILE_EVENTS {
+                ring.pop_front();
+            }
+            ring.push_back(event.clone());
+        }
+        // soldr#4703: stop persisting redundant `CompileStart` rows to SQLite
+        // (they accounted for ~48.9% of the 4.23M-row table). In-memory
+        // `SessionAggregate` and `recent_compile_events` still observe them.
+        if matches!(event.kind, EventKind::CompileStart) {
+            if self.tx.is_closed() {
+                return Err(EventBatcherError("event batcher drain task stopped".into()));
+            }
+            return Ok(());
+        }
         if self.tx.send(BatcherCmd::Insert(event)).await.is_err() {
             return Err(EventBatcherError("event batcher drain task stopped".into()));
         }

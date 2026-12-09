@@ -12,6 +12,7 @@ pub mod contention;
 pub mod delivery_probe;
 pub mod identity;
 pub mod links;
+pub mod page_cache;
 pub mod permissions;
 pub mod positioned_io;
 pub mod replace;

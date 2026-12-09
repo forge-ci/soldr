@@ -564,3 +564,11 @@ slow-timeout = { period = "60s", terminate-after = 5, grace-period = "30s" }
 path = "junit.xml"
 report-name = "soldr-target-run"
 store-failure-output = true
+
+# Explicit-only performance proof tests (`perf` category, soldr#4703).
+# Every test in `crates/soldr-cli/tests/perf/` is `#[ignore]`d so default
+# `cargo test`, `cargo nextest run`, and `soldr ci-test` never execute them.
+# Run explicitly with `soldr cargo nextest run --profile perf`.
+[profile.perf]
+default-filter = "binary(perf)"
+fail-fast = false

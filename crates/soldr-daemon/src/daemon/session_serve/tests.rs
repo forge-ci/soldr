@@ -212,17 +212,30 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
             let events = crate::daemon::db::list_events_for_session(&db_path, SESSION_ID)
                 .expect("list build-history events");
             let kinds: Vec<EventKind> = events.iter().map(|event| event.kind.clone()).collect();
+            // soldr#4703: CompileStart is no longer persisted to SQLite (kept
+            // in EventBatcher's bounded in-memory ring buffer); CompileEnd is
+            // persisted and carries the duration `builds slow` ranks by.
             assert_eq!(
                 kinds,
-                [EventKind::CompileStart, EventKind::CompileEnd],
-                "a SESSION compile records one CompileStart and one CompileEnd"
+                [EventKind::CompileEnd],
+                "a SESSION compile persists CompileEnd to SQLite"
             );
             for event in &events {
                 assert_eq!(event.crate_name.as_deref(), Some("soldr_session_e2e"));
             }
             assert!(
-                events[1].duration_us.is_some(),
+                events[0].duration_us.is_some(),
                 "CompileEnd carries the duration `builds slow` ranks by"
+            );
+            let in_mem_kinds: Vec<EventKind> = batcher
+                .recent_compile_events()
+                .into_iter()
+                .map(|event| event.kind)
+                .collect();
+            assert_eq!(
+                in_mem_kinds,
+                [EventKind::CompileStart, EventKind::CompileEnd],
+                "in-memory ring buffer retains both CompileStart and CompileEnd"
             );
         });
 }

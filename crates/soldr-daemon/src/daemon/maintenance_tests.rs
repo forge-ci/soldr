@@ -503,6 +503,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         SystemTime::now(),
         true,
         false,
+        false,
         &shutdown,
     );
     assert_eq!(outcomes.workspace_targets, ComponentOutcome::default());
@@ -529,6 +530,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
         MaintenanceKind::Full,
         SystemTime::now(),
         true,
+        false,
         false,
         &shutdown,
     );
@@ -595,6 +597,7 @@ fn status_attempted_at(attempted_at_ms: i64) -> MaintenanceStatus {
         trash: ComponentOutcome::default(),
         workspace_targets: ComponentOutcome::default(),
         daemon_events: ComponentOutcome::default(),
+        verdicts: ComponentOutcome::default(),
         legacy_zccache: ComponentOutcome::default(),
         toolchain_store: ComponentOutcome::default(),
         retired_store_bytes: None,

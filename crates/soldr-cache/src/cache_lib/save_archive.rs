@@ -627,7 +627,10 @@ fn write_delta_archive(
 /// only on success. A failed save leaves any previous archive intact, and
 /// the temp file is removed when dropped, so no partial archive remains for
 /// a CI cache step to upload.
-fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> Result<()> {
+fn write_archive_file<T>(
+    out: &Path,
+    write: impl FnOnce(soldr_platform::fs::page_cache::PageCacheFile) -> Result<T>,
+) -> Result<()> {
     let parent = match out.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -643,9 +646,11 @@ fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> R
     }
     let tmp = builder.tempfile_in(parent).map_err(|e| io(parent, e))?;
     let handle = tmp.reopen().map_err(|e| io(tmp.path(), e))?;
-    write(handle)?;
+    write(soldr_platform::fs::page_cache::PageCacheFile::new(handle))?;
     soldr_platform::durability::sync_before_publish(tmp.as_file())
         .map_err(|e| io(tmp.path(), e))?;
+    // soldr#4704: evict archive bytes from Linux page cache on close.
+    let _ = soldr_platform::fs::page_cache::drop_page_cache_file(tmp.as_file());
     // Replacing an existing archive keeps that archive's mode.
     if let Some(existing) = soldr_platform::fs::permissions::mode(out) {
         soldr_platform::fs::permissions::restore_mode(tmp.path(), Some(existing & 0o7777))
@@ -657,7 +662,9 @@ fn write_archive_file<T>(out: &Path, write: impl FnOnce(File) -> Result<T>) -> R
 }
 
 pub fn read_manifest_from_archive(archive: &Path) -> Result<Manifest> {
-    let in_file = File::open(archive).map_err(|e| io(archive, e))?;
+    let in_file = soldr_platform::fs::page_cache::PageCacheFile::new(
+        File::open(archive).map_err(|e| io(archive, e))?,
+    );
     let buf = BufReader::with_capacity(16 * 1024 * 1024, in_file);
     let zstd_reader = kernal_api::archive::streaming::ZstdDecoder::new(buf).map_err(SaveLoadError::Zstd)?;
     let mut tar_reader = kernal_api::archive::streaming::TarArchive::new(zstd_reader);

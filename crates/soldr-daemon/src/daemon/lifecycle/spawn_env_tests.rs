@@ -32,6 +32,25 @@ fn cache_size_names_are_forwarded() {
 }
 
 #[test]
+fn shared_dir_env_is_forwarded() {
+    // soldr#4707: zccache-daemon-core reads ZCCACHE_SHARED_DIR inside the daemon.
+    assert!(forwarded(zccache::artifact::SHARED_DIR_ENV));
+    let vars = [
+        (zccache::artifact::SHARED_DIR_ENV, "/mnt/shared-zccache"),
+        ("ZCCACHE_DISABLE", "1"),
+    ]
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    let kept = filter_forwarded_env(vars);
+    assert_eq!(
+        kept,
+        vec![(
+            OsString::from(zccache::artifact::SHARED_DIR_ENV),
+            OsString::from("/mnt/shared-zccache")
+        )]
+    );
+}
+
+#[test]
 fn zccache_disable_is_not_forwarded() {
     assert!(!forwarded("ZCCACHE_DISABLE"));
 }
