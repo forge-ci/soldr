@@ -7,6 +7,7 @@ ownership or manifest condition exits non-zero.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,19 @@ from test_cache_budget import (
     write_listing,
     write_manifest,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runner_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep hosted-budget advisory tests deterministic on Forge Dell runners."""
+    for key in list(os.environ):
+        if key.startswith("FORGE_") or key in {
+            "RUNNER_ENVIRONMENT",
+            "RUNNER_NAME",
+            "RUNNER_LABELS",
+            "OBS_RUNNER_STATE",
+        }:
+            monkeypatch.delenv(key, raising=False)
 
 
 def fake_live_gh(listing: list[dict], calls: list[list[str]]):

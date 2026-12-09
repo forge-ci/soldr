@@ -121,7 +121,8 @@ import pathlib
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+import urllib.request
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -151,6 +152,83 @@ MANIFEST = REPO_ROOT / "ci" / "cache-ownership.json"
 DEFAULT_REPO = "zackees/soldr"
 
 GIB = 1024**3
+# CACHE-042: Forge CI runners assume a 50 GiB cache budget ceiling (unless
+# `[cache].forge-budget` declares another size). GitHub-hosted runners keep
+# enforcing `[cache].budget` (9.5 GiB) and per-family limits strictly.
+FORGE_DEFAULT_BUDGET_BYTES = 50 * GIB
+_FORGE_ENV_KEYS: tuple[str, ...] = (
+    "FORGE_REPO_CACHE",
+    "FORGE_REPO_CACHE_SKIPPED",
+    "FORGE_FALLBACK_CACHE",
+    "FORGE_CARGO_MIRROR_CONFIG",
+    "FORGE_LEASE_ID",
+    "OBS_RUNNER_STATE",
+)
+_FORGE_RUNNER_PREFIXES: tuple[str, ...] = ("dell-", "forge-pool-", "forge-quick-")
+_FORGE_EXACT_LABELS: frozenset[str] = frozenset({"forge-pool", "forge-quick"})
+_TRUTHY_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_FALSY_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
+
+
+def _parse_runner_labels(raw: str) -> tuple[str, ...]:
+    text = raw.strip()
+    if not text:
+        return ()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return tuple(
+                    item.strip().lower()
+                    for item in parsed
+                    if isinstance(item, str) and item.strip()
+                )
+        except ValueError:
+            pass
+    return tuple(tok.lower() for tok in re.split(r"[\s,]+", text) if tok)
+
+
+def _has_forge_markers(env: Mapping[str, str]) -> bool:
+    if any(k.startswith("FORGE_NODE_CACHE") and v.strip() for k, v in env.items()):
+        return True
+    if any(env.get(k, "").strip() for k in _FORGE_ENV_KEYS):
+        return True
+    if env.get("RUNNER_NAME", "").strip().lower().startswith(_FORGE_RUNNER_PREFIXES):
+        return True
+    labels = _parse_runner_labels(env.get("RUNNER_LABELS", ""))
+    return any(
+        label in _FORGE_EXACT_LABELS or label.startswith(("lease:", "lease-"))
+        for label in labels
+    )
+
+
+def is_forge_ci_env(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when the runner environment indicates a Forge CI runner.
+
+    GitHub-hosted runners (`RUNNER_ENVIRONMENT=github-hosted`) always return
+    False so they enforce the strict 9.5 GiB Actions Cache ceiling and
+    per-family limits.
+    """
+    mapping = os.environ if env is None else env
+    if mapping.get("RUNNER_ENVIRONMENT", "").strip().lower() == "github-hosted":
+        return False
+    explicit = mapping.get("FORGE_CI", "").strip().lower()
+    if explicit in _TRUTHY_STRINGS:
+        return True
+    if explicit in _FALSY_STRINGS:
+        return False
+    return _has_forge_markers(mapping)
+
+
+def forge_budget_bytes(manifest: dict) -> int:
+    """The Forge CI cache ceiling: `[cache].forge-budget` if declared, else 50 GiB."""
+    budget = manifest.get("budget") if isinstance(manifest, dict) else None
+    if isinstance(budget, dict):
+        override = budget.get("forge_fail_total_bytes")
+        if isinstance(override, int) and override > 0:
+            return override
+    return FORGE_DEFAULT_BUDGET_BYTES
+
 
 # Retired Swatinem/rust-cache shared-key namespaces: nothing writes these any
 # more, so any entry still carrying one of these prefixes is pure waste.
@@ -355,12 +433,116 @@ def load_from_json(path: pathlib.Path) -> Listing:
     return Listing(entries, usage if isinstance(usage, int) else None)
 
 
+def _github_token() -> str:
+    return (
+        os.environ.get("GH_TOKEN", "").strip()
+        or os.environ.get("GITHUB_TOKEN", "").strip()
+    )
+
+
+def _github_api_request(method: str, url: str, token: str) -> str:
+    """In-process GitHub REST API request via stdlib urllib.
+
+    Avoids spawning the ~65 MiB Go `gh` binary on memory-tight `forge-quick`
+    containers (256 MiB cgroup cap, where Runner.Worker + Runner.Listener
+    consume ~184 MiB before the step starts).
+    """
+    req = urllib.request.Request(
+        url,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "soldr-check-cache-budget",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return response.read().decode("utf-8")
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    for idx, token in enumerate(args):
+        if token == flag and idx + 1 < len(args):
+            return args[idx + 1]
+    return None
+
+
+def _gh_api_cache_list(repo: str, limit: int, token: str) -> str:
+    """Paginated `GET /repos/{repo}/actions/caches` shaped like `gh cache list --json`."""
+    rows: list[dict] = []
+    per_page = 100
+    page = 1
+    while len(rows) < limit:
+        url = f"https://api.github.com/repos/{repo}/actions/caches?per_page={per_page}&page={page}"
+        payload = json.loads(_github_api_request("GET", url, token))
+        caches = payload.get("actions_caches") if isinstance(payload, dict) else None
+        if not isinstance(caches, list) or not caches:
+            break
+        for item in caches:
+            if not isinstance(item, dict):
+                continue
+            rows.append(
+                {
+                    "id": item.get("id"),
+                    "key": item.get("key"),
+                    "ref": item.get("ref"),
+                    "sizeInBytes": item.get("size_in_bytes"),
+                    "createdAt": item.get("created_at"),
+                    "lastAccessedAt": item.get("last_accessed_at"),
+                }
+            )
+            if len(rows) >= limit:
+                break
+        if len(caches) < per_page:
+            break
+        page += 1
+    return json.dumps(rows)
+
+
+def _try_direct_github_api(args: list[str], token: str) -> str | None:
+    if args[:2] == ["cache", "list"]:
+        repo = _flag_value(args, "--repo")
+        if not repo:
+            return None
+        raw_limit = _flag_value(args, "--limit") or "1000"
+        limit = int(raw_limit) if raw_limit.isdigit() else 1000
+        return _gh_api_cache_list(repo, limit, token)
+    if args[:2] == ["cache", "delete"] and len(args) >= 3:
+        repo = _flag_value(args, "--repo")
+        if not repo:
+            return None
+        cache_id = args[2]
+        _github_api_request(
+            "DELETE",
+            f"https://api.github.com/repos/{repo}/actions/caches/{cache_id}",
+            token,
+        )
+        return ""
+    if len(args) == 2 and args[0] == "api":
+        endpoint = args[1].lstrip("/")
+        return _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
+    if len(args) == 4 and args[0] == "api" and args[2:] == ["--jq", ".state"]:
+        endpoint = args[1].lstrip("/")
+        payload = json.loads(
+            _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
+        )
+        state = payload.get("state") if isinstance(payload, dict) else ""
+        return str(state or "")
+    return None
+
+
 def run_gh(args: list[str]) -> str:
-    """Run `gh <args>` and return stdout. Raises on any failure.
+    """Run `gh <args>` (or equivalent in-process REST call) and return stdout.
 
     Kept as its own function so tests can monkeypatch exactly this call to
     simulate a missing/broken `gh` without touching the network.
     """
+    token = _github_token()
+    if token:
+        direct = _try_direct_github_api(args, token)
+        if direct is not None:
+            return direct
     result = run_captured(["gh", *args], capture_output=True, text=True, check=True)
     return result.stdout
 
@@ -468,9 +650,20 @@ def load_manifest(path: pathlib.Path) -> dict:
 
 
 def budget_problems(  # noqa: C901
-    manifest_path: pathlib.Path, manifest: dict, entries: list[CacheEntry]
+    manifest_path: pathlib.Path,
+    manifest: dict,
+    entries: list[CacheEntry],
+    *,
+    forge_ci: bool = False,
 ) -> list[str]:
-    """Every budget failure for `entries` under `manifest['budget']`."""
+    """Every budget failure for `entries` under `manifest['budget']`.
+
+    On GitHub-hosted runners (`forge_ci=False`), enforces every per-family
+    allocation and `fail_total_bytes` (`[cache].budget`, 9.5 GiB). On Forge CI
+    (`forge_ci=True`, CACHE-042), skips the 9.5 GiB per-family allocations and
+    enforces the 50 GiB Forge ceiling (or `[cache].forge-budget`) while still
+    flagging unregistered producers.
+    """
     if not isinstance(manifest, dict):
         return [f"{manifest_path} must contain a JSON object"]
     budget = manifest.get("budget")
@@ -503,40 +696,52 @@ def budget_problems(  # noqa: C901
             "PR that adds the producer."
         )
 
-    for family in sorted(parsed, key=lambda f: f.family_id):
-        family_id, spec = family.family_id, family.spec
-        if spec is None:
-            problems.append(f"family {family_id!r} is not an object")
-            continue
-        max_bytes = spec.get("max_bytes")
-        if not isinstance(max_bytes, int):
-            problems.append(f"family {family_id!r} has no integer 'max_bytes'")
-            continue
-        used = sum(e.size_bytes for e in grouping.entries_of(family_id))
-        if used > max_bytes:
-            problems.append(
-                f"family {family_id!r} uses {used / GIB:.2f} GiB, over its "
-                f"{max_bytes / GIB:.2f} GiB budget"
-            )
+    if not forge_ci:
+        for family in sorted(parsed, key=lambda f: f.family_id):
+            family_id, spec = family.family_id, family.spec
+            if spec is None:
+                problems.append(f"family {family_id!r} is not an object")
+                continue
+            max_bytes = spec.get("max_bytes")
+            if not isinstance(max_bytes, int):
+                problems.append(f"family {family_id!r} has no integer 'max_bytes'")
+                continue
+            used = sum(e.size_bytes for e in grouping.entries_of(family_id))
+            if used > max_bytes:
+                problems.append(
+                    f"family {family_id!r} uses {used / GIB:.2f} GiB, over its "
+                    f"{max_bytes / GIB:.2f} GiB budget"
+                )
 
-    if isinstance(fail_total_bytes, int):
-        total_bytes = sum(e.size_bytes for e in entries)
-        if total_bytes > fail_total_bytes:
+    total_bytes = sum(e.size_bytes for e in entries)
+    if forge_ci:
+        ceiling = forge_budget_bytes(manifest)
+        if total_bytes > ceiling:
             problems.append(
-                f"total repository Actions-cache usage {total_bytes / GIB:.2f} "
-                f"GiB exceeds fail_total_bytes {fail_total_bytes / GIB:.2f} GiB"
+                f"total repository cache usage {total_bytes / GIB:.2f} GiB "
+                f"exceeds Forge CI ceiling {ceiling / GIB:.2f} GiB"
             )
+    elif isinstance(fail_total_bytes, int) and total_bytes > fail_total_bytes:
+        problems.append(
+            f"total repository Actions-cache usage {total_bytes / GIB:.2f} "
+            f"GiB exceeds fail_total_bytes {fail_total_bytes / GIB:.2f} GiB"
+        )
 
     return problems
 
 
-def check(manifest_path: pathlib.Path, entries: list[CacheEntry]) -> list[str]:
+def check(
+    manifest_path: pathlib.Path,
+    entries: list[CacheEntry],
+    *,
+    forge_ci: bool = False,
+) -> list[str]:
     """Every budget failure, as actionable lines. Empty means it holds."""
     try:
         manifest = load_manifest(manifest_path)
     except (OSError, json.JSONDecodeError) as error:
         return [f"cannot read {manifest_path}: {error}"]
-    return budget_problems(manifest_path, manifest, entries)
+    return budget_problems(manifest_path, manifest, entries, forge_ci=forge_ci)
 
 
 # ---------------------------------------------------------------------------
@@ -545,7 +750,11 @@ def check(manifest_path: pathlib.Path, entries: list[CacheEntry]) -> list[str]:
 
 
 def build_table(
-    budget: dict, entries: list[CacheEntry], usage_bytes: int | None
+    budget: dict,
+    entries: list[CacheEntry],
+    usage_bytes: int | None,
+    *,
+    forge_ci: bool = False,
 ) -> str:
     """The pass-or-fail table printed on every run."""
     families = budget.get("families")
@@ -586,6 +795,9 @@ def build_table(
         lines.append(f"  ({len(unmatched)} unregistered {noun} not shown above)")
     if usage_bytes is not None:
         lines.append(f"actions/cache/usage reports {usage_bytes / GIB:.2f} GiB active")
+    if forge_ci:
+        ceiling = forge_budget_bytes({"budget": budget})
+        lines.append(f"forge-ci budget ceiling: {ceiling / GIB:.2f} GiB (CACHE-042)")
     return "\n".join(lines)
 
 
@@ -1103,12 +1315,63 @@ def closed_pr_candidates(
     return closed
 
 
+def _protected_main_ids(live: list[CacheEntry], policy: str) -> set[int]:
+    if policy not in ("newest-per-lineage", "newest"):
+        return set()
+    newest: dict[str, CacheEntry] = {}
+    for entry in (e for e in live if e.ref == "refs/heads/main"):
+        lineage = lineage_of(entry.key) if policy != "newest" else ""
+        current = newest.get(lineage)
+        if current is None or (entry.created_at or "") > (current.created_at or ""):
+            newest[lineage] = entry
+    return {id(entry) for entry in newest.values()}
+
+
+def forge_budget_eviction_candidates(
+    entries: list[CacheEntry],
+    families: list[Family],
+    excluded: set[int],
+    now: datetime.datetime,
+    ceiling_bytes: int,
+) -> list[CacheEntry]:
+    """On Forge CI, only evict evictable entries when total usage exceeds `ceiling_bytes`."""
+    remaining = sum(e.size_bytes for e in entries if id(e) not in excluded)
+    if remaining <= ceiling_bytes:
+        return []
+    grouping = group_by_family(entries, families)
+    pool: list[CacheEntry] = []
+    for group in sorted(grouping.groups, key=lambda g: g.family.family_id):
+        spec = group.family.spec
+        policy = spec.get("evict") if spec is not None else None
+        if policy not in EVICT_POLICIES:
+            continue
+        live = [e for e in group.entries if id(e) not in excluded]
+        protected = _protected_main_ids(live, policy)
+        pool.extend(
+            e
+            for e in live
+            if id(e) not in protected
+            and (e.ref == "refs/heads/main" or pr_number_of(e) is not None)
+            and not within_grace(e, now)
+        )
+    pool.sort(key=recency)
+    chosen: list[CacheEntry] = []
+    for entry in pool:
+        if remaining <= ceiling_bytes:
+            break
+        chosen.append(entry)
+        remaining -= entry.size_bytes
+    return chosen
+
+
 def plan_sweep(
     entries: list[CacheEntry],
     manifest: dict,
     current_main_lock: str | None,
     now: datetime.datetime,
     pr_state: Callable[[int], str | None] | None = None,
+    *,
+    forge_ci: bool = False,
 ) -> SweepPlan:
     """The `SweepPlan` (delete, deferred) for one janitor sweep.
 
@@ -1118,8 +1381,10 @@ def plan_sweep(
     2. Every other safe-prune candidate (`prune_candidates`): retired
        prefixes, entries on non-main branch refs, superseded generations, and
        the cook/perf lineage rules. Open PRs' entries are not in this class.
-    3. Only then the per-family `evict` policies, measured against what is
-       left, so they delete no more than the family's overage.
+    3. Only then budget eviction: on GitHub-hosted (`forge_ci=False`), per-family
+       `evict` policies down to each family's 9.5 GiB-derived allocation; on
+       Forge CI (`forge_ci=True`, CACHE-042), global LRU over evictable families
+       only when total remaining usage exceeds the 50 GiB Forge ceiling.
 
     Anything but a closed PR's entry that is younger than
     `SWEEP_GRACE_SECONDS` is deferred, never deleted, so a running job's
@@ -1138,9 +1403,19 @@ def plan_sweep(
     families = budget.get("families") if isinstance(budget, dict) else None
     if isinstance(families, dict):
         excluded = {id(e) for e in safe} | {id(e) for e in closed}
-        delete.extend(
-            eviction_candidates(entries, parse_families(families), excluded, now)
-        )
+        parsed_families = parse_families(families)
+        if forge_ci:
+            delete.extend(
+                forge_budget_eviction_candidates(
+                    entries,
+                    parsed_families,
+                    excluded,
+                    now,
+                    forge_budget_bytes(manifest),
+                )
+            )
+        else:
+            delete.extend(eviction_candidates(entries, parsed_families, excluded, now))
     return SweepPlan(delete, deferred)
 
 
@@ -1208,8 +1483,42 @@ def forecast_problems(manifest_path: pathlib.Path, manifest: dict) -> list[str]:
     return problems
 
 
+def _pr_total_overage_problem(
+    manifest: dict,
+    entries: list[CacheEntry],
+    own: list[CacheEntry],
+    pr_ref: str,
+    *,
+    forge_ci: bool,
+) -> str | None:
+    total = sum(e.size_bytes for e in entries)
+    mine = sum(e.size_bytes for e in own)
+    if forge_ci:
+        ceiling = forge_budget_bytes(manifest)
+        if total > ceiling:
+            return (
+                f"total usage {total / GIB:.2f} GiB exceeds Forge CI ceiling "
+                f"{ceiling / GIB:.2f} GiB, and {mine / GIB:.2f} GiB of it was "
+                f"saved by this PR ({pr_ref})"
+            )
+        return None
+    budget = manifest.get("budget") if isinstance(manifest, dict) else None
+    fail_total = budget.get("fail_total_bytes") if isinstance(budget, dict) else None
+    if isinstance(fail_total, int) and total > fail_total:
+        return (
+            f"total usage {total / GIB:.2f} GiB exceeds fail_total_bytes "
+            f"{fail_total / GIB:.2f} GiB, and {mine / GIB:.2f} GiB of it was "
+            f"saved by this PR ({pr_ref})"
+        )
+    return None
+
+
 def pr_owned_problems(
-    manifest: dict, entries: list[CacheEntry], pr_ref: str
+    manifest: dict,
+    entries: list[CacheEntry],
+    pr_ref: str,
+    *,
+    forge_ci: bool = False,
 ) -> list[str]:
     """Budget breaches the PR at `pr_ref` itself contributes to."""
     match = PR_REF.fullmatch(pr_ref)
@@ -1231,29 +1540,26 @@ def pr_owned_problems(
         for e in grouping.unmatched
         if is_mine(e)
     ]
-    for group in sorted(grouping.groups, key=lambda g: g.family.family_id):
-        family_id, family_entries = group.family.family_id, group.entries
-        spec = group.family.spec
-        max_bytes = spec.get("max_bytes") if spec is not None else None
-        if not isinstance(max_bytes, int):
-            continue
-        used = sum(e.size_bytes for e in family_entries)
-        mine = sum(e.size_bytes for e in family_entries if is_mine(e))
-        if used > max_bytes and mine:
-            problems.append(
-                f"family {family_id!r} uses {used / GIB:.2f} GiB, over its "
-                f"{max_bytes / GIB:.2f} GiB budget, and {mine / GIB:.2f} GiB of "
-                f"that was saved by this PR ({pr_ref})"
-            )
-    fail_total = budget.get("fail_total_bytes") if isinstance(budget, dict) else None
-    total = sum(e.size_bytes for e in entries)
-    if isinstance(fail_total, int) and total > fail_total:
-        mine = sum(e.size_bytes for e in own)
-        problems.append(
-            f"total usage {total / GIB:.2f} GiB exceeds fail_total_bytes "
-            f"{fail_total / GIB:.2f} GiB, and {mine / GIB:.2f} GiB of it was "
-            f"saved by this PR ({pr_ref})"
-        )
+    if not forge_ci:
+        for group in sorted(grouping.groups, key=lambda g: g.family.family_id):
+            family_id, family_entries = group.family.family_id, group.entries
+            spec = group.family.spec
+            max_bytes = spec.get("max_bytes") if spec is not None else None
+            if not isinstance(max_bytes, int):
+                continue
+            used = sum(e.size_bytes for e in family_entries)
+            mine = sum(e.size_bytes for e in family_entries if is_mine(e))
+            if used > max_bytes and mine:
+                problems.append(
+                    f"family {family_id!r} uses {used / GIB:.2f} GiB, over its "
+                    f"{max_bytes / GIB:.2f} GiB budget, and {mine / GIB:.2f} GiB of "
+                    f"that was saved by this PR ({pr_ref})"
+                )
+    overage = _pr_total_overage_problem(
+        manifest, entries, own, pr_ref, forge_ci=forge_ci
+    )
+    if overage is not None:
+        problems.append(overage)
     return problems
 
 
@@ -1309,12 +1615,13 @@ def prune_over_budget(
     manifest: dict,
     entries: list[CacheEntry],
     max_deletes: int,
+    *,
+    forge_ci: bool = False,
 ) -> OverBudgetPrune:
     """Delete up to `max_deletes` sweep-plan entries.
 
     Reuses the janitor's `plan_sweep` (closed PRs, superseded generations,
-    then each family's `evict` policy down to its allocation), so it deletes
-    nothing the janitor would not.
+    then budget eviction), so it deletes nothing the janitor would not.
     """
     try:
         current_main_lock: str | None = fetch_main_lock_hash(repo)
@@ -1332,6 +1639,7 @@ def prune_over_budget(
         current_main_lock,
         now,
         lambda number: fetch_pr_state(repo, number),
+        forge_ci=forge_ci,
     )
     deleted: list[CacheEntry] = []
     failures: list[str] = []
@@ -1411,7 +1719,23 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         default=None,
         help="delete every entry saved from this closed PR ref, then exit 0",
     )
+    tier_group = parser.add_mutually_exclusive_group()
+    tier_group.add_argument(
+        "--forge-ci",
+        action="store_true",
+        help="assume the Forge CI 50 GiB cache ceiling (CACHE-042)",
+    )
+    tier_group.add_argument(
+        "--hosted",
+        action="store_true",
+        help="enforce the GitHub-hosted 9.5 GiB [cache].budget and per-family limits",
+    )
     args = parser.parse_args(argv)
+    forge_ci = (
+        True
+        if args.forge_ci
+        else (False if args.hosted else is_forge_ci_env(os.environ))
+    )
 
     if args.delete_ref is not None:
         if not PR_REF.fullmatch(args.delete_ref):
@@ -1477,11 +1801,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         )
         return 0
 
-    problems = budget_problems(args.manifest, manifest, entries)
+    problems = budget_problems(args.manifest, manifest, entries, forge_ci=forge_ci)
 
     budget = manifest.get("budget") if isinstance(manifest, dict) else None
     if isinstance(budget, dict) and isinstance(budget.get("families"), dict):
-        print(build_table(budget, entries, usage_bytes))
+        print(build_table(budget, entries, usage_bytes, forge_ci=forge_ci))
         print()
 
     if args.prune:
@@ -1504,6 +1828,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             current_main_lock,
             now,
             lambda number: fetch_pr_state(args.repo, number),
+            forge_ci=forge_ci,
         )
         candidates, deferred = plan.delete, plan.deferred
         reclaimed = sum(e.size_bytes for e in candidates)
@@ -1524,9 +1849,9 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             print(
                 "raw usage is the table above; effective after safe prune (projected):"
             )
-            print(build_table(budget, effective_entries, None))
+            print(build_table(budget, effective_entries, None, forge_ci=forge_ci))
             effective_problems = budget_problems(
-                args.manifest, manifest, effective_entries
+                args.manifest, manifest, effective_entries, forge_ci=forge_ci
             )
             print(effective_verdict(effective_problems))
             for problem in effective_problems:
@@ -1545,7 +1870,9 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     # ownership or manifest-forecast finding fails the job; the only non-zero
     # exits above are the script being unable to run at all.
     if problems and args.prune_over_budget and not args.prune:
-        result = prune_over_budget(args.repo, manifest, entries, args.max_deletes)
+        result = prune_over_budget(
+            args.repo, manifest, entries, args.max_deletes, forge_ci=forge_ci
+        )
         entries, deleted, failures = result.remaining, result.deleted, result.failures
         freed = sum(e.size_bytes for e in deleted)
         note = (
@@ -1558,13 +1885,15 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             )
         for failure in failures:
             print(f"  failed to delete {failure}")
-        problems = budget_problems(args.manifest, manifest, entries)
+        problems = budget_problems(args.manifest, manifest, entries, forge_ci=forge_ci)
         report_warnings([note] + [f"still over budget: {p}" for p in problems])
     else:
         report_warnings(problems)
     mode = enforcement_mode(args.event_name, args.ref)
     if mode == "pr":
-        report_warnings(pr_owned_problems(manifest, entries, args.ref))
+        report_warnings(
+            pr_owned_problems(manifest, entries, args.ref, forge_ci=forge_ci)
+        )
     report_warnings(forecast_problems(args.manifest, manifest))
 
     if problems:

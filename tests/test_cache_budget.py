@@ -15,14 +15,31 @@ style as `tests/test_cache_ownership.py`.
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
+import io
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import load_script_module
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runner_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests deterministic even when pytest executes on a Forge Dell runner."""
+    for key in list(os.environ):
+        if key.startswith("FORGE_") or key in {
+            "RUNNER_ENVIRONMENT",
+            "RUNNER_NAME",
+            "RUNNER_LABELS",
+            "OBS_RUNNER_STATE",
+        }:
+            monkeypatch.delenv(key, raising=False)
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / ".github" / "scripts" / "check_cache_budget.py"
@@ -1495,3 +1512,284 @@ def test_cook_schema_v3_supersedes_prior_lock_v2_generation() -> None:
 
 def test_cook_schema_v3_retires_nothing_without_a_known_lock() -> None:
     assert guard.cook_lineage_candidates(schema_v3_entries(), None) == []
+
+
+# --------------------------------------------------------------------------
+# CACHE-042: Forge CI 50 GiB budget vs GitHub-hosted 9.5 GiB strict budget
+# --------------------------------------------------------------------------
+
+
+def test_is_forge_ci_env_hosted_vs_forge_markers() -> None:
+    assert not guard.is_forge_ci_env({})
+    assert not guard.is_forge_ci_env(
+        {"RUNNER_ENVIRONMENT": "github-hosted", "FORGE_CI": "1"}
+    )
+    assert not guard.is_forge_ci_env(
+        {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_NAME": "dell-r640"}
+    )
+    assert not guard.is_forge_ci_env({"FORGE_CI": "0", "RUNNER_NAME": "dell-r640"})
+
+    assert guard.is_forge_ci_env({"FORGE_CI": "1"})
+    assert guard.is_forge_ci_env({"FORGE_NODE_CACHE": "1"})
+    assert guard.is_forge_ci_env({"FORGE_LEASE_ID": "lease-123"})
+    assert guard.is_forge_ci_env({"RUNNER_NAME": "dell-r640-01"})
+    assert guard.is_forge_ci_env({"RUNNER_NAME": "forge-quick-01"})
+    assert guard.is_forge_ci_env({"RUNNER_LABELS": "self-hosted,forge-pool"})
+    assert guard.is_forge_ci_env({"RUNNER_LABELS": '["self-hosted", "lease:xyz"]'})
+
+
+def test_forge_ci_50g_budget_vs_hosted_9_5g_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gib = 1024**3
+    manifest = guard.load_manifest(MANIFEST)
+    # 20 GiB of registered zccache-unit entries across two distinct lineages:
+    # exceeds both the 3 GiB family cap and the 9.5 GiB hosted fail_total_bytes,
+    # but is well under Forge CI's 50 GiB ceiling.
+    twenty_gib_rows = [
+        aged("zccache-unit-linux-1", 10 * gib, created="2026-01-01T00:00:00Z"),
+        aged("zccache-unit-windows-2", 10 * gib, created="2026-01-02T00:00:00Z"),
+    ]
+    twenty_gib_entries = guard.normalize_entries(twenty_gib_rows)
+    twenty_gib_listing = write_listing(tmp_path, twenty_gib_rows, "twenty.json")
+
+    # Forge CI: 0 budget problems and 0 budget evictions under 50 GiB.
+    assert (
+        guard.budget_problems(MANIFEST, manifest, twenty_gib_entries, forge_ci=True)
+        == []
+    )
+    forge_plan = guard.plan_sweep(
+        twenty_gib_entries, manifest, None, NOW, forge_ci=True
+    )
+    assert forge_plan.delete == []
+
+    # GitHub-hosted: exact 9.5 GiB ceiling and per-family limits still apply!
+    hosted_problems = guard.budget_problems(
+        MANIFEST, manifest, twenty_gib_entries, forge_ci=False
+    )
+    assert any("family 'zccache-unit'" in p for p in hosted_problems)
+    assert any("fail_total_bytes" in p for p in hosted_problems)
+    hosted_plan = guard.plan_sweep(
+        twenty_gib_entries, manifest, None, NOW, forge_ci=False
+    )
+    assert [e.key for e in hosted_plan.delete] == ["zccache-unit-linux-1"]
+
+    # Over 50 GiB on Forge CI IS still caught and evicted down to <= 50 GiB!
+    fifty_five_rows = [
+        aged("zccache-unit-linux-1", 20 * gib, created="2026-01-01T00:00:00Z"),
+        aged("zccache-unit-windows-2", 35 * gib, created="2026-01-02T00:00:00Z"),
+    ]
+    fifty_five_entries = guard.normalize_entries(fifty_five_rows)
+    over_50_problems = guard.budget_problems(
+        MANIFEST, manifest, fifty_five_entries, forge_ci=True
+    )
+    assert any("Forge CI ceiling 50.00 GiB" in p for p in over_50_problems)
+    over_50_plan = guard.plan_sweep(
+        fifty_five_entries, manifest, None, NOW, forge_ci=True
+    )
+    assert [e.key for e in over_50_plan.delete] == ["zccache-unit-linux-1"]
+
+    # End-to-end CLI via runner env detection + explicit overrides.
+    monkeypatch.setenv("RUNNER_NAME", "dell-r640")
+    assert (
+        guard.main(
+            ["--manifest", str(MANIFEST), "--from-json", str(twenty_gib_listing)]
+        )
+        == 0
+    )
+    out_forge = capsys.readouterr().out
+    assert "within budget" in out_forge
+    assert "forge-ci budget ceiling: 50.00 GiB" in out_forge
+    assert "::warning" not in out_forge
+
+    # `--hosted` overrides Forge runner env and enforces 9.5 GiB + per-family caps.
+    assert (
+        guard.main(
+            [
+                "--manifest",
+                str(MANIFEST),
+                "--from-json",
+                str(twenty_gib_listing),
+                "--hosted",
+            ]
+        )
+        == 0
+    )
+    out_hosted_override = capsys.readouterr().out
+    assert "fail_total_bytes" in out_hosted_override
+    assert "family 'zccache-unit'" in out_hosted_override
+
+    # `RUNNER_ENVIRONMENT=github-hosted` enforces 9.5 GiB even if FORGE_CI=1 is set.
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    monkeypatch.setenv("FORGE_CI", "1")
+    assert (
+        guard.main(
+            ["--manifest", str(MANIFEST), "--from-json", str(twenty_gib_listing)]
+        )
+        == 0
+    )
+    out_hosted = capsys.readouterr().out
+    assert "fail_total_bytes" in out_hosted
+
+    # `--forge-ci` explicitly enables 50 GiB ceiling even under hosted env.
+    assert (
+        guard.main(
+            [
+                "--manifest",
+                str(MANIFEST),
+                "--from-json",
+                str(twenty_gib_listing),
+                "--forge-ci",
+            ]
+        )
+        == 0
+    )
+    out_forge_flag = capsys.readouterr().out
+    assert "within budget" in out_forge_flag
+    assert "::warning" not in out_forge_flag
+
+
+def test_forge_ci_still_cleans_retired_prefixes_and_closed_prs() -> None:
+    gib = 1024**3
+    manifest = guard.load_manifest(MANIFEST)
+    rows = [
+        aged("zccache-unit-linux-1", 10 * gib, created="2026-01-01T00:00:00Z"),
+        aged("zccache-unit-windows-2", 10 * gib, created="2026-01-02T00:00:00Z"),
+        aged("stable-cook-v1-retired", 1 * gib, created="2026-01-01T00:00:00Z"),
+        aged(
+            "zccache-unit-pr-42",
+            1 * gib,
+            ref="refs/pull/42/merge",
+            created="2026-01-01T00:00:00Z",
+        ),
+    ]
+    entries = guard.normalize_entries(rows)
+    plan = guard.plan_sweep(
+        entries,
+        manifest,
+        None,
+        NOW,
+        lambda num: "closed" if num == 42 else "open",
+        forge_ci=True,
+    )
+    assert sorted(e.key for e in plan.delete) == [
+        "stable-cook-v1-retired",
+        "zccache-unit-pr-42",
+    ]
+
+
+def test_compose_budget_optional_forge_budget() -> None:
+    ci_toml = {
+        "cache": {
+            "budget": "9.5GB",
+            "forge-budget": "80GB",
+            "family": {"one": {"prefix": "one-", "max": "1MB"}},
+        }
+    }
+    budget = guard.cache_families.compose_budget(
+        ci_toml, {"g": {"ci_toml_families": ["one"]}}
+    )
+    assert budget["forge_fail_total_bytes"] == 80 * 1024**3
+    assert guard.forge_budget_bytes({"budget": budget}) == 80 * 1024**3
+
+    bad_toml = {
+        "cache": {
+            "budget": "9.5GB",
+            "forge-budget": "nope",
+            "family": {"one": {"prefix": "one-", "max": "1MB"}},
+        }
+    }
+    with pytest.raises(guard.cache_families.CacheFamilyError, match="forge-budget"):
+        guard.cache_families.compose_budget(
+            bad_toml, {"g": {"ci_toml_families": ["one"]}}
+        )
+
+
+def test_run_gh_uses_in_process_rest_api_when_token_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-process stdlib urllib path avoids spawning ~65 MiB `gh` on forge-quick."""
+    monkeypatch.setenv("GH_TOKEN", "ghs_test_token")
+
+    @dataclass(frozen=True)
+    class _RecordedRequest:
+        method: str
+        url: str
+
+    seen_requests: list[_RecordedRequest] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.close()
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> _FakeResp:
+        assert timeout > 0
+        seen_requests.append(_RecordedRequest(req.get_method(), req.full_url))
+        if "actions/caches?" in req.full_url:
+            page = "page=1" in req.full_url
+            items = (
+                [
+                    {
+                        "id": 99,
+                        "key": "zccache-unit-a",
+                        "ref": "refs/heads/main",
+                        "size_in_bytes": 123,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "last_accessed_at": "2026-01-02T00:00:00Z",
+                    }
+                ]
+                if page
+                else []
+            )
+            return _FakeResp(json.dumps({"actions_caches": items}).encode("utf-8"))
+        if req.full_url.endswith("/pulls/7"):
+            return _FakeResp(json.dumps({"state": "closed"}).encode("utf-8"))
+        if req.get_method() == "DELETE":
+            return _FakeResp(b"")
+        return _FakeResp(
+            json.dumps({"active_caches_size_in_bytes": 123}).encode("utf-8")
+        )
+
+    def forbid_subprocess(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("subprocess gh should not be spawned when GH_TOKEN is set")
+
+    monkeypatch.setattr(guard.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(guard, "run_captured", forbid_subprocess)
+
+    listed = json.loads(
+        guard.run_gh(
+            [
+                "cache",
+                "list",
+                "--repo",
+                "forge-ci/soldr",
+                "--limit",
+                "1000",
+                "--json",
+                "id",
+            ]
+        )
+    )
+    assert listed == [
+        {
+            "id": 99,
+            "key": "zccache-unit-a",
+            "ref": "refs/heads/main",
+            "sizeInBytes": 123,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "lastAccessedAt": "2026-01-02T00:00:00Z",
+        }
+    ]
+    assert guard.fetch_live_usage_bytes("forge-ci/soldr") == 123
+    assert guard.fetch_pr_state("forge-ci/soldr", 7) == "closed"
+    assert guard.run_gh(["cache", "delete", "99", "--repo", "forge-ci/soldr"]) == ""
+    assert any(
+        req.method == "DELETE" and req.url.endswith("/actions/caches/99")
+        for req in seen_requests
+    )
+    assert datetime.datetime.now(datetime.timezone.utc).tzinfo is not None
