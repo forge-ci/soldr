@@ -424,8 +424,10 @@ def run_rust_lint() -> int:
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
         soldr_bin = str(source)
         _PREPARE_SOLDR_BIN = soldr_bin
-        # Retire the bootstrap broker before switching to the source-built soldr
-        # so parallel clippy/dylint workers do not hit broker version skew.
+        # Shut down the bootstrap daemon and retire its broker before switching
+        # to the source-built soldr so the new daemon can acquire exclusive
+        # state.sqlite3 ownership without broker or daemon skew.
+        subprocess.run(["soldr", "cache", "shutdown"], check=False)
         subprocess.run([soldr_bin, "broker", "remove"], check=False)
         checks = tuple(
             replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
