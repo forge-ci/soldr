@@ -1074,3 +1074,66 @@ fn cook_profile_dir_matches_cargo() {
         assert_eq!(resolve_profile_dir_name(&parsed), dir, "{flags:?}");
     }
 }
+
+#[test]
+fn exact_only_cook_detects_paths_omitted_from_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let member = root.join("app");
+    let vendor = root.join("vendor/local");
+    for dir in [&member, &vendor] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let manifest = root.join("Cargo.toml");
+    let app = member.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[workspace]\nmembers=['app']\nexclude=['vendor']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        vendor.join("Cargo.toml"),
+        "[package]\nname='local'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    let metadata = serde_json::json!({
+        "workspace_root": root,
+        "packages": [{"manifest_path": app}]
+    });
+    let package = "[package]\nname='app'\nversion='0.1.0'\n";
+    for (dependency, exact) in [
+        ("serde='1'", false),
+        ("missing={path='../missing'}", false),
+        ("local={path='../vendor/local',version='0.1'}", true),
+    ] {
+        std::fs::write(
+            &app,
+            format!("{package}[target.'cfg(unix)'.build-dependencies]\n{dependency}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            metadata_needs_exact_cook(&metadata),
+            Some(exact),
+            "{dependency}"
+        );
+    }
+    let member_metadata = serde_json::json!({
+        "workspace_root": root,
+        "packages": [{"manifest_path": app}, {"manifest_path": vendor.join("Cargo.toml")}]
+    });
+    std::fs::write(&manifest, "[workspace]\nmembers=['app','vendor/local']\n").unwrap();
+    assert_eq!(metadata_needs_exact_cook(&member_metadata), Some(false));
+}
+
+#[test]
+fn recipe_requests_keep_chef_enabled() {
+    assert!(can_skip_chef(&CookArgs::default()));
+    for options in [
+        vec!["--prepare-only"],
+        vec!["--cook-only", "--recipe-path", "recipe.json"],
+        vec!["--keep-recipe"],
+        vec!["--recipe-path", "recipe.json"],
+    ] {
+        assert!(!can_skip_chef(&parse_cook_args(&argv(&options)).unwrap()));
+    }
+}
