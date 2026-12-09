@@ -141,11 +141,42 @@ jobs:
   # sharded fmt, docs, dylint, dylint-product, wire-stability, feature-matrix,
   # and clippy.yml fan-out. Skipped in ~5s when validly client-attested;
   # otherwise runs once on warm Dell runners via actions/pool-select.
+  # zccache#2360 (port of soldr#4651): a plain forge-pool `runs-on` takes
+  # gh-runner's legacy JIT path with no Signal lease. A lease-less slot fails
+  # closed to trust `internal` (read-only tenant caches) and gets no per-ref
+  # repo-cache snapshot (`missing:zccache`), so every compile was cold.
+  # Reserve a leased runner, which carries the trust class and the snapshot.
+  pool-lint:
+    name: Select Lint runner
+    needs: [cache-pre-prune, ci-mode]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LEASE_CLASS != '' && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: lint
+          # Forge-ci first: a declined lease falls back to the Dell pool
+          # (legacy JIT, still a Dell), not hosted. Forks and an unavailable
+          # pool skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+
   lint:
     name: Lint (soldr lint)
-    needs: [cache-pre-prune, ci-mode, select-pool]
+    needs: [cache-pre-prune, ci-mode, pool-lint]
     if: ${{ !cancelled() && needs.ci-mode.outputs.skip_lint != 'true' }}
-    runs-on: ${{ fromJSON(needs.select-pool.outputs.runs-on) }}
+    runs-on: ${{ fromJSON(needs.pool-lint.outputs.runs-on) }}
     timeout-minutes: 85
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
@@ -158,8 +189,12 @@ jobs:
           version: "0.12.13"
       - name: Wait for current-main cache pre-prune
         uses: ./.github/actions/wait-cache-pre-prune
+      # soldr#4649 port: current forge node-cache path. Acquire the slot BEFORE
+      # setup-soldr can replace the runner's cache variables.
+      - name: Acquire forge node cache slot
+        run: uv run --no-project python ci/node_cache_domain.py acquire --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       - id: setup-soldr
-        uses: forge-ci/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab # setup-soldr#753
+        uses: forge-ci/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # setup-soldr#753
         env:
           # This job installs Rust components/targets after setup. Use writable Rustup.
           RUSTUP_TOOLCHAIN: "1.95.0"
@@ -177,13 +212,19 @@ jobs:
           # Distinct cache identity (#1677): retains the nightly Dylint driver/tool profile.
           cache-key-suffix: dylint
           linker: fast
-          prebuild-deps: none
+          # forge-ci first: cook into the node cache slot; hosted fallback keeps #1677 `none`.
+          prebuild-deps: ${{ env.FORGE_NODE_CACHE_HELD == '1' && 'soldr-cook' || 'none' }}
           dylint: true
           dylint-cache: true
           solo-toolchain-cache: false # #1677 retires the standalone toolchain archive.
           dylint-toolchain: nightly-2026-08-15
           cargo-dylint-version: 6.2.0
           dylint-link-version: 6.2.0
+      - name: Select forge node cache domain
+        run: uv run --no-project python ci/node_cache_domain.py select --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}"
+      - name: Attach Dylint trees to the node cache slot
+        if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'
+        run: uv run --no-project python ci/node_cache_domain.py attach-dylint --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       - name: Prepare Dylint tools and Rust targets
         env:
           RUSTUP_PERMIT_COPY_RENAME: "1"
@@ -201,12 +242,50 @@ jobs:
             --profile minimal
       - name: Run soldr lint
         run: soldr lint rust --check --lib --bins --host-only
+      - name: Release forge node cache slot
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project python ci/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
+
+  # zccache#2360 (port of soldr#4651): a plain forge-pool `runs-on` takes
+  # gh-runner's legacy JIT path with no Signal lease. A lease-less slot fails
+  # closed to trust `internal` (read-only tenant caches) and gets no per-ref
+  # repo-cache snapshot (`missing:zccache`), so every compile was cold.
+  # Reserve a leased runner, which carries the trust class and the snapshot.
+  pool-dylint-libraries:
+    name: Select Dylint library tests runner
+    needs: [cache-pre-prune, ci-mode]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LEASE_CLASS != '' && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: dylint-libraries
+          # Forge-ci first: a declined lease falls back to the Dell pool
+          # (legacy JIT, still a Dell), not hosted. Forks and an unavailable
+          # pool skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
 
   dylint-libraries:
     name: Dylint library tests
-    needs: [cache-pre-prune, ci-mode]
+    needs: [cache-pre-prune, ci-mode, pool-dylint-libraries]
     if: ${{ !cancelled() && needs.cache-pre-prune.result == 'success' }}
-    runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.pool-dylint-libraries.outputs.runs-on) }}
     timeout-minutes: 35
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
@@ -219,8 +298,12 @@ jobs:
           version: "0.12.13"
       - name: Wait for current-main cache pre-prune
         uses: ./.github/actions/wait-cache-pre-prune
+      # soldr#4649 port: current forge node-cache path. Acquire the slot BEFORE
+      # setup-soldr can replace the runner's cache variables.
+      - name: Acquire forge node cache slot
+        run: uv run --no-project python ci/node_cache_domain.py acquire --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       - id: setup-soldr
-        uses: forge-ci/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab # setup-soldr#753
+        uses: forge-ci/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # setup-soldr#753
         env:
           # This job installs Rust components after setup. Use writable Rustup.
           RUSTUP_TOOLCHAIN: "1.95.0"
@@ -236,7 +319,8 @@ jobs:
           cargo-registry-cache: false
           cache-key-suffix: dylint
           linker: fast
-          prebuild-deps: none
+          # forge-ci first: cook into the node cache slot; hosted fallback keeps #1677 `none`.
+          prebuild-deps: ${{ env.FORGE_NODE_CACHE_HELD == '1' && 'soldr-cook' || 'none' }}
           ci-tests: true
           dylint: true
           dylint-cache: false
@@ -246,10 +330,22 @@ jobs:
           dylint-toolchain: nightly-2026-08-15
           cargo-dylint-version: 6.2.0
           dylint-link-version: 6.2.0
+      - name: Select forge node cache domain
+        run: uv run --no-project python ci/node_cache_domain.py select --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}"
+      - name: Attach Dylint trees to the node cache slot
+        if: env.FORGE_NODE_CACHE_HELD == '1' && env.FORGE_NODE_CACHE_WARM != '1'
+        run: uv run --no-project python ci/node_cache_domain.py attach-dylint --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       - name: Install Dylint nightly toolchain
         run: soldr rustup toolchain install nightly-2026-08-15 --component llvm-tools-preview --component rust-src --component rustc-dev --profile minimal
       - name: Test every Dylint library
         run: uv run --no-project python -m ci.lint --dylint-libraries-run
+      - name: Release forge node cache slot
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          FORGE_NODE_CACHE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project python ci/node_cache_domain.py release --runner-temp "${{ runner.temp }}"
 
   msrv:
     env: # setup-soldr#629: S3 remote build cache credentials
@@ -272,7 +368,18 @@ jobs:
       - uses: actions/checkout@v6
       - name: Wait for current-main cache pre-prune
         uses: ./.github/actions/wait-cache-pre-prune
-      - uses: forge-ci/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab # setup-soldr#753
+      # Keep ZCCACHE_CACHE_DIR inside SOLDR_CACHE_DIR on Dell node-cache slots
+      # so soldr 0.9.64 does not reject sibling daemon-state/.../logs (soldr#4665).
+      - name: Align ZCCACHE_CACHE_DIR under SOLDR_CACHE_DIR
+        shell: bash
+        run: |
+          if [ -n "${SOLDR_CACHE_DIR:-}" ] && [ -n "${ZCCACHE_CACHE_DIR:-}" ]; then
+            case "$ZCCACHE_CACHE_DIR" in
+              "$SOLDR_CACHE_DIR"|"$SOLDR_CACHE_DIR"/*) ;;
+              *) echo "ZCCACHE_CACHE_DIR=$SOLDR_CACHE_DIR/cache/zccache" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+      - uses: forge-ci/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # setup-soldr#753
         with:
           s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -336,7 +443,18 @@ jobs:
       - uses: actions/checkout@v6
       - name: Wait for current-main cache pre-prune
         uses: ./.github/actions/wait-cache-pre-prune
-      - uses: forge-ci/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab # setup-soldr#753
+      # Keep ZCCACHE_CACHE_DIR inside SOLDR_CACHE_DIR on Dell node-cache slots
+      # so soldr 0.9.64 does not reject sibling daemon-state/.../logs (soldr#4665).
+      - name: Align ZCCACHE_CACHE_DIR under SOLDR_CACHE_DIR
+        shell: bash
+        run: |
+          if [ -n "${SOLDR_CACHE_DIR:-}" ] && [ -n "${ZCCACHE_CACHE_DIR:-}" ]; then
+            case "$ZCCACHE_CACHE_DIR" in
+              "$SOLDR_CACHE_DIR"|"$SOLDR_CACHE_DIR"/*) ;;
+              *) echo "ZCCACHE_CACHE_DIR=$SOLDR_CACHE_DIR/cache/zccache" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+      - uses: forge-ci/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # setup-soldr#753
         with:
           s3-bucket: forge-ci-cache # setup-soldr#629 S3 remote build cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -358,7 +476,12 @@ jobs:
           # The daemon-core library test build is memory-heavy on hosted runners.
           CARGO_BUILD_JOBS: "1"
           SOLDR_JOBS: "1"
-        run: soldr cargo test -p zccache-daemon-core --features test-support --lib miss_overhead_budget -- --ignored --nocapture  # ci-lint: allow RUST-017 one budget probe, prints the measured overhead
+        run: |
+          # Forge Dell runners set ZCCACHE_CACHE_DIR=/opt/forge-cache/zccache
+          # outside SOLDR_CACHE_DIR=/opt/forge-cache/soldr; soldr 0.9.64 rejects
+          # that cross-root logs path unless ZCCACHE_CACHE_DIR is unset (matching ci-check.yml).
+          unset ZCCACHE_CACHE_DIR
+          soldr cargo test -p zccache-daemon-core --features test-support --lib miss_overhead_budget -- --ignored --nocapture  # ci-lint: allow RUST-017 one budget probe, prints the measured overhead
 
   # Windows MSVC cl.exe cache coverage (zccache#1940). The platform Test job in
   # ci-check.yml runs only `--lib --bins`, so the `cache_native` integration
@@ -376,7 +499,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Wait for current-main cache pre-prune
         uses: ./.github/actions/wait-cache-pre-prune
-      - uses: forge-ci/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab # setup-soldr#753
+      - uses: forge-ci/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # setup-soldr#753
         with:
           job-status: ${{ job.status }} # setup-soldr#559: a failed job saves no build outputs
           cook-delta: false # per-commit delta layer off (setup-soldr#528)
@@ -465,7 +588,7 @@ jobs:
   # Adding or renaming a CI job needs no ruleset edit; list it in `needs`.
   ci-summary:
     name: CI summary
-    needs: [cancel-superseded, select-pool, cache-janitor, linux, python-tests, ci-mode, cache-pre-prune, lint, dylint-libraries, msrv, reflink-e2e, miss-overhead, msvc-cl-cache]
+    needs: [cancel-superseded, select-pool, pool-lint, pool-dylint-libraries, cache-janitor, linux, python-tests, ci-mode, cache-pre-prune, lint, dylint-libraries, msrv, reflink-e2e, miss-overhead, msvc-cl-cache]
     if: ${{ always() }}
     runs-on: ${{ vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS != '' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository) && needs.cache-pre-prune.outputs.pool-unavailable != 'true' && fromJSON(vars.FORGE_POOL_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 10

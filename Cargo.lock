@@ -902,7 +902,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 2.0.119",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "kernal-api"
-version = "0.1.42"
+version = "0.1.47"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5843,7 +5843,7 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -5886,7 +5886,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-artifact"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5904,7 +5904,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-audit"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "serde",
  "serde_json",
@@ -5914,7 +5914,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-cli-core"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bincode",
  "bytes",
@@ -5946,7 +5946,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compile-trace"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "zccache-audit",
  "zccache-core",
@@ -5954,7 +5954,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compiler"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "clang",
  "kernal-api",
@@ -5967,7 +5967,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-core"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5982,7 +5982,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-daemon-core"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -6020,7 +6020,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-depgraph"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bincode",
  "dashmap",
@@ -6040,7 +6040,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fingerprint"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "kernal-api",
  "rayon",
@@ -6055,7 +6055,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fscache"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bincode",
  "dashmap",
@@ -6070,7 +6070,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-hash"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "kernal-api",
  "serde",
@@ -6078,7 +6078,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-ipc"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bytes",
  "dashmap",
@@ -6095,7 +6095,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-protocol"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "bytes",
  "kernal-api",
@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-watcher"
-version = "1.15.26"
+version = "1.15.28"
 dependencies = [
  "kernal-api",
  "rayon",

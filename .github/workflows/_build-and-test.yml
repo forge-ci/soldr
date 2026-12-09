@@ -236,8 +236,9 @@ jobs:
       # on every run, a 139 s step. tests/test_bootstrap_zccache_pin.py fails
       # when Cargo.toml's zccache pin moves without this declaration.
       # bootstrap-embeds-zccache: 1.15.26
+      # bootstrap-zccache-pending: 1.15.28
       - name: Setup pinned soldr toolchain
-        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
+        uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false

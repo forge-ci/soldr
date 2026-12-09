@@ -19,10 +19,12 @@ fn shutdown_report(
             steps: vec![zccache::embedded::FlushStepReport {
                 step: "persist indexes".to_owned(),
                 outcome,
+                elapsed_ms: 0,
             }],
             artifact_entries: 1,
             metadata_entries: 1,
         },
+        elapsed_ms: 0,
     }
 }
 
@@ -593,4 +595,13 @@ fn private_root_is_stable_per_backend_identity() {
         private_zccache_cache_root(&paths, &first),
         private_zccache_cache_root(&paths, &second)
     );
+}
+
+#[test]
+fn embedded_checkpoint_sync_disables_barriers_only_for_durability_none() {
+    use soldr_platform::durability::DurabilityMode;
+
+    assert!(!embedded_checkpoint_sync_for(DurabilityMode::None));
+    assert!(embedded_checkpoint_sync_for(DurabilityMode::AsyncOnExit));
+    assert!(embedded_checkpoint_sync_for(DurabilityMode::Strict));
 }
