@@ -1,11 +1,14 @@
 //! Workspace capability declarations and tree-bound lint evidence.
 use crate::core::{SoldrError, SoldrPaths};
+use crate::lint_steps::{self, PlannedStep};
+use crate::lint_steps_parallel::{self, AttestationChild, ParallelStepResult, WaveMode};
 use kernal_api::hash::Sha256Hasher;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::process::Command;
 
 #[derive(Debug, Deserialize)]
 struct Declaration {
@@ -54,6 +57,29 @@ struct ResultRow {
     // Absent for ordinary results; explicitly identifies an inapplicable lane.
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+}
+
+impl ResultRow {
+    fn for_consumer(id: String, result: Option<&ParallelStepResult>) -> Self {
+        let (mut code, secs, key) = result.map_or((75, 0.0, String::new()), |result| {
+            (
+                result.outcome.exit_code,
+                result.outcome.duration_ms as f64 / 1000.0,
+                result.evidence_key.clone(),
+            )
+        });
+        if code == 0 && key.trim().is_empty() {
+            eprintln!("soldr: no verdict key for {id:?}; evidence cannot claim a pass");
+            code = 1;
+        }
+        Self {
+            id,
+            ok: code == 0,
+            secs,
+            key,
+            exit_code: (code == 75).then_some(75),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -438,8 +464,71 @@ fn offline_child(command: &mut Command) {
         .env("SOLDR_NO_AUTO_COMPONENT", "1")
         .env("RUSTUP_DIST_SERVER", "file:///soldr-offline")
         .env("RUSTUP_UPDATE_ROOT", "file:///soldr-offline")
-        .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::inherit());
+        .env_remove("SOLDR_ATTEST_KEY_FILE");
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct JobKey {
+    program: OsString,
+    args: Vec<OsString>,
+    env: BTreeMap<OsString, Option<OsString>>,
+}
+
+impl JobKey {
+    fn new(command: &Command) -> Self {
+        // The workspace and inherited environment are common to this plan.
+        // Preserve argv boundaries and order, including explicit target mode,
+        // compiler overrides, scope selectors and arguments after `--`.
+        Self {
+            program: command.get_program().to_owned(),
+            args: command.get_args().map(OsString::from).collect(),
+            env: command
+                .get_envs()
+                .map(|(key, value)| (key.to_owned(), value.map(OsString::from)))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct AttestationJobs {
+    indices: BTreeMap<JobKey, usize>,
+    steps: Vec<PlannedStep>,
+    children: Vec<AttestationChild>,
+}
+
+impl AttestationJobs {
+    fn add(
+        &mut self,
+        step: PlannedStep,
+        root: &Path,
+        dir: &Path,
+        soldr: &Path,
+        (cache, trust): (bool, bool),
+    ) -> Result<usize, SoldrError> {
+        let mut command = match &step {
+            PlannedStep::Cargo { args, .. } => {
+                lint_steps::cargo_step_command(soldr, args, cache, trust)
+            }
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
+                lint_steps::extra_command(extra)
+            }
+        };
+        command.current_dir(root);
+        crate::cargo_front_door::porcelain_lint::scrub_child_env(&mut command);
+        offline_child(&mut command);
+        let index = self.steps.len();
+        match self.indices.entry(JobKey::new(&command)) {
+            std::collections::btree_map::Entry::Occupied(existing) => Ok(*existing.get()),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let key_file = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+                self.steps.push(step);
+                self.children.push(AttestationChild { command, key_file });
+                entry.insert(index);
+                Ok(index)
+            }
+        }
+    }
 }
 
 fn execute(
@@ -451,79 +540,98 @@ fn execute(
     soldr: &Path,
     flags: (bool, bool),
 ) -> Result<i32, SoldrError> {
-    let (cache, trust) = flags;
-    // Reuse the ordinary plan without recursively entering the lint command.
-    // Every child uses stderr, leaving stdout for the single evidence object.
-    let mut normal_code = 0;
-    let mut python = Vec::new();
+    let (mut normal, mut extras, mut python_indices) = (Vec::new(), Vec::new(), Vec::new());
+    let mut jobs = AttestationJobs::default();
     for step in normal_steps {
-        let mut command = match &step {
-            crate::lint_steps::PlannedStep::Cargo { args, .. } => {
-                let mut command = crate::lint_steps::cargo_step_command(soldr, args, cache, trust);
-                command.current_dir(root);
-                command
+        if matches!(step, PlannedStep::Extra(_)) {
+            extras.push(step);
+        } else {
+            let py_label = matches!(step, PlannedStep::Python(_)).then(|| step.label().to_owned());
+            let idx = jobs.add(step, root, dir, soldr, flags)?;
+            normal.push(idx);
+            if let Some(label) = py_label {
+                python_indices.push((label, idx));
             }
-            crate::lint_steps::PlannedStep::Extra(extra)
-            | crate::lint_steps::PlannedStep::Python(extra) => {
-                crate::lint_steps::extra_command(extra)
-            }
-        };
-        command.env_remove("SOLDR_ATTEST_KEY_FILE");
-        crate::cargo_front_door::porcelain_lint::scrub_child_env(&mut command);
-        offline_child(&mut command);
-        let start = Instant::now();
-        normal_code = wait(&mut command)?;
-        if matches!(step, crate::lint_steps::PlannedStep::Python(_)) {
-            python.push(PythonResult {
-                check: step.label().into(),
-                exit_code: normal_code,
-                secs: start.elapsed().as_secs_f64(),
-            });
-        }
-        if normal_code != 0 {
-            break;
         }
     }
     let host = crate::pyo3_detect::host_triple();
-    let mut results = Vec::new();
+    let mut consumers = Vec::with_capacity(work.len());
     for item in work {
-        if !item.check.hosts.iter().any(|v| v == "any" || v == host) {
-            results.push(ResultRow {
-                id: item.check.id,
-                ok: false,
-                secs: 0.0,
-                key: String::new(),
-                exit_code: Some(75),
-            });
-            continue;
-        }
-        let key_file = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
-        let mut command = crate::lint_steps::cargo_step_command(soldr, &item.args, cache, trust);
-        command
-            .current_dir(root)
-            .env("SOLDR_ATTEST_KEY_FILE", key_file.path());
-        offline_child(&mut command);
-        // No target installation here: offline evidence uses existing toolchains.
-        let start = Instant::now();
-        let code = wait(&mut command)?;
-        let key = std::fs::read_to_string(key_file.path()).map_err(error)?;
-        let code = if code == 0 && key.is_empty() {
-            eprintln!(
-                "soldr: no verdict key for {:?}; evidence cannot claim a pass",
-                item.check.id
-            );
-            1
-        } else {
-            code
-        };
-        results.push(ResultRow {
-            id: item.check.id,
-            ok: code == 0,
-            secs: start.elapsed().as_secs_f64(),
-            key,
-            exit_code: (code == 75).then_some(75),
-        });
+        let id = item.check.id;
+        let index = item
+            .check
+            .hosts
+            .iter()
+            .any(|v| v == "any" || v == host)
+            .then(|| {
+                jobs.add(
+                    PlannedStep::Cargo {
+                        label: id.clone(),
+                        args: item.args,
+                    },
+                    root,
+                    dir,
+                    soldr,
+                    flags,
+                )
+            })
+            .transpose()?;
+        consumers.push((id, index));
     }
+    let cargo_count = jobs.steps.len();
+    let extras = extras
+        .into_iter()
+        .map(|step| jobs.add(step, root, dir, soldr, flags))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let wave: Vec<_> = jobs.steps[..cargo_count].iter().collect();
+    let outcome = lint_steps_parallel::run_parallel_wave(
+        &wave,
+        soldr,
+        root,
+        flags.0,
+        flags.1,
+        lint_steps_parallel::resolve_lint_parallelism(wave.len()),
+        WaveMode::Attestation(&mut jobs.children[..cargo_count]),
+    )?;
+    for result in &outcome.results {
+        std::io::stderr().write_all(&result.output).map_err(error)?;
+    }
+    let mut normal_code = normal
+        .into_iter()
+        .map(|index| outcome.results[index].outcome.exit_code)
+        .filter(|&code| code != 0)
+        .min_by_key(|&code| code == 75)
+        .unwrap_or_default();
+    // Repository extras retain their serial order after the Rust checks.
+    let mut finished_extras = BTreeSet::new();
+    for index in extras {
+        if normal_code != 0 {
+            break;
+        }
+        if let Some(result) = outcome.results.get(index) {
+            normal_code = result.outcome.exit_code;
+        } else if finished_extras.insert(index) {
+            let child = &mut jobs.children[index];
+            child
+                .command
+                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+                .stdout(std::process::Stdio::from(std::io::stderr()));
+            normal_code = wait(&mut child.command)?;
+        }
+    }
+    let python: Vec<PythonResult> = python_indices
+        .into_iter()
+        .map(|(check, index)| PythonResult {
+            check,
+            exit_code: outcome.results[index].outcome.exit_code,
+            secs: outcome.results[index].outcome.duration_ms as f64 / 1000.0,
+        })
+        .collect();
+    let results: Vec<_> = consumers
+        .into_iter()
+        .map(|(id, index)| ResultRow::for_consumer(id, index.map(|index| &outcome.results[index])))
+        .collect();
     if clean_tree(root)?.as_deref() != Some(&tree) {
         eprintln!("soldr: tree changed during attestation");
         return Ok(3);
@@ -540,7 +648,6 @@ fn execute(
     };
     let json = serde_json::to_string(&evidence).map_err(error)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
-    use std::io::Write;
     writeln!(temp, "{json}").map_err(error)?;
     temp.persist(dir.join(format!("{tree}.json")))
         .map_err(error)?;

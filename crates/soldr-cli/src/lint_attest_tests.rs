@@ -375,3 +375,146 @@ fn offline_attestation_refuses_missing_plugins_without_fetching() {
         .unwrap();
     assert!(outcome.bin_dirs.contains(&dir));
 }
+
+fn write_overlap_runner(runner: &Path) {
+    std::fs::write(
+        runner,
+        r#"#!/bin/sh
+exec python3 - "$@" <<'PY'
+import os, pathlib, sys, time
+key = pathlib.Path(os.environ["SOLDR_ATTEST_KEY_FILE"])
+state = key.parent
+if sys.argv[2] == "dylint":
+    mine, peer = "nightly", "stable"
+elif "--all-targets" in sys.argv:
+    assert (state / "stable-done").exists(), "stable scopes overlapped"
+    mine, peer = "all-targets", "stable"
+else:
+    mine, peer = "stable", "nightly"
+(state / mine).touch(exist_ok=False)
+deadline = time.monotonic() + 10
+while not (state / peer).exists():
+    assert time.monotonic() < deadline, "stable and nightly did not overlap"
+    time.sleep(0.01)
+key.write_text(mine)
+if mine == "stable":
+    (state / "stable-done").touch()
+PY
+"#,
+    )
+    .unwrap();
+    crate::platform::fs::permissions::make_executable(runner).unwrap();
+}
+
+fn committed_attestation_repo() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    git_ok(repo.path(), &["init", "--quiet"]);
+    std::fs::write(repo.path().join("tracked.txt"), "before").unwrap();
+    git_ok(repo.path(), &["add", "."]);
+    git_ok(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    repo
+}
+
+#[test]
+fn attestation_deduplicates_and_overlaps_disjoint_trees() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let _lock = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _parallelism = crate::EnvVarGuard::set(lint_steps_parallel::LINT_PARALLELISM_ENV, "2");
+    let repo = committed_attestation_repo();
+    let state = tempfile::tempdir().unwrap();
+    let tree = clean_tree(repo.path()).unwrap().unwrap();
+    let runner = state.path().join("soldr");
+    write_overlap_runner(&runner);
+    let make_work = |id: &str, args: &[&str]| Work {
+        check: ClientCheck {
+            id: id.into(),
+            hosts: vec!["any".into()],
+        },
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+    };
+    let work = vec![
+        make_work("stable", &["clippy", "--workspace"]),
+        make_work("same-scope", &["clippy", "--workspace"]),
+        make_work("all-targets", &["clippy", "--workspace", "--all-targets"]),
+        make_work("nightly", &["dylint", "--all", "--", "--workspace"]),
+    ];
+    let normal = vec![PlannedStep::Cargo {
+        label: "host-clippy".into(),
+        args: work[0].args.clone(),
+    }];
+    assert_eq!(
+        execute(
+            repo.path(),
+            normal,
+            work,
+            tree.clone(),
+            state.path(),
+            &runner,
+            (true, false)
+        )
+        .unwrap(),
+        0
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.path().join(format!("{tree}.json"))).unwrap())
+            .unwrap();
+    let keys: Vec<_> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["stable", "stable", "all-targets", "nightly"]);
+
+    let fresh = tempfile::tempdir().unwrap();
+    std::fs::write(&runner, "#!/bin/sh\nexit 0\n").unwrap();
+    let no_key = vec![make_work("no-key", &["fmt"])];
+    assert_eq!(
+        execute(
+            repo.path(),
+            Vec::new(),
+            no_key,
+            tree.clone(),
+            fresh.path(),
+            &runner,
+            (true, false)
+        )
+        .unwrap(),
+        1
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fresh.path().join(format!("{tree}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(json["results"][0]["ok"], false);
+
+    let changed = tempfile::tempdir().unwrap();
+    std::fs::write(&runner, "#!/bin/sh\nprintf 'changed' >> tracked.txt\n").unwrap();
+    let work = vec![make_work("mutating", &["fmt"])];
+    assert_eq!(
+        execute(
+            repo.path(),
+            Vec::new(),
+            work,
+            tree.clone(),
+            changed.path(),
+            &runner,
+            (true, false)
+        )
+        .unwrap(),
+        3
+    );
+    assert!(!changed.path().join(format!("{tree}.json")).exists());
+}

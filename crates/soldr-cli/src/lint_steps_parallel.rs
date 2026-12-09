@@ -17,7 +17,7 @@ use crate::lint_steps::{
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -33,6 +33,36 @@ pub(crate) struct ParallelStepResult {
     pub(crate) args: Vec<String>,
     pub(crate) outcome: StepOutcome,
     pub(crate) output: Vec<u8>,
+    pub(crate) evidence_key: String,
+}
+
+/// Offline attestation supplies the complete child environment and a private
+/// verdict-key sink. Ordinary waves retain their existing preparation.
+pub(crate) struct AttestationChild {
+    pub(crate) command: Command,
+    pub(crate) key_file: tempfile::NamedTempFile,
+}
+
+pub(crate) enum WaveMode<'a> {
+    Standard(bool),
+    Attestation(&'a mut [AttestationChild]),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttestationTree {
+    Stable,
+    Nightly,
+}
+
+fn attestation_tree(step: &PlannedStep) -> Option<AttestationTree> {
+    let PlannedStep::Cargo { args, .. } = step else {
+        return None;
+    };
+    match cargo_front_door::first_cargo_subcommand(args) {
+        Some("fmt") => None,
+        Some("dylint") => Some(AttestationTree::Nightly),
+        _ => Some(AttestationTree::Stable),
+    }
 }
 
 /// Outcome of running a parallel wave of lint steps.
@@ -174,6 +204,45 @@ struct RunningStep {
     started: Instant,
 }
 
+impl RunningStep {
+    fn finish(
+        self,
+        exit_code: i32,
+        mode: &WaveMode<'_>,
+        verbose: bool,
+    ) -> Result<ParallelStepResult, SoldrError> {
+        let elapsed = self.started.elapsed();
+        let output = read_output_file(self.output_file);
+        if verbose {
+            eprintln!(
+                "soldr lint: `{}` finished (exit {exit_code}) in {:.2}s",
+                self.label,
+                elapsed.as_secs_f64()
+            );
+        }
+        let evidence_key = match mode {
+            WaveMode::Standard(_) => String::new(),
+            WaveMode::Attestation(children) => {
+                std::fs::read_to_string(children[self.index].key_file.path())
+                    .map_err(|err| SoldrError::Other(format!("lint: reading verdict key: {err}")))?
+            }
+        };
+        Ok(ParallelStepResult {
+            index: self.index,
+            outcome: StepOutcome {
+                name: self.label.clone(),
+                exit_code,
+                duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            },
+            label: self.label,
+            command_line: self.command_line,
+            args: self.args,
+            output,
+            evidence_key,
+        })
+    }
+}
+
 struct WaveLaunchContext<'a> {
     soldr: &'a Path,
     base_target_dir: &'a Path,
@@ -189,26 +258,35 @@ fn spawn_wave_step(
     index: usize,
     step: &PlannedStep,
     ctx: &WaveLaunchContext<'_>,
+    attestation: Option<&mut AttestationChild>,
 ) -> Result<RunningStep, SoldrError> {
-    let PlannedStep::Cargo { label, args } = step else {
-        return Err(SoldrError::Other(
-            "lint: non-cargo step scheduled in parallel wave".into(),
-        ));
+    let label = step.label();
+    let args = match step {
+        PlannedStep::Cargo { args, .. } => args.as_slice(),
+        PlannedStep::Extra(_) => &[],
     };
-    prepare_cargo_step(args)?;
-    let mut command = cargo_step_command(
-        ctx.soldr,
-        args,
-        ctx.cache_enabled,
-        ctx.trust_inherited_soldr_env,
-    );
-    if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
-        command.env("CARGO_TARGET_DIR", target_dir);
-    }
-    if !ctx.inherited_jobs && ctx.concurrency > 1 {
-        command.env("CARGO_BUILD_JOBS", ctx.step_jobs.to_string());
-    }
-    let command_line = describe_command(&command);
+    let mut standard_command;
+    let command = if let Some(child) = attestation {
+        child
+            .command
+            .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+    } else {
+        prepare_cargo_step(args)?;
+        standard_command = cargo_step_command(
+            ctx.soldr,
+            args,
+            ctx.cache_enabled,
+            ctx.trust_inherited_soldr_env,
+        );
+        if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
+            standard_command.env("CARGO_TARGET_DIR", target_dir);
+        }
+        if !ctx.inherited_jobs && ctx.concurrency > 1 {
+            standard_command.env("CARGO_BUILD_JOBS", ctx.step_jobs.to_string());
+        }
+        &mut standard_command
+    };
+    let command_line = describe_command(command);
     let output_file = tempfile::tempfile().map_err(|error| {
         SoldrError::Other(format!(
             "lint: failed to create output file for step `{label}`: {error}"
@@ -233,14 +311,14 @@ fn spawn_wave_step(
         eprintln!("soldr lint: starting `{label}`");
     }
     let started = Instant::now();
-    let child = spawn_guarded(&mut command).map_err(|error| {
+    let child = spawn_guarded(command).map_err(|error| {
         SoldrError::Other(format!("lint: failed to run step `{label}`: {error}"))
     })?;
     Ok(RunningStep {
         index,
-        label: label.clone(),
+        label: label.to_owned(),
         command_line,
-        args: args.clone(),
+        args: args.to_vec(),
         child,
         output_file,
         started,
@@ -257,8 +335,11 @@ pub(crate) fn run_parallel_wave(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
     concurrency: usize,
-    verbose_progress: bool,
+    mut mode: WaveMode<'_>,
 ) -> Result<ParallelWaveOutcome, SoldrError> {
+    let attesting = matches!(mode, WaveMode::Attestation(_));
+    let verbose_progress = matches!(mode, WaveMode::Standard(true));
+    let concurrency = concurrency.max(1);
     let base_target_dir = find_base_target_dir(cwd);
     let cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
@@ -274,73 +355,77 @@ pub(crate) fn run_parallel_wave(
         verbose_progress,
     };
 
-    let mut next_to_launch = 0usize;
+    let mut pending: Vec<usize> = (0..wave.len()).collect();
     let mut active: Vec<RunningStep> = Vec::with_capacity(concurrency);
     let mut completed: Vec<ParallelStepResult> = Vec::with_capacity(wave.len());
     let mut first_failed_index: Option<usize> = None;
 
-    while next_to_launch < wave.len() || !active.is_empty() {
-        while first_failed_index.is_none()
-            && active.len() < concurrency
-            && next_to_launch < wave.len()
-        {
-            let index = next_to_launch;
-            next_to_launch += 1;
-            active.push(spawn_wave_step(index, wave[index], &ctx)?);
-        }
-
-        let mut progressed = false;
-        let mut idx = 0;
-        while idx < active.len() {
-            if let Some(status) = active[idx].child.try_wait().map_err(|error| {
-                SoldrError::Other(format!(
-                    "lint: failed while polling step `{}`: {error}",
-                    active[idx].label
-                ))
-            })? {
-                progressed = true;
-                let finished = active.swap_remove(idx);
-                let exit_code = status.code().unwrap_or(1);
-                let duration_ms =
-                    u64::try_from(finished.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let output = read_output_file(finished.output_file);
-                if verbose_progress {
-                    eprintln!(
-                        "soldr lint: `{}` finished (exit {exit_code}) in {:.2}s",
-                        finished.label,
-                        finished.started.elapsed().as_secs_f64()
-                    );
-                }
-                let step_index = finished.index;
-                completed.push(ParallelStepResult {
-                    index: step_index,
-                    label: finished.label,
-                    command_line: finished.command_line,
-                    args: finished.args,
-                    outcome: StepOutcome {
-                        name: wave[step_index].label().to_string(),
-                        exit_code,
-                        duration_ms,
-                    },
-                    output,
-                });
-                if exit_code != 0 && first_failed_index.is_none() {
-                    first_failed_index = Some(step_index);
-                    cancel_active_siblings(&mut active);
+    let scheduled = (|| -> Result<(), SoldrError> {
+        while !pending.is_empty() || !active.is_empty() {
+            while first_failed_index.is_none() && active.len() < concurrency {
+                let Some(position) = pending.iter().position(|&index| {
+                    !attesting
+                        || attestation_tree(wave[index]).is_none_or(|tree| {
+                            !active
+                                .iter()
+                                .any(|child| attestation_tree(wave[child.index]) == Some(tree))
+                        })
+                }) else {
                     break;
+                };
+                let index = pending.remove(position);
+                let child = match &mut mode {
+                    WaveMode::Standard(_) => None,
+                    WaveMode::Attestation(children) => Some(&mut children[index]),
+                };
+                active.push(spawn_wave_step(index, wave[index], &ctx, child)?);
+            }
+
+            let mut progressed = false;
+            let mut idx = 0;
+            while idx < active.len() {
+                if attesting
+                    && active[idx].started.elapsed() >= crate::platform::wait::WHOLE_COMMAND
+                {
+                    return Err(SoldrError::Other(format!(
+                        "lint: step `{}` exceeded its deadline",
+                        active[idx].label
+                    )));
                 }
-            } else {
-                idx += 1;
+                if let Some(status) = active[idx].child.try_wait().map_err(|error| {
+                    SoldrError::Other(format!(
+                        "lint: failed while polling step `{}`: {error}",
+                        active[idx].label
+                    ))
+                })? {
+                    progressed = true;
+                    let finished = active.swap_remove(idx);
+                    let exit_code = status.code().unwrap_or(1);
+                    let step_index = finished.index;
+                    completed.push(finished.finish(exit_code, &mode, verbose_progress)?);
+                    if !attesting && exit_code != 0 && first_failed_index.is_none() {
+                        first_failed_index = Some(step_index);
+                        cancel_active_siblings(&mut active);
+                        break;
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+
+            if first_failed_index.is_some() {
+                break;
+            }
+            if !progressed && !active.is_empty() {
+                std::thread::sleep(POLL_INTERVAL);
             }
         }
-
-        if first_failed_index.is_some() {
-            break;
-        }
-        if !progressed && !active.is_empty() {
-            std::thread::sleep(POLL_INTERVAL);
-        }
+        Ok(())
+    })();
+    if scheduled.is_err() {
+        cancel_active_siblings(&mut active);
     }
+    scheduled?;
 
     completed.sort_by_key(|item| item.index);
     let failed_result_index = first_failed_index
