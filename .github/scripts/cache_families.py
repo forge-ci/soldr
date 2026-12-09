@@ -130,6 +130,19 @@ def family_prefixes(family_id: str, spec: dict) -> tuple[str, ...]:
     )
 
 
+def _attach_forge_budget(result: dict, cache: dict) -> dict:
+    raw = cache.get("forge-budget")
+    if raw is None:
+        return result
+    parsed = parse_size(raw)
+    if parsed is None or parsed <= 0:
+        raise CacheFamilyError(
+            f"ci.toml [cache].forge-budget {raw!r} is not a positive size"
+        )
+    result["forge_fail_total_bytes"] = parsed
+    return result
+
+
 def compose_budget(ci_toml: dict, groups: dict) -> dict:
     """The janitor's `budget` object, derived from ci.toml + ownership groups."""
     cache = ci_toml.get("cache") or {}
@@ -180,11 +193,12 @@ def compose_budget(ci_toml: dict, groups: dict) -> dict:
             f"ci.toml families {orphans} belong to no ci/cache-ownership.json "
             "family_groups entry; add each to the group that owns its entries"
         )
-    return {
+    result: dict = {
         "total_max_bytes": sum(spec["max_bytes"] for spec in composed.values()),
         "fail_total_bytes": fail_total,
         "families": composed,
     }
+    return _attach_forge_budget(result, cache)
 
 
 def load_ci_toml(path: pathlib.Path = CI_TOML) -> dict:
