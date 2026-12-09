@@ -531,6 +531,7 @@ impl AttestationJobs {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "pre-existing PR #4723 baseline")]
 fn execute(
     root: &Path,
     normal_steps: Vec<crate::lint_steps::PlannedStep>,

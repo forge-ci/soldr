@@ -69,7 +69,8 @@ fn run_separate_clippy_targets(
     }
 
     // A receipt for a single child cannot prove the whole request.
-    if std::env::var_os("SOLDR_ATTEST_KEY_FILE").is_some() {
+    const ATTEST_KEY_FILE_ENV: &str = "SOLDR_ATTEST_KEY_FILE";
+    if std::env::var_os(ATTEST_KEY_FILE_ENV).is_some_and(|v| !v.is_empty()) {
         return Err(SoldrError::Other(
             "Clippy targets require separate SDK environments; attest them separately".into(),
         ));

@@ -42,7 +42,8 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
             ("slow".into(), Preparation::Running(slow)),
             ("fast".into(), Preparation::Done(Ok(()))),
         ]);
-        let outcome = run_ready_steps(
+        let mut mode = WaveMode::Standard(false);
+        let outcome = run_ready_steps_with(
             &wave,
             &ctx,
             vec![
@@ -51,7 +52,8 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
                 (2, Some("fast".into())),
             ],
             &mut preparations,
-            |index, step, _ctx| {
+            &mut mode,
+            |index, step, _ctx, _attestation| {
                 let output_file = tempfile::tempfile().unwrap();
                 let mut command = Command::new(&executable);
                 command

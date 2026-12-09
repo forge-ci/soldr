@@ -61,6 +61,31 @@ pub const XWIN_CACHE_DIR_ENV_VAR: &str = "XWIN_CACHE_DIR";
 const CASE_ALIASES_STAMP: &str = ".case-aliases-v1";
 const CASE_INSENSITIVE_ALIASES_STAMP: &str = ".case-aliases-insensitive-v1";
 
+async fn lookup_xwin_catalogue_entry(
+    target_triple: &str,
+    url: &str,
+    expected_sha256: &str,
+) -> Result<manifest_lookup::ManifestEntry, SoldrError> {
+    let entry = manifest_lookup::get_or_fetch()
+        .await
+        .entries
+        .iter()
+        .find(|entry| entry.matches_legacy_url(url))
+        .cloned()
+        .ok_or_else(|| {
+            SoldrError::Other(format!(
+                "xwin-cache {target_triple} is absent from the soldr-toolchain catalogue"
+            ))
+        })?;
+    if entry.sha256 != expected_sha256 {
+        return Err(SoldrError::Other(format!(
+            "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
+            entry.sha256
+        )));
+    }
+    Ok(entry)
+}
+
 /// Resolve the local xwin-cache directory for `target`. Materializes
 /// the bundle on first call; subsequent calls return the cached path
 /// immediately.
@@ -123,23 +148,7 @@ pub async fn ensure_xwin_cache(
         std::fs::remove_file(&stamp)?;
     }
 
-    let entry = manifest_lookup::get_or_fetch()
-        .await
-        .entries
-        .iter()
-        .find(|entry| entry.matches_legacy_url(url))
-        .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
-                "xwin-cache {target_triple} is absent from the soldr-toolchain catalogue"
-            ))
-        })?;
-    if entry.sha256 != expected_sha256 {
-        return Err(SoldrError::Other(format!(
-            "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
-            entry.sha256
-        )));
-    }
+    let entry = lookup_xwin_catalogue_entry(target_triple, url, expected_sha256).await?;
     let resolved_url = manifest_lookup::resolved_download_label(&entry);
     eprintln!(
         "soldr: fetching xwin-cache v{MANAGED_XWIN_CACHE_VERSION} for {target_triple} from {resolved_url}..."
