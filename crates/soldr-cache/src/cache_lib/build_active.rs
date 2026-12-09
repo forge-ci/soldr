@@ -614,6 +614,9 @@ mod tests {
         assert_eq!(holder.reason, "auto-gc target purge");
 
         let waiter_paths = paths.clone();
+        let saw_holder_diag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_holder_diag_waiter = std::sync::Arc::clone(&saw_holder_diag);
+        let expected_pid = format!("pid={}", std::process::id());
         let waiter = std::thread::spawn(move || {
             let mut diagnostics = Vec::new();
             let lease = BuildRootLease::acquire_with_intervals(
@@ -621,21 +624,32 @@ mod tests {
                 Duration::from_millis(40),
                 Duration::from_millis(60),
                 Duration::from_millis(60),
-                |line| diagnostics.push(line.to_string()),
+                |line| {
+                    if line.contains("waiting for build lease")
+                        && line.contains(&expected_pid)
+                        && line.contains("auto-gc target purge")
+                    {
+                        saw_holder_diag_waiter.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    diagnostics.push(line.to_string());
+                },
             )
             .expect("build lease must never fail on contention timeout");
             drop(lease);
             diagnostics
         });
 
-        // Wait until the build has registered its waiter sentinel and crossed
-        // multiple bounded wait slices.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !any_waiting(&paths) {
-            assert!(Instant::now() < deadline, "waiter sentinel never appeared");
+        // Wait until the build has registered its waiter sentinel and emitted
+        // at least one holder diagnostic before releasing maintenance (which
+        // deletes the holder metadata file).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !any_waiting(&paths) || !saw_holder_diag.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "waiter sentinel or holder diagnostic never appeared"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(200));
         assert!(
             !waiter.is_finished(),
             "build must remain waiting while maintenance holds the lock"
