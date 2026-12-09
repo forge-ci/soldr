@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import subprocess
 import tarfile
 import tomllib
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+import yaml
 from conftest import load_script_module
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,13 +88,21 @@ def test_pyproject_maturin_include_covers_every_workspace_patch_path() -> None:
     assert ".cargo/config.toml" in includes
     assert "rust-toolchain.toml" in includes
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    paths_to_cover: list[str] = []
     for spec in cargo.get("patch", {}).get("crates-io", {}).values():
-        path = spec["path"].rstrip("/")
+        paths_to_cover.append(spec["path"].rstrip("/"))
+    for spec in cargo.get("workspace", {}).get("dependencies", {}).values():
+        if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+            paths_to_cover.append(spec["path"].rstrip("/"))
+    for ws_root in SDIST.nested_workspace_roots(ROOT):
+        paths_to_cover.append(ws_root)
+    assert "_vender/zccache/Cargo.toml" in SDIST.required_manifest_paths(ROOT)
+    for path in paths_to_cover:
         assert any(
-            inc.startswith(path) or path.startswith(inc.rstrip("/*"))
+            inc == path or inc.startswith(path) or path.startswith(inc.rstrip("/*"))
             for inc in includes
         ), (
-            f"Cargo.toml [patch.crates-io] path {path!r} missing from pyproject.toml include"
+            f"Cargo.toml local/nested-workspace path {path!r} missing from pyproject.toml include"
         )
 
 
@@ -112,7 +122,8 @@ def test_smoke_sdist_runs_clean_venv_install_and_version_check(tmp_path: Path) -
             (bin_dir / "soldr").write_text("", encoding="utf-8")
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[:3] == ["uv", "pip", "install"]:
-            assert "--no-binary" in cmd and "soldr" in cmd
+            assert "--no-binary" not in cmd
+            assert str(archive) in cmd
             return subprocess.CompletedProcess(cmd, 0, "Installed soldr", "")
         if cmd[-1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, "soldr 0.9.65\n", "")
@@ -134,18 +145,57 @@ def test_smoke_sdist_runs_clean_venv_install_and_version_check(tmp_path: Path) -
 
 
 def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+    workflow_text = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
         encoding="utf-8"
     )
-    assert "  build_sdist:" in workflow
-    assert "build_release_sdist.py build" in workflow
-    assert "build_release_sdist.py smoke" in workflow
-    assert "name: pypi-sdist-soldr" in workflow
-    publish_pypi = workflow[workflow.index("  publish-pypi:") :]
-    assert "- build_sdist" in publish_pypi
+    workflow = yaml.safe_load(workflow_text)
+    jobs = workflow["jobs"]
+    assert "build_sdist" in jobs
+    sdist_runs = "\n".join(
+        step.get("run", "")
+        for step in jobs["build_sdist"].get("steps", [])
+        if isinstance(step, dict)
+    )
+    assert "build_release_sdist.py build" in sdist_runs
+    assert "build_release_sdist.py smoke --dist dist" in sdist_runs
+    assert "name: pypi-sdist-soldr" in workflow_text
+
+    # No release workflow step may interpolate a v-prefixed version directly
+    # into a PEP 440 `.tar.gz` or `.whl` filename.
+    bad_pep440 = re.compile(
+        r"soldr-\$\{\{\s*needs\.prepare\.outputs\.version\s*\}\}\.(?:tar\.gz|whl)"
+    )
+    assert not bad_pep440.search(workflow_text), (
+        "auto-release.yml interpolates v-prefixed version directly into a PEP 440 filename"
+    )
+
+    for job_id in ("publish", "publish-pypi"):
+        job = jobs[job_id]
+        needs = job.get("needs", [])
+        assert "build_sdist" in needs, f"{job_id} must depend on build_sdist"
+        cond = str(job.get("if", ""))
+        assert "needs.build_sdist.result == 'success'" in cond, (
+            f"{job_id} `if:` must require build_sdist success"
+        )
+
+    publish_pypi = workflow_text[workflow_text.index("  publish-pypi:") :]
     assert publish_pypi.index("pypi-sdist-soldr") < publish_pypi.index(
         "pypi_preflight.py"
     )
+
+    # Self-dogfooding guard: if pyproject.toml requires its own package name
+    # in [build-system].requires, smoke must never pass `--no-binary <name>`.
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project_name = pyproject["project"]["name"]
+    build_reqs = pyproject.get("build-system", {}).get("requires", [])
+    if any(
+        re.match(rf"^{re.escape(project_name)}(?:[^A-Za-z0-9_-]|$)", r)
+        for r in build_reqs
+    ):
+        script_text = (
+            ROOT / ".github" / "scripts" / "build_release_sdist.py"
+        ).read_text(encoding="utf-8")
+        assert '"--no-binary"' not in script_text
 
     release_doc = (ROOT / "RELEASE.md").read_text(encoding="utf-8")
     assert "soldr-X.Y.Z.tar.gz" in release_doc

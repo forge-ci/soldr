@@ -242,12 +242,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends musl-tools mold cmake perl
           musl-gcc --version
 
+      - name: Probe forge environment
+        id: forge
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target "${{ matrix.target }}" --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+
       # ── Linux (soldr-driven) toolchain setup ──
-      # soldr#1061 phase A: replaced dtolnay/rust-toolchain +
-      # Swatinem/rust-cache with setup-soldr's integrated
-      # `prebuild-deps: soldr-cook` flow so the release build benefits
-      # from the same `target/<triple>/release/build/*/out/` cc-rs-
-      # artifact restore that every-commit CI now uses.
+      # Trusted forge-ci release caching (soldr#4649, #4653): enable persistent
+      # node cache when FORGE_COOK == 'on' on controlled forge-ci runners;
+      # hosted fallback keeps cache off, and prebuilt-soldr layers stay off
+      # everywhere (soldr#2451).
       - name: Install pinned Soldr and prepare target environment
         id: setup_soldr
         continue-on-error: ${{ matrix.setup_target != '' }}
@@ -259,7 +263,7 @@ jobs:
           toolchain: 1.98.1
           cross-targets: ${{ matrix.setup_target }}
           linker: platform-default
-          cache: false
+          cache: ${{ env.FORGE_COOK == 'on' }}
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
@@ -267,6 +271,10 @@ jobs:
           solo-toolchain-cache: false
           prebuild-deps: none
           zccache-seed-strict: false
+
+      - name: Select persistent release cache domain
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
 
       - name: Retry target preparation after setup transport failure
         if: steps.setup_soldr.outcome == 'failure' && matrix.setup_target != ''
@@ -795,9 +803,19 @@ jobs:
           name: pypi-soldr-${{ matrix.target }}
           path: dist/*.whl
 
+      - name: Release forge environment
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py release --runner-temp "${{ runner.temp }}"
+
   # soldr#4202: build one self-contained source distribution per release,
-  # enforce the 20 MiB size budget, and prove `uv pip install --no-binary soldr`
-  # installs and runs `soldr --version` in a clean venv before PyPI publish.
+  # enforce the 20 MiB size budget and offline `cargo metadata` parse, and
+  # prove installing the local sdist builds and runs `soldr --version` in a
+  # clean venv before GitHub Release / PyPI publish.
   build_sdist:
     name: Build and smoke PyPI sdist
     needs:
@@ -822,6 +840,11 @@ jobs:
         with:
           enable-cache: false
 
+      - name: Probe forge environment
+        id: forge
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target x86_64-unknown-linux-gnu --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+
       - name: Install pinned Soldr and Rust toolchain
         uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
         with:
@@ -829,7 +852,7 @@ jobs:
           enable: true
           toolchain: 1.98.1
           linker: platform-default
-          cache: false
+          cache: ${{ env.FORGE_COOK == 'on' }}
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
@@ -838,18 +861,31 @@ jobs:
           prebuild-deps: none
           zccache-seed-strict: false
 
+      - name: Select persistent release cache domain
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
+
       - name: Build and inspect sdist (<= 20 MiB budget)
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py build --out dist --version "${{ needs.prepare.outputs.version }}"
 
       - name: Smoke source install from sdist in a clean venv
         shell: bash
-        run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py smoke --sdist "dist/soldr-${{ needs.prepare.outputs.version }}.tar.gz" --version "${{ needs.prepare.outputs.version }}"
+        run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py smoke --dist dist --version "${{ needs.prepare.outputs.version }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: pypi-sdist-soldr
           path: dist/soldr-*.tar.gz
+
+      - name: Release forge environment
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py release --runner-temp "${{ runner.temp }}"
 
   # Release smoke downloads the exact shipped archive and wheel artifacts on
   # fresh hosted macOS runners, then executes both on matching architectures.
@@ -1065,13 +1101,15 @@ jobs:
       - route
       - prepare
       - build
+      - build_sdist
       - smoke_macos_x64
       - smoke_macos_arm64
       - smoke_windows
       - release_execution_contract
     # The separate Recovery replay remains advisory (soldr#3088). Both native
-    # macOS release smoke jobs above gate publication of shipped artifacts.
-    if: always() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.should_publish_github_release == 'true' && needs.smoke_macos_x64.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.smoke_windows.result == 'success' && needs.release_execution_contract.result == 'success'
+    # macOS release smoke jobs and `build_sdist` above gate publication of
+    # shipped artifacts so an sdist failure never mints an immutable release.
+    if: always() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && (needs.build_sdist.result == 'success' || (needs.build_sdist.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.should_publish_github_release == 'true' && needs.smoke_macos_x64.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.smoke_windows.result == 'success' && needs.release_execution_contract.result == 'success'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
@@ -1517,6 +1555,10 @@ jobs:
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
           enable-cache: false
+      - name: Probe forge environment
+        id: forge
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe --target "${{ matrix.target }}" --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       # The builder: setup-soldr's pinned RELEASE soldr (the `build` job's pin).
       - name: Install pinned release Soldr (the builder)
         uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
@@ -1526,7 +1568,7 @@ jobs:
           toolchain: 1.98.1
           cross-targets: ${{ matrix.target }}
           linker: platform-default
-          cache: false
+          cache: ${{ env.FORGE_COOK == 'on' }}
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
@@ -1534,6 +1576,9 @@ jobs:
           solo-toolchain-cache: false
           prebuild-deps: none
           zccache-seed-strict: false
+      - name: Select persistent release cache domain
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
       - name: Record the builder and make it the release driver
         id: builder
         shell: bash
@@ -1560,6 +1605,14 @@ jobs:
           path: dev-dist/soldr-*.tar.zst
           if-no-files-found: error
           retention-days: 3
+      - name: Release forge environment
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGE_JOB_STATUS: ${{ job.status }}
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py release --runner-temp "${{ runner.temp }}"
 
   dev_publish:
     name: Publish dev-<sha> prerelease
