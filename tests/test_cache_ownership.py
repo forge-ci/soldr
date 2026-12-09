@@ -39,7 +39,7 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
 CACHE_ACTION = "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809"
 UPLOAD_ACTION = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
-COOK_ACTION = "zackees/setup-soldr/cook@c963258bb14917887954590ed3e7817bcb5e4276"
+COOK_ACTION = "zackees/setup-soldr/cook@383e5e87026bad632af3b74fae78157397480292"
 
 
 FIXTURE_FAMILY_ID = "fixture-family"
