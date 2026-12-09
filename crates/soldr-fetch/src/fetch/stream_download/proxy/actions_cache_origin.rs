@@ -297,6 +297,9 @@ pub(super) async fn serve_pending(
         return socket.shutdown().await;
     }
     let result = publish_completed(inner, key, &grant.archive, grant.lookup.as_ref()).await;
+    if let Err(ref error) = result {
+        eprintln!("soldr proxy: actions archive publish failed: {error}");
+    }
     socket.shutdown().await?;
     result
 }
