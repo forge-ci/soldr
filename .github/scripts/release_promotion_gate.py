@@ -25,6 +25,7 @@ SMOKE_PREFIX = "Smoke "
 # Only the release-artifact smokes: post-publish checks such as "Smoke
 # published Dylint" are skipped on a dry run, which is the run promoted.
 SMOKE_MARKER = "release artifacts"
+SDIST_JOB_NAME = "Build and smoke PyPI sdist"
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -48,13 +49,13 @@ class SourceJob:
 
 
 def required_jobs(jobs: list[SourceJob], build_names: list[str]) -> list[str]:
-    """Names of the jobs that must have succeeded: every build and every smoke."""
+    """Names of the jobs that must have succeeded: every build, sdist, and smoke."""
     smokes = [
         job.name
         for job in jobs
         if job.name.startswith(SMOKE_PREFIX) and SMOKE_MARKER in job.name
     ]
-    return build_names + smokes
+    return [*build_names, SDIST_JOB_NAME, *smokes]
 
 
 def validate(

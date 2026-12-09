@@ -30,6 +30,7 @@ def source(**overrides: str):
 def jobs(**conclusions: str):
     names = [
         *BUILDS,
+        "Build and smoke PyPI sdist",
         "Smoke Intel macOS release artifacts",
         "Smoke Windows release artifacts (x64)",
     ]
@@ -65,6 +66,8 @@ def test_a_failed_build_or_smoke_is_refused() -> None:
         check(source(), jobs(**{"Linux x64 (glibc)": "failure"}))
     with pytest.raises(GATE.PromotionError, match="Smoke Windows"):
         check(source(), jobs(**{"Smoke Windows release artifacts (x64)": "skipped"}))
+    with pytest.raises(GATE.PromotionError, match="Build and smoke PyPI sdist"):
+        check(source(), jobs(**{"Build and smoke PyPI sdist": "failure"}))
 
 
 def test_a_run_without_smokes_is_refused() -> None:
