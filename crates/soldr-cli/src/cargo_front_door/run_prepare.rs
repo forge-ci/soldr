@@ -709,14 +709,22 @@ async fn apply_child_path_and_target(
     }
     let native_cache_target = known_cargo_target.filter(|target| target.ends_with("-apple-darwin"));
 
-    target::apply_linker_override(
-        command,
-        args,
-        explicit_target.as_deref(),
-        spec.paths,
-        spec.dylint_active,
-    )
-    .await?;
+    let targets: Vec<_> = subcommand::cargo_args_targets(args).collect();
+    if targets.len() > 1 {
+        for triple in targets {
+            target::apply_linker_override(command, args, Some(triple), spec.paths, spec.dylint_active)
+                .await?;
+        }
+    } else {
+        target::apply_linker_override(
+            command,
+            args,
+            explicit_target.as_deref(),
+            spec.paths,
+            spec.dylint_active,
+        )
+        .await?;
+    }
     Ok(ChildPathOutcome {
         dylint_shim_guard,
         rustfmt_shim_guard,
