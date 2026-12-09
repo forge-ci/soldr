@@ -31,8 +31,8 @@ pub(super) use super::executor_contract::{require_dependencies, validate_tail_de
 /// succeeds rather than after Dylint's analysis (soldr#3446). Individual tests
 /// may launch nested compiler fixtures; those and Dylint still share the
 /// daemon's canonical admission gate.
-/// Dylint manifests remain sequential because all eight intentionally share one
-/// target tree per domain. After both branches join, doctests and the three
+/// Dylint stages run in sequence with a separate target tree per domain.
+/// After both branches join, doctests and the three
 /// non-compiling policy consumers run together from that completed join.
 ///
 /// soldr#2349: the library half of the Dylint branch may be fast-forwarded
@@ -45,6 +45,9 @@ pub(crate) async fn run(
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
     let mut factory = StageCommandFactory::new(plan, cache_enabled, trust_inherited_soldr_env)?;
+    if !plan.no_run && crate::core::env_flag::flag("SOLDR_CI_TEST_STATIC_ATTESTED") {
+        return run_attested_tests(&mut factory, plan).await;
+    }
     // soldr#3143: the policy tail's tool downloads depend on nothing the DAG
     // produces. Start them now, off the critical path, so a GitHub Releases
     // failure surfaces at the start of the run instead of after the gate.
@@ -113,7 +116,7 @@ pub(crate) async fn run(
         "soldr ci-test: running Nextest compile -> execution beside the Dylint library -> workspace -> UI-test branch under canonical compiler admission"
     );
     let (code, libraries_built) =
-        run_nextest_and_dylint_branches(&factory, plan, library_decision.skip)?;
+        run_nextest_and_dylint_branches(&factory, plan, Some(library_decision.skip))?;
     if libraries_built {
         dylint_library_marker::finish(&library_decision);
     }
@@ -134,6 +137,22 @@ pub(crate) async fn run(
             "cargo-machete",
         ],
     )
+}
+
+// CI sets this mode only after verifying the static receipt for the exact
+// source tree. Nextest still needs locally built executables, and the Dylint
+// UI suites still need their pinned nightly to exercise the lint libraries.
+async fn run_attested_tests(
+    factory: &mut StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    eprintln!("soldr ci-test: static checks verified by the local CI gate");
+    factory.apply_prepared_dylint(prepare_dylint(factory.dylint.clone()).await?);
+    let (code, _) = run_nextest_and_dylint_branches(factory, plan, None)?;
+    if let Some(failure) = failure_code(code) {
+        return Ok(failure);
+    }
+    run_group(factory, plan, &["doctests"])
 }
 
 trait StageSpawner {
@@ -165,14 +184,17 @@ struct RunningStage<'a> {
 fn run_nextest_and_dylint_branches(
     factory: &StageCommandFactory,
     plan: &CiTestPlan,
-    skip_libraries: bool,
+    skip_libraries: Option<bool>,
 ) -> Result<(i32, bool), SoldrError> {
     let peer_chain = [
         stage_named(plan, "nextest-compile")?,
         stage_named(plan, "nextest")?,
     ];
     let verifier = PlanDylintVerifier(plan);
-    let mut dylint = DylintBranch::full_from_plan(plan, skip_libraries, &verifier)?;
+    let mut dylint = match skip_libraries {
+        Some(skip) => DylintBranch::full_from_plan(plan, skip, &verifier)?,
+        None => DylintBranch::from_plan(plan)?,
+    };
     let mut hooks = NextestExecutionHooks {
         admission: &factory.nextest_admission,
         lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
@@ -620,7 +642,7 @@ fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
                 String::new()
             };
             return Err(SoldrError::Other(format!(
-                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; all eight tests must share {}. Found:{listing}{more}",
+                "soldr ci-test: Dylint UI tests created compiler artifacts in {}; the suites must use {}. Found:{listing}{more}",
                 local_target.display(),
                 shared.display()
             )));

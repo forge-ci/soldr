@@ -114,7 +114,7 @@ impl<'a> DylintBranch<'a> {
     }
 
     /// `skip_libraries` (soldr#2349) fast-forwards to `Workspace`, skipping
-    /// the six `dylint-library-*` stages; `libraries_complete()` still runs
+    /// the lint library build stage; `libraries_complete()` still runs
     /// eagerly as a safety net against the tree being wiped meanwhile.
     pub(super) fn compilation_from_plan(
         plan: &'a CiTestPlan,

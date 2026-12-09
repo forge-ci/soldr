@@ -174,7 +174,7 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     let base = fixture.path().join("soldr");
     let cache = fixture.path().join("trees");
     let workspace = fixture.path().join("workspace");
-    fs::create_dir(&workspace).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
     fs::write(
         workspace.join("rust-toolchain.toml"),
         format!(
@@ -308,7 +308,7 @@ fn assert_cross_device_cache_fallback(fixture: &Path, install: impl FnOnce(&Path
         let link = fs::hard_link(probe.path(), fixture.join("probe"));
         if link.is_err_and(|error| error.kind() == std::io::ErrorKind::CrossesDevices) {
             let cross_device_cache = fixture.join("cross-device");
-            fs::create_dir(&cross_device_cache).unwrap();
+            fs::create_dir_all(&cross_device_cache).unwrap();
             soldr_platform::fs::links::create(
                 staging.path().to_str().unwrap(),
                 &cross_device_cache.join("tmp"),

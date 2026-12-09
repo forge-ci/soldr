@@ -249,7 +249,6 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
     let tools = root.join("tools");
     fs::create_dir_all(&tools).expect("create fake tool dir");
     let dylint = fake_script_path(&tools, "cargo-dylint");
-    write_fake_script(&dylint, successful_tool_script());
     let dylint_link = fake_script_path(&tools, "dylint-link");
     write_fake_script(&dylint_link, successful_tool_script());
     let dylint_channel = format!(
@@ -272,6 +271,10 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
         "#!/bin/sh\nprintf 'dylint-driver 6.2.0\\n'\n"
     };
     write_fake_script(&driver, driver_script);
+    write_fake_script(
+        &dylint,
+        &driver_script.replace("dylint-driver", "cargo-dylint"),
+    );
     let rustc = install_versioned_fake_rustc(
         "rustc 1.89.0-nightly (0123456789abcdef0123456789abcdef01234567 2026-05-26)",
     );
@@ -307,16 +310,33 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    assert_lint_rust_invocations(&log);
+}
+
+fn assert_lint_rust_invocations(log: &Path) {
+    let mut invocations = read_logged_cargo_invocations(log)
+        .into_iter()
+        .filter(|args| {
+            args.first()
+                .is_none_or(|subcommand| subcommand != "metadata")
+        });
     assert_eq!(
-        read_logged_cargo_invocations(&log)
-            .into_iter()
-            .filter(|args| {
-                args.first()
-                    .is_none_or(|subcommand| subcommand != "metadata")
-            })
-            .collect::<Vec<_>>(),
+        invocations.next(),
+        Some(strings(&[
+            "fmt",
+            "--all",
+            "--package",
+            "soldr-cli",
+            "--",
+            "--check"
+        ])),
+    );
+    // Clippy and Dylint run concurrently after formatting.
+    let mut checks: Vec<_> = invocations.collect();
+    checks.sort();
+    assert_eq!(
+        checks,
         vec![
-            strings(&["fmt", "--all", "--package", "soldr-cli", "--", "--check",]),
             strings(&[
                 "clippy",
                 "--workspace",
@@ -683,8 +703,8 @@ fn python_lint_checks_and_repairs_real_fixtures() {
 fn python_lint_detects_the_root_and_honors_opt_outs() {
     let root = tempfile::tempdir().expect("fixture root");
     let nested = root.path().join("python");
-    fs::create_dir(&nested).expect("nested directory");
-    fs::create_dir(root.path().join(".git")).expect("Git worktree marker");
+    fs::create_dir_all(&nested).expect("nested directory");
+    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
     fs::write(nested.join("module.py"), "value = 1\n").expect("Python source");
     fs::write(nested.join("pyproject.toml"), "").expect("nested pyproject");
     let uv = fake_script_path(root.path(), "uv");

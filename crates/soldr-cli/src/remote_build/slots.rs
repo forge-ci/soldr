@@ -47,19 +47,22 @@ impl Lease {
         limit: u32,
         check_space: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
-        let mut db = Connection::open(root.join("slots.sqlite3")).map_err(io::Error::other)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
-            .map_err(io::Error::other)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS slots (
-               id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, repository TEXT NOT NULL,
-               generation TEXT NOT NULL, last_use INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS builds (
-               session TEXT PRIMARY KEY, slot_id INTEGER NOT NULL, user_id TEXT NOT NULL,
-               repository TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER,
-               exit_code INTEGER
-             );",
+        let mut db = crate::cache_lib::sqlite_open::open_wal_with_setup(
+            &root.join("slots.sqlite3"),
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |db| {
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS slots (
+                       id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, repository TEXT NOT NULL,
+                       generation TEXT NOT NULL, last_use INTEGER NOT NULL
+                     );
+                     CREATE TABLE IF NOT EXISTS builds (
+                       session TEXT PRIMARY KEY, slot_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+                       repository TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER,
+                       exit_code INTEGER
+                     );",
+                )
+            },
         )
         .map_err(io::Error::other)?;
         let user = manifest.user();
@@ -160,6 +163,10 @@ fn create_generation(db: &Connection, root: &Path, manifest: &Manifest) -> io::R
         .map_err(io::Error::other)?;
     for fraction in now.subsec_nanos()..1_000_000_000 {
         let generation = format!("{prefix}/{date}.{fraction:09}Z_{branch}_{commit}");
+        #[expect(
+            clippy::create_dir,
+            reason = "atomic unique timestamped slot-generation directory allocation retries on AlreadyExists"
+        )]
         match fs::create_dir(root.join(&generation)) {
             Ok(()) => return Ok(generation),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -405,6 +412,62 @@ mod tests {
             let lease = claim(root.path(), &user.to_string(), user, limit);
             assert_eq!(lease.slot, i64::from(user));
             lease.finish(Some(0)).unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_cold_slot_acquires_never_fail_with_sqlite_busy() {
+        use std::sync::Arc;
+
+        const ROUNDS: usize = 4;
+        const THREADS: usize = 8;
+
+        for round in 0..ROUNDS {
+            let root = tempfile::tempdir().unwrap();
+            let root_path = root.path().to_path_buf();
+            let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+            let mut handles = Vec::with_capacity(THREADS);
+            for thread_idx in 0..THREADS {
+                let root_path = root_path.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    let commit = "a".repeat(40);
+                    let bytes = serde_json::to_vec(&serde_json::json!({
+                        "github": {"url": "https://github.com/forge-ci/soldr"},
+                        "user_id": thread_idx as u32,
+                        "parent-commit-hash": null,
+                        "parent-branch": "main",
+                        "last-commit-hash": commit,
+                    }))
+                    .unwrap();
+                    let manifest = manifest::decode(Some(&bytes), &commit).unwrap().unwrap();
+                    barrier
+                        .wait_for(crate::platform::wait::HELPER_JOIN)
+                        .expect("barrier wait");
+                    let lease = Lease::acquire_with_space_check(
+                        &root_path,
+                        &format!("session-{round}-{thread_idx}"),
+                        &manifest,
+                        16,
+                        || Ok(()),
+                    )
+                    .map_err(|error| (round, thread_idx, error))?;
+                    lease
+                        .finish(Some(0))
+                        .map_err(|error| (round, thread_idx, error))
+                }));
+            }
+            for handle in handles {
+                if let Err((round, thread_idx, error)) =
+                    crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                        .expect("slot worker must join within budget")
+                {
+                    panic!(
+                        "concurrent slots::Lease::acquire failed \
+                         (round {round}, thread {thread_idx}): {error}"
+                    );
+                }
+            }
         }
     }
 }

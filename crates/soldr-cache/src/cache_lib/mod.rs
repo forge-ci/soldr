@@ -27,6 +27,7 @@ pub mod prune_target;
 pub mod reflink_tree;
 pub mod save;
 pub mod snapshot_store;
+pub mod sqlite_open;
 pub mod state_db;
 pub mod state_store;
 pub mod state_store_exclusive;

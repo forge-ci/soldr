@@ -7,7 +7,7 @@
 //! The fixtures are `#!/bin/sh` scripts, so each test returns early on a
 //! Windows host. That gate is a **runtime** host check, not `#[cfg(unix)]`:
 //! host `cfg` outside `soldr-platform` is denied by the #2493 boundary
-//! (`dylints/ban_platform_cfg_outside_boundary` and
+//! (`dylints/soldr_dylints` and
 //! `.github/scripts/platform_cfg_boundary_ratchet.py`), and this module
 //! previously carried `#[cfg(all(test, unix))]` in `mod.rs` — see soldr#3284.
 //!

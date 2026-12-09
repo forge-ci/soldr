@@ -183,7 +183,7 @@ mod tests {
     fn fresh_binaries_lists_only_files_written_since_start() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("ghd"), b"bin").expect("write");
-        std::fs::create_dir(dir.path().join("subdir")).expect("mkdir");
+        std::fs::create_dir_all(dir.path().join("subdir")).expect("mkdir");
         let found = fresh_binaries(dir.path(), 0);
         assert_eq!(found, vec![dir.path().join("ghd")]);
         assert!(fresh_binaries(dir.path(), i64::MAX / 2).is_empty());

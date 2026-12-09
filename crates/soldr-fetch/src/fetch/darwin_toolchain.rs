@@ -326,7 +326,7 @@ pub(super) fn extract_unit(
 
 fn compose_resources(root: &Path) -> Result<(), SoldrError> {
     let resources = root.join("swift-resources");
-    std::fs::create_dir(&resources)?;
+    std::fs::create_dir_all(&resources)?;
     for name in ["macosx", "shims", "apinotes", "swiftToCxx"] {
         crate::platform::fs::links::create(
             &format!("../apple/package/swift-resource-dir/{name}"),

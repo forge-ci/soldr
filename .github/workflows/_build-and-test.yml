@@ -195,9 +195,8 @@ jobs:
       # `cargo-dylint-version:` / `dylint-link-version:` inputs passed to
       # setup-soldr never carry a second, independently-hand-edited copy of
       # either value. CLAUDE.md: "The Dylint nightly is declared by the lint
-      # libraries, never derived" (soldr#2945) — a workflow-YAML literal that
-      # drifted from `dylints/*/rust-toolchain.toml` would reproduce that exact
-      # failure one layer up: CI would keep pre-installing/caching a nightly the
+      # library, never derived" (soldr#2945). A workflow literal that drifted
+      # from `dylints/soldr_dylints/rust-toolchain.toml` would make CI cache a nightly the
       # `ci-test` Dylint plan no longer resolves, silently wasting the cache
       # without ever going red. `dylint_toolchain_channel.py` is a thin wrapper
       # around `check_dylint_driver_assets.py`'s existing library/pin readers.
@@ -254,7 +253,7 @@ jobs:
           ci-tests: true
           # soldr#2349: sourced from the "Resolve Dylint nightly + cargo-dylint
           # version" step above instead of a literal, so this can never drift
-          # from `dylints/*/rust-toolchain.toml` / `known_tools.rs` the way a
+          # from `dylints/soldr_dylints/rust-toolchain.toml` / `known_tools.rs` the way a
           # hand-edited copy could (see that step's comment).
           dylint-toolchain: ${{ steps.dylint_identity.outputs.channel }}
           cargo-dylint-version: ${{ steps.dylint_identity.outputs.dylint_version }}
@@ -410,8 +409,8 @@ jobs:
       # design" now applies only to the linked UI-test products themselves.
       #
       # 961.2 MiB to recover 302.6s of the 638s. The key covers the exact
-      # nightly every lint manifest declares, the lint sources, their
-      # `Cargo.toml`/`Cargo.lock` dependency graphs, and their
+      # nightly the lint library declares, its sources,
+      # `Cargo.toml`/`Cargo.lock` dependency graph, and its
       # `.cargo/config.toml` (soldr#2349 — this carries `-C linker=dylint-link`;
       # a rustflag change there recompiles every object the tree holds, and the
       # v1 key missed it, so a linker-config edit used to restore a stale tree
@@ -635,7 +634,7 @@ jobs:
           "$source_soldr" daemon start
 
       # soldr#3042's `target/dylint/tests` dependency-layer cook is no longer a
-      # step here: `soldr ci-test` plans it as `dylint-cook-*` stages inside
+      # step here: `soldr ci-test` runs `dylint-cook-soldr_dylints` inside
       # its Dylint branch (soldr#3460), off this lane's critical path and
       # still before any test process runs.
 

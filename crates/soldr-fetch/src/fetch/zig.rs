@@ -429,7 +429,7 @@ mod tests {
 
         let outer = tempfile::tempdir().unwrap();
         let dest = outer.path().join("dest");
-        std::fs::create_dir(&dest).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
 
         let slip = zip_with(|zw| {
             zw.start_file("../escape.txt", opts).unwrap();

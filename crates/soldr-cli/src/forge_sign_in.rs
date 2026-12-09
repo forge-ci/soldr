@@ -133,7 +133,7 @@ mod tests {
     fn worker_uses_the_registration_from_soldr_pair() {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path().join("forge-ci");
-        std::fs::create_dir(&directory).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             directory.join(CREDENTIAL_FILE),
             r#"{"token":"old credential","github_login":"customer"}"#,

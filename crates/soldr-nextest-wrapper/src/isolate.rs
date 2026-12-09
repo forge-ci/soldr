@@ -151,7 +151,7 @@ fn identity(root: &Path) -> [(&'static str, PathBuf); 7] {
 /// created: a test never runs against the caller's state instead.
 pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     let home = root.join("h");
-    std::fs::create_dir(&home)?;
+    std::fs::create_dir_all(&home)?;
     // The toolchain homes default from HOME and are not soldr state. Resolve
     // them from the caller's environment before moving HOME, and reach them
     // through symlinks in the private home rather than by exporting

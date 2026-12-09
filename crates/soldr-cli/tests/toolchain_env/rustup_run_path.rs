@@ -17,8 +17,8 @@ fn explicit_rustup_run_prioritizes_the_requested_toolchain() {
     let ambient_bin = root.join("ambient");
     let compiler = concat!("rust", "c");
     std::fs::create_dir_all(&chosen_bin).unwrap();
-    std::fs::create_dir(chosen.join("lib")).unwrap();
-    std::fs::create_dir(&ambient_bin).unwrap();
+    std::fs::create_dir_all(chosen.join("lib")).unwrap();
+    std::fs::create_dir_all(&ambient_bin).unwrap();
     for bin in [&chosen_bin, &ambient_bin] {
         write_fake_script(&bin.join(compiler), "#!/bin/sh\nexit 0\n");
     }

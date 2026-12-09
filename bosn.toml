@@ -151,7 +151,7 @@ cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo
 # prescribed way: `soldr ci-test` provisions Dylint's tools and driver itself.
 [task.small-tool-stderr-dylint-ui]
 stack = "cook"
-cmd = "cd /repo/dylints/ban_swallowed_child_stdio && CARGO_TARGET_DIR=/target/dylint-ui /opt/soldr-bootstrap/bin/soldr cargo test"
+cmd = "cd /repo/dylints/soldr_dylints && CARGO_TARGET_DIR=/target/dylint-ui /opt/soldr-bootstrap/bin/soldr cargo test"
 
 # soldr#3389: the soldr-cli call-site tests alone (used for RED runs).
 [task.small-tool-stderr-cli]

@@ -11,7 +11,7 @@
 //! N-way HTTP Range segmentation before falling back to the single-stream
 //! loop below. This is a deliberate design choice, not an afterthought: it
 //! centralizes HTTP request construction and download policy
-//! (`dylints/ban_raw_network_access` guards direct network access
+//! (`ban_raw_network_access` guards direct network access
 //! under `crates/soldr-fetch/src/`), so folding segmentation in here
 //! is what lets every existing caller — `syslib_common.rs`, `xwin_cache.rs`,
 //! `archive.rs`, `llvm.rs`, `zig.rs`, `apple_sdk.rs`, `rustup_init.rs`,

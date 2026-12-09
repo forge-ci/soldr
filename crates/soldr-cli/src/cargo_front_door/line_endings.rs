@@ -81,7 +81,7 @@ mod tests {
     fn crlf_probe_runs_once_for_lexical_aliases_of_a_repo() {
         let repo = init_repo_with_autocrlf("true");
         let nested = repo.path().join("nested");
-        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::create_dir_all(&nested).expect("nested directory");
 
         assert_eq!(
             crlf_setting_to_warn_once(repo.path()),

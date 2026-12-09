@@ -175,6 +175,10 @@ pub fn replace_file_with_dir(path: &Path, deadline: Duration) -> std::io::Result
             // Best effort: this name is ours and unique, so if it lingers
             // delete-pending it collides with nothing.
             let _ = std::fs::remove_file(&displaced);
+            #[expect(
+                clippy::create_dir,
+                reason = "atomic directory replacement after displacing file requires failing if a racer recreated the path"
+            )]
             return std::fs::create_dir(path);
         }
         // Preserve the fail-fast contract: a path that is not there is a
@@ -186,6 +190,10 @@ pub fn replace_file_with_dir(path: &Path, deadline: Duration) -> std::io::Result
     std::fs::remove_file(path)?;
     let give_up_at = Instant::now() + deadline;
     loop {
+        #[expect(
+            clippy::create_dir,
+            reason = "delete-pending retry loop intentionally detects AlreadyExists until the removed file vanishes"
+        )]
         match std::fs::create_dir(path) {
             Ok(()) => return Ok(()),
             // The only recoverable case: the deleted name has not vanished

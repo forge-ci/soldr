@@ -1,8 +1,7 @@
 //! Input-keyed stage-skip marker for the `dylint-libraries` domain (soldr#2349).
 //!
-//! `soldr ci-test` unconditionally runs six serial `dylint-library-<lint>`
-//! stages that each rebuild one lint-library cdylib, even on a warm tree
-//! where nothing that affects the built libraries has changed. This module
+//! `soldr ci-test` normally runs the lint library build stage even when its
+//! inputs are unchanged and Cargo can reuse the existing cdylib. This module
 //! is the same discipline `dylint_cook.rs` already uses for the dependency
 //! layer (semantic input hash -> cache key -> marker file next to the
 //! target tree, atomic replace, hit requires marker equality *and* real
@@ -75,8 +74,8 @@ const MARKER_NAME: &str = ".soldr-dylint-library-marker-v1.json";
 const WRAPPER_IDENTITY: &str = "soldr-ci-test-dylint-library-marker-v1";
 
 /// `SOLDR_DYLINT_LIBRARY_SKIP=on` enables the stage skip. Absent, or any
-/// value that is not a recognised soldr-owned "on" spelling, keeps the six
-/// `dylint-library-*` stages running -- the default-off shape of
+/// value that is not a recognised soldr-owned "on" spelling, keeps the library
+/// build stage running -- the default-off shape of
 /// [`crate::core::flag_value`] (soldr#2740). See the module docs for why
 /// this stays off (soldr#3132).
 pub(crate) const SKIP_ENV_VAR: &str = "SOLDR_DYLINT_LIBRARY_SKIP";
@@ -155,7 +154,7 @@ pub(crate) fn evaluate_with_skip_enabled(
         && target_has_library_payload(&inputs.target_directory);
     if skip {
         eprintln!(
-            "soldr ci-test: Dylint library marker hit; skipping the six `dylint-library-*` build stages ({SKIP_ENV_VAR}=on is set; unset it to rebuild)"
+            "soldr ci-test: Dylint library marker hit; skipping the lint library build stage ({SKIP_ENV_VAR}=on is set; unset it to rebuild)"
         );
     }
     Ok(LibraryMarkerDecision {
@@ -165,7 +164,7 @@ pub(crate) fn evaluate_with_skip_enabled(
     })
 }
 
-/// Write the marker after the six library stages have completed
+/// Write the marker after the library build stage has completed
 /// successfully on a miss. Writes the same marker [`evaluate`] computed
 /// before those stages ran, never a fresh recomputation.
 pub(crate) fn record(decision: &LibraryMarkerDecision) -> Result<(), SoldrError> {
@@ -206,14 +205,14 @@ pub(crate) fn finish(decision: &LibraryMarkerDecision) {
     }
     if let Err(error) = record(decision) {
         eprintln!(
-            "warning: soldr ci-test: failed to write Dylint library marker (next run will rebuild the six `dylint-library-*` stages instead of skipping): {error}"
+            "warning: soldr ci-test: failed to write Dylint library marker (next run will run the lint library build stage instead of skipping): {error}"
         );
     }
 }
 
 /// Executor entry point: the skip-branch banner printed when
 /// `DylintBranch::compilation_from_plan` (execute.rs) fast-forwards past the
-/// six `dylint-library-*` stages on a marker hit. Lives beside the module's
+/// lint library build stage on a marker hit. Lives beside the module's
 /// other marker-hit messaging rather than inline in the executor.
 pub(crate) fn announce_skip(library_stage_names: &[&str]) {
     eprintln!(
@@ -322,7 +321,7 @@ fn target_has_library_payload(target_directory: &Path) -> bool {
 
 /// Same key predicate as `dylint_cook.rs::semantic_input_hash`
 /// (dylint_cook.rs:617-627), kept identical on purpose -- both markers gate
-/// the same eight lint cdylibs built with `--profile release` through the
+/// the same lint cdylib built with `--profile release` through the
 /// soldr wrapper, so a changed `RUSTFLAGS` (etc.) changes what gets produced
 /// even when no tracked file changed. Takes the pairs as a parameter rather
 /// than reading `std::env::vars()` internally so tests can exercise it with

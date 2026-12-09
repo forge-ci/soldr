@@ -67,7 +67,7 @@ fn canonical_profile_finds_workspace_from_member_and_explicit_pointer() {
         root.join("Cargo.toml")
     );
     let detached = dir.path().join("detached");
-    std::fs::create_dir(&detached).unwrap();
+    std::fs::create_dir_all(&detached).unwrap();
     std::fs::write(
         detached.join("Cargo.toml"),
         "[package]\nworkspace = '../workspace'",

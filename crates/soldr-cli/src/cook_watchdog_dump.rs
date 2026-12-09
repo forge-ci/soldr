@@ -460,7 +460,7 @@ mod retention_tests {
         let tmp = tempfile::tempdir().unwrap();
         for n in 0..25 {
             let dir = tmp.path().join(format!("cook-stall-{n:03}"));
-            std::fs::create_dir(&dir).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("generation.txt"), "generation").unwrap();
             std::fs::write(dir.join("fingerprint.txt"), "same").unwrap();
             let age = std::time::SystemTime::now() - Duration::from_secs(900 - n);

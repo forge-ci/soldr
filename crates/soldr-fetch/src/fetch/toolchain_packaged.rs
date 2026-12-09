@@ -569,7 +569,7 @@ mod tests {
     /// POSIX-only because the Windows fallback path legitimately removes.
     /// Gated by a **runtime** host check, not `#[cfg(unix)]`: host `cfg`
     /// outside `soldr-platform` is denied by the #2493 boundary
-    /// (`dylints/ban_platform_cfg_outside_boundary` and
+    /// (`dylints/soldr_dylints` and
     /// `.github/scripts/platform_cfg_boundary_ratchet.py`) — the same
     /// convention as `dylint_link_validation_tests.rs` (soldr#3284).
     #[test]

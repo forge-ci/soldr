@@ -146,6 +146,10 @@ fn start(root: &Path, request: Start, access: &SessionAccess) -> io::Result<Vec<
     kernal_api::random::SecureRandom::fill(&mut random).map_err(io::Error::other)?;
     let id = crate::core::hex_lower(&random);
     let directory = root.join("sessions").join(&id);
+    #[expect(
+        clippy::create_dir,
+        reason = "atomic unique random session directory must fail if the random id collides"
+    )]
     fs::create_dir(&directory)?;
     access.record(&directory)?;
     fs::write(
@@ -397,6 +401,7 @@ fn run(
         outcome_kind,
         timing,
         build.manifest.as_ref(),
+        &build.source,
         live,
     );
     Ok(result)
@@ -426,6 +431,43 @@ fn classify_run_outcome(
     (result_code, outcome_kind)
 }
 
+pub(super) fn infer_repo_slug(source: &Path) -> Option<String> {
+    let text = fs::read_to_string(source.join("Cargo.toml")).ok()?;
+    let manifest: toml::Table = text.parse().ok()?;
+    let repo_url = manifest
+        .get("workspace")
+        .and_then(|ws| ws.get("package"))
+        .and_then(|pkg| pkg.get("repository"))
+        .and_then(toml::Value::as_str)
+        .or_else(|| {
+            manifest
+                .get("package")
+                .and_then(|pkg| pkg.get("repository"))
+                .and_then(toml::Value::as_str)
+        })?;
+    let trimmed = repo_url
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let path = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    let slug = format!("{owner}/{repo}");
+    (slug.len() <= 128
+        && !slug.contains("..")
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/')))
+    .then_some(slug)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_completion(
     root: &Path,
@@ -436,6 +478,7 @@ fn record_completion(
     outcome_kind: OutcomeKind,
     timing: crate::attestation_stats::Timing,
     manifest: Option<&manifest::Manifest>,
+    source: &Path,
     live: &LiveTracker,
 ) {
     outbox::record(
@@ -448,7 +491,9 @@ fn record_completion(
             exit_code,
             outcome_kind,
             timing,
-            repo: manifest.map(manifest::Manifest::repository_slug),
+            repo: manifest
+                .map(manifest::Manifest::repository_slug)
+                .or_else(|| infer_repo_slug(source)),
             branch: manifest.and_then(|item| item.branch().map(str::to_owned)),
             commit: (!request.commit.is_empty()).then(|| request.commit.clone()),
         },
@@ -477,7 +522,7 @@ fn postprocess_outputs(
     let run_cook = ctx.lease.is_some() && ctx.exit_code == 0 && ctx.full_lint;
     let mut cook_archive_sha256 = None;
     if let (Some(lease), Some(changes)) = (ctx.lease, ctx.changes) {
-        fs::create_dir(ctx.output)?;
+        fs::create_dir_all(ctx.output)?;
         changes.publish(ctx.output, ctx.exit_code == 0)?;
         cook_archive_sha256 =
             cook_slot_output(ctx.root, lease, ctx.soldr, ctx.output, run_cook, stderr);
@@ -763,10 +808,10 @@ fn prepare_sources(
     } else {
         output.to_owned()
     };
-    if source.exists() {
+    if fs::symlink_metadata(&source).is_ok() {
         fs::rename(&source, session.join("previous-source"))?;
     }
-    fs::create_dir(&source)?;
+    fs::create_dir_all(&source)?;
     fs::create_dir_all(&build_output)?;
     materialize(root, &source, request, slotted)?;
     Ok((source, build_output))

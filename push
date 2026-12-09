@@ -116,6 +116,21 @@ def should_bypass_remote(
     )
 
 
+def soldr_is_paired(env: Mapping[str, str]) -> bool:
+    """Return True when this machine holds a Forge CI pairing credential."""
+    soldr_home = env.get("SOLDR_HOME", "").strip()
+    if soldr_home:
+        root = Path(soldr_home)
+    else:
+        home = env.get("HOME", "").strip()
+        if not home:
+            return False
+        root = Path(home) / ".soldr"
+    return (root / "forge-ci-registration").is_file() or (
+        root / "forge-ci" / "credential.json"
+    ).is_file()
+
+
 def _default_run(cmd: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
@@ -178,6 +193,9 @@ def main(
     base, remote, default_base = parse_target(forwarded)
     prooft_env = dict(environ)
     prooft_env.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=remote)
+    if not should_bypass_remote(raw_argv, environ) and soldr_is_paired(environ):
+        prooft_env.setdefault("SOLDR_REMOTE_BUILD", "1")
+        prooft_env.pop("SOLDR_PORCELAIN", None)
 
     abort_code = _offload_remote(
         raw_argv, root, environ, _default_run if run_cmd is None else run_cmd

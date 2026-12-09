@@ -652,3 +652,33 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
         run = run_push([], {**guard, "FAKE_UV_RC": "1"})
         assert run.proc.returncode == 0
         assert [e.tool for e in run.events] == ["push"]
+
+
+def test_paired_soldr_enables_remote_build_unless_local(tmp_path: Path) -> None:
+    push = _load_push()
+    repo_root = _make_repo(tmp_path)
+    soldr_home = tmp_path / "soldr-home"
+    soldr_home.mkdir()
+    (soldr_home / "forge-ci-registration").write_text("token\n", encoding="utf-8")
+
+    envs: list[dict[str, str]] = []
+    code = push.main(
+        ["--no-pr"],
+        env={"SOLDR_HOME": str(soldr_home), "SOLDR_PORCELAIN": "1"},
+        repo_root=repo_root,
+        run_cmd=lambda _cmd: 0,
+        exec_prooft=lambda _cmd, child_env: (envs.append(dict(child_env)), 0)[1],
+    )
+    assert code == 0
+    assert envs[-1].get("SOLDR_REMOTE_BUILD") == "1"
+    assert "SOLDR_PORCELAIN" not in envs[-1]
+
+    code = push.main(
+        ["--local", "--no-pr"],
+        env={"SOLDR_HOME": str(soldr_home)},
+        repo_root=repo_root,
+        run_cmd=lambda _cmd: 0,
+        exec_prooft=lambda _cmd, child_env: (envs.append(dict(child_env)), 0)[1],
+    )
+    assert code == 0
+    assert "SOLDR_REMOTE_BUILD" not in envs[-1]
