@@ -15,34 +15,14 @@ runner as Windows, via soldr's blessed `soldr build` surface.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shlex
-import stat
 import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
-)
-
 TOOLCHAIN = "1.98.1"
-ARM64_MUSL = "aarch64-unknown-linux-musl"
-MUSL_TARGETS = ("x86_64-unknown-linux-musl", ARM64_MUSL)
-CONTRACT_PATH = (
-    Path(__file__).resolve().parents[2] / "contracts" / "zccache-runtime.v1.json"
-)
-MATURIN_CONTRACT = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["maturin"]
-SOLDR_MATURIN_NO_BINARY = str(MATURIN_CONTRACT["pypi_package"])
-SOLDR_MATURIN_REQUIREMENT = (
-    f"{SOLDR_MATURIN_NO_BINARY}=={MATURIN_CONTRACT['managed_version']}"
-)
 
 
 def cargo_command(driver: Path, *args: str) -> list[str]:
@@ -54,18 +34,6 @@ def cargo_command(driver: Path, *args: str) -> list[str]:
 def run(command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None:
     print(f"release helper: $ {shlex.join(command)}", flush=True)
     subprocess.run(command, check=True, env=None if env is None else dict(env))
-
-
-def soldr_cli_version(metadata: str) -> str:
-    document = json.loads(metadata)
-    versions = [
-        package["version"]
-        for package in document.get("packages", [])
-        if package.get("name") == "soldr-cli"
-    ]
-    if len(versions) != 1:
-        raise RuntimeError(f"expected one soldr-cli package, found {len(versions)}")
-    return str(versions[0])
 
 
 def release_build_environment(
@@ -128,6 +96,8 @@ def build_binary(driver: Path, target: str) -> None:
             target,
             "--package",
             "soldr-cli",
+            "--features",
+            "tokio-console",
             "--bin",
             "soldr",
         ),
@@ -224,6 +194,8 @@ def build_matrix_binary(driver: Path, target: str) -> None:
             target,
             "--package",
             "soldr-cli",
+            "--features",
+            "tokio-console",
             "--bin",
             "soldr",
         ],
@@ -247,159 +219,6 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     print("===================================================", flush=True)
 
 
-def wheel_environment(
-    base: Mapping[str, str], *, driver: Path, cargo_bridge: Path
-) -> MappingProxyType[str, str]:
-    env = dict(base)
-    env.pop("RUSTC_WRAPPER", None)
-    env["SOLDR_RELEASE_DRIVER"] = str(driver)
-    env["SOLDR_RELEASE_TOOLCHAIN"] = TOOLCHAIN
-    env["CARGO"] = str(cargo_bridge)
-    return MappingProxyType(env)
-
-
-def resolve_toolchain_rustc(driver: Path, base: Mapping[str, str]) -> Path:
-    """Resolve the pinned real rustc for host build-backend probes."""
-
-    completed = run_captured(
-        [str(driver), "rustup", "which", "rustc", "--toolchain", TOOLCHAIN],
-        check=True,
-        env=dict(base),
-        capture_stdout=True,
-        text=True,
-    )
-    rustc = Path(completed.stdout.strip())
-    if not rustc.is_file():
-        raise RuntimeError(f"Soldr resolved a missing rustc: {rustc}")
-    return rustc
-
-
-def host_tool_environment(
-    base: Mapping[str, str], *, driver: Path, cargo_bridge: Path, rustc: Path
-) -> MappingProxyType[str, str]:
-    """Remove wheel-target state while source-building the host Maturin tool."""
-
-    env = dict(wheel_environment(base, driver=driver, cargo_bridge=cargo_bridge))
-    exact = {
-        "AR",
-        "CARGO_BUILD_TARGET",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
-        "LDFLAGS",
-        "RANLIB",
-        "RUSTC",
-        "RUSTFLAGS",
-    }
-    for key in list(env):
-        if key in exact or key.startswith(("AR_", "CC_", "CXX_", "RANLIB_")):
-            env.pop(key, None)
-        elif key.startswith("CARGO_TARGET_"):
-            env.pop(key, None)
-    rustc = rustc.resolve()
-    env["PATH"] = f"{rustc.parent}{os.pathsep}{env.get('PATH', '')}"
-    env["RUSTC"] = str(rustc)
-    env["RUSTUP_TOOLCHAIN"] = TOOLCHAIN
-    # Preserve stricter limits supplied by constrained release lanes. The
-    # defaults retain normal local/CI throughput when no caller limit exists.
-    env.setdefault("CARGO_BUILD_JOBS", "2")
-    env.setdefault("SOLDR_JOBS", "2")
-    return MappingProxyType(env)
-
-
-def build_musl_wheel(driver: Path, target: str, expected_version: str) -> None:
-    if target not in MUSL_TARGETS:
-        raise ValueError(f"not a release musl target: {target}")
-    metadata = run_captured(
-        cargo_command(
-            driver,
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--manifest-path",
-            "crates/soldr-cli/Cargo.toml",
-        ),
-        check=True,
-        capture_stdout=True,
-        text=True,
-    ).stdout
-    actual_version = soldr_cli_version(metadata)
-    if actual_version != expected_version:
-        raise RuntimeError(
-            f"soldr-cli version {actual_version!r} does not match release {expected_version!r}"
-        )
-
-    dist = Path("dist")
-    dist.mkdir(exist_ok=True)
-    for wheel in dist.glob("*.whl"):
-        wheel.unlink()
-
-    venv = Path(".venv-release-wheel")
-    run(["uv", "python", "install", "3.13"])
-    run(["uv", "venv", "--python", "3.13", "--clear", str(venv)])
-    python = venv / "bin" / "python"
-
-    cargo_bridge = Path(".github/scripts/cargo_via_soldr_rustup.sh").resolve()
-    cargo_bridge.chmod(cargo_bridge.stat().st_mode | stat.S_IXUSR)
-    rustc = resolve_toolchain_rustc(driver, os.environ)
-    host_env = host_tool_environment(
-        os.environ,
-        driver=driver,
-        cargo_bridge=cargo_bridge,
-        rustc=rustc,
-    )
-    run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(python),
-            "--no-cache",
-            "--no-binary",
-            SOLDR_MATURIN_NO_BINARY,
-            SOLDR_MATURIN_REQUIREMENT,
-            "patchelf; platform_system == 'Linux'",
-        ],
-        env=host_env,
-    )
-    env = wheel_environment(os.environ, driver=driver, cargo_bridge=cargo_bridge)
-    run(musl_wheel_maturin_command(venv / "bin" / "maturin", target), env=env)
-
-
-def musl_wheel_maturin_command(maturin: Path, target: str) -> list[str]:
-    """Return the locked direct build command for a musl release wheel.
-
-    soldr#3038: `--strip` is load-bearing for wheel size here for the same
-    reason as `build_release_wheel.py::maturin_build_command` (which this
-    mirrors) -- `[profile.release]` deliberately keeps `strip = "none"` so
-    the release archive's own packaging step gets an unstripped binary to
-    carve debug symbols out of via `objcopy`. Left unstripped, this wheel
-    would bundle that same unstripped binary; `--strip` tells maturin to
-    strip its own copy at packaging time without touching the archive's
-    separately-built one.
-    """
-
-    return [
-        str(maturin),
-        "build",
-        "--release",
-        "--locked",
-        "--strip",
-        "--target",
-        target,
-        "--target-dir",
-        "target",
-        "--out",
-        "dist",
-        "--compatibility",
-        "musllinux_1_2",
-    ]
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -410,11 +229,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matrix_binary = subparsers.add_parser("matrix-binary")
     matrix_binary.add_argument("--target", required=True)
-
-    wheel = subparsers.add_parser("musl-wheel")
-    wheel.add_argument("--driver", type=Path, required=True)
-    wheel.add_argument("--target", choices=MUSL_TARGETS, required=True)
-    wheel.add_argument("--expected-version", required=True)
 
     args = parser.parse_args(argv)
     # `matrix-binary` derives its driver from RUNNER_OS rather than taking one:
@@ -428,10 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"pinned Soldr driver does not exist: {driver}")
     if args.command == "matrix-binary":
         build_matrix_binary(driver, args.target)
-    elif args.command == "binary":
-        build_binary(driver, args.target)
     else:
-        build_musl_wheel(driver, args.target, args.expected_version)
+        build_binary(driver, args.target)
     return 0
 
 
