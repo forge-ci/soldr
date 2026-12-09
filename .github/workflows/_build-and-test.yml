@@ -237,7 +237,7 @@ jobs:
       # bootstrap-embeds-zccache: 1.15.26
       # bootstrap-zccache-pending: 1.15.28
       - name: Setup pinned soldr toolchain
-        uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
+        uses: zackees/setup-soldr@383e5e87026bad632af3b74fae78157397480292
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
