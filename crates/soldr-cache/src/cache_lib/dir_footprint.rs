@@ -115,7 +115,7 @@ mod tests {
     fn plain_files_sum_their_lengths_and_count() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a"), vec![0u8; 100]).unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub").join("b"), vec![0u8; 50]).unwrap();
         assert_eq!(measure(dir.path()), (150, 2));
     }

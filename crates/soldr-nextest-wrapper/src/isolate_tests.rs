@@ -11,7 +11,7 @@ fn env_of(command: &Command, name: &str) -> Option<PathBuf> {
 fn every_soldr_state_input_points_inside_the_private_root() {
     let base = tempfile::tempdir().expect("tmp");
     let root = base.path().join("root");
-    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir_all(&root).expect("root");
     let mut command = Command::new("true");
     apply(&mut command, &root).expect("apply");
     for name in [

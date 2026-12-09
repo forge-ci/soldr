@@ -264,16 +264,14 @@ fn spawn_wave_step(
     let label = step.label();
     let args = match step {
         PlannedStep::Cargo { args, .. } => args.as_slice(),
-        PlannedStep::Extra(_) => &[],
+        PlannedStep::Extra(_) | PlannedStep::Python(_) => &[],
     };
-<<<<<<< HEAD
     let mut standard_command;
     let command = if let Some(child) = attestation {
         child
             .command
             .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
     } else {
-        prepare_cargo_step(args)?;
         standard_command = cargo_step_command(
             ctx.soldr,
             args,
@@ -289,21 +287,6 @@ fn spawn_wave_step(
         &mut standard_command
     };
     let command_line = describe_command(command);
-=======
-    let mut command = cargo_step_command(
-        ctx.soldr,
-        args,
-        ctx.cache_enabled,
-        ctx.trust_inherited_soldr_env,
-    );
-    if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
-        command.env("CARGO_TARGET_DIR", target_dir);
-    }
-    if !ctx.inherited_jobs && ctx.concurrency > 1 {
-        command.env("CARGO_BUILD_JOBS", ctx.step_jobs.to_string());
-    }
-    let command_line = describe_command(&command);
->>>>>>> refs/remotes/pr/4584
     let output_file = tempfile::tempfile().map_err(|error| {
         SoldrError::Other(format!(
             "lint: failed to create output file for step `{label}`: {error}"

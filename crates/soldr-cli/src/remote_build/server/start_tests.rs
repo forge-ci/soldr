@@ -70,7 +70,7 @@ async fn finished_output_survives_a_disconnected_stream() {
     let id = "a".repeat(32);
     let archive = connection.allocate(root.path(), &id).unwrap();
     let output = archive.path().join("output");
-    fs::create_dir(&output).unwrap();
+    fs::create_dir_all(&output).unwrap();
     let (start, wait) = tokio::sync::oneshot::channel();
     let (done, finished) = tokio::sync::oneshot::channel();
     let session = id.clone();
@@ -124,7 +124,7 @@ fn a_failed_session_is_distinct_from_a_pending_transcript() {
 #[test]
 fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("sessions")).unwrap();
+    fs::create_dir_all(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
         working_tree: true,
@@ -141,7 +141,7 @@ fn remote_worktree_session_acknowledges_snapshot_without_a_manifest() {
 #[test]
 fn remote_work_directory_requires_a_relative_worktree_path() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("sessions")).unwrap();
+    fs::create_dir_all(root.path().join("sessions")).unwrap();
     let mut request = Start {
         commit: "a".repeat(40),
         working_tree: true,
@@ -161,7 +161,7 @@ fn remote_work_directory_requires_a_relative_worktree_path() {
 #[test]
 fn every_session_persists_its_manifest_before_source_upload() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("sessions")).unwrap();
+    fs::create_dir_all(root.path().join("sessions")).unwrap();
     let commit = "a".repeat(40);
     let populated = serde_json::json!({
         "github": {"url": "https://github.com/forge-ci/soldr"},

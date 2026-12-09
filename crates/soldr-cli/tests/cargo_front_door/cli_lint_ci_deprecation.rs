@@ -26,7 +26,7 @@ fn fixture(violating: bool) -> tempfile::TempDir {
         .unwrap();
         std::fs::write(member.join("src/lib.rs"), "").unwrap();
     }
-    std::fs::create_dir(root.join("ci")).unwrap();
+    std::fs::create_dir_all(root.join("ci")).unwrap();
     if violating {
         std::fs::write(root.join("ci/test.py"), "run(\"soldr cargo test -p a\")\n").unwrap();
     }

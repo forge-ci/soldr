@@ -91,7 +91,7 @@ async fn ensure_from_index(
     // Keep the producer's license and manifest, and allow only its Windows
     // runtime subtree to join the composed resources. Headers remain LLVM's.
     let input = staging.path().join("compiler-rt-input");
-    std::fs::create_dir(&input)?;
+    std::fs::create_dir_all(&input)?;
     super::extract_cache::catalogue(
         paths,
         &unit,

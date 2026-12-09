@@ -391,7 +391,7 @@ fn config_load_distinguishes_missing_and_invalid() {
     ));
 
     let unreadable = temp.path().join("directory");
-    std::fs::create_dir(&unreadable).unwrap();
+    std::fs::create_dir_all(&unreadable).unwrap();
     assert!(matches!(
         SoldrConfig::load(&unreadable),
         Err(SoldrConfigLoadError::Read { .. })

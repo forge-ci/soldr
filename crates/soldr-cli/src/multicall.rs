@@ -703,7 +703,7 @@ mod tests {
         let real = root.path().join("real-shims");
         let alias = root.path().join("alias");
         let alternate = root.path().join("alternate");
-        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
         for link in [&alias, &alternate] {
             if let Err(error) =
                 crate::platform::fs::links::create(&real.to_string_lossy(), link, true)

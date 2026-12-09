@@ -38,7 +38,7 @@ impl Fixture {
         });
         fs::write(&metadata_path, metadata.to_string()).unwrap();
         let tools = root.join("tools");
-        fs::create_dir(&tools).unwrap();
+        fs::create_dir_all(&tools).unwrap();
         let cargo = fake_script_path(&tools, "cargo");
         let windows = matches!(
             soldr_platform::host::facts::os(),

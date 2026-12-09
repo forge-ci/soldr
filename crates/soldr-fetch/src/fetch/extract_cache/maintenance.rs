@@ -185,31 +185,56 @@ fn clean_staging(root: &Path) -> io::Result<()> {
 }
 
 fn remove_entry(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if links::is_link_or_reparse(&metadata) => links::remove(path),
+    let result = match fs::symlink_metadata(path) {
+        Ok(metadata) if links::is_link_or_reparse(&metadata) => links::remove_if_exists(path),
         Ok(metadata) if metadata.is_dir() => {
             if os() == HostOs::Windows {
-                clear_readonly(path)?;
+                if let Err(error) = clear_readonly(path) {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        return Err(error);
+                    }
+                }
             }
             fs::remove_dir_all(path)
         }
         Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }
 
 fn clear_readonly(dir: &Path) -> io::Result<()> {
-    for child in fs::read_dir(dir)? {
-        let child = child?;
-        let metadata = child.metadata()?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for child in entries {
+        let child = match child {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let metadata = match child.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         if links::is_link_or_reparse(&metadata) {
             continue;
         }
         if metadata.is_dir() {
             clear_readonly(&child.path())?;
         } else if metadata.is_file() && metadata.permissions().readonly() {
-            clear_readonly_file(&child.path(), metadata.permissions())?;
+            match clear_readonly_file(&child.path(), metadata.permissions()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(())
@@ -219,4 +244,62 @@ fn clear_readonly(dir: &Path) -> io::Result<()> {
 pub(super) fn clear_readonly_file(path: &Path, mut mode: fs::Permissions) -> io::Result<()> {
     mode.set_readonly(false);
     fs::set_permissions(path, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// RED -> GREEN for soldr#4694 (#4686 TOCTOU twin in `remove_entry`):
+    /// concurrent cleaners racing to remove the same symlink, regular file, or
+    /// directory tree must never fail with `NotFound`.
+    #[test]
+    fn remove_entry_is_idempotent_under_concurrent_callers() {
+        const ROUNDS: usize = 8;
+        const THREADS: usize = 8;
+
+        for round in 0..ROUNDS {
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("target.txt");
+            fs::write(&target, b"data").unwrap();
+            let symlink_path = tmp.path().join("stale-link");
+            links::create("target.txt", &symlink_path, false).unwrap();
+            let file_path = tmp.path().join("stale-file");
+            fs::write(&file_path, b"stale").unwrap();
+            let dir_path = tmp.path().join("stale-dir");
+            fs::create_dir_all(dir_path.join("nested")).unwrap();
+            fs::write(dir_path.join("nested/item"), b"x").unwrap();
+
+            for path in [&symlink_path, &file_path, &dir_path] {
+                let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
+                let mut handles = Vec::with_capacity(THREADS);
+                for thread_idx in 0..THREADS {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    handles.push(std::thread::spawn(move || {
+                        barrier
+                            .wait_for(crate::platform::wait::HELPER_JOIN)
+                            .expect("barrier wait");
+                        remove_entry(&path).map_err(|error| (round, thread_idx, path, error))
+                    }));
+                }
+                for handle in handles {
+                    if let Err((round, thread_idx, path, error)) =
+                        crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+                            .expect("cleaner thread must join within budget")
+                    {
+                        panic!(
+                            "concurrent remove_entry failed \
+                             (round {round}, thread {thread_idx}, path {}): {error}",
+                            path.display()
+                        );
+                    }
+                }
+                assert!(fs::symlink_metadata(path).is_err());
+            }
+            // Already-absent path remains a clean no-op.
+            remove_entry(&symlink_path).unwrap();
+        }
+    }
 }

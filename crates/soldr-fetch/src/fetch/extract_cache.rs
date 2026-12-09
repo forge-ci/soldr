@@ -366,7 +366,7 @@ fn stage(root: &Path) -> io::Result<tempfile::TempDir> {
     let staging = tempfile::Builder::new()
         .prefix("tree-")
         .tempdir_in(root.join("tmp"))?;
-    fs::create_dir(staging.path().join("tree"))?;
+    fs::create_dir_all(staging.path().join("tree"))?;
     Ok(staging)
 }
 
@@ -610,6 +610,10 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
                     return Ok(())
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    #[expect(
+                        clippy::create_dir,
+                        reason = "anti-symlink single-component mkdir; handles AlreadyExists by verifying the existing entry is a real non-symlink directory"
+                    )]
                     match fs::create_dir(&target) {
                         Ok(()) => return Ok(()),
                         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -627,10 +631,18 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
             }
         }
         // An overlay may replace an existing file, including a hardlinked
-        // one. Remove the directory entry before creating its replacement.
+        // one. Remove the directory entry before creating its replacement,
+        // tolerating concurrent sibling removals (`NotFound`) and matching
+        // link creations (`AlreadyExists`, soldr#4686 / soldr#4694).
         match fs::symlink_metadata(&target) {
-            Ok(existing) if links::is_link_or_reparse(&existing) => links::remove(&target)?,
-            Ok(_) => fs::remove_file(&target)?,
+            Ok(existing) if links::is_link_or_reparse(&existing) => {
+                links::remove_if_exists(&target)?;
+            }
+            Ok(_) => match fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -639,7 +651,7 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
             let link = link
                 .to_str()
                 .ok_or_else(|| invalid("non-UTF-8 symlink target"))?;
-            links::create(
+            links::create_idempotent(
                 link,
                 &target,
                 fs::metadata(source).is_ok_and(|meta| meta.is_dir()),
@@ -653,15 +665,43 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
                 outcome,
                 kernal_api::platform::fs::CopyOutcome::Copied { .. }
             );
-        } else if os() == HostOs::Windows || fs::hard_link(source, &target).is_err() {
-            fs::copy(source, target)?;
+        } else if os() == HostOs::Windows {
+            copy_into_dest(source, &target)?;
             copied = true;
+        } else {
+            match fs::hard_link(source, &target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    // A concurrent sibling already placed `target`. Never fall
+                    // through to `fs::copy(source, target)` because truncating
+                    // a hardlink to `source` would corrupt the cached file.
+                    if !fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file()) {
+                        return Err(error.into());
+                    }
+                }
+                Err(_) => {
+                    copy_into_dest(source, &target)?;
+                    copied = true;
+                }
+            }
         }
         Ok(())
     })?;
     if copied && !crate::core::quiet::diagnostics_suppressed() {
         eprintln!("soldr: copied extracted-tree files into {}", dest.display());
     }
+    Ok(())
+}
+
+fn copy_into_dest(source: &Path, target: &Path) -> io::Result<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("copy target has no parent"))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".soldr-copy-")
+        .tempfile_in(parent)?;
+    fs::copy(source, staged.path())?;
+    staged.persist(target).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -758,7 +798,7 @@ mod tests {
         assert_eq!(live_lease.path(), live.join("tree"));
         let publishing_key = "b".repeat(64);
         let publishing = root.join("v1").join(&publishing_key);
-        fs::create_dir(&publishing).unwrap();
+        fs::create_dir_all(&publishing).unwrap();
         let publisher = acquire(&lock_path(&root, &publishing_key)).unwrap();
         let abandoned = root.join("tmp/tree-abandoned");
         File::create(&abandoned)
@@ -767,7 +807,7 @@ mod tests {
             .unwrap();
         let staging_lease = crate::fetch::proxy::quota::lease_blocking(&root).unwrap();
         let incomplete = root.join("v1").join("a".repeat(64));
-        fs::create_dir(&incomplete).unwrap();
+        fs::create_dir_all(&incomplete).unwrap();
         let add_blob = |contents: &[u8], used| {
             let path = store::blob_path(dir.path(), &sha256_of(contents));
             fs::create_dir_all(path.parent().unwrap()).unwrap();

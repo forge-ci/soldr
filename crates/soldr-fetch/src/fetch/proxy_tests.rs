@@ -469,7 +469,7 @@ async fn assert_read_only_tree(mirror: &str, stats: &ProxyStats, store: &std::pa
     let key = trees[0].file_name().unwrap().to_str().unwrap();
     let lock = root.join("locks").join(format!("{key}.lock"));
     std::fs::rename(&lock, root.join("original.lock")).unwrap();
-    std::fs::create_dir(&lock).unwrap();
+    std::fs::create_dir_all(&lock).unwrap();
     let stamp_path = trees[0].join("stamp.json");
     let stamp = std::fs::read(&stamp_path).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&stamp).unwrap();

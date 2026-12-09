@@ -146,6 +146,10 @@ fn start(root: &Path, request: Start, access: &SessionAccess) -> io::Result<Vec<
     kernal_api::random::SecureRandom::fill(&mut random).map_err(io::Error::other)?;
     let id = crate::core::hex_lower(&random);
     let directory = root.join("sessions").join(&id);
+    #[expect(
+        clippy::create_dir,
+        reason = "atomic unique random session directory must fail if the random id collides"
+    )]
     fs::create_dir(&directory)?;
     access.record(&directory)?;
     fs::write(
@@ -518,7 +522,7 @@ fn postprocess_outputs(
     let run_cook = ctx.lease.is_some() && ctx.exit_code == 0 && ctx.full_lint;
     let mut cook_archive_sha256 = None;
     if let (Some(lease), Some(changes)) = (ctx.lease, ctx.changes) {
-        fs::create_dir(ctx.output)?;
+        fs::create_dir_all(ctx.output)?;
         changes.publish(ctx.output, ctx.exit_code == 0)?;
         cook_archive_sha256 =
             cook_slot_output(ctx.root, lease, ctx.soldr, ctx.output, run_cook, stderr);
@@ -804,10 +808,10 @@ fn prepare_sources(
     } else {
         output.to_owned()
     };
-    if source.exists() {
+    if fs::symlink_metadata(&source).is_ok() {
         fs::rename(&source, session.join("previous-source"))?;
     }
-    fs::create_dir(&source)?;
+    fs::create_dir_all(&source)?;
     fs::create_dir_all(&build_output)?;
     materialize(root, &source, request, slotted)?;
     Ok((source, build_output))

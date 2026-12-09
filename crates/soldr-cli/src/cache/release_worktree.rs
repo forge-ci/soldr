@@ -269,7 +269,7 @@ mod tests {
         let scratch = tempdir().unwrap();
         let soldr_root = tempdir().unwrap();
         let target = scratch.path().join("doomed");
-        std::fs::create_dir(&target).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("a.txt"), b"contents").unwrap();
         let paths = paths_for_root(soldr_root.path());
 
@@ -310,7 +310,7 @@ mod tests {
         std::fs::write(entry_b.join("file.txt"), b"y").unwrap();
         // Decoy directory that doesn't match `trash-*` should be untouched.
         let decoy = soldr_root.path().join("cache");
-        std::fs::create_dir(&decoy).unwrap();
+        std::fs::create_dir_all(&decoy).unwrap();
         std::fs::write(decoy.join("keep.txt"), b"keep").unwrap();
 
         let paths = paths_for_root(soldr_root.path());
