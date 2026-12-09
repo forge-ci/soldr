@@ -34,6 +34,13 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"release_completeness.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = REPO_ROOT / "ci" / "canonical-targets.json"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
