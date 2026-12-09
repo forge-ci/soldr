@@ -329,7 +329,7 @@ async fn run_cache_command(json: bool, command: Option<CacheSubcommand>) -> Resu
             cache::run_cache_sweep_trash_command(st_json || json)?;
         }
         Some(CacheSubcommand::Snapshot(args)) => {
-            cache::snapshot::run_cache_snapshot_command(*args, json)?;
+            cache::snapshot::run_cache_snapshot_command(*args, json).await?;
         }
         None => {
             let output = cache::collect_cache_output()?;

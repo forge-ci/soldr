@@ -63,6 +63,7 @@ struct CaptureJsonOutput {
     base_bytes: u64,
     archive_path: Option<String>,
     archive_bytes: Option<u64>,
+    remote_url: Option<String>,
     zccache_seed: &'static str,
     files_materialized: u64,
     elapsed_ms: u64,
@@ -106,7 +107,7 @@ struct GcJsonOutput {
     elapsed_ms: u64,
 }
 
-pub(crate) fn run_cache_snapshot_command(
+pub(crate) async fn run_cache_snapshot_command(
     args: CacheSnapshotArgs,
     parent_json: bool,
 ) -> Result<(), SoldrError> {
@@ -114,15 +115,26 @@ pub(crate) fn run_cache_snapshot_command(
         CacheSnapshotSubcommand::Capture {
             workspace,
             out,
+            remote,
             zstd_level,
             json,
-        } => run_capture(workspace, out, zstd_level, json || parent_json),
+        } => run_capture(workspace, out, remote, zstd_level, json || parent_json).await,
         CacheSnapshotSubcommand::Restore {
             workspace,
             archive,
+            remote,
             replace_store,
             json,
-        } => run_restore(workspace, archive, replace_store, json || parent_json),
+        } => {
+            run_restore(
+                workspace,
+                archive,
+                remote,
+                replace_store,
+                json || parent_json,
+            )
+            .await
+        }
         CacheSnapshotSubcommand::List { repo, json } => run_list(repo, json || parent_json),
         CacheSnapshotSubcommand::Gc {
             max_bytes,
@@ -133,9 +145,10 @@ pub(crate) fn run_cache_snapshot_command(
     }
 }
 
-fn run_capture(
+async fn run_capture(
     workspace: Option<PathBuf>,
     out: Option<PathBuf>,
+    remote: Option<String>,
     zstd_level: i32,
     json: bool,
 ) -> Result<(), SoldrError> {
@@ -210,12 +223,15 @@ fn run_capture(
         last_used_unix_ms: now_ms,
     })?;
 
-    let (archive_path, archive_bytes) = if let Some(out_path) = out {
-        let bytes = write_pax_snapshot_archive(&base_dir, &manifest_bytes, &out_path, zstd_level)?;
-        (Some(out_path.display().to_string()), Some(bytes))
-    } else {
-        (None, None)
-    };
+    let (archive_path, archive_bytes, remote_url) = publish_capture_outputs(
+        &base_dir,
+        &manifest,
+        &manifest_bytes,
+        out,
+        remote,
+        zstd_level,
+    )
+    .await?;
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     emit_capture_output(
@@ -234,11 +250,64 @@ fn run_capture(
             base_bytes,
             archive_path,
             archive_bytes,
+            remote_url,
             zccache_seed: "captured",
             files_materialized: 0,
             elapsed_ms,
         },
     )
+}
+
+async fn publish_capture_outputs(
+    base_dir: &Path,
+    manifest: &SnapshotManifest,
+    manifest_bytes: &[u8],
+    out: Option<PathBuf>,
+    remote: Option<String>,
+    zstd_level: i32,
+) -> Result<(Option<String>, Option<u64>, Option<String>), SoldrError> {
+    let mut temp_archive_dir: Option<tempfile::TempDir> = None;
+    let effective_out = match (out, remote.is_some()) {
+        (Some(path), _) => Some((path, true)),
+        (None, true) => {
+            let dir = tempfile::Builder::new()
+                .prefix("soldr-remote-pub-")
+                .tempdir()?;
+            let path = dir.path().join(format!("{}.tar.zst", manifest.key_id));
+            temp_archive_dir = Some(dir);
+            Some((path, false))
+        }
+        (None, false) => None,
+    };
+
+    let (archive_file, archive_bytes, keep_path) = match effective_out {
+        Some((path, keep)) => {
+            let bytes = write_pax_snapshot_archive(base_dir, manifest_bytes, &path, zstd_level)?;
+            (Some(path), Some(bytes), keep)
+        }
+        None => (None, None, false),
+    };
+
+    let published_url = match (remote.as_deref(), archive_file.as_deref()) {
+        (Some(url), Some(path)) => {
+            let receipt = super::snapshot_remote::publish_snapshot_archive(
+                url,
+                path,
+                &manifest.key_id,
+                &manifest.repo,
+                &manifest.compat_key,
+                manifest.created_unix_ms,
+            )
+            .await?;
+            Some(receipt.archive_url)
+        }
+        _ => None,
+    };
+    drop(temp_archive_dir);
+    let reported_path = archive_file
+        .filter(|_| keep_path)
+        .map(|p| p.display().to_string());
+    Ok((reported_path, archive_bytes, published_url))
 }
 
 fn emit_capture_output(json: bool, output: CaptureJsonOutput) -> Result<(), SoldrError> {
@@ -260,9 +329,34 @@ fn emit_capture_output(json: bool, output: CaptureJsonOutput) -> Result<(), Sold
     Ok(())
 }
 
-fn run_restore(
+async fn resolve_restore_archive(
+    archive: Option<PathBuf>,
+    remote: Option<&str>,
+    identity: &WorkspaceIdentity,
+) -> Result<(Option<PathBuf>, Option<tempfile::TempDir>), SoldrError> {
+    if let Some(path) = archive {
+        return Ok((Some(path), None));
+    }
+    let Some(url) = remote else {
+        return Ok((None, None));
+    };
+    let dl_dir = tempfile::Builder::new()
+        .prefix("soldr-remote-fetch-")
+        .tempdir()?;
+    let fetched = super::snapshot_remote::fetch_latest_snapshot_archive(
+        url,
+        &identity.repo,
+        &identity.compat_key,
+        dl_dir.path(),
+    )
+    .await?;
+    Ok((fetched.map(|(_, path)| path), Some(dl_dir)))
+}
+
+async fn run_restore(
     workspace: Option<PathBuf>,
     archive: Option<PathBuf>,
+    remote: Option<String>,
     replace_store: bool,
     json: bool,
 ) -> Result<(), SoldrError> {
@@ -274,9 +368,13 @@ fn run_restore(
     let bases_dir = snapshot_bases_dir(&paths);
     let now_ms = current_unix_ms();
 
+    let (effective_archive, fetched_dir) =
+        resolve_restore_archive(archive, remote.as_deref(), &identity).await?;
+
     let (selected_key, selected_compat, match_kind, ancestor_distance) =
-        if let Some(archive_path) = archive {
+        if let Some(archive_path) = effective_archive {
             let manifest = unpack_archive_into_base_if_needed(&archive_path, &bases_dir)?;
+            drop(fetched_dir);
             let base_dir = snapshot_base_dir(&paths, &manifest.key_id);
             let base_bytes = dir_regular_bytes(&base_dir);
             ledger.upsert(&SnapshotRecord {

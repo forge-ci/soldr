@@ -302,17 +302,9 @@ impl SnapshotStore {
             }
         }
 
-        let base_dir = self.root.join("bases").join(&key_id);
-        let staging_dir = self.root.join("bases").join(format!(".{key_id}.staging"));
-        if staging_dir.exists() {
-            remove_tree(&staging_dir, SnapshotBackend::Copy)?;
-        }
-        if base_dir.exists() {
-            remove_tree(&base_dir, SnapshotBackend::Copy)?;
-        }
-
-        let (chosen_backend, manifest, total_bytes) =
-            materialize_immutable_base(source_target_dir, &staging_dir, &base_dir, backend)?;
+        let bases_dir = self.root.join("bases");
+        let (base_dir, chosen_backend, manifest, total_bytes) =
+            materialize_immutable_base(source_target_dir, &bases_dir, &key_id, backend)?;
         let file_count = manifest.len() as u64;
 
         let manifest_path = self.manifest_path(&key_id);
@@ -758,8 +750,24 @@ fn copy_tree_with_mode(
     prefer_reflink: bool,
     skip_delta_marker: bool,
 ) -> io::Result<bool> {
+    if prefer_reflink {
+        let report = crate::cache_lib::reflink_tree::materialize_tree_reflink_or_copy(
+            src,
+            dest,
+            crate::cache_lib::reflink_tree::MaterializeOptions {
+                skip_existing: false,
+            },
+        )?;
+        if skip_delta_marker {
+            let marker = dest.join(DELTA_LAYER_MARKER);
+            if marker.exists() {
+                let _ = fs::remove_file(&marker);
+            }
+        }
+        return Ok(report.files_reflinked > 0 || report.files_materialized == 0);
+    }
+
     fs::create_dir_all(dest)?;
-    let mut used_reflink = prefer_reflink;
     for entry in jwalk::WalkDir::new(src).min_depth(1).skip_hidden(false) {
         let entry = entry.map_err(io::Error::other)?;
         let abs = entry.path();
@@ -774,17 +782,23 @@ fn copy_tree_with_mode(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            if prefer_reflink {
-                if crate::platform::fs::reflink::reflink_file(&abs, &target).is_err() {
-                    used_reflink = false;
-                    fs::copy(&abs, &target)?;
-                }
-            } else {
-                fs::copy(&abs, &target)?;
+            let meta = fs::metadata(&abs)?;
+            let src_mode = crate::platform::fs::permissions::mode(&abs);
+            let src_mtime = meta
+                .modified()
+                .ok()
+                .map(zccache::core::mtime::FileTime::from_system_time);
+            fs::copy(&abs, &target)?;
+            crate::platform::fs::permissions::restore_mode(
+                &target,
+                src_mode.map(|bits| (bits & 0o777) | 0o200),
+            )?;
+            if let Some(mtime) = src_mtime {
+                zccache::core::mtime::stamp_mtime(&target, mtime)?;
             }
         }
     }
-    Ok(used_reflink)
+    Ok(false)
 }
 
 fn set_tree_readonly(root: &Path, readonly: bool) -> io::Result<()> {
@@ -833,17 +847,26 @@ fn remove_tree(path: &Path, backend: SnapshotBackend) -> io::Result<()> {
 
 fn materialize_immutable_base(
     src: &Path,
-    staging: &Path,
-    dest: &Path,
+    bases_dir: &Path,
+    key_id: &str,
     requested: SnapshotBackend,
-) -> io::Result<(SnapshotBackend, BTreeMap<String, ManifestEntry>, u64)> {
+) -> io::Result<(
+    PathBuf,
+    SnapshotBackend,
+    BTreeMap<String, ManifestEntry>,
+    u64,
+)> {
     let manifest = scan_tree_manifest(src)?;
     let total_bytes: u64 = manifest.values().map(|e| e.size).sum();
+    let dest = bases_dir.join(key_id);
 
     let use_btrfs = matches!(requested, SnapshotBackend::Auto | SnapshotBackend::Btrfs)
         && !src.join(DELTA_LAYER_MARKER).exists();
-    if use_btrfs && try_btrfs_snapshot(src, dest, true) {
-        return Ok((SnapshotBackend::Btrfs, manifest, total_bytes));
+    if use_btrfs && !dest.is_dir() {
+        fs::create_dir_all(bases_dir)?;
+        if try_btrfs_snapshot(src, &dest, true) {
+            return Ok((dest, SnapshotBackend::Btrfs, manifest, total_bytes));
+        }
     }
     if requested == SnapshotBackend::Btrfs {
         return Err(io::Error::other(
@@ -852,21 +875,28 @@ fn materialize_immutable_base(
     }
 
     let prefer_reflink = matches!(requested, SnapshotBackend::Auto | SnapshotBackend::Reflink);
-    let used_reflink = copy_tree_with_mode(src, staging, prefer_reflink, true)?;
-    if requested == SnapshotBackend::Reflink && !used_reflink && !manifest.is_empty() {
-        let _ = remove_tree(staging, SnapshotBackend::Copy);
-        return Err(io::Error::other(
-            "reflink backend explicitly requested, but volume does not support reflinks",
-        ));
-    }
-    fs::rename(staging, dest)?;
-    set_tree_readonly(dest, true)?;
+    let mut used_reflink = false;
+    let (published_dir, _outcome) =
+        crate::cache_lib::reflink_tree::publish_immutable_dir(bases_dir, key_id, |staging| {
+            let reflinked = copy_tree_with_mode(src, staging, prefer_reflink, true)?;
+            if requested == SnapshotBackend::Reflink && !reflinked && !manifest.is_empty() {
+                return Err(io::Error::other(
+                    "reflink backend explicitly requested, but volume does not support reflinks",
+                ));
+            }
+            used_reflink = reflinked;
+            Ok(())
+        })?;
+
+    // Sealed base files stay writable 0644/0755 (never 0444) so copy-fallback
+    // checkouts never inherit read-only bits while relying on immutable atomic
+    // directory publication (#4707/#4708).
     let actual = if used_reflink && prefer_reflink {
         SnapshotBackend::Reflink
     } else {
         SnapshotBackend::Copy
     };
-    Ok((actual, manifest, total_bytes))
+    Ok((published_dir, actual, manifest, total_bytes))
 }
 
 fn materialize_writable_delta(
@@ -883,7 +913,6 @@ fn materialize_writable_delta(
     }
     let prefer_reflink = matches!(requested, SnapshotBackend::Auto | SnapshotBackend::Reflink);
     let used_reflink = copy_tree_with_mode(base_dir, dest_dir, prefer_reflink, true)?;
-    set_tree_readonly(dest_dir, false)?;
     Ok(if used_reflink && prefer_reflink {
         SnapshotBackend::Reflink
     } else {

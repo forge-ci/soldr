@@ -766,7 +766,11 @@ pub(crate) enum CacheSnapshotSubcommand {
         /// Optional output path for a portable PAX `.tar.zst` archive.
         #[arg(long, value_name = "FILE")]
         out: Option<std::path::PathBuf>,
-        /// Zstd compression level (`1..=22`) when `--out` is set.
+        /// Optional remote mirror URL (`http://`, `https://`, or `file://`) to
+        /// publish the PAX `.tar.zst` snapshot archive and latest pointer (soldr#4708).
+        #[arg(long, value_name = "URL")]
+        remote: Option<String>,
+        /// Zstd compression level (`1..=22`) when `--out` or `--remote` is set.
         #[arg(
             long = "zstd-level",
             value_name = "1..22",
@@ -787,6 +791,10 @@ pub(crate) enum CacheSnapshotSubcommand {
         /// Explicit PAX `.tar.zst` snapshot archive to unpack and restore.
         #[arg(long, value_name = "FILE")]
         archive: Option<std::path::PathBuf>,
+        /// Optional remote mirror URL (`http://`, `https://`, or `file://`) to
+        /// fetch the latest compatible snapshot archive when `--archive` is omitted (soldr#4708).
+        #[arg(long, value_name = "URL")]
+        remote: Option<String>,
         /// Quiesce any running daemon and atomically replace an existing embedded store.
         #[arg(long = "replace-store")]
         replace_store: bool,
