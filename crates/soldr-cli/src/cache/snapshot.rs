@@ -330,29 +330,78 @@ fn emit_capture_output(json: bool, output: CaptureJsonOutput) -> Result<(), Sold
     Ok(())
 }
 
-async fn resolve_restore_archive(
-    archive: Option<PathBuf>,
-    remote: Option<&str>,
+struct SelectedRestore {
+    key_id: String,
+    compat_key: String,
+    match_kind: Option<SnapshotMatchKind>,
+    ancestor_distance: Option<u32>,
+}
+
+fn select_restore_target(
+    source: super::snapshot_remote::ResolvedRestoreSource,
+    paths: &SoldrPaths,
+    workspace: &Path,
     identity: &WorkspaceIdentity,
-) -> Result<(Option<PathBuf>, Option<kernal_api::fs::TemporaryDirectory>), SoldrError> {
-    if let Some(path) = archive {
-        return Ok((Some(path), None));
+    ledger: &SnapshotLedger,
+    bases_dir: &Path,
+    now_ms: u64,
+) -> Result<Option<SelectedRestore>, SoldrError> {
+    match source {
+        super::snapshot_remote::ResolvedRestoreSource::AlreadyPresent { key_id, compat_key } => {
+            let _ = ledger.touch(&key_id, now_ms);
+            Ok(Some(SelectedRestore {
+                key_id,
+                compat_key,
+                match_kind: Some(SnapshotMatchKind::ExplicitArchive),
+                ancestor_distance: None,
+            }))
+        }
+        super::snapshot_remote::ResolvedRestoreSource::Archive {
+            path: archive_path,
+            _fetched_dir,
+        } => {
+            let manifest = unpack_archive_into_base_if_needed(&archive_path, bases_dir)?;
+            drop(_fetched_dir);
+            let base_dir = snapshot_base_dir(paths, &manifest.key_id);
+            let base_bytes = dir_regular_bytes(&base_dir);
+            ledger.upsert(&SnapshotRecord {
+                manifest: manifest.clone(),
+                base_bytes,
+                last_used_unix_ms: now_ms,
+            })?;
+            Ok(Some(SelectedRestore {
+                key_id: manifest.key_id,
+                compat_key: manifest.compat_key,
+                match_kind: Some(SnapshotMatchKind::ExplicitArchive),
+                ancestor_distance: None,
+            }))
+        }
+        super::snapshot_remote::ResolvedRestoreSource::None => {
+            let ancestors = first_parent_ancestors(workspace, MAX_FIRST_PARENT_ANCESTORS);
+            let branches = branch_lineage(workspace);
+            let resolved = ledger.resolve_best(
+                bases_dir,
+                &ResolveQuery {
+                    repo: &identity.repo,
+                    compat_key: &identity.compat_key,
+                    head_commit: Some(identity.commit_sha.as_str()),
+                    head_tree: Some(identity.tree_hash.as_str()),
+                    first_parent_ancestors: &ancestors,
+                    branch_lineage: &branches,
+                },
+            )?;
+            let Some(hit) = resolved else {
+                return Ok(None);
+            };
+            ledger.touch(&hit.record.manifest.key_id, now_ms)?;
+            Ok(Some(SelectedRestore {
+                key_id: hit.record.manifest.key_id,
+                compat_key: hit.record.manifest.compat_key,
+                match_kind: Some(hit.match_kind),
+                ancestor_distance: hit.ancestor_distance,
+            }))
+        }
     }
-    let Some(url) = remote else {
-        return Ok((None, None));
-    };
-    let dl_dir = kernal_api::fs::TemporaryDirectory::in_directory(
-        std::env::temp_dir(),
-        "soldr-remote-fetch-",
-    )?;
-    let fetched = super::snapshot_remote::fetch_latest_snapshot_archive(
-        url,
-        &identity.repo,
-        &identity.compat_key,
-        dl_dir.path(),
-    )
-    .await?;
-    Ok((fetched.map(|(_, path)| path), Some(dl_dir)))
 }
 
 async fn run_restore(
@@ -370,68 +419,43 @@ async fn run_restore(
     let bases_dir = snapshot_bases_dir(&paths);
     let now_ms = current_unix_ms();
 
-    let (effective_archive, fetched_dir) =
-        resolve_restore_archive(archive, remote.as_deref(), &identity).await?;
+    let source = super::snapshot_remote::resolve_restore_source(
+        archive,
+        remote.as_deref(),
+        &identity.repo,
+        &identity.compat_key,
+        &bases_dir,
+    )
+    .await?;
 
-    let (selected_key, selected_compat, match_kind, ancestor_distance) =
-        if let Some(archive_path) = effective_archive {
-            let manifest = unpack_archive_into_base_if_needed(&archive_path, &bases_dir)?;
-            drop(fetched_dir);
-            let base_dir = snapshot_base_dir(&paths, &manifest.key_id);
-            let base_bytes = dir_regular_bytes(&base_dir);
-            ledger.upsert(&SnapshotRecord {
-                manifest: manifest.clone(),
-                base_bytes,
-                last_used_unix_ms: now_ms,
-            })?;
-            (
-                manifest.key_id,
-                manifest.compat_key,
-                Some(SnapshotMatchKind::ExplicitArchive),
-                None,
-            )
-        } else {
-            let ancestors = first_parent_ancestors(&workspace, MAX_FIRST_PARENT_ANCESTORS);
-            let branches = branch_lineage(&workspace);
-            let resolved = ledger.resolve_best(
-                &bases_dir,
-                &ResolveQuery {
-                    repo: &identity.repo,
-                    compat_key: &identity.compat_key,
-                    head_commit: Some(identity.commit_sha.as_str()),
-                    head_tree: Some(identity.tree_hash.as_str()),
-                    first_parent_ancestors: &ancestors,
-                    branch_lineage: &branches,
-                },
-            )?;
-            let Some(hit) = resolved else {
-                let elapsed_ms = started.elapsed().as_millis() as u64;
-                emit_restore_output(
-                    json,
-                    RestoreJsonOutput {
-                        schema_version: SNAPSHOT_SCHEMA_VERSION,
-                        action: "restore",
-                        key_id: None,
-                        compat_key: identity.compat_key,
-                        match_kind: None,
-                        ancestor_distance: None,
-                        zccache_seed: "no_snapshot",
-                        files_materialized: 0,
-                        files_reflinked: 0,
-                        files_copied: 0,
-                        elapsed_ms,
-                    },
-                )?;
-                return Ok(());
-            };
-            ledger.touch(&hit.record.manifest.key_id, now_ms)?;
-            (
-                hit.record.manifest.key_id,
-                hit.record.manifest.compat_key,
-                Some(hit.match_kind),
-                hit.ancestor_distance,
-            )
-        };
+    let Some(selected) = select_restore_target(
+        source, &paths, &workspace, &identity, &ledger, &bases_dir, now_ms,
+    )?
+    else {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        return emit_restore_output(
+            json,
+            RestoreJsonOutput {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                action: "restore",
+                key_id: None,
+                compat_key: identity.compat_key,
+                match_kind: None,
+                ancestor_distance: None,
+                zccache_seed: "no_snapshot",
+                files_materialized: 0,
+                files_reflinked: 0,
+                files_copied: 0,
+                elapsed_ms,
+            },
+        );
+    };
+    let SelectedRestore {
+        key_id: selected_key,
+        compat_key: selected_compat,
+        match_kind,
+        ancestor_distance,
+    } = selected;
 
     let base_dir = snapshot_base_dir(&paths, &selected_key);
     let base_zccache = base_dir.join(ZCCACHE_SUBDIR);

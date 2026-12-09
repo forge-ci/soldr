@@ -503,6 +503,15 @@ jobs:
         shell: bash
         run: python3 .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
+      # soldr#4708 / #4259: forge-ci-first pre-build Git-DAG snapshot restore.
+      # Inert on hosted runners / fork PRs where FORGE_CACHE_MODE != 'node' or
+      # FORGE_SNAPSHOT_REMOTE is unset; never fails the build on miss/outage.
+      - name: Restore Git-DAG cache snapshot from forge-ci remote (soldr#4259)
+        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SNAPSHOT_REMOTE != ''
+        continue-on-error: true
+        shell: bash
+        run: soldr cache snapshot restore --remote "$FORGE_SNAPSHOT_REMOTE" --json || true
+
       # soldr#2349: snapshot the per-library stage-skip marker's state
       # *before* `ci-test` runs (`crates/soldr-cli/src/ci_test/
       # dylint_library_marker.rs`). That marker sits inside the tree the
@@ -1039,6 +1048,14 @@ jobs:
             --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --max-misses 100000 \
             --max-dirty-third-party 100000
+
+      # soldr#4708 / #4259: forge-ci-first post-build snapshot capture on main.
+      # Skipped on hosted runners, PRs, and failed runs.
+      - name: Capture Git-DAG cache snapshot to forge-ci remote (soldr#4259)
+        if: success() && env.FORGE_CACHE_MODE == 'node' && env.FORGE_SNAPSHOT_REMOTE != '' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        run: soldr cache snapshot capture --remote "$FORGE_SNAPSHOT_REMOTE" --json || true
 
       # Release the node slot or remove the workspace fallback after the last reader.
       - name: Release forge environment (soldr#4653)

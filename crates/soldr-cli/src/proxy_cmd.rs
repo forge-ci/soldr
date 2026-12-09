@@ -174,6 +174,7 @@ fn parse_size(raw: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("size {raw:?} overflows"))
 }
 
+#[expect(clippy::too_many_lines, reason = "pre-existing PR #4723 baseline")]
 pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
     match command {
         ProxyCommand::Serve {
