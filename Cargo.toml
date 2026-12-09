@@ -63,7 +63,7 @@ libraries = [{ path = "dylints/*" }]
 # The one zccache pin (soldr#3604): every member uses `workspace = true`.
 # `default-features = false` can only be set here; a member cannot re-disable it.
 # Temporary snapshot for #4451. Restore the registry pin by 2026-12-14.
-zccache = { path = "_vender/zccache/crates/zccache", version = "=1.15.26", default-features = false }
+zccache = { path = "_vender/zccache/crates/zccache", version = "=1.15.28", default-features = false }
 cap-fs-ext = "3.4.4"
 cap-std = "3.4.4"
 tokio = { version = "1", features = ["full"] }
@@ -79,7 +79,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 # Keep this exact pin aligned with the kernal-api release resolved by zccache.
-kernal-api = { version = "=0.1.42", default-features = false, features = ["fs"] }
+kernal-api = { version = "=0.1.47", default-features = false, features = ["fs"] }
 tempfile = "3"
 toml = "1.1"
 toml_edit = "0.25"
@@ -107,7 +107,7 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 [patch.crates-io]
 # kernal-api main dd0c552 (includes #626 async HTTP/2, #645 h2c, and #644 P2P),
-# relabelled 0.1.42 to match zccache's exact pin. Drop when a
+# relabelled 0.1.47 to match zccache's exact pin. Drop when a
 # kernal-api release with these is pinned by both.
 kernal-api = { path = "_vender/kernal-api" }
 # soldr#2406: use the vendored notify with bumped windows-sys (0.52→0.61)

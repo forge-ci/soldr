@@ -77,7 +77,7 @@ jobs:
           free -h
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a # v0
+      - uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276 # v0
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false

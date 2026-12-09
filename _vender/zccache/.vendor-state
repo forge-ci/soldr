@@ -1,11 +1,11 @@
 upstream_repo = "https://github.com/forge-ci/zccache.git"
 upstream_branch = "main"
-upstream_sha = "faa5e5ae855f6273df1dbe830f59c04bc4883b05"
-upstream_tag_at_sync = "1.15.26"
-synced_at = "2026-12-05T02:11:11Z"
+upstream_sha = "f0ddbae24f1b57aaaa82106c29ce699b4df6b070"
+upstream_tag_at_sync = "1.15.28"
+synced_at = "2026-12-09T07:10:00Z"
 deadline = "2026-12-16T22:10:00Z"
 driving_issue = "https://github.com/forge-ci/soldr/issues/4519"
 deltas = [
-    {soldr_commit = "a8949d313696ee71439fe2854dcc3e3a05284466", summary = "Warn and continue waiting on overdue essential acquisitions (soldr#4279)"},
-    {soldr_commit = "pending", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
+    {soldr_commit = "af6b17bafc5046fa1f42d8bd9dedb01a50da3eee", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
+    {soldr_commit = "2b4a8d6d", summary = "Migrate zccache metadata to per-repo fjall keyspaces (soldr#4705)"},
 ]

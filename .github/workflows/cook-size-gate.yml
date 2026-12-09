@@ -93,7 +93,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@4cdeb7a54477924f1455be810e50b3571fe1a75a
+        uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -143,7 +143,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: zackees/zccache
-          ref: "faa5e5ae855f6273df1dbe830f59c04bc4883b05" # vendored zccache 1.15.26
+          ref: "f0ddbae24f1b57aaaa82106c29ce699b4df6b070" # vendored zccache 1.15.28
           path: zccache-fixture
 
       - name: Install uv

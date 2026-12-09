@@ -70,15 +70,17 @@ def parse_semver(version: str) -> Semver:
 
 
 def is_single_release_lag(declared: str, workspace: str) -> bool:
-    """True when `workspace` is at most one release step ahead of `declared`.
+    """True when `workspace` is at most two patch releases (or one minor/major step) ahead of `declared`.
 
     Blocks multi-release drift (such as 1.15.0 -> 1.15.26 in soldr#4443) from
-    hiding indefinitely behind `# bootstrap-zccache-pending`.
+    hiding indefinitely behind `# bootstrap-zccache-pending` while still
+    allowing soldr to skip an unshipped upstream zccache patch release
+    (e.g. 1.15.26 -> 1.15.28 when no soldr release ever embedded 1.15.27).
     """
     d = parse_semver(declared)
     w = parse_semver(workspace)
     if (d.major, d.minor) == (w.major, w.minor):
-        return w.patch == d.patch + 1
+        return 1 <= w.patch - d.patch <= 2
     if d.major == w.major and w.minor == d.minor + 1 and w.patch == 0:
         return True
     if w.major == d.major + 1 and w.minor == 0 and w.patch == 0:
@@ -217,8 +219,10 @@ def test_pending_marker_cannot_mask_multi_release_drift_or_shipped_release() -> 
     assert bootstrap_matches_workspace("1.15.26", None, "1.15.26")
     # Unannounced lag fails.
     assert not bootstrap_matches_workspace("1.15.25", None, "1.15.26")
-    # Single-release lag passes while no release tag embeds the new zccache.
+    # Single-release and bounded 2-patch catch-up lag pass while no release tag embeds the new zccache.
     assert bootstrap_matches_workspace("1.15.25", "1.15.26", "1.15.26")
+    assert bootstrap_matches_workspace("1.15.26", "1.15.28", "1.15.28")
+    assert not bootstrap_matches_workspace("1.15.25", "1.15.28", "1.15.28")
     assert bootstrap_matches_workspace("1.14.14", "1.15.0", "1.15.0")
     # RED regression for soldr#4443: multi-release drift (1.15.0 -> 1.15.25/26)
     # must NEVER be masked by `# bootstrap-zccache-pending`.

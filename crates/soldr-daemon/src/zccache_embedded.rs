@@ -311,6 +311,12 @@ impl SoldrZccacheService {
         .map_err(|e| EmbeddedServiceError::Start(e.to_string()))?;
         // soldr#4519 (P1.1): cap embedded zccache RAM budget to 384 MiB (down from 1 GiB).
         svc.set_max_memory_bytes(DEFAULT_ZCCACHE_MAX_MEMORY_BYTES);
+        // soldr#4595: propagate SOLDR_DURABILITY=none into embedded zccache's
+        // checkpoint fsync barriers so command-lifecycle CI jobs skip fsyncs
+        // on disposable caches without relying on ZCCACHE_DURABILITY env.
+        svc.set_checkpoint_sync(embedded_checkpoint_sync_for(
+            soldr_platform::durability::DurabilityMode::current(),
+        ));
         let zccache_start_ms = zccache_started.elapsed().as_millis() as u64;
         Ok(Self {
             inner: Arc::new(svc),
@@ -888,6 +894,10 @@ pub fn resolve_disk_policy(paths: &SoldrPaths) -> Result<EmbeddedDiskPolicy, Emb
 
 pub fn embedded_cache_root(paths: &SoldrPaths) -> std::path::PathBuf {
     node_cache::resolve_root(paths, &derive_identity())
+}
+
+fn embedded_checkpoint_sync_for(mode: soldr_platform::durability::DurabilityMode) -> bool {
+    mode != soldr_platform::durability::DurabilityMode::None
 }
 
 #[path = "zccache_embedded_node_cache.rs"]
