@@ -24,7 +24,7 @@ def test_all_setup_soldr_pins_use_managed_release() -> None:
         for match in DIRECT_USE.finditer(workflow.read_text(encoding="utf-8")):
             pins.append(SetupPin(workflow.name, match.group(1)))
 
-    assert len(pins) == 20, pins
+    assert len(pins) == 21, pins
     assert {pin.sha for pin in pins} == {SETUP_SOLDR_MANAGED_SHA}, pins
 
 

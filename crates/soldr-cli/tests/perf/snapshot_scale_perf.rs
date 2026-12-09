@@ -33,14 +33,19 @@ fn seed_target_tree(root: &Path, subdirs: usize, files_per_dir: usize, file_byte
 fn legacy_serial_freeze_and_checkout(src: &Path, base_dst: &Path, checkout_dst: &Path) {
     let copy_and_chmod = |from: &Path, to: &Path, readonly: bool| {
         fs::create_dir_all(to).expect("mkdir");
-        for entry in jwalk::WalkDir::new(from).min_depth(1).skip_hidden(false) {
+        for entry in kernal_api::fs::DirectoryWalk::new(from.to_path_buf()).walk() {
             let entry = entry.expect("entry");
-            let abs = entry.path();
+            if entry.depth() == 0 {
+                continue;
+            }
+            let is_dir = entry.is_directory();
+            let is_file = entry.is_file();
+            let abs = entry.into_path();
             let rel = abs.strip_prefix(from).expect("strip");
             let target = to.join(rel);
-            if entry.file_type().is_dir() {
+            if is_dir {
                 fs::create_dir_all(&target).expect("mkdir");
-            } else if entry.file_type().is_file() {
+            } else if is_file {
                 if let Some(p) = target.parent() {
                     fs::create_dir_all(p).expect("mkdir parent");
                 }
@@ -58,7 +63,7 @@ fn legacy_serial_freeze_and_checkout(src: &Path, base_dst: &Path, checkout_dst: 
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn unified_parallel_freeze_and_checkout_beats_legacy_serial_attest_snapshot() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let src = root.path().join("src-target");
     // 25 dirs * 16 files * 128 KiB = 400 files (~50 MiB).
     seed_target_tree(&src, 25, 16, 128 * 1024);

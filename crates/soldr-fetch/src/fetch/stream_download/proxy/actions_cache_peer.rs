@@ -194,7 +194,7 @@ struct Request {
 }
 
 pub(super) async fn serve(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Result<()> {
-    tokio::time::timeout(DEADLINE, serve_request(inner, socket, head)).await?
+    kernal_api::rt::tokio::time::timeout(DEADLINE, serve_request(inner, socket, head)).await?
 }
 
 async fn serve_request(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io::Result<()> {
@@ -235,8 +235,11 @@ async fn serve_request(inner: &Inner, socket: &mut TcpStream, head: &Head) -> io
             if expected != &record {
                 return respond_status(socket, 404).await;
             }
-            let file =
-                tokio::fs::File::open(store::actions_blob_path(&root, &record.digest)).await?;
+            let file = kernal_api::rt::tokio::fs::File::open(store::actions_blob_path(
+                &root,
+                &record.digest,
+            ))
+            .await?;
             socket.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                 record.size
@@ -274,7 +277,7 @@ pub(super) async fn record(inner: &Inner, lookup: &Lookup, digest: &str, size: u
         .hdd(inner)
         .filter(|_| size <= inner.routes.quotas.tiers["hdd"])
     {
-        let _ = tokio::time::timeout(DEADLINE, async {
+        let _ = kernal_api::rt::tokio::time::timeout(DEADLINE, async {
             let _lease = quota::lease(&hdd).await.ok()?;
             copy(&inner.store, &hdd, &record).await.ok()?;
             record.write(&hdd, lookup).ok()
@@ -284,10 +287,13 @@ pub(super) async fn record(inner: &Inner, lookup: &Lookup, digest: &str, size: u
 }
 
 async fn copy(from: &Path, to: &Path, record: &Record) -> io::Result<()> {
-    let input = tokio::fs::File::open(store::actions_blob_path(from, &record.digest)).await?;
-    let temp = tempfile::NamedTempFile::new_in(to.join("tmp"))?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
-    let count = tokio::io::copy(&mut input.take(record.size + 1), &mut output).await?;
+    let input =
+        kernal_api::rt::tokio::fs::File::open(store::actions_blob_path(from, &record.digest))
+            .await?;
+    let temp = kernal_api::fs::TemporaryFile::new_in(to.join("tmp"))?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
+    let count =
+        kernal_api::rt::tokio::io::copy(&mut input.take(record.size + 1), &mut output).await?;
     if count != record.size {
         return Err(io::Error::other("wrong Actions archive size"));
     }
@@ -302,7 +308,7 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
         return Some(record);
     }
     if let Some(hdd) = config.hdd(inner) {
-        let hit = tokio::time::timeout(DEADLINE, async {
+        let hit = kernal_api::rt::tokio::time::timeout(DEADLINE, async {
             let _lease = quota::lease(&hdd).await.ok()?;
             let record = find(&hdd, &lookup)?;
             copy(&hdd, &inner.store, &record).await.ok()?;
@@ -313,9 +319,10 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
             let store = inner.store.clone();
             let record_to_save = record.clone();
             let lookup_to_save = lookup.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || record_to_save.write(&store, &lookup_to_save))
-                    .await;
+            let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                record_to_save.write(&store, &lookup_to_save)
+            })
+            .await;
             return Some(record);
         }
     }
@@ -338,7 +345,7 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
         let url = &url;
         async move { pending.execute(url, &body.ok()?).await.ok() }
     };
-    tokio::time::timeout(DEADLINE, async {
+    kernal_api::rt::tokio::time::timeout(DEADLINE, async {
         let mut request = Request {
             lookup,
             expected: None,
@@ -374,8 +381,10 @@ pub(super) async fn restore(inner: &Inner, lookup: Lookup) -> Option<Record> {
         let store = inner.store.clone();
         let record_to_save = record.clone();
         let lookup_to_save = request.lookup.clone();
-        let _ = tokio::task::spawn_blocking(move || record_to_save.write(&store, &lookup_to_save))
-            .await;
+        let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
+            record_to_save.write(&store, &lookup_to_save)
+        })
+        .await;
         inner.stats.account(
             "actions-cache-peer",
             RouteBytes {

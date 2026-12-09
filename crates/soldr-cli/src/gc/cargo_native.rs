@@ -687,7 +687,7 @@ mod tests {
     /// `CargoHomeBusy` instead of spawning a starving `cargo -Zgc clean gc`.
     #[test]
     fn cargo_home_admission_skips_when_package_cache_mutate_is_held_shared() {
-        let dir = tempfile::tempdir().expect("temp cargo home");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp cargo home");
         let mutate_lock = dir.path().join(".package-cache-mutate");
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -729,7 +729,7 @@ mod tests {
     /// concurrent sweepers from queueing multiple Cargo GC processes.
     #[test]
     fn cargo_home_admission_enforces_single_flight() {
-        let dir = tempfile::tempdir().expect("temp cargo home");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp cargo home");
         let first = probe_cargo_home_admission(dir.path()).expect("first gate");
         assert_eq!(
             probe_cargo_home_admission(dir.path()).err(),

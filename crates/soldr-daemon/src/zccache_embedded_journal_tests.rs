@@ -108,7 +108,7 @@ fn a_marker_that_cannot_be_written_does_not_fail_startup() {
 /// rather than failing startup with "escapes selected product root".
 #[test]
 fn node_cache_logs_validate_against_mount_boundary_outside_product_root() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
     let mount = temp.path().join("forge-node-zccache");
     std::fs::create_dir_all(&paths.root).unwrap();
@@ -130,7 +130,7 @@ fn node_cache_logs_validate_against_mount_boundary_outside_product_root() {
 
 #[test]
 fn node_cache_logs_reject_path_escaping_mount_boundary() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let mount = temp.path().join("forge-node-zccache");
     let external = temp.path().join("external-logs");
     std::fs::create_dir_all(&mount).unwrap();

@@ -14,7 +14,7 @@ fn same(a: &Path, b: &Path) -> bool {
 /// and twice (bare + triple name) inside the managed home.
 #[test]
 fn duplicate_toolchains_across_homes_share_one_copy() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let caller = root.path().join("caller");
     let managed = root.path().join("managed");
@@ -54,7 +54,7 @@ fn duplicate_toolchains_across_homes_share_one_copy() {
 
 #[test]
 fn already_linked_files_skip_hashing_via_inode_precheck() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let home = root.path().join("rustup");
     let tc = home.join("toolchains/1.95.0-x86_64-unknown-linux-gnu");
@@ -131,7 +131,7 @@ fn already_linked_files_skip_hashing_via_inode_precheck() {
 
 #[test]
 fn executable_bit_keeps_objects_apart() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let dir = root.path().join("toolchains/t");
     write(&dir.join("a"), b"same");
@@ -145,7 +145,7 @@ fn executable_bit_keeps_objects_apart() {
 
 #[test]
 fn gc_drops_objects_no_toolchain_links() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let home = root.path().join("home");
     write(&home.join("toolchains/old/bin/rustc"), b"old");
@@ -163,7 +163,7 @@ fn gc_drops_objects_no_toolchain_links() {
 
 #[test]
 fn use_stamps_share_bare_and_triple_names() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let host = crate::platform::host::facts::triple();
     record_use(&store, "nightly-2026-08-15");
@@ -190,7 +190,7 @@ fn store_root_reads_paths_toolchain_store() {
 
 #[test]
 fn link_toolchain_dir_skips_read_only_lower_stamped_dirs() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let lower_tc = root.path().join("lower/toolchains/1.98.1");
     write(&lower_tc.join("bin/rustc"), b"lower-rustc");
@@ -206,7 +206,7 @@ fn link_toolchain_dir_skips_read_only_lower_stamped_dirs() {
 
 #[test]
 fn link_rustup_home_until_stops_immediately_when_cancelled() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let home = root.path().join("rustup");
     write(&home.join("toolchains/1.98.1/bin/rustc"), b"rustc");
@@ -229,7 +229,7 @@ fn link_rustup_home_until_stops_immediately_when_cancelled() {
 
 #[test]
 fn link_toolchain_dir_aborts_remaining_files_on_cross_device_error() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let tc = root.path().join("rustup/toolchains/1.98.1");
     for idx in 0..8 {

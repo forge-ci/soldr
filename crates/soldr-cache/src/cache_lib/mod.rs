@@ -195,7 +195,10 @@ pub fn validate_forge_node_zccache_dir(mount: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    tempfile::tempdir_in(&root).ok()?.close().ok()?;
+    kernal_api::fs::TemporaryDirectory::new_in(&root)
+        .ok()?
+        .close()
+        .ok()?;
     Some(root)
 }
 

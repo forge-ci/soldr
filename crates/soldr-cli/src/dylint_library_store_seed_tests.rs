@@ -20,7 +20,7 @@ fn seeded_bytes(store: &Path) -> String {
 
 #[test]
 fn seed_prefers_shared_libraries_then_recency_and_preserves_timestamps() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let best = candidate(tmp.path(), "best", &["one", "two"], "best");
     candidate(tmp.path(), "newer", &["one"], "newer");
     let new = tmp.path().join("nightly-host-new");
@@ -57,7 +57,7 @@ fn seed_prefers_shared_libraries_then_recency_and_preserves_timestamps() {
 
 #[test]
 fn seed_skips_busy_stores_and_other_toolchains_and_keeps_existing_destination() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let busy = candidate(tmp.path(), "busy", &["one", "two"], "busy");
     let lock = File::options()
         .read(true)
@@ -87,7 +87,7 @@ fn seed_skips_busy_stores_and_other_toolchains_and_keeps_existing_destination() 
 
 #[test]
 fn seed_uses_newest_store_when_overlap_ties_and_recognizes_legacy_libraries() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let old = candidate(tmp.path(), "old", &["one"], "old");
     File::options()
         .write(true)
@@ -109,7 +109,7 @@ fn seed_uses_newest_store_when_overlap_ties_and_recognizes_legacy_libraries() {
 fn seeded_store_has_its_own_gc_lifetime() {
     use super::super::gc::{self, PruneDecision};
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("stores");
     std::fs::create_dir_all(&root).unwrap();
     let source = candidate(&root, "source", &["one"], "source");
@@ -143,9 +143,9 @@ fn seeded_store_has_its_own_gc_lifetime() {
     // Older than the recent-use grace (soldr#4400), which would otherwise
     // keep the donor before the busy and link checks are reached.
     for store in [&source, &new] {
-        filetime::set_file_mtime(
-            store.join(".last-used"),
-            filetime::FileTime::from_unix_time(100, 0),
+        kernal_api::fs::set_file_mtime(
+            &store.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(100, 0),
         )
         .unwrap();
     }
@@ -179,7 +179,7 @@ fn seeded_store_has_its_own_gc_lifetime() {
 
 #[test]
 fn legacy_store_can_seed_a_new_target_aware_key() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = candidate(tmp.path(), "old", &["one"], "legacy");
     std::fs::rename(source, tmp.path().join("nightly-0123456789abcdef")).unwrap();
     let wrong = candidate(tmp.path(), "wrong", &["one"], "wrong triple");
@@ -192,7 +192,7 @@ fn legacy_store_can_seed_a_new_target_aware_key() {
 
 #[test]
 fn seeded_scripts_rerun_to_refresh_absolute_output_paths() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = candidate(tmp.path(), "source", &["one"], "source");
     let fingerprints = source.join("nightly-host/release/.fingerprint/dep");
     std::fs::write(
@@ -226,7 +226,7 @@ fn seeded_scripts_rerun_to_refresh_absolute_output_paths() {
 
 #[test]
 fn seed_preserves_internal_output_links_and_rejects_external_links() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let source = candidate(tmp.path(), "source", &["one"], "source");
     let artifact = source.join("nightly-host/release/.fingerprint/dep/lib-dep");
     if crate::platform::fs::links::create(&artifact.to_string_lossy(), &source.join("alias"), false)

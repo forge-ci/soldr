@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -131,11 +132,35 @@ def build_soldr_plan_command(
 
 
 def soldr_supports_attest_plan(_root: Path) -> bool:
-    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`."""
+    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
+    and every command in the generated plan is executable on PATH."""
     probe = local_gate.run_captured(
-        ["soldr", "lint", "attest-plan", "--explain-plan", "--format", "json"]
+        [
+            "soldr",
+            "lint",
+            "attest-plan",
+            "--python-changed",
+            "--explain-plan",
+            "--format",
+            "json",
+        ]
     )
-    return probe.returncode == 0
+    if probe.returncode != 0:
+        return False
+    try:
+        plan = json.loads(probe.output)
+    except json.JSONDecodeError:
+        return True
+    steps = plan.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            argv = step.get("argv")
+            if isinstance(argv, list) and argv and isinstance(argv[0], str):
+                if shutil.which(argv[0]) is None:
+                    return False
+    return True
 
 
 def _run_legacy_fanout(

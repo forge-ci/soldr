@@ -40,14 +40,11 @@ fn caller_rustup_home() -> PathBuf {
 
 fn count_cowhash_sidecars(root: &Path) -> usize {
     let mut count = 0usize;
-    for entry in jwalk::WalkDir::new(root)
-        .skip_hidden(false)
-        .into_iter()
+    for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf())
+        .walk()
         .flatten()
     {
-        if entry.file_type().is_file()
-            && entry.file_name().to_string_lossy().starts_with(".cowhash-")
-        {
+        if entry.is_file() && entry.file_name().to_string_lossy().starts_with(".cowhash-") {
             count += 1;
         }
     }
@@ -56,7 +53,7 @@ fn count_cowhash_sidecars(root: &Path) -> usize {
 
 #[test]
 fn zccache_export_store_snapshot_uses_reflink_or_fallback_and_preserves_cowhash_sidecars() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let src_root = dir.path().join("source");
     let key = "a".repeat(64);
     let compat = "b".repeat(64);
@@ -130,7 +127,7 @@ fn erofs_overlayfs_contract_and_fallback_parity() {
     assert!(argv[5].contains("upperdir=/slots/s1/upper"));
     assert!(argv[5].contains("workdir=/slots/s1/work"));
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let archive = dir.path().join("sample.tar.zst");
     let out_img = dir.path().join("sample.erofs");
     {
@@ -166,9 +163,9 @@ fn erofs_overlayfs_contract_and_fallback_parity() {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn remote_http_and_file_mirror_publish_fetch_roundtrip() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let archive = dir.path().join("snap.tar.zst");
     fs::write(&archive, b"synthetic-pax-zstd-payload-for-remote-test").expect("write");
 
@@ -210,7 +207,7 @@ async fn remote_http_and_file_mirror_publish_fetch_roundtrip() {
         .expect("bind http mirror");
     let addr = server.local_addr().expect("local_addr");
     let objects_srv = Arc::clone(&objects);
-    let task = tokio::spawn(server.serve(move |req: Request| {
+    let task = kernal_api::rt::tokio::spawn(server.serve(move |req: Request| {
         let store = Arc::clone(&objects_srv);
         async move {
             let path = req.path().to_string();

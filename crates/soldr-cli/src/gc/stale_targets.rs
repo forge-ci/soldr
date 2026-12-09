@@ -44,7 +44,7 @@ fn try_target_pass_lock(
     {
         Ok(file) => file,
         Err(error) => {
-            tracing::warn!(%error, "auto-GC target pass lock open failed");
+            kernal_api::log::tracing::warn!(%error, "auto-GC target pass lock open failed");
             return None;
         }
     };
@@ -58,7 +58,7 @@ fn try_target_pass_lock(
             None
         }
         Err(error) => {
-            tracing::warn!(%error, "auto-GC target pass lock failed");
+            kernal_api::log::tracing::warn!(%error, "auto-GC target pass lock failed");
             None
         }
     }

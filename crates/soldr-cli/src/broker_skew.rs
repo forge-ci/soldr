@@ -45,7 +45,7 @@ pub(crate) fn probe_broker_skew() -> Option<BrokerSkew> {
     let expected = crate::broker_server::broker_image_instance_id().ok()?;
     let bind = endpoint.bind_endpoint;
     let probe = move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
@@ -53,7 +53,7 @@ pub(crate) fn probe_broker_skew() -> Option<BrokerSkew> {
         runtime.shutdown_background();
         Some(observed)
     };
-    let observed = if tokio::runtime::Handle::try_current().is_ok() {
+    let observed = if kernal_api::rt::tokio::runtime::Handle::try_current().is_ok() {
         std::thread::scope(|scope| scope.spawn(probe).join().ok().flatten())?
     } else {
         probe()?

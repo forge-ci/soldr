@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -234,6 +234,51 @@ def _prepare_target(target: str, print_lock: threading.Lock) -> int:
     return status
 
 
+@dataclass(frozen=True)
+class _PendingCheck:
+    check: RustLintCheck
+    deps: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _DrainResult:
+    pending: list[_PendingCheck]
+    first_failure: int
+
+
+def _check_prep_deps(check: RustLintCheck, host: str) -> tuple[str, ...]:
+    return tuple(t for t in (check.batch_targets or (check.target,)) if t != host)
+
+
+def _drain_ready_checks(
+    pending: list[_PendingCheck],
+    prep_status: dict[str, int],
+    cancel: threading.Event,
+    print_lock: threading.Lock,
+    submit_fn: Callable[[RustLintCheck], Future[RustLintResult]],
+    running: list[Future[RustLintResult]],
+) -> _DrainResult:
+    still_pending: list[_PendingCheck] = []
+    first_failure = 0
+    for item in pending:
+        if not all(dep in prep_status for dep in item.deps):
+            still_pending.append(item)
+            continue
+        failed_status = next(
+            (prep_status[dep] for dep in item.deps if prep_status[dep]), 0
+        )
+        if failed_status:
+            first_failure = first_failure or failed_status
+            with print_lock:
+                print(
+                    f"{item.check.tool} {item.check.target}: SDK preparation failed",
+                    flush=True,
+                )
+        elif not cancel.is_set():
+            running.append(submit_fn(item.check))
+    return _DrainResult(still_pending, first_failure)
+
+
 def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     workers = resolve_parallelism(len(checks))
     base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
@@ -249,16 +294,18 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
         "yes",
         "on",
     }
-    by_target: dict[str, list[RustLintCheck]] = {}
-    for check in checks:
-        by_target.setdefault(check.target, []).append(check)
+    prep_targets: list[str] = list(
+        dict.fromkeys(
+            target for check in checks for target in _check_prep_deps(check, host)
+        )
+    )
     print(
         f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}",
         flush=True,
     )
     first_failure = 0
     with (
-        ThreadPoolExecutor(max_workers=max(1, len(by_target))) as prep_pool,
+        ThreadPoolExecutor(max_workers=max(1, len(prep_targets))) as prep_pool,
         ThreadPoolExecutor(max_workers=workers) as check_pool,
     ):
 
@@ -274,27 +321,26 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
                 print_lock,
             )
 
-        if offline:
+        if offline or not prep_targets:
             running = [submit(check) for check in checks]
         else:
-            running = [submit(check) for check in by_target.pop(host, [])]
+            all_items = [
+                _PendingCheck(check, _check_prep_deps(check, host)) for check in checks
+            ]
+            running = [submit(item.check) for item in all_items if not item.deps]
+            pending = [item for item in all_items if item.deps]
+            prep_status: dict[str, int] = {}
             preparations = {
                 prep_pool.submit(_prepare_target, target, print_lock): target
-                for target in by_target
+                for target in prep_targets
             }
             for future in as_completed(preparations):
-                target = preparations[future]
-                status = future.result()
-                if status:
-                    first_failure = first_failure or status
-                    with print_lock:
-                        for check in by_target[target]:
-                            print(
-                                f"{check.tool} {target}: SDK preparation failed",
-                                flush=True,
-                            )
-                elif not cancel.is_set():
-                    running.extend(submit(check) for check in by_target[target])
+                prep_status[preparations[future]] = future.result()
+                drained = _drain_ready_checks(
+                    pending, prep_status, cancel, print_lock, submit, running
+                )
+                pending = drained.pending
+                first_failure = first_failure or drained.first_failure
         for check_future in as_completed(running):
             result = check_future.result()
             first_failure = first_failure or result.returncode

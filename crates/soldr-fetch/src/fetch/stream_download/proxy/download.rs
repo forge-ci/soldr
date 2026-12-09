@@ -52,7 +52,7 @@ pub(super) async fn relay_method(
     let mut body = vec![0; length];
     let received = head.body.len();
     body[..received].copy_from_slice(&head.body);
-    match tokio::time::timeout(
+    match kernal_api::rt::tokio::time::timeout(
         ASSET_HEADER_TIMEOUT,
         socket.read_exact(&mut body[received..]),
     )

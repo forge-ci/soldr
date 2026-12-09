@@ -11,7 +11,7 @@ use zccache::core::kv_store::{FjallMetadataStore, PORTABLE_DEPS_NAMESPACE};
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn perf_single_repo_shard_export_beats_cross_repo_monolith() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store = FjallMetadataStore::open_default(&tmp.path().join("kv")).expect("open kv");
 
     // Seed 10 repositories with 600 depgraph + 600 artifact entries each (~12,000 rows),

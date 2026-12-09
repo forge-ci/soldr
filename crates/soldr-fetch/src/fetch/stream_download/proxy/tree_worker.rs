@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 
 use kernal_api::hash::Sha256Hasher;
-use tokio::runtime::Handle;
+use kernal_api::rt::tokio::runtime::Handle;
 
 use crate::core::SoldrError;
 use crate::fetch::extract_cache;
@@ -167,7 +167,7 @@ fn with_archive(
     match &entry.transport {
         AssetTransport::Direct { .. } => extract(&store::blob_path(store_dir, &entry.sha256)),
         AssetTransport::Multipart { parts } => {
-            let mut archive = tempfile::NamedTempFile::new_in(store_dir.join("tmp"))?;
+            let mut archive = kernal_api::fs::TemporaryFile::new_in(store_dir.join("tmp"))?;
             let mut hasher = Sha256Hasher::new();
             let mut bytes = 0u64;
             for part in parts {
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn quota_gc_skips_in_flight_tree_worker_read() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let store_dir = dir.path();
         let contents = b"tree worker archive";
         let entry = ManifestEntry {

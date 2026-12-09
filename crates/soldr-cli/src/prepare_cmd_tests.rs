@@ -570,7 +570,7 @@ fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
 #[test]
 fn rustup_add_target_skips_spawn_when_std_libcore_already_present() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let soldr_root = tmp.path().join("soldr-root");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).expect("project dir");
@@ -617,7 +617,7 @@ fn rustup_add_target_skips_spawn_when_std_libcore_already_present() {
 #[test]
 fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
     let _lock = ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().expect("tmpdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let soldr_root = tmp.path().join("soldr-root");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).expect("project dir");

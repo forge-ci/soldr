@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _load_push_lint(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
-    return load_script_module(ROOT / "ci" / "push_lint.py", "soldr_push_lint_test")
+    mod = load_script_module(ROOT / "ci" / "push_lint.py", "soldr_push_lint_test")
+    monkeypatch.setattr(mod, "soldr_supports_attest_plan", lambda _root: False)
+    return mod
 
 
 def test_push_lint_skips_rust_when_policy_guards_fail(

@@ -267,40 +267,27 @@ fn daemon_path_writes_via_ipc_when_available() {
     }
     assert!(submitted, "fire-and-forget submit never succeeded");
 
-    // Converge on the row BEFORE initiating shutdown, resubmitting on every
-    // iteration. Two hazards make a submit-once-then-wait shape flaky and
-    // both bit the darwin target-run lanes:
-    //
-    // * The old fixed 200ms sleep raced the daemon's accept -> read ->
-    //   spawn_blocking -> redb-open pipeline, and the 3s-then-kill teardown
-    //   below could destroy the daemon before the write landed.
-    // * A single fire-and-forget write is silently dropped if the daemon's
-    //   per-write `TargetRegistry::open` loses the exclusive redb lock race
-    //   -- including to THIS test's own `registry_row_exists` probe, which
-    //   takes the same lock. Errors are silent by design on that path, so
-    //   the only convergent shape is submit-check-repeat: the upsert is
-    //   idempotent (same path, same timestamp), and any write lost to a
-    //   lock collision is replayed by the next iteration.
-    let mut row = None;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        let _ = client::submit_fire_and_forget(
-            &sock,
-            &Request::RecordTargetTouch {
-                path: target.display().to_string(),
-                unix_seconds: 1_700_000_000,
-            },
-        );
-        std::thread::sleep(Duration::from_millis(150));
-        row = registry_row_exists(&cache_root, &target);
-        if row.is_some() {
-            break;
-        }
-    }
+    // soldr#4704: while the daemon is running it holds `PRAGMA locking_mode = EXCLUSIVE`
+    // on `state.sqlite3`, so external test-process reads wait until clean daemon
+    // shutdown releases the OS lock. Submit an acknowledged touch, round-trip a
+    // status probe to confirm the control loop is live, shut the daemon down
+    // cleanly, and then read the persisted row from `state.sqlite3`.
+    let receipt = client::submit_awaiting_receipt(
+        &sock,
+        &Request::RecordTargetTouch {
+            path: target.display().to_string(),
+            unix_seconds: 1_700_000_000,
+        },
+    )
+    .expect("acknowledged target touch");
+    assert_eq!(receipt, client::ReceiptAck::Acknowledged);
+    // Allow the daemon's async touch task to commit before requesting shutdown.
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = client::status(&sock);
 
     let _ = client::shutdown(&sock);
     if let Some(mut child) = daemon.child.take() {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
                 break;
@@ -310,6 +297,8 @@ fn daemon_path_writes_via_ipc_when_available() {
         let _ = child.kill();
         let _ = child.wait();
     }
+
+    let row = registry_row_exists(&cache_root, &target);
 
     // Failure triage aid: distinguish "this platform/path cannot take the
     // write at all" from "the daemon never processed the frame" by writing a
@@ -348,7 +337,7 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
     std::fs::create_dir_all(&target).expect("seed target dir");
     let sock = direct_sock(&cache_root);
 
-    let _daemon = DaemonProc::spawn_with_serve_pause(&cache_root, &home_root, Some(SERVE_PAUSE));
+    let mut daemon = DaemonProc::spawn_with_serve_pause(&cache_root, &home_root, Some(SERVE_PAUSE));
     let claimed = Instant::now();
     let touch = Request::RecordTargetTouch {
         path: target.display().to_string(),
@@ -382,14 +371,30 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
          {SERVE_PAUSE:?} bringup pause: receipt waited for the daemon to start serving"
     );
 
-    // Receipt is not the whole contract: the touch must still be recorded once
-    // the daemon starts serving.
-    let deadline = Instant::now() + SERVE_PAUSE + Duration::from_secs(20);
-    while Instant::now() < deadline && registry_row_exists(&cache_root, &target).is_none() {
+    // Receipt is not the whole contract: once bringup finishes and the daemon
+    // starts serving, the queued touch must be persisted. Wait for status to
+    // succeed (proving serving started), then cleanly shut down the daemon so
+    // `PRAGMA locking_mode = EXCLUSIVE` (soldr#4704) releases `state.sqlite3`.
+    let serve_deadline = Instant::now() + SERVE_PAUSE + Duration::from_secs(20);
+    while Instant::now() < serve_deadline && client::status(&sock).is_err() {
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(
-        registry_row_exists(&cache_root, &target).is_some(),
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = client::shutdown(&sock);
+    if let Some(mut child) = daemon.child.take() {
+        let exit_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < exit_deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert_eq!(
+        registry_row_exists(&cache_root, &target),
+        Some(1_700_000_000),
         "an acknowledged bringup touch was never recorded\ndaemon stderr:\n{}",
         daemon_stderr_tail(&cache_root)
     );

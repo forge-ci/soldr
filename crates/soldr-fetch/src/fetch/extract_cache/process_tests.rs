@@ -17,7 +17,7 @@ fn killed_extraction_recovers() {
     if let Some(root) = std::env::var_os(CHILD_ROOT) {
         let root = PathBuf::from(root);
         if let Some(dest) = std::env::var_os(CHILD_DEST) {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
             runtime
@@ -48,7 +48,7 @@ fn killed_extraction_recovers() {
     if os() == HostOs::Windows {
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = root.path();
     let mut child =
         crate::platform::wait::spawn_owned(extractor_command(root).stdin(Stdio::piped())).unwrap();
@@ -86,12 +86,12 @@ fn extractor_command(root: &Path) -> Command {
 
 #[test]
 fn concurrent_extractor_processes_publish_once() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = root.path();
     let destinations = [
-        tempfile::tempdir_in(root).unwrap(),
-        tempfile::tempdir_in(root).unwrap(),
-        tempfile::tempdir_in(root).unwrap(),
+        kernal_api::fs::TemporaryDirectory::new_in(root).unwrap(),
+        kernal_api::fs::TemporaryDirectory::new_in(root).unwrap(),
+        kernal_api::fs::TemporaryDirectory::new_in(root).unwrap(),
     ];
     std::thread::scope(|scope| {
         for dest in &destinations {
@@ -122,11 +122,11 @@ fn cross_device_cache_publication_falls_back() {
     if os() != HostOs::Linux {
         return;
     }
-    let root = tempfile::tempdir().unwrap();
-    let Ok(other_device) = tempfile::tempdir_in("/dev/shm") else {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let Ok(other_device) = kernal_api::fs::TemporaryDirectory::new_in("/dev/shm") else {
         return;
     };
-    let probe = tempfile::NamedTempFile::new_in(other_device.path()).unwrap();
+    let probe = kernal_api::fs::TemporaryFile::new_in(other_device.path()).unwrap();
     let link = fs::hard_link(probe.path(), root.path().join("probe"));
     if !link.is_err_and(|error| error.kind() == io::ErrorKind::CrossesDevices) {
         return;
@@ -137,8 +137,8 @@ fn cross_device_cache_publication_falls_back() {
         true,
     )
     .unwrap();
-    let dest = tempfile::tempdir_in(root.path()).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let dest = kernal_api::fs::TemporaryDirectory::new_in(root.path()).unwrap();
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let mut decompressions = 0;
@@ -192,7 +192,7 @@ fn copy_tree_is_idempotent_under_concurrent_symlink_and_file_overlays() {
     const THREADS: usize = 8;
 
     for round in 0..ROUNDS {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let tree = tmp.path().join("tree");
         let dest = tmp.path().join("dest");
         fs::create_dir_all(tree.join("bin")).unwrap();

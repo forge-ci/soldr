@@ -406,8 +406,8 @@ PY
     crate::platform::fs::permissions::make_executable(runner).unwrap();
 }
 
-fn committed_attestation_repo() -> tempfile::TempDir {
-    let repo = tempfile::tempdir().unwrap();
+fn committed_attestation_repo() -> kernal_api::fs::TemporaryDirectory {
+    let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(repo.path(), &["init", "--quiet"]);
     std::fs::write(repo.path().join("tracked.txt"), "before").unwrap();
     git_ok(repo.path(), &["add", "."]);
@@ -434,7 +434,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK.lock();
     let _parallelism = crate::EnvVarGuard::set(lint_steps_parallel::LINT_PARALLELISM_ENV, "2");
     let repo = committed_attestation_repo();
-    let state = tempfile::tempdir().unwrap();
+    let state = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let tree = clean_tree(repo.path()).unwrap().unwrap();
     let runner = state.path().join("soldr");
     write_overlap_runner(&runner);
@@ -479,7 +479,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
         .collect();
     assert_eq!(keys, ["stable", "stable", "all-targets", "nightly"]);
 
-    let fresh = tempfile::tempdir().unwrap();
+    let fresh = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(&runner, "#!/bin/sh\nexit 0\n").unwrap();
     let no_key = vec![make_work("no-key", &["fmt"])];
     assert_eq!(
@@ -500,7 +500,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
             .unwrap();
     assert_eq!(json["results"][0]["ok"], false);
 
-    let changed = tempfile::tempdir().unwrap();
+    let changed = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(&runner, "#!/bin/sh\nprintf 'changed' >> tracked.txt\n").unwrap();
     let work = vec![make_work("mutating", &["fmt"])];
     assert_eq!(

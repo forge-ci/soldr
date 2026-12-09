@@ -259,7 +259,7 @@ fn persist_build_log_history_inner(
                     ))
                 })?;
             if owner.is_none() {
-                tracing::warn!(
+                kernal_api::log::tracing::warn!(
                     event = "build_log_history_daemon_unavailable",
                     session_id = build_session_id,
                     error = ?error,

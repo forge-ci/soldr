@@ -426,9 +426,10 @@ impl LiveTracker {
     /// Rewrite the snapshot on a fixed interval so an idle worker's file stays current.
     pub(crate) fn start_heartbeat(self: &Arc<Self>) {
         let tracker = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        kernal_api::rt::tokio::spawn(async move {
+            let mut interval = kernal_api::rt::tokio::time::interval(HEARTBEAT_INTERVAL);
+            interval
+                .set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
                 tracker.flush_now();
@@ -461,7 +462,7 @@ impl LiveTracker {
 
     fn write_snapshot(&self, snapshot: &LiveSnapshot) {
         if let Err(error) = write_snapshot_atomic(&self.path, snapshot, self.world_readable) {
-            tracing::debug!(%error, path = %self.path.display(), "could not write live attestation snapshot");
+            kernal_api::log::tracing::debug!(%error, path = %self.path.display(), "could not write live attestation snapshot");
         }
     }
 }
@@ -502,7 +503,7 @@ fn write_snapshot_atomic(
         .parent()
         .ok_or_else(|| io::Error::other("live snapshot path has no parent directory"))?;
     fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(parent)?;
     serde_json::to_writer(&mut temp, snapshot)?;
     temp.write_all(b"\n")?;
     temp.flush()?;
@@ -701,7 +702,7 @@ mod tests {
 
     #[test]
     fn live_tracker_transitions_stages_tails_output_and_moves_to_recent() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let snapshot_path = scratch.path().join("live.json");
         let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-fsx3mn2", Some(29));
         let session = "a".repeat(32);
@@ -780,7 +781,7 @@ mod tests {
 
     #[test]
     fn live_tracker_guard_cleans_up_aborted_session() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let snapshot_path = scratch.path().join("live.json");
         let tracker = LiveTracker::at_path(snapshot_path.clone(), "dell-jw22zc3", None);
         let session = "b".repeat(32);

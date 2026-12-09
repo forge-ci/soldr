@@ -521,7 +521,7 @@ impl AttestationJobs {
         match self.indices.entry(JobKey::new(&command)) {
             std::collections::btree_map::Entry::Occupied(existing) => Ok(*existing.get()),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let key_file = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+                let key_file = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
                 self.steps.push(step);
                 self.children.push(AttestationChild { command, key_file });
                 entry.insert(index);
@@ -529,6 +529,41 @@ impl AttestationJobs {
             }
         }
     }
+}
+
+fn run_serial_extras(
+    mut normal_code: i32,
+    extras: Vec<usize>,
+    outcome: &lint_steps_parallel::ParallelWaveOutcome,
+    children: &mut [lint_steps_parallel::AttestationChild],
+) -> Result<i32, SoldrError> {
+    let mut finished_extras = BTreeSet::new();
+    for index in extras {
+        if normal_code != 0 {
+            break;
+        }
+        if let Some(result) = outcome.results.get(index) {
+            normal_code = result.outcome.exit_code;
+        } else if finished_extras.insert(index) {
+            let child = &mut children[index];
+            child
+                .command
+                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+                .stdout(std::process::Stdio::from(std::io::stderr()));
+            normal_code = wait(&mut child.command)?;
+        }
+    }
+    Ok(normal_code)
+}
+
+fn write_evidence(dir: &Path, tree: &str, evidence: &Evidence) -> Result<(), SoldrError> {
+    let json = serde_json::to_string(evidence).map_err(error)?;
+    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
+    writeln!(temp, "{json}").map_err(error)?;
+    temp.persist(dir.join(format!("{tree}.json")))
+        .map_err(error)?;
+    println!("{json}");
+    Ok(())
 }
 
 fn execute(
@@ -597,29 +632,14 @@ fn execute(
     for result in &outcome.results {
         std::io::stderr().write_all(&result.output).map_err(error)?;
     }
-    let mut normal_code = normal
+    let normal_code = normal
         .into_iter()
         .map(|index| outcome.results[index].outcome.exit_code)
         .filter(|&code| code != 0)
         .min_by_key(|&code| code == 75)
         .unwrap_or_default();
     // Repository extras retain their serial order after the Rust checks.
-    let mut finished_extras = BTreeSet::new();
-    for index in extras {
-        if normal_code != 0 {
-            break;
-        }
-        if let Some(result) = outcome.results.get(index) {
-            normal_code = result.outcome.exit_code;
-        } else if finished_extras.insert(index) {
-            let child = &mut jobs.children[index];
-            child
-                .command
-                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
-                .stdout(std::process::Stdio::from(std::io::stderr()));
-            normal_code = wait(&mut child.command)?;
-        }
-    }
+    let normal_code = run_serial_extras(normal_code, extras, &outcome, &mut jobs.children)?;
     let python: Vec<PythonResult> = python_indices
         .into_iter()
         .map(|(check, index)| PythonResult {
@@ -646,12 +666,7 @@ fn execute(
         python,
         autofixed: Vec::new(),
     };
-    let json = serde_json::to_string(&evidence).map_err(error)?;
-    let mut temp = kernal_api::fs::TemporaryFile::new_in(dir).map_err(error)?;
-    writeln!(temp, "{json}").map_err(error)?;
-    temp.persist(dir.join(format!("{tree}.json")))
-        .map_err(error)?;
-    println!("{json}");
+    write_evidence(dir, &tree, &evidence)?;
     Ok(code)
 }
 

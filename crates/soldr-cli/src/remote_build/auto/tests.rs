@@ -174,7 +174,7 @@ fn remote_build_outputs_replace_matching_files_and_preserve_local_outputs() {
     std::fs::write(stage_path.join(".cargo-lock"), b"remote lock").unwrap();
     std::fs::write(target_path.join("binary"), b"old").unwrap();
     std::fs::write(target_path.join("other"), b"still here").unwrap();
-    std::fs::create_dir(stage_path.join(".fingerprint")).unwrap();
+    std::fs::create_dir_all(stage_path.join(".fingerprint")).unwrap();
     std::fs::write(stage_path.join(".fingerprint/worker"), b"remote-only state").unwrap();
 
     publish_locked_profile(&stage, &target).unwrap();

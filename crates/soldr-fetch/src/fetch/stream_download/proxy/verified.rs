@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use kernal_api::rt::tokio::sync::OnceCell;
 use kernal_api::{hash::Sha256Hasher, http::Response};
-use tokio::sync::OnceCell;
 
 use super::ecosystems::{Expect, Sha512};
 use super::store::blob_path;
@@ -19,7 +19,7 @@ const MAX_BLOB_BYTES: u64 = 4 << 30;
 pub(super) enum VerifiedBlob {
     Stored(String),
     PrivateRedirect,
-    Temporary(Arc<tempfile::NamedTempFile>),
+    Temporary(Arc<kernal_api::fs::TemporaryFile>),
 }
 
 #[derive(Clone, Copy)]
@@ -138,7 +138,7 @@ async fn serve_temporary(
     inner: &Inner,
     socket: &mut impl DownloadSocket,
     req: &Req<'_>,
-    temp: &tempfile::NamedTempFile,
+    temp: &kernal_api::fs::TemporaryFile,
 ) -> io::Result<()> {
     let file = temp.reopen()?;
     let length = file.metadata()?.len();
@@ -160,17 +160,17 @@ async fn fetch_verified(
     }
 
     let dir = req.cache.join("tmp");
-    let first_byte = tokio::sync::Notify::new();
+    let first_byte = kernal_api::rt::tokio::sync::Notify::new();
     let peer_fetch = peer.fetch(inner, digest, &dir, MAX_BLOB_BYTES, &first_byte);
-    tokio::pin!(peer_fetch);
-    let peer_result = tokio::select! {
+    kernal_api::rt::tokio::pin!(peer_fetch);
+    let peer_result = kernal_api::rt::tokio::select! {
         biased;
         result = &mut peer_fetch => result,
         _ = first_byte.notified() => (&mut peer_fetch).await,
-        _ = tokio::time::sleep(peer.hedge_delay()) => {
+        _ = kernal_api::rt::tokio::time::sleep(peer.hedge_delay()) => {
             let upstream = fetch_and_store(inner, req, expect, private_response);
-            tokio::pin!(upstream);
-            tokio::select! {
+            kernal_api::rt::tokio::pin!(upstream);
+            kernal_api::rt::tokio::select! {
                 result = &mut peer_fetch => {
                     if result.is_none() {
                         return upstream.await;
@@ -238,11 +238,11 @@ async fn fetch_and_store(
     }
     let cache_temp = req
         .cache_available
-        .then(|| tempfile::NamedTempFile::new_in(req.cache.join("tmp")).ok())
+        .then(|| kernal_api::fs::TemporaryFile::new_in(req.cache.join("tmp")).ok())
         .flatten();
     let mut publish = cache_temp.is_some();
     let mut temp = cache_temp
-        .map_or_else(tempfile::NamedTempFile::new, Ok)
+        .map_or_else(kernal_api::fs::TemporaryFile::new, Ok)
         .map_err(|_| 502u16)?;
     let mut hasher = Sha256Hasher::new();
     let mut sha512 = Sha512::default();
@@ -290,7 +290,7 @@ async fn fetch_and_store(
 async fn publish_verified(
     inner: &Inner,
     req: &Req<'_>,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
     digest: String,
     length: u64,
     publish: bool,
@@ -314,10 +314,10 @@ async fn publish_verified(
 
 // Keep the spool as a verified response when the store cannot publish it.
 async fn persist_verified(
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
     blob: PathBuf,
-) -> io::Result<Option<tempfile::NamedTempFile>> {
-    tokio::task::spawn_blocking(move || {
+) -> io::Result<Option<kernal_api::fs::TemporaryFile>> {
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         if soldr_platform::durability::sync_before_publish(temp.as_file()).is_err() {
             return Some(temp);
         }
@@ -337,7 +337,7 @@ async fn matches_expectation(
     expect: &Expect,
     digest: &str,
     sha512: Sha512,
-    temp: &tempfile::NamedTempFile,
+    temp: &kernal_api::fs::TemporaryFile,
 ) -> Result<bool, u16> {
     Ok(match expect {
         Expect::Sha256(expected) => expected == digest,
@@ -348,7 +348,7 @@ async fn matches_expectation(
         } => {
             let file = temp.reopen().map_err(|_| 502u16)?;
             let module_file = *module_file;
-            tokio::task::spawn_blocking(move || go_sum::hash(file, module_file))
+            kernal_api::rt::tokio::task::spawn_blocking(move || go_sum::hash(file, module_file))
                 .await
                 .is_ok_and(|hash| hash.is_ok_and(|hash| hash == *digest))
         }
@@ -404,6 +404,8 @@ pub(super) async fn send_body(
             return Ok(());
         }
     }
-    let mut file = tokio::fs::File::from_std(file);
-    tokio::io::copy(&mut file, socket).await.map(|_| ())
+    let mut file = kernal_api::rt::tokio::fs::File::from_std(file);
+    kernal_api::rt::tokio::io::copy(&mut file, socket)
+        .await
+        .map(|_| ())
 }

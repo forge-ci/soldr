@@ -604,7 +604,7 @@ mod tests {
     /// diagnostics, and succeeds cleanly once maintenance releases the lock.
     #[test]
     fn build_lease_keeps_waiting_past_first_interval_and_emits_holder_diagnostics() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         let maintenance = MaintenanceLease::try_acquire_with_reason(&paths, "auto-gc target purge")
             .unwrap()
@@ -678,7 +678,7 @@ mod tests {
     /// while a stale unlocked waiter file is cleaned up and never starves GC.
     #[test]
     fn maintenance_yields_to_live_waiter_and_cleans_stale_waiters() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
 
         let waiter = BuildWaiterGuard::register(&paths).expect("register waiter");

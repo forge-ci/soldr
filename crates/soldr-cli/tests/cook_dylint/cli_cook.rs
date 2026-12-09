@@ -329,7 +329,7 @@ fn time_soldr(project: &std::path::Path, leading: &[&str], tail: &str) -> (Durat
 
 #[test]
 fn cook_builds_excluded_in_tree_dependency_without_chef() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path();
     let local = root.join("vendor/local");
     std::fs::create_dir_all(root.join("src")).unwrap();

@@ -361,16 +361,18 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn stats_http_tracks_outcome_kind_and_rejects_inconsistent_ok() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let database = scratch.path().join("outcomes.sqlite");
         let state = Arc::new(Server::new(database, "Bearer read", "Bearer write").unwrap());
         let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), limits())
             .await
             .unwrap();
         let address = server.local_addr().unwrap();
-        let task = tokio::spawn(server.serve(move |request| route(state.clone(), request)));
+        let task = kernal_api::rt::tokio::spawn(
+            server.serve(move |request| route(state.clone(), request)),
+        );
         let client = Client::new(Limits::default()).unwrap();
         let origin = format!("http://{address}");
         let stats_url = format!("{origin}/v1/attestations/stats");

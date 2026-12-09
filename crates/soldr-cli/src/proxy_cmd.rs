@@ -228,8 +228,8 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             );
             let terminate = soldr_platform::process::signal::wait_for_terminate_signal();
             proxy.serve_until(async {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
+                kernal_api::rt::tokio::select! {
+                    _ = kernal_api::rt::tokio::signal::ctrl_c() => {}
                     _ = async { if !terminate.await { std::future::pending::<()>().await } } => {}
                 }
             }).await?;
@@ -252,23 +252,7 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             Ok(0)
         }
         ProxyCommand::Stats { store, json, job } => run_stats(store, json, job),
-        ProxyCommand::Verify { store: dir } => {
-            let report = store::verify(&dir)?;
-            for digest in &report.removed {
-                println!("removed corrupt blob {digest}");
-            }
-            println!(
-                "verified {} blobs, removed {}",
-                report.checked,
-                report.removed.len()
-            );
-            if let Some(root) = extract_cache::root(dir.join("trees")) {
-                for key in extract_cache::verify(&root).map_err(std::io::Error::other)? {
-                    println!("removed corrupt extracted tree {key}");
-                }
-            }
-            Ok(0)
-        }
+        ProxyCommand::Verify { store: dir } => run_verify(&dir),
         ProxyCommand::Gc {
             store: dir,
             max_size,
@@ -279,6 +263,24 @@ pub(crate) async fn run(command: ProxyCommand) -> std::io::Result<i32> {
             Ok(0)
         }
     }
+}
+
+fn run_verify(dir: &std::path::Path) -> std::io::Result<i32> {
+    let report = store::verify(dir)?;
+    for digest in &report.removed {
+        println!("removed corrupt blob {digest}");
+    }
+    println!(
+        "verified {} blobs, removed {}",
+        report.checked,
+        report.removed.len()
+    );
+    if let Some(root) = extract_cache::root(dir.join("trees")) {
+        for key in extract_cache::verify(&root).map_err(std::io::Error::other)? {
+            println!("removed corrupt extracted tree {key}");
+        }
+    }
+    Ok(0)
 }
 
 fn run_stats(dir: PathBuf, json: bool, job: Option<String>) -> std::io::Result<i32> {

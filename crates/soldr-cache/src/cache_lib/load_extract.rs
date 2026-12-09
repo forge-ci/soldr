@@ -753,19 +753,19 @@ fn await_restored_executable(path: &Path) {
     use crate::platform::fs::writers::{await_no_writers, WriterWait};
 
     match await_no_writers(path, RESTORED_WRITER_TIMEOUT) {
-        Ok(WriterWait::Clear { waited }) if !waited.is_zero() => tracing::info!(
+        Ok(WriterWait::Clear { waited }) if !waited.is_zero() => kernal_api::log::tracing::info!(
             event = "load_awaited_inherited_writer",
             path = %path.display(),
             waited_us = waited.as_micros() as u64,
             "a forked child held the restored executable open for writing"
         ),
-        Ok(WriterWait::TimedOut) => tracing::warn!(
+        Ok(WriterWait::TimedOut) => kernal_api::log::tracing::warn!(
             event = "load_inherited_writer_timeout",
             path = %path.display(),
             "the restored executable is still open for writing by another process"
         ),
         Ok(_) => {}
-        Err(error) => tracing::debug!(
+        Err(error) => kernal_api::log::tracing::debug!(
             event = "load_writer_probe_failed",
             path = %path.display(),
             %error

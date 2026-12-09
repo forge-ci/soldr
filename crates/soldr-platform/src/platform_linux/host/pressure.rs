@@ -190,8 +190,8 @@ mod tests {
 mod cgroup_tests {
     use super::*;
 
-    fn setup_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let fixture = tempfile::tempdir().unwrap();
+    fn setup_fixture() -> (kernal_api::fs::TemporaryDirectory, std::path::PathBuf, std::path::PathBuf) {
+        let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let proc = fixture.path().join("proc");
         let root = fixture.path().join("cgroup");
         let cgroup = root.join("slice/job");

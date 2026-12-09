@@ -66,7 +66,7 @@ fn serial_copy_tree(src: &Path, dst: &Path) -> u64 {
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn cook_hydrate_sealed_reflink_beats_repeated_tar_zst_extraction() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let src_debug = root.path().join("source/debug");
     // 20 dirs * 16 files * 128 KiB = 320 files (~40 MiB uncompressed).
     seed_realistic_tree(&src_debug, 20, 16, 128 * 1024);
@@ -115,7 +115,7 @@ fn cook_hydrate_sealed_reflink_beats_repeated_tar_zst_extraction() {
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn snapshot_parallel_reflink_beats_serial_copy_tree() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let src = root.path().join("sealed-base/zccache/artifacts/.staged-v2");
     // 25 dirs * 16 files * 128 KiB = 400 files (~50 MiB).
     seed_realistic_tree(&src, 25, 16, 128 * 1024);

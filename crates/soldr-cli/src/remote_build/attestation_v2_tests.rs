@@ -106,7 +106,7 @@ fn sha1_matches_fips_test_vectors() {
 
 #[test]
 fn worker_derived_git_tree_matches_real_git_rev_parse_head_tree() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let run_git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(dir.path())
@@ -152,7 +152,7 @@ fn worker_derived_git_tree_matches_real_git_rev_parse_head_tree() {
 
 #[test]
 fn signed_v2_verifies_detects_tampering_and_ignores_spoofed_base_commit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let key_path = dir.path().join("credentials/attestation.key");
     let signer = AttestationSigner::load_or_create(&key_path, Some("dell-fsx3mn2".into())).unwrap();
 
@@ -264,7 +264,7 @@ fn nine_target_matrix_distinguishes_passed_failed_skipped_missing_and_scope_mism
 
 #[test]
 fn publish_signed_v2_and_cli_verifier_bind_exact_blobs_and_nine_target_matrix() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let blobs = dir.path().join("blobs");
     let output = dir.path().join("output");
     let creds = dir.path().join("credentials");

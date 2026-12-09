@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn rotation_caps_at_two_files_and_replaces_old_backup() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let log = dir.path().join("daemon-spawn.log");
         let backup = rotated_backup_path(&log);
         assert_eq!(backup, dir.path().join("daemon-spawn.log.1"));

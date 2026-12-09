@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use super::store;
 
-tokio::task_local! {
+kernal_api::rt::tokio::task_local! {
     pub(super) static JOB: (String, String);
 }
 use crate::platform::sync::{Condvar, Mutex};
 
-type StatsShutdown = tokio::sync::oneshot::Sender<io::Result<()>>;
+type StatsShutdown = kernal_api::rt::tokio::sync::oneshot::Sender<io::Result<()>>;
 
 const PERSIST_WAIT_SLICE: Duration = Duration::from_secs(1);
 
@@ -24,7 +24,7 @@ const PERSIST_WAIT_SLICE: Duration = Duration::from_secs(1);
 /// holding a tracked `Mutex` across `store::write_atomic`.
 #[derive(Clone)]
 pub(super) struct StatsPersister {
-    tx: tokio::sync::mpsc::Sender<Option<StatsShutdown>>,
+    tx: kernal_api::rt::tokio::sync::mpsc::Sender<Option<StatsShutdown>>,
 }
 
 impl StatsPersister {
@@ -40,13 +40,13 @@ impl StatsPersister {
         // worker pops a notification it snapshots the latest counters and runs
         // `write` on Tokio's blocking pool; any updates arriving during that
         // write leave at most one queued follow-up pass.
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<StatsShutdown>>(1);
+        let (tx, mut rx) = kernal_api::rt::tokio::sync::mpsc::channel::<Option<StatsShutdown>>(1);
         let write = Arc::new(write);
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             while let Some(shutdown) = rx.recv().await {
                 let stats = Arc::clone(&stats);
                 let write = Arc::clone(&write);
-                let result = tokio::task::spawn_blocking(move || write(&stats))
+                let result = kernal_api::rt::tokio::task::spawn_blocking(move || write(&stats))
                     .await
                     .map_err(io::Error::other)
                     .flatten();
@@ -65,7 +65,7 @@ impl StatsPersister {
     }
 
     pub(super) async fn shutdown(&self) -> io::Result<()> {
-        let (ack, done) = tokio::sync::oneshot::channel();
+        let (ack, done) = kernal_api::rt::tokio::sync::oneshot::channel();
         self.tx.send(Some(ack)).await.map_err(io::Error::other)?;
         done.await.map_err(io::Error::other)?
     }

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpStream;
 
 use super::proxy_ops_tests::{runtime, spawn_upstream, Handler};
 use crate::fetch::proxy::ecosystems::Sha512;
@@ -504,7 +504,7 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
             (200, vec![], body.to_vec())
         });
         let (upstream, counts) = spawn_upstream(origin).await;
-        let store = tempfile::tempdir().unwrap();
+        let store = kernal_api::fs::TemporaryDirectory::new().unwrap();
         std::fs::write(store.path().join("go.sum"), sums).unwrap();
         let proxy = Proxy::bind(
             "127.0.0.1:0".parse().unwrap(),
@@ -538,7 +538,7 @@ fn go_client_verifies_zip_and_falls_back_after_proxy_error() {
             let success = sum == sums;
             let go = go.clone();
             let output = tokio::task::spawn_blocking(move || {
-                let dir = tempfile::tempdir().unwrap();
+                let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
                 std::fs::write(
                     dir.path().join("go.mod"),
                     "module example.net/test\n\ngo 1.20\n\nrequire example.com/m v1.0.0\n",
@@ -609,7 +609,7 @@ fn go_sum_verifies_before_caching() {
             (200, vec![], body.to_vec())
         });
         let (upstream, counts) = spawn_upstream(upstream).await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let sum = "h1:1PQX3PQCTSLmC0Te0lhrf6lEdhjhPdh+cAdXyv/CpD0=";
         let zip_sum = "h1:/kqd+G8UY+4kXWKHJylHdbPzSt9MgI5kv8xO4Stm/6o=";
         std::fs::write(

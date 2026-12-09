@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::*;
 
-fn store_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn store_dir() -> kernal_api::fs::TemporaryDirectory {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     fs::create_dir_all(dir.path().join("tmp")).unwrap();
     dir
 }
@@ -137,7 +137,11 @@ fn concurrent_persist_serializes_and_writes_valid_atomic_json() {
     assert_eq!(snapshot["routes"]["pypi"]["bytes_served"], expected * 100);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
 async fn stats_persister_coalesces_bursts_without_blocking_caller() {
     let store = store_dir();
     let stats = Arc::new(ProxyStats::default());
@@ -166,10 +170,12 @@ async fn stats_persister_coalesces_bursts_without_blocking_caller() {
     stats.hits.store(1, Ordering::Relaxed);
     persister.schedule();
 
-    tokio::task::spawn_blocking(move || first_started_rx.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .expect("first background write should start");
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
+        first_started_rx.recv_timeout(Duration::from_secs(5))
+    })
+    .await
+    .unwrap()
+    .expect("first background write should start");
 
     // Burst 50 updates while the first write is blocked; schedule() must return
     // immediately and coalesce all 50 updates into a single follow-up write.
@@ -179,10 +185,12 @@ async fn stats_persister_coalesces_bursts_without_blocking_caller() {
     }
 
     release_first_tx.send(()).unwrap();
-    tokio::task::spawn_blocking(move || second_done_rx.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .expect("coalesced follow-up write should finish");
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
+        second_done_rx.recv_timeout(Duration::from_secs(5))
+    })
+    .await
+    .unwrap()
+    .expect("coalesced follow-up write should finish");
 
     assert_eq!(
         writes.load(Ordering::SeqCst),
@@ -194,7 +202,7 @@ async fn stats_persister_coalesces_bursts_without_blocking_caller() {
     assert_eq!(snapshot["hits"], 51);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn stats_persister_writes_valid_json_to_disk() {
     let store = store_dir();
     let stats = Arc::new(ProxyStats::default());
@@ -212,7 +220,7 @@ async fn stats_persister_writes_valid_json_to_disk() {
     );
     persister.schedule();
 
-    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
+    let snapshot = kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(bytes) = fs::read(store.path().join("stats.json")) {
                 if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -221,7 +229,7 @@ async fn stats_persister_writes_valid_json_to_disk() {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await

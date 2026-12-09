@@ -1,3 +1,6 @@
+use kernal_api::rt::tokio::fs::File;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use kernal_api::rt::tokio::sync::Semaphore;
 use std::future::Future;
 use std::io;
 use std::ops::Range;
@@ -5,9 +8,6 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Semaphore;
 
 use super::ranges::{archive_blocks, BLOCK_SIZE};
 use super::ProxyStats;
@@ -23,7 +23,7 @@ const FILL_PERMIT_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct Block {
     fill: Semaphore,
-    file: OnceLock<tempfile::NamedTempFile>,
+    file: OnceLock<kernal_api::fs::TemporaryFile>,
 }
 
 /// Fill one block into a fresh staging file, retrying transient failures.
@@ -36,14 +36,14 @@ async fn fill_with_retry<F>(
     staging: &Path,
     stats: Option<&ProxyStats>,
     fetch: &mut impl FnMut(Range<u64>, File) -> F,
-) -> io::Result<tempfile::NamedTempFile>
+) -> io::Result<kernal_api::fs::TemporaryFile>
 where
     F: Future<Output = io::Result<()>>,
 {
     let expected_len = range.end - range.start;
     let mut attempt = 1;
     loop {
-        let candidate = tempfile::NamedTempFile::new_in(staging)?;
+        let candidate = kernal_api::fs::TemporaryFile::new_in(staging)?;
         let file = File::from_std(candidate.reopen()?);
         let result = fetch(range.clone(), file).await;
         let error = match result {
@@ -111,7 +111,10 @@ impl AsyncArchive {
         self.size
     }
 
-    pub async fn assemble(&self, staging: &Path) -> io::Result<Option<tempfile::NamedTempFile>> {
+    pub async fn assemble(
+        &self,
+        staging: &Path,
+    ) -> io::Result<Option<kernal_api::fs::TemporaryFile>> {
         let mut inputs = Vec::with_capacity(self.blocks.len());
         for block in &self.blocks {
             let Some(file) = block.file.get() else {
@@ -119,13 +122,13 @@ impl AsyncArchive {
             };
             inputs.push(File::from_std(file.reopen()?));
         }
-        let staged = tempfile::NamedTempFile::new_in(staging)?;
+        let staged = kernal_api::fs::TemporaryFile::new_in(staging)?;
         let mut output = File::from_std(staged.reopen()?);
         let mut remaining = self.size;
         for mut input in inputs {
             let expected = remaining.min(BLOCK_SIZE);
             if input.metadata().await?.len() != expected
-                || tokio::io::copy(&mut input, &mut output).await? != expected
+                || kernal_api::rt::tokio::io::copy(&mut input, &mut output).await? != expected
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -166,7 +169,7 @@ impl AsyncArchive {
         F: Future<Output = io::Result<()>>,
     {
         let block = &self.blocks[(range.start / BLOCK_SIZE) as usize];
-        let _fill = tokio::time::timeout(FILL_PERMIT_TIMEOUT, block.fill.acquire())
+        let _fill = kernal_api::rt::tokio::time::timeout(FILL_PERMIT_TIMEOUT, block.fill.acquire())
             .await?
             .map_err(io::Error::other)?;
         if block.file.get().is_none() {
@@ -201,7 +204,7 @@ impl AsyncArchive {
             let start = requested.start.max(range.start);
             let len = requested.end.min(range.end) - start;
             file.seek(io::SeekFrom::Start(start - range.start)).await?;
-            if tokio::io::copy(&mut file.take(len), output).await? != len {
+            if kernal_api::rt::tokio::io::copy(&mut file.take(len), output).await? != len {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "short cached block",
@@ -234,9 +237,9 @@ mod tests {
         file.flush().await
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn transient_block_failure_is_retried_and_the_body_completes() {
-        let staging = tempfile::tempdir().unwrap();
+        let staging = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let size = BLOCK_SIZE * 2 + 17;
         let archive = AsyncArchive::new(size).unwrap();
         let stats = ProxyStats::default();
@@ -269,9 +272,9 @@ mod tests {
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 3);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn changed_generation_is_not_retried() {
-        let staging = tempfile::tempdir().unwrap();
+        let staging = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let size = BLOCK_SIZE * 2;
         let archive = AsyncArchive::new(size).unwrap();
         let stats = ProxyStats::default();
@@ -301,9 +304,9 @@ mod tests {
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 1);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn persistent_block_failure_gives_up_after_bounded_attempts() {
-        let staging = tempfile::tempdir().unwrap();
+        let staging = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = AsyncArchive::new(BLOCK_SIZE).unwrap();
         let stats = ProxyStats::default();
         let attempts = AtomicUsize::new(0);
@@ -335,9 +338,9 @@ mod tests {
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn incorrect_block_length_fails_fast_and_removes_candidate() {
-        let staging = tempfile::tempdir().unwrap();
+        let staging = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = AsyncArchive::new(BLOCK_SIZE).unwrap();
         let stats = ProxyStats::default();
         let attempts = AtomicUsize::new(0);

@@ -41,9 +41,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use kernal_api::{hash::Sha256Hasher, http::Client};
 use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
+use kernal_api::{hash::Sha256Hasher, http::Client};
 
 use super::{is_mirrored_host, MIRROR_SHA256_HEADER};
 use crate::fetch::stream_download::{
@@ -269,14 +269,14 @@ impl Proxy {
         shutdown: impl std::future::Future<Output = ()>,
     ) -> io::Result<()> {
         let mut shutdown = std::pin::pin!(shutdown);
-        let mut requests = tokio::task::JoinSet::new();
-        let mut gc = tokio::time::interval(std::time::Duration::from_secs(
+        let mut requests = kernal_api::rt::tokio::task::JoinSet::new();
+        let mut gc = kernal_api::rt::tokio::time::interval(std::time::Duration::from_secs(
             self.inner.routes.quotas.interval_secs,
         ));
-        gc.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
+        gc.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
+        let mut sweep: Option<kernal_api::rt::tokio::task::JoinHandle<()>> = None;
         let accept_result = loop {
-            let (socket, source, tls) = tokio::select! {
+            let (socket, source, tls) = kernal_api::rt::tokio::select! {
                 _ = &mut shutdown => break Ok(()),
                 _ = requests.join_next(), if !requests.is_empty() => continue,
                 result = self.listener.accept() => {
@@ -298,9 +298,9 @@ impl Proxy {
                     continue;
                 },
                 _ = gc.tick(), if !self.inner.routes.quotas.tiers.is_empty() => {
-                    if sweep.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                    if sweep.as_ref().is_none_or(kernal_api::rt::tokio::task::JoinHandle::is_finished) {
                         let inner = Arc::clone(&self.inner);
-                        sweep = Some(tokio::task::spawn_blocking(move || {
+                        sweep = Some(kernal_api::rt::tokio::task::spawn_blocking(move || {
                             if let Err(error) = quota::gc(&inner.store, &inner.routes.quotas) {
                                 eprintln!("soldr proxy WARN: quota GC failed: {error}");
                             }
@@ -324,14 +324,15 @@ impl Proxy {
         };
         drop(self.listener);
         drop(self.host_mode);
-        let request_drain = tokio::time::timeout(soldr_platform::durability::FLUSH_BUDGET, async {
-            while requests.join_next().await.is_some() {}
-        })
-        .await;
+        let request_drain =
+            kernal_api::rt::tokio::time::timeout(soldr_platform::durability::FLUSH_BUDGET, async {
+                while requests.join_next().await.is_some() {}
+            })
+            .await;
         if request_drain.is_err() {
             requests.shutdown().await;
         }
-        let stats_drain = tokio::time::timeout(
+        let stats_drain = kernal_api::rt::tokio::time::timeout(
             soldr_platform::durability::FLUSH_BUDGET,
             self.inner.stats_persister.shutdown(),
         )
@@ -782,7 +783,7 @@ async fn index_digest(inner: &Inner, req: &Req<'_>) -> Option<Expect> {
         },
     );
     let store_dir = inner.store.clone();
-    tokio::task::spawn_blocking(move || {
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         let entries = ecosystems::parse_index_at(kind, host, &path, &body);
         let mut matched = None;
         for (artifact, expect) in entries {
@@ -826,8 +827,10 @@ async fn note_status(req: &Req<'_>, status: u16) {
     if matches!(status, 404 | 410) && req.route.is_some_and(|r| r.negative_ttl_secs > 0) {
         let cache = req.cache.to_path_buf();
         let url = req.url.clone();
-        let _ =
-            tokio::task::spawn_blocking(move || store::negative_record(&cache, &url, status)).await;
+        let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
+            store::negative_record(&cache, &url, status)
+        })
+        .await;
     }
 }
 
@@ -943,7 +946,7 @@ async fn refresh_index_metadata(
     key: String,
     meta: store::MutableMeta,
 ) -> io::Result<store::MutableMeta> {
-    tokio::task::spawn_blocking(move || {
+    kernal_api::rt::tokio::task::spawn_blocking(move || {
         let _ = store::mutable_store(&cache, &key, None, &meta);
         meta
     })
@@ -969,7 +972,7 @@ async fn serve_new_index(
     let host = req.host.clone();
     let path = req.path.clone();
     let index = route.index;
-    let (rewrite, body, meta) = tokio::task::spawn_blocking(move || {
+    let (rewrite, body, meta) = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let rewrite = index.filter(|kind| record_index(&store_dir, *kind, &host, &path, &body));
         if publish && rewrite == index {
             let _ = store::mutable_store(&cache, &key, Some(&body), &meta);

@@ -643,7 +643,7 @@ fn declared_lint_extra_runs_soldr_cargo_in_strict_mode() {
 #[test]
 #[ignore = "requires uv and access to the pinned Python packages"]
 fn python_lint_checks_and_repairs_real_fixtures() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
     let lint = |args: &[&str]| {
         isolated_soldr_command()
             .args(["--no-cache", "lint"])
@@ -701,7 +701,7 @@ fn python_lint_checks_and_repairs_real_fixtures() {
 
 #[test]
 fn python_lint_detects_the_root_and_honors_opt_outs() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
     let nested = root.path().join("python");
     fs::create_dir_all(&nested).expect("nested directory");
     fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");

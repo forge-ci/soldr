@@ -41,7 +41,7 @@ pub(crate) struct ParallelStepResult {
 /// verdict-key sink. Ordinary waves retain their existing preparation.
 pub(crate) struct AttestationChild {
     pub(crate) command: Command,
-    pub(crate) key_file: tempfile::NamedTempFile,
+    pub(crate) key_file: kernal_api::fs::TemporaryFile,
 }
 
 pub(crate) enum WaveMode<'a> {
@@ -268,9 +268,13 @@ fn spawn_wave_step(
     };
     let mut standard_command;
     let command = if let Some(child) = attestation {
-        child
-            .command
-            .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+        if matches!(step, PlannedStep::Cargo { .. }) {
+            child
+                .command
+                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+        } else {
+            &mut child.command
+        }
     } else {
         standard_command = cargo_step_command(
             ctx.soldr,
@@ -287,7 +291,7 @@ fn spawn_wave_step(
         &mut standard_command
     };
     let command_line = describe_command(command);
-    let output_file = tempfile::tempfile().map_err(|error| {
+    let output_file = kernal_api::fs::TemporaryFile::anonymous().map_err(|error| {
         SoldrError::Other(format!(
             "lint: failed to create output file for step `{label}`: {error}"
         ))
@@ -376,7 +380,20 @@ pub(crate) fn run_parallel_wave(
             })
             .collect();
         pending.sort_by_key(|(_, target)| target.is_some());
-        run_ready_steps(wave, &ctx, pending, &mut preparations, &mut mode)
+        run_ready_steps(
+            wave,
+            &ctx,
+            pending,
+            &mut preparations,
+            &mut mode,
+            |index, step, ctx, mode| {
+                let child = match mode {
+                    WaveMode::Standard(_) => None,
+                    WaveMode::Attestation(children) => Some(&mut children[index]),
+                };
+                spawn_wave_step(index, step, ctx, child)
+            },
+        )
     })
 }
 
@@ -454,13 +471,22 @@ fn prep_failure(index: usize, step: &PlannedStep, target: &str, error: &str) -> 
     }
 }
 
-fn run_ready_steps(
+fn run_ready_steps<F>(
     wave: &[&PlannedStep],
     ctx: &WaveLaunchContext<'_>,
     mut pending: Vec<(usize, Option<String>)>,
     preparations: &mut HashMap<String, Preparation<'_>>,
     mode: &mut WaveMode<'_>,
-) -> Result<ParallelWaveOutcome, SoldrError> {
+    mut launch: F,
+) -> Result<ParallelWaveOutcome, SoldrError>
+where
+    F: FnMut(
+        usize,
+        &PlannedStep,
+        &WaveLaunchContext<'_>,
+        &mut WaveMode<'_>,
+    ) -> Result<RunningStep, SoldrError>,
+{
     let attesting = matches!(mode, WaveMode::Attestation(_));
     let verbose_progress = ctx.verbose_progress;
     let concurrency = ctx.concurrency;
@@ -507,11 +533,7 @@ fn run_ready_steps(
                     }
                 }
                 pending.remove(position);
-                let child = match mode {
-                    WaveMode::Standard(_) => None,
-                    WaveMode::Attestation(children) => Some(&mut children[index]),
-                };
-                active.push(spawn_wave_step(index, wave[index], ctx, child)?);
+                active.push(launch(index, wave[index], ctx, mode)?);
             }
 
             let mut progressed = false;

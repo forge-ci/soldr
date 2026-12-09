@@ -225,7 +225,7 @@ fn catalogue_zccache_reuses_tree_without_another_mirror_request() {
     runtime().block_on(async {
         let (mirror, seen) = spawn_mirror(&bytes).await;
         let _env = MirrorEnv::set(&mirror, true);
-        let root = tempfile::tempdir().unwrap();
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let scoped = paths.scoped(&ScopeId::sanitize("second").unwrap());
         let digest = sha256_hex(&bytes);

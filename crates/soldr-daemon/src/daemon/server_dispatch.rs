@@ -51,7 +51,7 @@ where
     kernal_api::rt::tokio::select! {
         result = dispatch_request(req, &mut control, peer, &mut writer) => result,
         _ = reader.read(&mut probe) => {
-            tracing::debug!("soldr-daemon: client hung up; abandoning read-only request");
+            kernal_api::log::tracing::debug!("soldr-daemon: client hung up; abandoning read-only request");
             Ok(())
         }
     }
@@ -122,7 +122,7 @@ where
     match read_frame_async_with_prefix(stream, &buffered).await {
         Ok(request) => Some(request),
         Err(error) => {
-            tracing::debug!(%error, "soldr-daemon: dropping undecodable IPC frame");
+            kernal_api::log::tracing::debug!(%error, "soldr-daemon: dropping undecodable IPC frame");
             drain_then_close(stream).await;
             None
         }
@@ -168,10 +168,10 @@ async fn flush_caches(state: &State) -> Response {
     // Event rows are diagnostic. A snapshot conflict there must not prevent
     // the compiler cache from being checkpointed (#3288, #3290).
     if let Err(error) = state.event_batcher.checkpoint().await {
-        tracing::warn!("state database checkpoint failed during cache flush: {error}");
+        kernal_api::log::tracing::warn!("state database checkpoint failed during cache flush: {error}");
     }
     if let Err(error) = state.target_touch_batcher.flush().await {
-        tracing::warn!("target-touch flush failed during cache flush: {error}");
+        kernal_api::log::tracing::warn!("target-touch flush failed during cache flush: {error}");
     }
     let compile = state.compile_service.flush().await;
     let durability = soldr_platform::durability::flush_process().await;
@@ -278,7 +278,7 @@ where
             let acquired = kernal_api::rt::tokio::select! {
                 acquired = acquire => acquired,
                 _ = stream.read(&mut probe) => {
-                    tracing::debug!(permits, "resident-capacity client left while queued");
+                    kernal_api::log::tracing::debug!(permits, "resident-capacity client left while queued");
                     return Ok(());
                 }
             };

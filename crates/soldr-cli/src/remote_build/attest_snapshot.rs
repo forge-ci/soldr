@@ -689,7 +689,7 @@ fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(parent)?;
     staging.write_all(&bytes)?;
     staging.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -697,12 +697,12 @@ fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
 
 fn scan_tree_manifest(root: &Path) -> io::Result<BTreeMap<String, ManifestEntry>> {
     let mut manifest = BTreeMap::new();
-    for entry in jwalk::WalkDir::new(root).min_depth(1).skip_hidden(false) {
+    for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf()).walk() {
         let entry = entry.map_err(io::Error::other)?;
-        if !entry.file_type().is_file() {
+        if entry.depth() == 0 || !entry.is_file() {
             continue;
         }
-        let abs = entry.path();
+        let abs = entry.into_path();
         let rel = abs.strip_prefix(root).map_err(io::Error::other)?;
         let rel_str = rel
             .components()
@@ -770,17 +770,22 @@ fn copy_tree_with_mode(
     }
 
     fs::create_dir_all(dest)?;
-    for entry in jwalk::WalkDir::new(src).min_depth(1).skip_hidden(false) {
+    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf()).walk() {
         let entry = entry.map_err(io::Error::other)?;
-        let abs = entry.path();
+        if entry.depth() == 0 {
+            continue;
+        }
+        let is_dir = entry.is_directory();
+        let is_file = entry.is_file();
+        let abs = entry.into_path();
         let rel = abs.strip_prefix(src).map_err(io::Error::other)?;
         if skip_delta_marker && rel == Path::new(DELTA_LAYER_MARKER) {
             continue;
         }
         let target = dest.join(rel);
-        if entry.file_type().is_dir() {
+        if is_dir {
             fs::create_dir_all(&target)?;
-        } else if entry.file_type().is_file() {
+        } else if is_file {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -805,12 +810,14 @@ fn copy_tree_with_mode(
 
 fn set_tree_readonly(root: &Path, readonly: bool) -> io::Result<()> {
     let mut dirs = Vec::new();
-    for entry in jwalk::WalkDir::new(root).skip_hidden(false) {
+    for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf()).walk() {
         let entry = entry.map_err(io::Error::other)?;
-        let path = entry.path();
-        if entry.file_type().is_dir() {
+        let is_dir = entry.is_directory();
+        let is_file = entry.is_file();
+        let path = entry.into_path();
+        if is_dir {
             dirs.push(path);
-        } else if entry.file_type().is_file() {
+        } else if is_file {
             let mut perms = fs::metadata(&path)?.permissions();
             perms.set_readonly(readonly);
             fs::set_permissions(&path, perms)?;

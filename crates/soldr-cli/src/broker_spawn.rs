@@ -711,12 +711,12 @@ pub(crate) fn broker_snapshot_at(
     crate::platform::wait::block_on_for(
         runtime,
         async {
+            use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             use prost::Message as _;
             use running_process::broker::protocol::{
                 validate_frame_envelope, AdminReply, AdminRequest, AdminVerb, Frame, FrameKind,
                 ADMIN_PAYLOAD_PROTOCOL,
             };
-            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
             let probe = async {
                 let name = crate::session_transport::local_session_name(endpoint)?;

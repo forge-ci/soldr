@@ -99,7 +99,7 @@ const ZOMBIE_REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// zombie (`!inspect::is_alive(pid)`), wait briefly for `reap_on_exit_for_route`
 /// to finish `waitpid` so `BackendRegistry::prune_stale` drops the dead entry
 /// instead of returning a zombie route.
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 fn prune_dead_or_zombie_route(registry: &Mutex<BackendRegistry>, service_name: &str) {
     wait_for_dead_or_zombie_route_prune(
         || {

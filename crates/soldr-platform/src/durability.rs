@@ -271,7 +271,7 @@ pub async fn flush_process() -> io::Result<()> {
     if PROCESS_FLUSH.get().is_none() {
         return Ok(());
     }
-    tokio::task::spawn_blocking(flush_process_blocking)
+    kernal_api::rt::tokio::task::spawn_blocking(flush_process_blocking)
         .await
         .map_err(io::Error::other)?
 }
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn coalesces_repeated_paths_and_drains_evicted_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let file = dir.path().join("blob");
         std::fs::write(&file, b"complete").unwrap();
 
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn threshold_starts_a_worker_before_an_explicit_checkpoint() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let handle = AsyncFlushHandle::default();
         for index in 0..BACKGROUND_FLUSH_THRESHOLD {
             handle.record(&dir.path().join(index.to_string()));

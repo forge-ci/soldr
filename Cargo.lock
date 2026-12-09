@@ -397,7 +397,9 @@ dependencies = [
 
 [[package]]
 name = "cap-fs-ext"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56ff379b70af8e08307a8f65e7040c7301cb4a572538ade16b4984f0da77847f"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -407,7 +409,9 @@ dependencies = [
 
 [[package]]
 name = "cap-primitives"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b5f74729fd2f44701d1a8eb47e906cdb3ccd9ec0f02baad85a744b791940b18"
 dependencies = [
  "ambient-authority",
  "fs-set-times",
@@ -423,7 +427,9 @@ dependencies = [
 
 [[package]]
 name = "cap-std"
-version = "3.4.5"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
 dependencies = [
  "cap-primitives",
  "io-extras",
@@ -1871,17 +1877,19 @@ dependencies = [
 
 [[package]]
 name = "io-extras"
-version = "0.18.4"
+version = "0.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "io-lifetimes"
-version = "2.0.4"
+version = "3.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06432fb54d3be7964ecd3649233cddf80db2832f47fec34c01f65b3d9d774983"
+checksum = "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
 
 [[package]]
 name = "ipconfig"
@@ -2200,9 +2208,13 @@ dependencies = [
  "blake3",
  "bytes",
  "bzip2",
+ "cap-fs-ext",
+ "cap-std",
+ "console-subscriber",
  "crash-handler",
  "dirs",
  "ed25519-dalek",
+ "filetime",
  "flate2",
  "framehop",
  "futures-core",
@@ -2237,6 +2249,9 @@ dependencies = [
  "tokio",
  "toml",
  "tower-service",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
  "webpki-roots",
  "widestring",
  "winapi",
@@ -4256,15 +4271,12 @@ dependencies = [
 name = "soldr-agent"
 version = "0.9.66"
 dependencies = [
- "futures-util",
  "kernal-api",
  "prost",
  "serde",
  "serde_json",
  "soldr-fetch",
  "soldr-platform",
- "tempfile",
- "tokio",
  "tokio-tungstenite",
  "toml",
  "url",
@@ -4274,8 +4286,6 @@ dependencies = [
 name = "soldr-cache"
 version = "0.9.66"
 dependencies = [
- "filetime",
- "jwalk",
  "kernal-api",
  "prost",
  "rayon",
@@ -4284,10 +4294,8 @@ dependencies = [
  "serde_json",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "toml",
- "tracing",
  "zccache",
 ]
 
@@ -4295,15 +4303,7 @@ dependencies = [
 name = "soldr-cli"
 version = "0.9.66"
 dependencies = [
- "bytes",
- "cap-fs-ext",
- "cap-std",
  "clap",
- "filetime",
- "futures-util",
- "globset",
- "interprocess",
- "jwalk",
  "kernal-api",
  "libc",
  "prost",
@@ -4319,13 +4319,9 @@ dependencies = [
  "soldr-daemon",
  "soldr-fetch",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
- "tokio",
  "toml",
  "toml_edit",
- "tracing",
- "widestring",
  "windows-sys 0.61.2",
  "zccache",
 ]
@@ -4340,7 +4336,6 @@ dependencies = [
  "serde",
  "serde_json",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "toml",
  "url",
@@ -4351,9 +4346,6 @@ dependencies = [
 name = "soldr-daemon"
 version = "0.9.66"
 dependencies = [
- "console-subscriber",
- "filetime",
- "interprocess",
  "kernal-api",
  "libc",
  "prost",
@@ -4364,12 +4356,7 @@ dependencies = [
  "soldr-cache",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "windows-sys 0.61.2",
  "zccache",
 ]
@@ -4389,10 +4376,8 @@ dependencies = [
  "sha2 0.10.9",
  "soldr-core",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "time",
- "tokio",
  "tokio-rustls",
  "toml",
  "url",
@@ -4405,23 +4390,18 @@ dependencies = [
  "kernal-api",
  "soldr-core",
  "soldr-platform",
- "tempfile",
 ]
 
 [[package]]
 name = "soldr-platform"
 version = "0.9.66"
 dependencies = [
- "interprocess",
  "kernal-api",
  "libc",
  "running-process",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.20",
- "tokio",
- "widestring",
  "windows-sys 0.61.2",
 ]
 

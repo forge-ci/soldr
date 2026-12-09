@@ -742,7 +742,7 @@ fn scope_rustup_args_to_pin_defers_to_rustup_toolchain_env() {
 
 #[test]
 fn cargo_prepare_memo_reuses_a_short_channel_symlink() {
-    let root = tempfile::tempdir().unwrap();
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let key = test_memo_key(root.path());
     let host = crate::pyo3_detect::host_triple();
     let toolchain = key
@@ -821,7 +821,7 @@ fn should_link_toolchain_triggers_for_fresh_components_targets_and_repairs() {
 
 #[test]
 fn link_fresh_with_target_addition_links_newly_added_files_into_store() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let store = crate::toolchain_store::note_use(&paths, "1.95.0");
     let toolchain_dir = root.path().join("rustup/toolchains/1.95.0-test");

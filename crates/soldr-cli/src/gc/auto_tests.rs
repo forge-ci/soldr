@@ -462,7 +462,7 @@ fn hold_test_cargo_lock(path: &std::path::Path) -> kernal_api::platform::fs::Own
     kernal_api::platform::fs::try_lock_exclusive_owned(file).unwrap()
 }
 
-fn backdate_pressure_target(target: &std::path::Path, ft: filetime::FileTime) {
+fn backdate_pressure_target(target: &std::path::Path, ft: kernal_api::fs::FileTime) {
     for rel in [
         ".cargo-lock",
         "debug/deps/libzccache_core.rmeta",
@@ -479,7 +479,7 @@ fn backdate_pressure_target(target: &std::path::Path, ft: filetime::FileTime) {
             target.join(rel)
         };
         if p.exists() {
-            filetime::set_file_mtime(&p, ft).unwrap();
+            kernal_api::fs::set_file_mtime(&p, ft).unwrap();
         }
     }
 }
@@ -491,7 +491,7 @@ fn backdate_pressure_target(target: &std::path::Path, ft: filetime::FileTime) {
 /// stale target directory (including one with a leftover unlocked `.cargo-lock`).
 #[test]
 fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_target() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let dev = home.path().join("dev");
     let root = home.path().join(".soldr");
     std::fs::create_dir_all(&root).unwrap();
@@ -505,7 +505,7 @@ fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_t
     .unwrap();
 
     let old_time = SystemTime::now() - Duration::from_secs(30 * 86_400);
-    let old_ft = filetime::FileTime::from_system_time(old_time);
+    let old_ft = kernal_api::fs::FileTime::from_system_time(old_time);
     let old_unix = old_time.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
 
     let (locked_top_target, locked_top_rmeta) = make_old_pressure_target(&dev, "locked-top");
@@ -580,7 +580,7 @@ fn auto_gc_under_pressure_preserves_locked_targets_and_reclaims_unlocked_stale_t
 /// without consuming the daily throttle marker.
 #[test]
 fn stale_target_pass_defers_when_target_pass_lock_is_held() {
-    let root = tempfile::tempdir().expect("temp GC root");
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("temp GC root");
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let log = root.path().join("logs/auto-gc.log");
 

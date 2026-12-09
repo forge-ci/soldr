@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use soldr_platform::sync::{Condvar, Mutex};
 
 use crate::cache_lib::state_store::{
@@ -92,9 +92,7 @@ fn open_exclusive_connection(path: &Path, busy: Duration) -> std::io::Result<Con
         std::fs::create_dir_all(parent)?;
     }
     remove_legacy_redb_sibling_pub(path);
-    let mut conn = Connection::open(path).map_err(sqlite_io_pub)?;
-    conn.set_transaction_behavior(TransactionBehavior::Immediate);
-    conn.busy_timeout(busy).map_err(sqlite_io_pub)?;
+    let conn = crate::cache_lib::sqlite_open::open_read_write(path, busy).map_err(sqlite_io_pub)?;
 
     // Enable incremental auto-vacuum on brand-new stores before page 1 is written.
     retry_on_busy_pub(busy, || {
@@ -158,11 +156,17 @@ impl DaemonExclusiveGuard {
     /// Open `path` in daemon-exclusive mode and register it for in-process
     /// lease sharing.
     pub fn acquire(path: &Path) -> std::io::Result<Self> {
-        let conn = open_exclusive_connection(path, REQUIRED_BUSY_TIMEOUT)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Register the slot BEFORE opening the exclusive SQLite connection so
+        // sibling startup tasks (e.g. `UnitMemoryHistory::load_stored`) wait on
+        // the condvar and lease this connection instead of racing to open a
+        // competing handle and hitting SQLITE_BUSY.
         let key = canonical_db_key(path);
         let slot = Arc::new(ExclusiveSlot {
             state: Mutex::new(SlotState {
-                conn: Some(conn),
+                conn: None,
                 closed: false,
             }),
             available: Condvar::new(),
@@ -174,7 +178,42 @@ impl DaemonExclusiveGuard {
             drop(old_state.conn.take());
             old_slot.available.notify_all();
         }
-        Ok(Self { key, slot })
+        match open_exclusive_connection(path, REQUIRED_BUSY_TIMEOUT) {
+            Ok(conn) => {
+                // Re-key if canonicalization changed once the file was created.
+                let final_key = canonical_db_key(path);
+                if final_key != key {
+                    let mut map = registry().lock();
+                    if map.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &slot)) {
+                        map.remove(&key);
+                    }
+                    map.insert(final_key.clone(), Arc::clone(&slot));
+                }
+                {
+                    let mut state = slot.state.lock();
+                    state.conn = Some(conn);
+                }
+                slot.available.notify_all();
+                Ok(Self {
+                    key: final_key,
+                    slot,
+                })
+            }
+            Err(error) => {
+                {
+                    let mut map = registry().lock();
+                    if map.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &slot)) {
+                        map.remove(&key);
+                    }
+                }
+                {
+                    let mut state = slot.state.lock();
+                    state.closed = true;
+                }
+                slot.available.notify_all();
+                Err(error)
+            }
+        }
     }
 }
 
@@ -249,7 +288,7 @@ mod tests {
 
     #[test]
     fn daemon_exclusive_guard_configures_pragmas_and_eliminates_concurrent_busy_errors() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
 
         let guard = DaemonExclusiveGuard::acquire(&db_path).expect("acquire exclusive guard");
@@ -303,10 +342,9 @@ mod tests {
 
         // Verify an external competing connection is rejected while exclusive guard is held.
         {
-            let external = Connection::open(&db_path).expect("external raw open");
-            external
-                .busy_timeout(Duration::from_millis(20))
-                .expect("busy_timeout");
+            let external =
+                crate::cache_lib::sqlite_open::open_read_write(&db_path, Duration::from_millis(20))
+                    .expect("external raw open");
             let err = external
                 .execute(
                     "INSERT INTO daemon_meta(key, value) VALUES('external', 1)",

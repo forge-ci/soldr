@@ -44,7 +44,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"
     } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
-    } | {"general/all/lint-policy"}
+    } | {"general/all/lint-policy", "rust/all/ci-static"}
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
     for check in ("basedpyright", "ruff-check", "ruff-format"):

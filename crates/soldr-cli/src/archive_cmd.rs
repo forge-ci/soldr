@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn stage_dir_archive_with_level_9_round_trips() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let stage = tmp.path().join("stage");
         let nested = stage.join("tools");
         std::fs::create_dir_all(&nested).unwrap();

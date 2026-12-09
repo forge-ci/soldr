@@ -422,7 +422,7 @@ mod tests {
         const THREADS: usize = 12;
 
         for round in 0..ROUNDS {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let lower = tmp.path().join("lower");
             let root = tmp.path().join("root");
             let rustup = root.join("rustup");
@@ -517,7 +517,7 @@ mod tests {
     /// `lower_toolchain_has_component`, and pass once those files exist.
     #[test]
     fn component_payload_verification_catches_poisoned_manifest_claims() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let dir = temp.path().join("toolchains").join("nightly-2026-08-15");
         let host = "x86_64-unknown-linux-gnu";
         std::fs::create_dir_all(dir.join("lib/rustlib")).unwrap();

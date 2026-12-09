@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn scoped_nextest_run_plans_prebuild_for_default_test_profile() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         seed_workspace(tmp.path());
         let plan = plan_prebuild(
             &s(&["nextest", "run", "-p", "soldr-cli", "--lib"]),
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn custom_profile_target_and_target_dir_are_mirrored() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         seed_workspace(tmp.path());
         let custom_target = tmp.path().join("custom-target");
         let plan = plan_prebuild(
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn non_run_archive_list_and_other_repos_skip_prebuild() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         seed_workspace(tmp.path());
         assert!(plan_prebuild(
             &s(&["nextest", "run", "--no-run", "-p", "soldr-cli"]),
@@ -405,7 +405,7 @@ mod tests {
         assert!(plan_prebuild(&s(&["nextest", "run", "--list"]), tmp.path(), None, None).is_none());
         assert!(plan_prebuild(&s(&["test", "-p", "soldr-cli"]), tmp.path(), None, None).is_none());
 
-        let other = tempfile::tempdir().unwrap();
+        let other = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(plan_prebuild(
             &s(&["nextest", "run", "-p", "foo"]),
             other.path(),

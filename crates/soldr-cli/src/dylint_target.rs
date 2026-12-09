@@ -412,7 +412,7 @@ mod tests {
     /// soldr#4317: a warm target never waits on another channel's install.
     #[test]
     fn warm_probe_does_not_block_while_another_channel_installs() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let warm = "nightly-2026-05-28";
         let cold = "nightly-2026-06-01";
         let target = "x86_64-pc-windows-msvc";
@@ -453,7 +453,7 @@ mod tests {
     /// trusted lock-free; it is resolved under the per-target lock.
     #[test]
     fn libcore_without_marker_is_not_taken_on_the_fast_path() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
         let target = "x86_64-apple-darwin";
         let toolchain = stub_toolchain(home.path(), channel);
@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn batches_multiple_missing_targets_into_one_install_call() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-05-28";
         let toolchain = stub_toolchain(home.path(), channel);
         let calls = std::cell::Cell::new(0usize);
@@ -596,7 +596,7 @@ mod tests {
     /// It must hit the lock-free fast path and never write into the toolchain dir.
     #[test]
     fn stamped_lower_toolchain_is_warm_without_writing_marker() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-08-15";
         let target = "x86_64-pc-windows-msvc";
         let toolchain = stub_toolchain(home.path(), channel);
@@ -636,7 +636,7 @@ mod tests {
             std::io::ErrorKind::NotFound
         )));
 
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let channel = "nightly-2026-08-15";
         let target = "x86_64-pc-windows-msvc";
         let toolchain = stub_toolchain(home.path(), channel);

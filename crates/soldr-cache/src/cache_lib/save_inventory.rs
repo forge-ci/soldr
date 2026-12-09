@@ -748,7 +748,7 @@ fn cache_file_entry_at(
     let hash = match hash_file(abs) {
         Ok(hash) => hash,
         Err(e) if save_error_is_not_found(&e) => {
-            tracing::debug!(
+            kernal_api::log::tracing::debug!(
                 event = "save_hash_vanished",
                 path = %abs.display(),
                 "file vanished between stat and hash; skipped"

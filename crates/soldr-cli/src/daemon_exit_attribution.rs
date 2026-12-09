@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn watchdog_cause_is_extracted_from_daemon_log_tail() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let log = dir.path().join("daemon-spawn.log");
         std::fs::write(
             &log,
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn recent_abnormal_exit_matches_route_and_expires_after_window() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(dir.path().to_path_buf());
         let record = DaemonExitSummary {
             pid: 4242,

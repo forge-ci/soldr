@@ -245,6 +245,69 @@ fn push_rust_compile_steps(
     }
 }
 
+fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
+    [
+        (
+            "python/all/ruff-format",
+            "ruff-format",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "ruff==0.12.12",
+                "ruff",
+                "format",
+                "--check",
+                "--line-length",
+                "88",
+                ".",
+            ],
+        ),
+        (
+            "python/all/ruff-check",
+            "ruff-check",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "ruff==0.12.12",
+                "ruff",
+                "check",
+                "--no-fix",
+                "--extend-select",
+                "I",
+                ".",
+            ],
+        ),
+        (
+            "python/all/basedpyright",
+            "basedpyright",
+            vec![
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                "3.13",
+                "--with",
+                "basedpyright==1.40.2",
+                "--with",
+                "pytest>=8.0",
+                "--with",
+                "types-PyYAML",
+                "basedpyright",
+                "--baselinemode",
+                "discard",
+            ],
+        ),
+    ]
+}
+
 fn push_local_gate_steps(
     opts: &AttestPlanOptions,
     steps: &mut Vec<AttestPlanStep>,
@@ -272,24 +335,7 @@ fn push_local_gate_steps(
         });
     }
     if opts.python_changed == Some(true) {
-        let py_steps = [
-            (
-                "python/all/ruff-format",
-                "ruff-format",
-                vec!["ruff", "format", "--check", "."],
-            ),
-            (
-                "python/all/ruff-check",
-                "ruff-check",
-                vec!["ruff", "check", "."],
-            ),
-            (
-                "python/all/basedpyright",
-                "basedpyright",
-                vec!["basedpyright"],
-            ),
-        ];
-        for (gate, tool, argv) in py_steps {
+        for (gate, tool, argv) in python_lint_steps() {
             required_gates.push(gate.to_owned());
             steps.push(AttestPlanStep {
                 gate: gate.to_owned(),
@@ -524,9 +570,12 @@ async fn execute_with_local_steps(
         .into_iter()
         .partition(|step| step.kind == PlanStepKind::Guard);
     let guard_cwd = cwd.clone();
-    let guards = tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));
-    let python = tokio::task::spawn_blocking(move || run_local_steps(&cwd, &python));
-    let (rust_result, guard_result, python_result) = tokio::join!(rust, guards, python);
+    let guards =
+        kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));
+    let python =
+        kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&cwd, &python));
+    let (rust_result, guard_result, python_result) =
+        kernal_api::rt::tokio::join!(rust, guards, python);
     let mut combined = rust_result?;
     for result in [guard_result, python_result] {
         combined.extend(result.map_err(|err| {
@@ -755,7 +804,7 @@ fn write_report(path: &Path, report: &AttestationPlanReport) -> Result<(), Soldr
         .map_err(|e| SoldrError::Other(format!("lint attest-plan: create report dir: {e}")))?;
     let bytes = serde_json::to_vec_pretty(report)
         .map_err(|e| SoldrError::Other(format!("lint attest-plan: encode report: {e}")))?;
-    let mut staging = tempfile::NamedTempFile::new_in(parent)
+    let mut staging = kernal_api::fs::TemporaryFile::new_in(parent)
         .map_err(|e| SoldrError::Other(format!("lint attest-plan: stage report: {e}")))?;
     staging
         .write_all(&bytes)

@@ -2,6 +2,7 @@
 
 use crate::common::isolated_soldr_command;
 use kernal_api::archive::streaming;
+use kernal_api::rt::tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use soldr_cli::fetch::proxy::store::sha256_hex;
 use std::collections::HashMap;
 use std::fs;
@@ -9,7 +10,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
 const MSVC: &str = "x86_64-pc-windows-msvc";
@@ -98,15 +98,17 @@ fn rustup_origin() -> HashMap<String, Vec<u8>> {
 }
 
 fn counting_mirror(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &kernal_api::rt::tokio::runtime::Runtime,
     archives: Arc<AtomicUsize>,
     corrupt_response: Arc<AtomicBool>,
 ) -> String {
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = kernal_api::rt::tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
         let address = listener.local_addr().unwrap();
         let origin = rustup_origin();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let mut socket = BufReader::new(socket);
                 let mut line = String::new();
@@ -170,7 +172,7 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     }
     let rustup = soldr_cli::fetch::discover_rustup(&soldr_cli::core::SoldrPaths::new().unwrap())
         .expect("the Rust test toolchain needs rustup");
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let base = fixture.path().join("soldr");
     let cache = fixture.path().join("trees");
     let workspace = fixture.path().join("workspace");
@@ -183,7 +185,7 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
     )
     .unwrap();
 
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     let archives = Arc::new(AtomicUsize::new(0));
     let corrupt_response = Arc::new(AtomicBool::new(false));
     let mirror = counting_mirror(
@@ -303,8 +305,8 @@ fn assert_cached_lower(entry: &Path, cache: &Path, base: &Path, workspace: &Path
 }
 
 fn assert_cross_device_cache_fallback(fixture: &Path, install: impl FnOnce(&Path)) {
-    if let Ok(staging) = tempfile::tempdir_in("/dev/shm") {
-        let probe = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+    if let Ok(staging) = kernal_api::fs::TemporaryDirectory::new_in("/dev/shm") {
+        let probe = kernal_api::fs::TemporaryFile::new_in(staging.path()).unwrap();
         let link = fs::hard_link(probe.path(), fixture.join("probe"));
         if link.is_err_and(|error| error.kind() == std::io::ErrorKind::CrossesDevices) {
             let cross_device_cache = fixture.join("cross-device");

@@ -58,8 +58,10 @@ static PENDING: std::sync::LazyLock<crate::platform::sync::Mutex<grants::Grants>
 
 pub(super) const ROUTE: &str = "actions-cache-origin-archive";
 const MAX_ARCHIVE: u64 = 4 << 30;
-static FILLS: [tokio::sync::Semaphore; 64] = [const { tokio::sync::Semaphore::const_new(1) }; 64];
-static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static FILLS: [kernal_api::rt::tokio::sync::Semaphore; 64] =
+    [const { kernal_api::rt::tokio::sync::Semaphore::const_new(1) }; 64];
+static ACTIVE: kernal_api::rt::tokio::sync::Semaphore =
+    kernal_api::rt::tokio::sync::Semaphore::const_new(2);
 
 pub(super) async fn replace_url(
     inner: &Inner,
@@ -156,7 +158,7 @@ pub(super) async fn replace_url(
         grant_archive(&inner.store, id, &digest).await.ok()?;
         Some(job.blob_url(id, "get", &digest))
     };
-    let local = tokio::time::timeout(std::time::Duration::from_secs(90), work)
+    let local = kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(90), work)
         .await
         .ok()??;
     if is_artifact {
@@ -234,7 +236,7 @@ async fn issue_pending(
 
 async fn drop_grants_blocking(grants: Vec<grants::Grant>) {
     if !grants.is_empty() {
-        let _ = tokio::task::spawn_blocking(move || drop(grants)).await;
+        let _ = kernal_api::rt::tokio::task::spawn_blocking(move || drop(grants)).await;
     }
 }
 
@@ -312,9 +314,12 @@ async fn publish_completed(
 ) -> io::Result<()> {
     let stripe =
         usize::from(u8::from_str_radix(&key[..2], 16).expect("generation is hex")) % FILLS.len();
-    let _fill = tokio::time::timeout(std::time::Duration::from_secs(15), FILLS[stripe].acquire())
-        .await?
-        .map_err(io::Error::other)?;
+    let _fill = kernal_api::rt::tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        FILLS[stripe].acquire(),
+    )
+    .await?
+    .map_err(io::Error::other)?;
     let store_dir = &inner.store;
     let _quota = quota::lease(store_dir).await?;
     let index = store_dir.join("actions-origin").join(key);
@@ -326,7 +331,7 @@ async fn publish_completed(
     let Some(staged) = archive.assemble(&store_dir.join("tmp")).await? else {
         return Ok(());
     };
-    let mut file = tokio::fs::File::from_std(staged.reopen()?);
+    let mut file = kernal_api::rt::tokio::fs::File::from_std(staged.reopen()?);
     let mut hash = Sha256Hasher::new();
     let mut buffer = vec![0; 256 << 10];
     loop {
@@ -380,8 +385,8 @@ async fn fill(
             "archive generation changed",
         ));
     }
-    let temp = tempfile::NamedTempFile::new_in(inner.store.join("tmp"))?;
-    let mut output = tokio::fs::File::from_std(temp.reopen()?);
+    let temp = kernal_api::fs::TemporaryFile::new_in(inner.store.join("tmp"))?;
+    let mut output = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     let mut digest = Sha256Hasher::new();
     let mut remaining = size;
     while let Some(chunk) = next_asset_chunk(&mut response).await? {

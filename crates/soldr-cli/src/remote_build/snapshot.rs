@@ -160,7 +160,7 @@ pub(super) fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     let commit = worktree_commit(&root)?;
     let staged = git(&root, &["ls-files", "-z", "--stage"])?;
     let others = git(&root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-    let directory = fs::Dir::open_ambient_dir(&root, ambient_authority())?;
+    let directory = ScopedDirectory::open(&root)?;
     let mut files = Vec::new();
     let mut blobs = BTreeMap::new();
     let mut remaining = 1024 * 1024 * 1024;
@@ -422,13 +422,13 @@ mod tests {
             "initial",
         ];
 
-        let sub = tempfile::tempdir().unwrap();
+        let sub = kernal_api::fs::TemporaryDirectory::new().unwrap();
         git(sub.path(), &["init"]).unwrap();
         std::fs::write(sub.path().join("fixture.txt"), "sub").unwrap();
         git(sub.path(), &["add", "."]).unwrap();
         git(sub.path(), &commit_args).unwrap();
 
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let root = workspace.path();
         git(root, &["init"]).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();

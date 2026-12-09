@@ -29,7 +29,7 @@ fn unregistered_table_fails_retention_guard() {
 
 #[test]
 fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let db_path = dir.path().join("state.sqlite3");
     let db = open_state_db(&db_path).expect("open fresh db");
 
@@ -96,12 +96,16 @@ fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
 
 #[test]
 fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let db_path = dir.path().join("state.sqlite3");
 
     // Create a legacy DB explicitly with auto_vacuum = 0 (NONE).
     {
-        let raw = Connection::open(&db_path).expect("raw open");
+        let raw = crate::cache_lib::sqlite_open::open_read_write(
+            &db_path,
+            std::time::Duration::from_secs(5),
+        )
+        .expect("raw open");
         raw.execute_batch(
             "PRAGMA auto_vacuum = NONE;
              CREATE TABLE daemon_events (key INTEGER PRIMARY KEY, value BLOB NOT NULL);",

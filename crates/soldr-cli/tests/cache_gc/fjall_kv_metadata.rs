@@ -19,7 +19,7 @@ use zccache::core::kv_store::{
 
 #[test]
 fn fifty_thousand_entries_have_low_amplification_zero_hot_fsync_and_unpinned_blocks() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cfg = FjallStoreConfig {
         cache_size_bytes: 8 * 1024 * 1024,
         ..FjallStoreConfig::default()
@@ -81,7 +81,7 @@ fn fifty_thousand_entries_have_low_amplification_zero_hot_fsync_and_unpinned_blo
 
 #[test]
 fn per_repo_isolation_wisckey_staged_blobs_and_single_repo_snapshot() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let kv_dir = dir.path().join("kv");
     let staged_blob = dir.path().join("artifacts/.staged-v2/aaaa/gen1/output-0");
     fs::create_dir_all(staged_blob.parent().expect("parent")).expect("mkdir staged");
@@ -128,7 +128,7 @@ fn per_repo_isolation_wisckey_staged_blobs_and_single_repo_snapshot() {
     assert_eq!(snap.artifact_index_entries.len(), 1);
     assert_eq!(snap.portable_depgraph_entries.len(), 1);
 
-    let dst_dir = tempfile::tempdir().expect("dst");
+    let dst_dir = kernal_api::fs::TemporaryDirectory::new().expect("dst");
     let dst = FjallMetadataStore::open_default(dst_dir.path()).expect("open dst");
     dst.import_repo_snapshot(&snap).expect("import");
 
@@ -154,7 +154,7 @@ fn per_repo_isolation_wisckey_staged_blobs_and_single_repo_snapshot() {
 
 #[test]
 fn torn_journal_crash_recovery_and_zero_loose_rust_lib_meta_files() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let kv_dir = dir.path().join("kv");
     let loose_dir = dir.path().join("rust-library-metadata-v1");
 

@@ -513,7 +513,7 @@ fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
 
 #[test]
 fn sanitize_cargo_chef_recipe_preserves_unpublished_vendored_dependency() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let vendored = tmp.path().join("_vender/x/crates/x");
     std::fs::create_dir_all(&vendored).unwrap();
     std::fs::write(
@@ -1077,7 +1077,7 @@ fn cook_profile_dir_matches_cargo() {
 
 #[test]
 fn exact_only_cook_detects_paths_omitted_from_the_workspace() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     let member = root.join("app");
     let vendor = root.join("vendor/local");

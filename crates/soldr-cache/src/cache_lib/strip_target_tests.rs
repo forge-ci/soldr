@@ -2,9 +2,9 @@
 //! to stay well under the 1,000-line production-source ceiling.
 
 use super::*;
+use kernal_api::fs::TemporaryDirectory;
 use std::fs::File;
 use std::io::Write;
-use tempfile::tempdir;
 
 fn touch_dir(path: &Path) {
     fs::create_dir_all(path).unwrap();
@@ -49,7 +49,7 @@ fn category_strings_are_stable() {
 
 #[test]
 fn empty_target_is_a_noop() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let opts = StripTargetOptions {
         dry_run: false,
@@ -63,7 +63,7 @@ fn empty_target_is_a_noop() {
 
 #[test]
 fn large_stderr_dropped_small_kept() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let small = target.join("debug/build/ring-aaaa/stderr");
     let large = target.join("debug/build/bindgen-bbbb/stderr");
@@ -86,7 +86,7 @@ fn large_stderr_dropped_small_kept() {
 
 #[test]
 fn stderr_exactly_at_threshold_kept() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let at_threshold = target.join("debug/build/foo-aaaa/stderr");
     write_bytes(&at_threshold, &vec![0u8; STDERR_KEEP_BELOW_BYTES as usize]);
@@ -102,7 +102,7 @@ fn stderr_exactly_at_threshold_kept() {
 
 #[test]
 fn build_script_binary_dropped() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let bin_unix = target.join("debug/build/foo-aaaa/build-script-build");
     let bin_win = target.join("debug/build/foo-aaaa/build-script-build.exe");
@@ -128,7 +128,7 @@ fn build_script_binary_dropped() {
 
 #[test]
 fn examples_doc_tests_dropped() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let ex = target.join("debug/examples");
     let doc = target.join("debug/doc");
@@ -161,7 +161,7 @@ fn examples_doc_tests_dropped() {
 
 #[test]
 fn debug_sidecars_dropped() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps = target.join("debug/deps");
     touch_dir(&deps);
@@ -193,7 +193,7 @@ fn debug_sidecars_dropped() {
 
 #[test]
 fn dry_run_reports_but_does_not_delete() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let large = target.join("debug/build/foo-aaaa/stderr");
     write_bytes(&large, &vec![0u8; 200 * 1024]);
@@ -209,7 +209,7 @@ fn dry_run_reports_but_does_not_delete() {
 
 #[test]
 fn none_opts_is_no_op_even_with_garbage_target() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let large = target.join("debug/build/foo-aaaa/stderr");
     write_bytes(&large, &vec![0u8; 200 * 1024]);
@@ -229,7 +229,7 @@ fn none_opts_is_no_op_even_with_garbage_target() {
 
 #[test]
 fn second_run_is_idempotent() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let large = target.join("debug/build/foo-aaaa/stderr");
     write_bytes(&large, &vec![0u8; 200 * 1024]);
@@ -247,7 +247,7 @@ fn second_run_is_idempotent() {
 
 #[test]
 fn rejects_non_directory_target() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let file = temp.path().join("not-a-dir");
     write_bytes(&file, b"x");
     let opts = StripTargetOptions::all(file);
@@ -267,7 +267,7 @@ fn build_script_build_suffix_variants() {
 
 #[test]
 fn incremental_dir_dropped() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let inc = target.join("release/incremental");
     let deps = target.join("release/deps");
@@ -299,7 +299,7 @@ fn incremental_dir_dropped() {
 
 #[test]
 fn incremental_strip_no_op_when_dir_missing() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let deps = target.join("release/deps");
     touch_dir(&deps);
@@ -317,7 +317,7 @@ fn incremental_strip_no_op_when_dir_missing() {
 
 #[test]
 fn stub_binary_dropped_at_profile_root() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let stub_unix = target.join("release/app");
     let stub_win = target.join("release/app.exe");
@@ -358,7 +358,7 @@ fn stub_binary_dropped_at_profile_root() {
 
 #[test]
 fn stub_binary_strip_ignores_subdirs_other_than_dsym() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     touch_dir(&target.join("release/deps"));
     touch_dir(&target.join("release/build"));
@@ -381,7 +381,7 @@ fn stub_binary_strip_ignores_subdirs_other_than_dsym() {
 
 #[test]
 fn cook_preset_preserves_build_script_binaries_for_rematerialization() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let build_script = target.join("release/build/native-sys-aaaa/build-script-build");
     let build_output = target.join("release/build/native-sys-aaaa/output");
@@ -403,7 +403,7 @@ fn cook_preset_preserves_build_script_binaries_for_rematerialization() {
 
 #[test]
 fn cook_preset_enables_incremental_and_stub_strip() {
-    let temp = tempdir().unwrap();
+    let temp = TemporaryDirectory::new().unwrap();
     let target = temp.path().to_path_buf();
     let inc = target.join("release/incremental");
     touch_dir(&inc);
@@ -433,7 +433,7 @@ fn cook_preset_enables_incremental_and_stub_strip() {
 #[test]
 fn strip_target_refuses_when_top_level_or_nested_cargo_lock_is_held() {
     for lock_rel in [".cargo-lock", "x86_64-unknown-linux-gnu/debug/.cargo-lock"] {
-        let temp = tempdir().unwrap();
+        let temp = TemporaryDirectory::new().unwrap();
         let target = temp.path().to_path_buf();
         let large = target.join("debug/build/foo-aaaa/stderr");
         let inc = target.join("debug/incremental/session/dep-graph.bin");

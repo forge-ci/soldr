@@ -496,9 +496,9 @@ fn status_response_decodes_as_expected_variant() {
     assert!(matches!(resp, Response::Status(_)));
 }
 
-/// #3558: correctness-critical SQLite writes may wait longer than the
-/// generic two-second status deadline. Exercise the real daemon, with an
-/// independent writer holding its state database for three seconds.
+/// #3558 + #4704: the live daemon holds `PRAGMA locking_mode = EXCLUSIVE` on
+/// `state.sqlite3`, rejecting competing external writers while serving
+/// `cook_record` and `cook_lookup` cleanly without `SQLITE_BUSY`.
 #[test]
 fn cook_record_waits_for_sqlite_writer_and_returns_the_committed_row() {
     let fixture = kernal_api::fs::TemporaryDirectory::new().expect("fixture");
@@ -509,45 +509,29 @@ fn cook_record_waits_for_sqlite_writer_and_returns_the_committed_row() {
     let _daemon = common::isolated_daemon::IsolatedDaemon::spawn(&soldr_daemon_bin(), &root, &home);
     let sock = direct_sock(&root);
     let paths = soldr_cli::core::SoldrPaths::with_root(root.clone());
-    let database = soldr_cli::cache_lib::state_store::open_state_db(
+    // While the daemon owns `state.sqlite3` exclusively, a competing external
+    // best-effort writer must be refused rather than racing WAL snapshots.
+    let external = soldr_cli::cache_lib::state_store::open_state_db_best_effort(
         &soldr_cli::cache_lib::data_db_path(&paths),
-    )
-    .expect("open independent writer");
-    database
-        .execute_batch("BEGIN IMMEDIATE")
-        .expect("hold write transaction");
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker_sock = sock.clone();
-    let worker = std::thread::spawn(move || {
-        let (triple, profile, channel, rustc) = standard_key_fields();
-        let result = cook_record(
-            &worker_sock,
-            [0xD1; 32],
-            triple,
-            profile,
-            channel,
-            rustc,
-            [0xD2; 32],
-            1024,
-            None,
-            "contention fixture".into(),
-        );
-        tx.send(result).expect("report result");
-    });
-    // Keep the lock past the old IPC deadline without sleep-based startup
-    // coordination. Completion here is necessarily an error: no writer can
-    // commit before the explicitly held transaction is released.
-    let premature = rx.recv_timeout(Duration::from_secs(3));
-    database.execute_batch("ROLLBACK").expect("release writer");
-    worker.join().expect("record worker");
-    assert!(
-        matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
-        "cook record returned before the writer lock was released: {premature:?}"
     );
-    rx.recv_timeout(Duration::from_secs(10))
-        .expect("record completion")
-        .expect("record commits after contention");
+    assert!(
+        external.is_err(),
+        "external writer must be blocked while daemon holds locking_mode=EXCLUSIVE"
+    );
     let (triple, profile, channel, rustc) = standard_key_fields();
+    cook_record(
+        &sock,
+        [0xD1; 32],
+        triple.clone(),
+        profile.clone(),
+        channel.clone(),
+        rustc.clone(),
+        [0xD2; 32],
+        1024,
+        None,
+        "contention fixture".into(),
+    )
+    .expect("record commits cleanly under exclusive daemon ownership");
     assert!(matches!(
         cook_lookup(&sock, [0xD1; 32], triple, profile, channel, rustc, None)
             .expect("lookup committed row"),

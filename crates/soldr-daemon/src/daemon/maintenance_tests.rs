@@ -1188,7 +1188,7 @@ fn old_status_json_without_toolchain_store_deserializes() {
 /// and drops unreferenced `nlink == 1` objects after a toolchain is deleted.
 #[test]
 fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let managed = paths.root.join("rustup");
     let shared_payload = vec![0xABu8; 4096];
@@ -1244,7 +1244,7 @@ fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() 
 
 #[test]
 fn toolchain_backfill_stops_cooperatively_on_shutdown_without_recording_marker() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let managed = paths.root.join("rustup");
     write_toolchain_file(&managed, "tc-a", "bin/rustc", b"rustc-payload");
@@ -1261,7 +1261,7 @@ fn toolchain_backfill_stops_cooperatively_on_shutdown_without_recording_marker()
 /// objects once all referencing toolchains are gone.
 #[test]
 fn toolchain_backfill_dedupes_across_multiple_homes() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store = temp.path().join("toolchain-store");
     let caller_home = temp.path().join("caller-rustup");
     let managed_home = temp.path().join("managed-rustup");
@@ -1298,7 +1298,7 @@ fn toolchain_backfill_dedupes_across_multiple_homes() {
 /// do.
 #[test]
 fn toolchain_backfill_isolates_synthetic_roots_from_host_rustup_home() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let synthetic = SoldrPaths::with_root(temp.path().join("owned"));
     assert!(
         !toolchain_backfill::should_include_caller_home(&synthetic),
@@ -1329,13 +1329,13 @@ fn toolchain_backfill_isolates_synthetic_roots_from_host_rustup_home() {
 /// strictly isolated to the synthetic root's own `rustup` and `toolchain-store`.
 #[test]
 fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let managed = paths.root.join("rustup");

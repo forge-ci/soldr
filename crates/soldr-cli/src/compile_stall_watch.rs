@@ -110,7 +110,7 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
             }
         };
         let daemon_pid = status.pid;
-        let cpu_ticks = tokio::task::spawn_blocking(move || {
+        let cpu_ticks = kernal_api::rt::tokio::task::spawn_blocking(move || {
             crate::platform::process::cpu_ticks::process_tree_cpu_ticks(daemon_pid)
         })
         .await

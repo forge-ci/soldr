@@ -64,20 +64,47 @@ const CASE_INSENSITIVE_ALIASES_STAMP: &str = ".case-aliases-insensitive-v1";
 /// Resolve the local xwin-cache directory for `target`. Materializes
 /// the bundle on first call; subsequent calls return the cached path
 /// immediately.
+fn xwin_bundle_spec(target_triple: &str) -> Result<(&'static str, &'static str), SoldrError> {
+    match target_triple {
+        "x86_64-pc-windows-msvc" => Ok((XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256)),
+        "aarch64-pc-windows-msvc" => Ok((XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256)),
+        _ => Err(SoldrError::UnsupportedPlatform(format!(
+            "ensure_xwin_cache: no managed xwin bundle for triple {target_triple}; \
+             supported: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
+        ))),
+    }
+}
+
+async fn resolve_xwin_catalogue_entry(
+    target_triple: &str,
+    url: &str,
+    expected_sha256: &str,
+) -> Result<manifest_lookup::ManifestEntry, SoldrError> {
+    let entry = manifest_lookup::get_or_fetch()
+        .await
+        .entries
+        .iter()
+        .find(|entry| entry.matches_legacy_url(url))
+        .cloned()
+        .ok_or_else(|| {
+            SoldrError::Other(format!(
+                "xwin-cache {target_triple} is absent from the soldr-toolchain catalogue"
+            ))
+        })?;
+    if entry.sha256 != expected_sha256 {
+        return Err(SoldrError::Other(format!(
+            "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
+            entry.sha256
+        )));
+    }
+    Ok(entry)
+}
+
 pub async fn ensure_xwin_cache(
     paths: &SoldrPaths,
     target_triple: &str,
 ) -> Result<PathBuf, SoldrError> {
-    let (url, expected_sha256) = match target_triple {
-        "x86_64-pc-windows-msvc" => (XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256),
-        "aarch64-pc-windows-msvc" => (XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256),
-        _ => {
-            return Err(SoldrError::UnsupportedPlatform(format!(
-                "ensure_xwin_cache: no managed xwin bundle for triple {target_triple}; \
-                 supported: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
-            )));
-        }
-    };
+    let (url, expected_sha256) = xwin_bundle_spec(target_triple)?;
 
     let install_dir = paths
         .root
@@ -123,29 +150,14 @@ pub async fn ensure_xwin_cache(
         std::fs::remove_file(&stamp)?;
     }
 
-    let entry = manifest_lookup::get_or_fetch()
-        .await
-        .entries
-        .iter()
-        .find(|entry| entry.matches_legacy_url(url))
-        .cloned()
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
-                "xwin-cache {target_triple} is absent from the soldr-toolchain catalogue"
-            ))
-        })?;
-    if entry.sha256 != expected_sha256 {
-        return Err(SoldrError::Other(format!(
-            "xwin-cache catalogue pin changed for {target_triple}: expected {expected_sha256}, got {}",
-            entry.sha256
-        )));
-    }
+    let entry = resolve_xwin_catalogue_entry(target_triple, url, expected_sha256).await?;
     let resolved_url = manifest_lookup::resolved_download_label(&entry);
     eprintln!(
         "soldr: fetching xwin-cache v{MANAGED_XWIN_CACHE_VERSION} for {target_triple} from {resolved_url}..."
     );
 
-    let staging = kernal_api::fs::TemporaryDirectory::in_directory(install_parent, ".xwin-cache.staging-")?;
+    let staging =
+        kernal_api::fs::TemporaryDirectory::in_directory(install_parent, ".xwin-cache.staging-")?;
     super::extract_cache::catalogue(
         paths,
         &entry,
@@ -568,7 +580,7 @@ mod tests {
 
     #[test]
     fn managed_cache_records_materialized_case_aliases() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let root = tmp.path();
         let include = root.join("sdk").join("include");
         std::fs::create_dir_all(&include).expect("sdk include");

@@ -13,7 +13,7 @@ const VERSION: &str = "v1";
 const LARGE_ARCHIVE: usize = 129 << 20;
 
 struct Fixture {
-    store: tempfile::TempDir,
+    store: kernal_api::fs::TemporaryDirectory,
     address: SocketAddr,
     upstream: Arc<AtomicU64>,
     archive_gets: Arc<AtomicU64>,
@@ -156,8 +156,11 @@ impl Fixture {
     async fn start_with_shutdown(
         hdd: bool,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> (Self, tokio::task::JoinHandle<io::Result<()>>) {
-        let store = tempfile::tempdir().unwrap();
+    ) -> (
+        Self,
+        kernal_api::rt::tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        let store = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = listener.local_addr().unwrap();
         let upstream = Arc::new(AtomicU64::new(0));
@@ -166,7 +169,7 @@ impl Fixture {
         let archive_reads = Arc::clone(&archive_gets);
         let flaky_503 = Arc::new(AtomicU64::new(0));
         let flaky_truncated = Arc::new(AtomicU64::new(0));
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let head = super::super::read_head(&mut socket).await.unwrap();
@@ -231,7 +234,7 @@ impl Fixture {
         .unwrap();
         let address = proxy.local_addr().unwrap();
         let stats = proxy.stats();
-        let proxy_task = tokio::spawn(proxy.serve_until(shutdown));
+        let proxy_task = kernal_api::rt::tokio::spawn(proxy.serve_until(shutdown));
         (
             Self {
                 store,
@@ -371,7 +374,7 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_save_restore_uses_zero_upstream_requests() {
     let fixture = Fixture::start().await;
     fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
@@ -394,9 +397,9 @@ async fn cache_v2_save_restore_uses_zero_upstream_requests() {
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn graceful_shutdown_persists_actions_upload_and_stats() {
-    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    let (shutdown, stop) = kernal_api::rt::tokio::sync::oneshot::channel();
     let (fixture, proxy_task) = Fixture::start_with_shutdown(false, async {
         stop.await.unwrap();
     })
@@ -418,7 +421,7 @@ async fn graceful_shutdown_persists_actions_upload_and_stats() {
     assert!(TcpStream::connect(fixture.address).await.is_err());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_ref_repository_and_tenant_isolation() {
     let fixture = Fixture::start().await;
     fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
@@ -462,7 +465,7 @@ async fn cache_v2_ref_repository_and_tenant_isolation() {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_restore_keys_use_order_and_version() {
     let fixture = Fixture::start().await;
     fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
@@ -487,7 +490,7 @@ async fn cache_v2_restore_keys_use_order_and_version() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_unavailable_store_and_non_cache_twirp_relay() {
     let fixture = Fixture::start().await;
     fixture.job("one", "forge-ci/soldr", PR_ONE, &[BASE, MAIN]);
@@ -529,13 +532,13 @@ async fn cache_v2_unavailable_store_and_non_cache_twirp_relay() {
     assert_eq!(fixture.upstream.load(Ordering::Relaxed), 3);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_readthrough_reuses_archive_but_rechecks_upstream_grant() {
     let fixture = Fixture::start().await;
     for token in ["first", "second", "denied"] {
         fixture.job(token, "forge-ci/soldr", MAIN, &[]);
     }
-    let (first, second) = tokio::join!(
+    let (first, second) = kernal_api::rt::tokio::join!(
         fixture.restore("first", "existing", VERSION, &[]),
         fixture.restore("second", "existing", VERSION, &[]),
     );
@@ -564,7 +567,7 @@ async fn cache_v2_readthrough_reuses_archive_but_rechecks_upstream_grant() {
     assert_eq!((stats.hits, stats.misses, stats.upstream), (1, 1, 7));
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_truncated_readthrough_preserves_origin_and_never_publishes() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -584,7 +587,7 @@ async fn cache_v2_truncated_readthrough_preserves_origin_and_never_publishes() {
     );
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -634,7 +637,7 @@ async fn cache_v2_readthrough_serves_multiple_ranges_from_large_archive() {
     assert_eq!(snapshot["actions_archive_upstream_gets"], 17);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_large_archive_falls_back_before_delivering_any_local_ranges() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -649,7 +652,7 @@ async fn cache_v2_large_archive_falls_back_before_delivering_any_local_ranges() 
     assert!(!fixture.store.path().join("actions-origin").exists());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_large_archive_retries_transient_503_and_truncated_block_mid_stream() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -698,7 +701,7 @@ async fn cache_v2_large_archive_retries_transient_503_and_truncated_block_mid_st
     assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 19);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_large_archive_generation_mismatch_mid_stream_fails_fast_and_counts_failure() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -730,7 +733,7 @@ async fn cache_v2_large_archive_generation_mismatch_mid_stream_fails_fast_and_co
     assert!(!fixture.store.path().join("actions-origin").exists());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_large_archive_persistent_block_failure_retries_bounded_and_counts_failure() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -762,7 +765,7 @@ async fn cache_v2_large_archive_persistent_block_failure_retries_bounded_and_cou
     assert!(!fixture.store.path().join("actions-origin").exists());
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_opaque_upstream_restore_is_relayed_without_rewriting_its_url() {
     let fixture = Fixture::start().await;
     fixture.job("first", "forge-ci/soldr", MAIN, &[]);
@@ -774,7 +777,7 @@ async fn cache_v2_opaque_upstream_restore_is_relayed_without_rewriting_its_url()
     assert_eq!(fixture.archive_gets.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn registered_restore_keeps_streaming_when_delegated_mode_is_configured() {
     let fixture = Fixture::start().await;
     fixture.job("one", "forge-ci/soldr", MAIN, &[]);
@@ -797,7 +800,7 @@ struct DelegatedFixture {
     upstream: String,
     gets: Arc<AtomicU64>,
     variant: Arc<AtomicU64>,
-    proxy_task: tokio::task::JoinHandle<io::Result<()>>,
+    proxy_task: kernal_api::rt::tokio::task::JoinHandle<io::Result<()>>,
     github_client: Client,
 }
 
@@ -906,7 +909,7 @@ impl DelegatedFixture {
                 )
                 .unwrap(),
         ));
-        let store = tempfile::tempdir().unwrap();
+        let store = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let upstream = format!("https://localhost:{port}");
@@ -915,12 +918,12 @@ impl DelegatedFixture {
         let variant = Arc::new(AtomicU64::new(0));
         let counts = (lookups.clone(), gets.clone(), variant.clone());
         let origin = upstream.clone();
-        tokio::spawn(async move {
+        kernal_api::rt::tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
                 let (lookups, gets, variant) = counts.clone();
                 let (tls, upstream) = (tls.clone(), origin.clone());
-                tokio::spawn(async move {
+                kernal_api::rt::tokio::spawn(async move {
                     let mut socket = tls.accept(socket).await.unwrap();
                     fake_github(&mut socket, &upstream, &lookups, &gets, &variant).await;
                 });
@@ -951,7 +954,7 @@ impl DelegatedFixture {
         )
         .unwrap();
         let stats = proxy.inner.stats.clone();
-        let proxy_task = tokio::spawn(proxy.serve());
+        let proxy_task = kernal_api::rt::tokio::spawn(proxy.serve());
         Self {
             proxy: Fixture {
                 store,
@@ -980,7 +983,7 @@ impl DelegatedFixture {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_restore_cold_and_warm_authorize_with_one_blob_get() {
     let f = DelegatedFixture::start().await;
     let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
@@ -1023,7 +1026,7 @@ async fn delegated_restore_cold_and_warm_authorize_with_one_blob_get() {
     }
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_restore_denials_and_unverifiable_blobs_fall_through() {
     let f = DelegatedFixture::start().await;
     let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
@@ -1059,7 +1062,7 @@ async fn delegated_restore_denials_and_unverifiable_blobs_fall_through() {
     assert_eq!(f.gets.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_origin_is_pinned_and_saves_stay_on_github() {
     let f = DelegatedFixture::start().await;
     let (status, bytes) = f
@@ -1094,7 +1097,7 @@ async fn delegated_origin_is_pinned_and_saves_stay_on_github() {
     assert_eq!(f.proxy.upstream.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_unavailable_mirror_leaves_github_download_url() {
     let f = DelegatedFixture::start().await;
     fs::create_dir_all(f.proxy.store.path().join("quota.lock")).unwrap();
@@ -1109,7 +1112,7 @@ async fn delegated_unavailable_mirror_leaves_github_download_url() {
     assert_eq!(f.gets.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_lookup_times_out_with_warm_bytes() {
     let f = DelegatedFixture::start().await;
     let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
@@ -1128,7 +1131,7 @@ async fn delegated_lookup_times_out_with_warm_bytes() {
     assert_eq!(f.gets.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn delegated_proxy_down_leaves_github_restore_available() {
     let f = DelegatedFixture::start().await;
     f.proxy_task.abort();
@@ -1154,7 +1157,7 @@ async fn delegated_proxy_down_leaves_github_restore_available() {
         .starts_with(&f.upstream));
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn bootstrap_artifact_streams_then_reuses_without_origin_gets() {
     let fixture = Fixture::start().await;
     for token in ["first", "second", "denied"] {
@@ -1247,7 +1250,7 @@ fn peer_job(fixture: &Fixture, token: &str, repo: &str, reference: &str, tenant:
     fs::write(path, grant.to_string()).unwrap();
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn cache_v2_peer_restore_and_fallback() {
     let source = Fixture::start().await;
     let client = Fixture::start_with_hdd(true).await;
@@ -1366,7 +1369,7 @@ async fn check_peer_origin_generation(source: &Fixture, client: &Fixture) {
     assert_eq!(client.archive_gets.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn general_zip_artifact_caches_and_shares_across_peers() {
     let source = Fixture::start().await;
     let client = Fixture::start().await;

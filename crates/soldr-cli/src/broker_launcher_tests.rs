@@ -325,7 +325,7 @@ fn a_present_registered_image_is_used_as_registered() {
 /// "registered soldr-daemon image changed before broker launch".
 #[test]
 fn an_upgraded_registered_image_reuses_the_broker_placed_copy() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let old_image = b"soldr-daemon v1 image";
     let (registered, hash, runtime) = registered_then_vanished_image(&temp, old_image);
     let placed = place_copy(&runtime, &format!("v0.0.0-{hash}"), old_image);
@@ -351,7 +351,7 @@ fn an_upgraded_registered_image_reuses_the_broker_placed_copy() {
 /// placement.
 #[test]
 fn cached_placed_image_survives_in_place_upgrade_of_source_binary() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let old_image = b"soldr-daemon v1 cached image";
     let (registered, hash, runtime) = registered_then_vanished_image(&temp, old_image);
     let placed = place_copy(&runtime, &format!("v0.0.0-{hash}"), old_image);

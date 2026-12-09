@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, Issuer, KeyPair};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::crypto::ring;
 use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
@@ -128,8 +128,10 @@ pub(super) fn upstream_client(
     kernal_api::http::Client::with_resolver(limits, move |host| {
         let resolver = Arc::clone(&resolver);
         async move {
-            let (ipv4, ipv6) =
-                tokio::join!(resolver.lookup_ipv4(&host), resolver.lookup_ipv6(&host));
+            let (ipv4, ipv6) = kernal_api::rt::tokio::join!(
+                resolver.lookup_ipv4(&host),
+                resolver.lookup_ipv6(&host)
+            );
             let addresses: Vec<_> = ipv4
                 .into_iter()
                 .flatten()
@@ -202,9 +204,11 @@ impl Context {
         private: &std::sync::atomic::AtomicBool,
     ) -> io::Result<()> {
         if tls {
-            let mut socket =
-                tokio::time::timeout(Duration::from_secs(10), self.acceptor.accept(socket))
-                    .await??;
+            let mut socket = kernal_api::rt::tokio::time::timeout(
+                Duration::from_secs(10),
+                self.acceptor.accept(socket),
+            )
+            .await??;
             let host = socket
                 .get_ref()
                 .1
@@ -227,7 +231,8 @@ impl Context {
         sni: Option<String>,
         private: &std::sync::atomic::AtomicBool,
     ) -> io::Result<()> {
-        let head = tokio::time::timeout(Duration::from_secs(10), read_head(socket)).await??;
+        let head = kernal_api::rt::tokio::time::timeout(Duration::from_secs(10), read_head(socket))
+            .await??;
         let authority = head.header("host").unwrap_or_default();
         let host = authority
             .split_once(':')

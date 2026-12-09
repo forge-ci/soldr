@@ -34,7 +34,7 @@ pub async fn lease(dir: &Path) -> io::Result<QuotaLease> {
     if kernal_api::fs_try_lock_shared(&file).is_ok() {
         return Ok(QuotaLease(file));
     }
-    tokio::task::spawn_blocking(move || lock_shared(file)).await?
+    kernal_api::rt::tokio::task::spawn_blocking(move || lock_shared(file)).await?
 }
 
 fn lock_shared(file: File) -> io::Result<QuotaLease> {

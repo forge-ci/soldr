@@ -267,7 +267,7 @@ mod offline {
         let mut origin = rustup_origin();
         origin.insert(XWIN.to_owned(), xwin);
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let (proxy, counts) = runtime.block_on(async {
             let (upstream, counts) = spawn_upstream(Arc::new(move |path, _| {
                 origin
@@ -288,7 +288,7 @@ mod offline {
             (addr.to_string(), counts)
         });
         let install_both = || {
-            let home = tempfile::tempdir().unwrap();
+            let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
             install_fixture(&rustup, &format!("http://{proxy}"), home.path());
             // Catalogue downloads supply their pinned digest to the mirror.
             let (status, _, body) = runtime.block_on(super::super::proxy_eco_tests::fetch_with(

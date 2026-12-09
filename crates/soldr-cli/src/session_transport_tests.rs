@@ -493,7 +493,7 @@ fn session_setup_defaults_to_the_route_ceiling() {
 /// expires, a loaded broker may deliver its fallback `HandoffAck` well past
 /// 100 ms later. The client must wait `DEFAULT_HANDOFF_ACK_DEADLINE +
 /// deadlines.progress_silence` so the compile still succeeds.
-#[tokio::test(start_paused = true)]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
 async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
     use prost::Message as _;
     use running_process::broker::protocol::{
@@ -501,12 +501,12 @@ async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
         HANDOFF_PAYLOAD_PROTOCOL,
     };
 
-    let (mut client, mut server) = tokio::io::duplex(4096);
+    let (mut client, mut server) = kernal_api::rt::tokio::io::duplex(4096);
     let token = vec![7u8; 16];
     let correlation_id = 42u64;
     let ack_delay =
         running_process::broker::server::DEFAULT_HANDOFF_ACK_DEADLINE + Duration::from_millis(500);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         let reply = HelloReply {
             result: Some(hello_reply::Result::Negotiated(Negotiated {
                 backend_pipe: "fallback-pipe".to_string(),
@@ -532,7 +532,7 @@ async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
             .expect("write negotiated");
         server.flush().await.expect("flush negotiated");
 
-        tokio::time::sleep(ack_delay).await;
+        kernal_api::rt::tokio::time::sleep(ack_delay).await;
 
         let ack = HandoffAck {
             token,
@@ -554,7 +554,7 @@ async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
             .await
             .expect("write ack");
         server.flush().await.expect("flush ack");
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        kernal_api::rt::tokio::time::sleep(Duration::from_secs(60)).await;
     });
 
     let route = read_negotiated_with_deadlines(
@@ -569,13 +569,13 @@ async fn handoff_fallback_after_broker_ack_deadline_plus_100ms_succeeds() {
 
 /// soldr#4217: the handoff margin is governed by `BrokerDeadlines::progress_silence`,
 /// so overriding `SOLDR_BROKER_PROGRESS_SILENCE_MS` tunes the handoff wait too.
-#[tokio::test(start_paused = true)]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
 async fn handoff_deadline_honors_custom_progress_silence_budget() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    tokio::spawn(late_negotiated_reply(server, Duration::ZERO, true));
+    let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+    kernal_api::rt::tokio::spawn(late_negotiated_reply(server, Duration::ZERO, true));
     let mut deadlines = crate::broker_deadlines::BrokerDeadlines::defaults();
     deadlines.progress_silence = Duration::from_millis(250);
-    let started = tokio::time::Instant::now();
+    let started = kernal_api::rt::tokio::time::Instant::now();
     let error = read_negotiated_with_deadlines(&mut client, 1, deadlines)
         .await
         .expect_err("silent handoff must still time out");

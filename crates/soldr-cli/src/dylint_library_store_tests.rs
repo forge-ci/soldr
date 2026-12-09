@@ -215,7 +215,7 @@ fn target_aware_sharing_links_host_and_each_triple() {
 #[test]
 fn closure_fingerprint_ignores_target_specific_env_vars() {
     let _guard = crate::TEST_PROCESS_ENV_LOCK.lock();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path();
     let library = root.join("one");
     std::fs::create_dir_all(library.join("src")).unwrap();
@@ -314,9 +314,9 @@ fn gc_reclaims_retargeted_and_deleted_targets_but_preserves_legacy_entries() {
         link_libraries_dir(&target, &key).unwrap();
         gc::register_link(&target, &key).unwrap();
         // Older than the recent-use grace, which would otherwise keep it.
-        filetime::set_file_mtime(
-            key.join(".last-used"),
-            filetime::FileTime::from_unix_time(100, 0),
+        kernal_api::fs::set_file_mtime(
+            &key.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(100, 0),
         )
         .unwrap();
     }
@@ -366,7 +366,7 @@ fn a_subtree_checkout_at_a_different_depth_shares_the_same_store_dir() {
 /// soldr#4318: holding one key's lock never blocks linking a different key.
 #[test]
 fn per_key_lock_lets_different_keys_proceed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
     let held = gc::lock_key(&root.join("key-a")).unwrap();
     let begun = std::time::Instant::now();
@@ -383,7 +383,7 @@ fn per_key_lock_lets_different_keys_proceed() {
 /// erroring (which used to trigger the full local rebuild fallback).
 #[test]
 fn same_key_contention_waits_instead_of_failing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
     let key = root.join("key-a");
     let held = gc::lock_key(&key).unwrap();
@@ -406,15 +406,15 @@ fn same_key_contention_waits_instead_of_failing() {
 /// deletes a key whose lock a linker holds.
 #[test]
 fn prune_skips_when_busy_and_spares_keys_being_linked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
     let target = tmp.path().join("target");
     let key = root.join("key-a");
     link_libraries_dir(&target, &key).unwrap();
     gc::register_link(&target, &key).unwrap();
-    filetime::set_file_mtime(
-        key.join(".last-used"),
-        filetime::FileTime::from_unix_time(100, 0),
+    kernal_api::fs::set_file_mtime(
+        &key.join(".last-used"),
+        kernal_api::fs::FileTime::from_unix_time(100, 0),
     )
     .unwrap();
     crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
@@ -445,7 +445,7 @@ fn prune_skips_when_busy_and_spares_keys_being_linked() {
 /// waits until release while an unrelated key proceeds immediately.
 #[test]
 fn share_library_build_holds_per_key_lease_for_publication_and_loading() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root_a = tmp.path().join("ws-a");
     let root_b = tmp.path().join("ws-b");
     let root_other = tmp.path().join("ws-other");
@@ -513,7 +513,7 @@ fn no_build_dylint_runs_share_per_key_reader_lease() {
         "--no-build".into(),
     ]));
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root_a = tmp.path().join("ws-a");
     let root_b = tmp.path().join("ws-b");
     workspace(&root_a);
@@ -562,7 +562,7 @@ fn relinking_never_leaves_the_link_path_missing() {
     if !crate::platform::fs::links::REPLACE_IS_ATOMIC {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let target = root.join("target");
     let stores = [root.join("store/a"), root.join("store/b")];
@@ -593,17 +593,17 @@ fn relinking_never_leaves_the_link_path_missing() {
 fn gc_keeps_recently_used_keys_whose_link_moved_away() {
     // soldr#4400: a run reading key-N keeps reading it after another run
     // relinks the shared target dir, so no backlink protects it any more.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("store");
-    let now = filetime::FileTime::now().unix_seconds();
+    let now = kernal_api::fs::FileTime::now().unix_seconds();
     for (index, used) in [(0, 100), (1, now - 2), (2, now - 1)] {
         let key = root.join(format!("key-{index}"));
         let target = tmp.path().join(format!("target-{index}"));
         link_libraries_dir(&target, &key).unwrap();
         gc::register_link(&target, &key).unwrap();
-        filetime::set_file_mtime(
-            key.join(".last-used"),
-            filetime::FileTime::from_unix_time(used, 0),
+        kernal_api::fs::set_file_mtime(
+            &key.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(used, 0),
         )
         .unwrap();
         crate::platform::fs::links::remove(&target.join("dylint/libraries")).unwrap();
@@ -617,7 +617,7 @@ fn gc_keeps_recently_used_keys_whose_link_moved_away() {
 
 #[test]
 fn closure_cache_is_shared_through_the_store_root_not_the_target_dir() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = temp.path().join("ws");
     let library = root.join("dylints/one");
     std::fs::create_dir_all(library.join("src")).unwrap();

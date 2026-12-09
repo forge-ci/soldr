@@ -563,7 +563,7 @@ fn append_cache_file_entry_at<W: Write>(
     let mut file = match File::open(abs) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!(
+            kernal_api::log::tracing::debug!(
                 event = "save_append_vanished",
                 path = %abs.display(),
                 "file vanished between manifest pass and append; skipped"

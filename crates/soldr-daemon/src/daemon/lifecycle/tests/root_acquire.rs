@@ -67,7 +67,7 @@ fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
 #[test]
 fn busy_lock_with_live_other_generation_fails_fast() {
     use prost::Message as _;
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     set_generation_override(Some("soldr-daemon-generation-holder".into()));
     let _held = RootOwnershipGuard::try_acquire(&paths)

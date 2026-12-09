@@ -44,7 +44,7 @@ pub(super) fn actions_blob_path(store: &Path, digest: &str) -> PathBuf {
 /// Commit an already verified Actions blob, replacing any damaged local copy.
 pub(super) fn replace_actions_blob(
     store: &Path,
-    temp: tempfile::NamedTempFile,
+    temp: kernal_api::fs::TemporaryFile,
     digest: &str,
 ) -> io::Result<()> {
     let path = actions_blob_path(store, digest);
@@ -81,11 +81,11 @@ pub(super) async fn write_atomic_async(
     bytes: Vec<u8>,
 ) -> io::Result<()> {
     let store = store.to_path_buf();
-    tokio::task::spawn_blocking(move || write_atomic(&store, &path, &bytes)).await?
+    kernal_api::rt::tokio::task::spawn_blocking(move || write_atomic(&store, &path, &bytes)).await?
 }
 
 /// Close the write handle before the atomic rename, then record the final path.
-pub(super) fn persist(temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+pub(super) fn persist(temp: kernal_api::fs::TemporaryFile, path: &Path) -> io::Result<()> {
     soldr_platform::durability::sync_before_publish(temp.as_file())?;
     temp.into_temp_path()
         .persist(path)
@@ -94,17 +94,20 @@ pub(super) fn persist(temp: tempfile::NamedTempFile, path: &Path) -> io::Result<
     Ok(())
 }
 
-pub(super) async fn persist_async(temp: tempfile::NamedTempFile, path: PathBuf) -> io::Result<()> {
-    tokio::task::spawn_blocking(move || persist(temp, &path)).await?
+pub(super) async fn persist_async(
+    temp: kernal_api::fs::TemporaryFile,
+    path: PathBuf,
+) -> io::Result<()> {
+    kernal_api::rt::tokio::task::spawn_blocking(move || persist(temp, &path)).await?
 }
 
 /// Continue spooling a verified download outside a store that stopped accepting writes.
 pub(super) fn move_spool(
-    temp: &tempfile::NamedTempFile,
+    temp: &kernal_api::fs::TemporaryFile,
     written: u64,
     chunk: &[u8],
-) -> io::Result<tempfile::NamedTempFile> {
-    let mut fallback = tempfile::NamedTempFile::new()?;
+) -> io::Result<kernal_api::fs::TemporaryFile> {
+    let mut fallback = kernal_api::fs::TemporaryFile::new()?;
     io::copy(&mut io::Read::take(temp.reopen()?, written), &mut fallback)?;
     io::Write::write_all(&mut fallback, chunk)?;
     Ok(fallback)

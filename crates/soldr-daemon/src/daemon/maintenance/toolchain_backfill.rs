@@ -177,7 +177,7 @@ pub(super) fn run_if_due(
         return outcome;
     }
     if let Err(error) = record_last_backfill(paths, now) {
-        tracing::warn!(%error, "could not record toolchain dedupe backfill timestamp");
+        kernal_api::log::tracing::warn!(%error, "could not record toolchain dedupe backfill timestamp");
         outcome.error = Some(format!("record_toolchain_dedupe_marker: {error}"));
     }
     outcome

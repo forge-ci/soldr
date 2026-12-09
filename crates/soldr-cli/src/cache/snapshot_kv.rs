@@ -125,9 +125,9 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut tmp = tempfile::Builder::new()
+    let mut tmp = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".repo-kv-tmp-")
-        .tempfile_in(parent)?;
+        .in_directory(parent)?;
     io::Write::write_all(&mut tmp, bytes)?;
     tmp.persist(dest).map_err(|err| err.error)?;
     Ok(())
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn single_repo_shard_export_and_import_isolates_target_repo_and_referenced_portable_deps() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let src_store = FjallMetadataStore::open_default(&tmp.path().join("src-kv")).unwrap();
 
         // Populate 3 repos + 2 portable_deps entries (only 1 referenced by repo-a).

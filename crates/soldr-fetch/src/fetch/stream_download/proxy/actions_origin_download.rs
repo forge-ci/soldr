@@ -1,6 +1,6 @@
 use std::{future::Future, io, ops::Range, path::Path};
 
-use tokio::{
+use kernal_api::rt::tokio::{
     fs::File,
     io::{AsyncWrite, AsyncWriteExt},
 };

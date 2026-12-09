@@ -10,10 +10,10 @@ use crate::platform::host::facts::{os, HostOs};
 use crate::platform::ipc::connect::open_pipe_with_retry;
 use crate::platform::sync::Mutex;
 use kernal_api::hash::Sha256Hasher;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::{TcpListener, TcpStream};
+use kernal_api::rt::tokio::time::{timeout, Instant};
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{timeout, Instant};
 
 use super::{
     blob_path, is_sha256_hex, quota, read_head, reason, respond_status, store, Inner, Proxy,
@@ -235,7 +235,7 @@ impl Peer {
         };
         let _lease = quota::lease(&inner.store).await?;
         let path = blob_path(&inner.store, digest);
-        let Ok(mut file) = tokio::fs::File::open(&path).await else {
+        let Ok(mut file) = kernal_api::rt::tokio::fs::File::open(&path).await else {
             return respond_status(&mut socket, 404).await;
         };
         let metadata = file.metadata().await?;
@@ -268,7 +268,7 @@ impl Peer {
             write_head(&mut socket, 200, length, "").await?;
         }
         if !head_only {
-            tokio::io::copy(&mut file.take(body_length), &mut socket).await?;
+            kernal_api::rt::tokio::io::copy(&mut file.take(body_length), &mut socket).await?;
             store::touch(&path);
         }
         socket.shutdown().await
@@ -279,7 +279,7 @@ async fn metadata(inner: &Inner, socket: &mut TcpStream, request: &super::Head) 
     let _lease = quota::lease(&inner.store).await?;
     let root = inner.store.clone();
     let hot = request.target == "/peer/v1/hot";
-    let body = tokio::task::spawn_blocking(move || {
+    let body = kernal_api::rt::tokio::task::spawn_blocking(move || {
         let mut entries = store::entries(&root, "blobs");
         if hot {
             entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.used));
@@ -354,8 +354,8 @@ impl Peer {
         digest: &str,
         dir: &Path,
         max_bytes: u64,
-        first_byte: &tokio::sync::Notify,
-    ) -> Option<(tempfile::NamedTempFile, u64, bool)> {
+        first_byte: &kernal_api::rt::tokio::sync::Notify,
+    ) -> Option<(kernal_api::fs::TemporaryFile, u64, bool)> {
         let status: Status = localapi(&self.options.localapi, "status").await.ok()?;
         let mut candidates = Vec::new();
         {
@@ -381,7 +381,7 @@ impl Peer {
             }
         }
         candidates.sort_unstable();
-        let mut probes = tokio::task::JoinSet::new();
+        let mut probes = kernal_api::rt::tokio::task::JoinSet::new();
         let port = self.options.listen.port();
         #[cfg(test)]
         let port = self.fixture_dial_port.unwrap_or(port);
@@ -550,8 +550,8 @@ async fn download(
     dir: &Path,
     expected_length: u64,
     limit: u64,
-    first_byte: &tokio::sync::Notify,
-) -> io::Result<Option<(tempfile::NamedTempFile, u64, bool)>> {
+    first_byte: &kernal_api::rt::tokio::sync::Notify,
+) -> io::Result<Option<(kernal_api::fs::TemporaryFile, u64, bool)>> {
     let (mut socket, head) = timeout(STALL, request(endpoint, "GET", target)).await??;
     if response_length(&head) != Some(expected_length)
         || expected_length > limit
@@ -559,12 +559,12 @@ async fn download(
     {
         return Err(io::Error::other("unexpected peer body length"));
     }
-    let (temp, publish) = match tempfile::NamedTempFile::new_in(dir) {
+    let (temp, publish) = match kernal_api::fs::TemporaryFile::new_in(dir) {
         Ok(temp) => (temp, true),
-        Err(_) => (tempfile::NamedTempFile::new()?, false),
+        Err(_) => (kernal_api::fs::TemporaryFile::new()?, false),
     };
     let mut hasher = Sha256Hasher::new();
-    let mut spool = tokio::fs::File::from_std(temp.reopen()?);
+    let mut spool = kernal_api::rt::tokio::fs::File::from_std(temp.reopen()?);
     if !head.body.is_empty() {
         first_byte.notify_one();
     }
@@ -608,7 +608,7 @@ pub(super) fn spawn_serve(
     (socket, caller): (TcpStream, SocketAddr),
 ) {
     let inner = std::sync::Arc::clone(inner);
-    tokio::spawn(async move {
+    kernal_api::rt::tokio::spawn(async move {
         if let Some(peer) = &inner.peer {
             let _ = peer.serve(&inner, socket, caller).await;
         }
@@ -619,7 +619,7 @@ pub(super) fn spawn_serve(
 mod socks5_tests {
     use super::*;
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn userspace_peer_connects_through_socks5() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let socks5 = match listener.local_addr().unwrap() {
@@ -649,8 +649,10 @@ mod socks5_tests {
             .unwrap();
             assert_eq!(stream.read_u8().await.unwrap(), 42);
         };
-        timeout(CONTROL_DEADLINE, async { tokio::join!(server, client) })
-            .await
-            .unwrap();
+        timeout(CONTROL_DEADLINE, async {
+            kernal_api::rt::tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
     }
 }

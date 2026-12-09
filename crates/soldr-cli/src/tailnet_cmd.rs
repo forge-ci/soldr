@@ -63,7 +63,7 @@ impl Session {
     }
 
     fn write(&self, dir: &Path) -> io::Result<()> {
-        let mut state = tempfile::NamedTempFile::new_in(dir)?;
+        let mut state = kernal_api::fs::TemporaryFile::new_in(dir)?;
         serde_json::to_writer(&mut state, self)?;
         state.persist(dir.join(SESSION))?;
         Ok(())
@@ -125,7 +125,7 @@ fn login_args(dir: &Path, args: &UpArgs, key_file: &Path) -> Vec<OsString> {
     argv
 }
 
-fn keyring_file(dir: &Path, name: &str) -> io::Result<tempfile::NamedTempFile> {
+fn keyring_file(dir: &Path, name: &str) -> io::Result<kernal_api::fs::TemporaryFile> {
     let output = wait::output_for(
         Command::new("secret-tool").args(["lookup", "soldr-tailnet", name]),
         Duration::from_secs(10),
@@ -133,13 +133,13 @@ fn keyring_file(dir: &Path, name: &str) -> io::Result<tempfile::NamedTempFile> {
     if !output.status.success() || output.stdout.is_empty() {
         return Err(io::Error::other("tailnet auth key lookup failed"));
     }
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    let mut file = kernal_api::fs::TemporaryFile::new_in(dir)?;
     file.write_all(&output.stdout)?;
     Ok(file)
 }
 
 async fn wait_ready(child: &mut DaemonChild, socket: &Path) -> io::Result<()> {
-    tokio::time::timeout(READY_DEADLINE, async {
+    kernal_api::rt::tokio::time::timeout(READY_DEADLINE, async {
         loop {
             if let Some(status) = child.try_wait()? {
                 return Err(io::Error::other(format!("tailscaled exited with {status}")));
@@ -147,7 +147,7 @@ async fn wait_ready(child: &mut DaemonChild, socket: &Path) -> io::Result<()> {
             if connect_unix(socket, wait::PROBE, wait::PROBE).is_ok() {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kernal_api::rt::tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -189,7 +189,7 @@ async fn up(paths: &SoldrPaths, dir: &Path, args: UpArgs) -> Result<(), SoldrErr
     let key_file = args
         .authkey_file
         .as_deref()
-        .or_else(|| keyring.as_ref().map(tempfile::NamedTempFile::path))
+        .or_else(|| keyring.as_ref().map(kernal_api::fs::TemporaryFile::path))
         .ok_or_else(|| io::Error::other("a tailnet auth key source is required"))?;
     let key_file = key_file.canonicalize()?;
     let bins = tailscale::ensure(paths).await?;
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn argv_contains_only_the_auth_key_file_path() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let key = scratch.path().join("authkey");
         let secret = "tskey-auth-test-fixture";
         fs::write(&key, secret).unwrap();

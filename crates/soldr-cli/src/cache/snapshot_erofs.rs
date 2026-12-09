@@ -121,10 +121,10 @@ pub fn transcode_pax_tar_zst_to_erofs(
     // Decode the PAX `.tar.zst` into a bounded temporary `.tar` spool and feed
     // it to `mkfs.erofs --tar=f` via `platform::wait::output_for` so the child
     // runs inside an isolated process group with a strict timeout deadline.
-    let mut tar_spool = tempfile::Builder::new()
+    let mut tar_spool = kernal_api::fs::TemporaryFileBuilder::new()
         .prefix(".erofs-pax-")
         .suffix(".tar")
-        .tempfile_in(out_parent)?;
+        .in_directory(out_parent)?;
     let archive_file =
         soldr_platform::fs::page_cache::PageCacheFile::new(File::open(archive_path)?);
     let mut decoder = streaming::ZstdDecoder::new(archive_file)?;

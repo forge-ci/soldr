@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn mounted_node_cache_adopts_idle_sibling_store_across_slots() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let mount = temp.path().join("forge-zccache");
         std::fs::create_dir_all(&mount).unwrap();
 
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn mounted_node_cache_does_not_adopt_other_lineage() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let mount = temp.path().join("forge-zccache");
         std::fs::create_dir_all(&mount).unwrap();
 

@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn open_migrates_legacy_nine_column_database_and_exposes_stage_timings_and_recent() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = scratch.path().join("legacy.sqlite");
         let now = unix_ms();
         {
@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     fn outcome_kind_serializes_and_aggregates_with_backward_compatibility() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let path = scratch.path().join("outcomes.sqlite");
         let database = open(&path).unwrap();
         let now = unix_ms();
@@ -685,7 +685,7 @@ mod tests {
         const THREADS: usize = 10;
 
         for round in 0..ROUNDS {
-            let scratch = tempfile::tempdir().unwrap();
+            let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
             let path = scratch.path().join("completions.sqlite3");
             let barrier = Arc::new(crate::platform::wait::Barrier::new(THREADS));
             let mut handles = Vec::with_capacity(THREADS);

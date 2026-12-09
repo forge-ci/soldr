@@ -463,7 +463,7 @@ fn lint_ci_deprecation_names_the_exact_replacement() {
 
 #[test]
 fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\ndylint_targets = [\"lib\", \"bins\"]\n",
@@ -510,7 +510,7 @@ fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
 
 #[test]
 fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\nmembers = []\n\n\
@@ -551,7 +551,7 @@ fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_onl
 
 #[test]
 fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\nsteps = [\"fmt\", \"clippy\"]\nextra = [[\"nonexistent-client-only-tool\", \"--check\"]]\n",

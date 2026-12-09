@@ -142,7 +142,7 @@ pub fn record_target_touch_or_fallback(paths: &SoldrPaths, target: &Path) {
         unix_seconds,
     };
     if let Err(error) = submit_fire_and_forget(&sock, &req) {
-        tracing::warn!(
+        kernal_api::log::tracing::warn!(
             event = "target_touch_daemon_unavailable",
             target = %target.display(),
             error = ?error,

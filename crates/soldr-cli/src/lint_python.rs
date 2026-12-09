@@ -192,23 +192,16 @@ fn contains_python(path: &Path) -> bool {
     if path.is_file() {
         return is_python(path);
     }
-    jwalk::WalkDir::new(path)
-        .skip_hidden(false)
-        .process_read_dir(|_, _, _, entries| {
-            for entry in entries.iter_mut().filter_map(|entry| entry.as_mut().ok()) {
-                if entry.file_type().is_dir()
-                    && matches!(
-                        entry.file_name().to_str(),
-                        Some(".git" | ".venv" | ".tox" | "node_modules" | "target")
-                    )
-                {
-                    entry.read_children_path = None;
-                }
-            }
+    kernal_api::fs::DirectoryWalk::new(path.to_path_buf())
+        .prune_directories(|dir| {
+            !matches!(
+                dir.file_name().and_then(|name| name.to_str()),
+                Some(".git" | ".venv" | ".tox" | "node_modules" | "target")
+            )
         })
-        .into_iter()
+        .walk()
         .filter_map(Result::ok)
-        .any(|entry| entry.file_type().is_file() && is_python(&entry.path()))
+        .any(|entry| entry.is_file() && is_python(entry.path()))
 }
 
 fn is_python(path: &Path) -> bool {

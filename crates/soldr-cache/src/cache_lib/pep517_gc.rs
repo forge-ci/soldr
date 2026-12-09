@@ -429,7 +429,7 @@ mod retention_cap_tests {
     /// stale `.cargo-lock` namespace is still reclaimed.
     #[test]
     fn held_cargo_lock_protects_pep517_target_while_unlocked_stale_is_reclaimed() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let locked_top = ns(temp.path(), "locked-top", 40 * 24 * 3600);
         let locked_nested = ns(temp.path(), "locked-nested", 40 * 24 * 3600);
@@ -459,7 +459,7 @@ mod retention_cap_tests {
 
         // Stale unlocked `.cargo-lock` left behind by a finished build.
         std::fs::write(unlocked_stale.join(".cargo-lock"), b"").unwrap();
-        let old = filetime::FileTime::from_system_time(
+        let old = kernal_api::fs::FileTime::from_system_time(
             SystemTime::now() - Duration::from_secs(40 * 24 * 3600),
         );
         for dir in [&locked_top, &locked_nested, &unlocked_stale] {
@@ -471,7 +471,7 @@ mod retention_cap_tests {
                 dir.to_path_buf(),
             ] {
                 if p.exists() {
-                    let _ = filetime::set_file_mtime(&p, old);
+                    let _ = kernal_api::fs::set_file_mtime(&p, old);
                 }
             }
         }

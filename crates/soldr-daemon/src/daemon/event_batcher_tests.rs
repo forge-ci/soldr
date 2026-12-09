@@ -400,7 +400,7 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
     });
 }
 
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn checkpoints_only_at_explicit_boundaries() {
     use soldr_platform::durability::DurabilityMode;
 

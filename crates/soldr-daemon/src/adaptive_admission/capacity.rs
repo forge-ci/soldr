@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::wire::proto::WireAdaptiveAdmission;
 use crate::platform::sync::Mutex;
-use tokio::sync::{Notify, Semaphore};
+use kernal_api::rt::tokio::sync::{Notify, Semaphore};
 
 #[derive(Debug)]
 pub(crate) struct Capacity {
@@ -66,9 +66,9 @@ impl Capacity {
         }
         capacity.apply_initial_memory_cap(PressureSampler::sample_memory_headroom());
         let capacity = Arc::downgrade(capacity);
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        kernal_api::rt::tokio::spawn(async move {
+            let mut tick = kernal_api::rt::tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(kernal_api::rt::tokio::time::MissedTickBehavior::Skip);
             let mut sampler = PressureSampler::primed();
             loop {
                 tick.tick().await;
@@ -255,7 +255,7 @@ impl Drop for Permit {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn shrink_drains_active_permits_before_granting_again() {
         let capacity = Arc::new(Capacity::new(Target {
             floor: 2,
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(capacity.status().unwrap().held_units, 0);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn memory_throttle_below_floor_preserves_resident_compiler_slot_and_recovers_when_idle() {
         use crate::platform::host::pressure::Pressure;
 
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(capacity.status().unwrap().limit, 4);
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn resident_lease_and_compiler_make_progress_when_memory_throttled_to_one_slot() {
         let capacity = Arc::new(Capacity::new(Target {
             floor: 2,
@@ -351,9 +351,10 @@ mod tests {
 
         // First resident lease (e.g., rustfmt or nextest requesting 1 slot = 2 units)
         // clamps to 1 unit rather than deadlocking, leaving 1 unit for a compiler.
-        let resident = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, true))
-            .await
-            .expect("resident lease must not deadlock at 1-slot memory throttle");
+        let resident =
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, true))
+                .await
+                .expect("resident lease must not deadlock at 1-slot memory throttle");
         assert_eq!(resident.units, 1);
 
         // A second resident lease waits while the first holds the 1-slot budget.
@@ -367,13 +368,16 @@ mod tests {
         );
 
         // A compiler spawned alongside the resident lease still makes progress.
-        let compiler = tokio::time::timeout(Duration::from_secs(2), capacity.acquire(2, false))
-            .await
-            .expect("compiler must still fit beside the resident lease at 1-slot throttle");
+        let compiler = kernal_api::rt::tokio::time::timeout(
+            Duration::from_secs(2),
+            capacity.acquire(2, false),
+        )
+        .await
+        .expect("compiler must still fit beside the resident lease at 1-slot throttle");
         assert_eq!(compiler.units, 1);
 
         drop((compiler, resident));
-        let second = tokio::time::timeout(Duration::from_secs(2), second_resident)
+        let second = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), second_resident)
             .await
             .expect("queued resident lease proceeds after the first drops");
         assert_eq!(second.units, 1);

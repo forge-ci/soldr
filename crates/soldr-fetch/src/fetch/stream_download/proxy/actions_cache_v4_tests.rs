@@ -22,7 +22,7 @@ fn actions_cache_v4_process_compatibility() {
 
 // Re-enter the test binary in a child process so the fixture can kill the
 // actual proxy while allowing the independent gateway and origin to finish.
-#[tokio::test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 #[ignore = "child entry point for actions_cache_v4_process_compatibility"]
 async fn actions_cache_v4_proxy_child() {
     let Some(store) = std::env::var_os("SOLDR_TEST_ACTIONS_STORE") else {
