@@ -1,5 +1,5 @@
 [toolchain]
-# Must match the nightly every `dylints/*/rust-toolchain.toml` pins, and it is
+# Must match the nightly `dylints/soldr_dylints/rust-toolchain.toml` pins, and it is
 # not free to drift from them: soldr fetches a *prebuilt* Dylint driver keyed on
 # `<dylint-version>-<nightly>` and refuses to build one from source, so a
 # fixture on its own nightly has no driver to find.

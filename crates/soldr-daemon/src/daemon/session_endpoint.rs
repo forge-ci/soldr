@@ -548,7 +548,7 @@ pub(crate) fn spawn_session_endpoint_servers(
 /// synchronously.
 // Thread-lifetime runtime: the handoff control plane runs until stop is
 // signalled (soldr#3836).
-#[cfg_attr(dylint_lib = "ban_raw_sync_primitive", allow(ban_raw_sync_primitive))]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 pub(crate) fn spawn_handoff_control_plane(
     handoff_endpoint: String,
     service: CompileServiceReadiness,

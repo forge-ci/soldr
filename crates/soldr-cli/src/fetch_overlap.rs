@@ -105,10 +105,7 @@ impl DepPrefetch {
 /// fails — the caller proceeds identically either way.
 // reason: background `cargo fetch` prefetch; the main build reruns the same
 // fetch with full output, so any error it could print is reproduced there.
-#[cfg_attr(
-    dylint_lib = "ban_swallowed_child_stdio",
-    allow(ban_swallowed_child_stdio)
-)]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Option<DepPrefetch> {
     let cwd = std::env::current_dir().ok()?;
     let fetch_args = plan_prefetch(

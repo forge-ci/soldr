@@ -58,7 +58,7 @@ PYPI_JSON = f"https://pypi.org/pypi/{PYPI_PROJECT}/json"
 PRESERVED_SOLDR_ENV = {"SOLDR_GITHUB_TOKEN"}
 SCRUB_PREFIXES = ("CARGO_", "DYLINT_", "RUSTUP_", "RUSTC_", "ZCCACHE_")
 SCRUB_EXACT = {"CARGO", "RUSTC", "RUSTDOC", "RUSTFLAGS", "RUSTDOCFLAGS"}
-PROBE_LINT = "ban_raw_env_flag"
+PROBE_LIBRARY = "soldr_dylints"
 
 
 class PublishedDylintSmokeError(RuntimeError):
@@ -289,7 +289,7 @@ def minimal_probe_manifest(state_root: Path) -> Path:
 
 
 def driver_probe_command(soldr: Path, *, repo_root: Path, manifest: Path) -> list[str]:
-    """Run one lint on the disposable crate through the published front door.
+    """Run the lint library on the disposable crate through the published front door.
 
     cargo-dylint 6 removed the old ``--list`` option.  Its ``list`` subcommand
     only discovers libraries (and reports them ``<unbuilt>``), so it cannot
@@ -306,7 +306,7 @@ def driver_probe_command(soldr: Path, *, repo_root: Path, manifest: Path) -> lis
         "--path",
         str(repo_root / "dylints"),
         "--pattern",
-        PROBE_LINT,
+        PROBE_LIBRARY,
     ]
 
 

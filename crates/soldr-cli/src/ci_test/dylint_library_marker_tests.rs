@@ -253,7 +253,7 @@ fn default_is_off_even_on_an_exact_marker_hit() {
         evaluate_with_skip_enabled(library_inputs(&root, &target), skip_enabled(None)).unwrap();
     assert!(
         !default_off.skip,
-        "an unset SOLDR_DYLINT_LIBRARY_SKIP must not skip the six library stages"
+        "an unset SOLDR_DYLINT_LIBRARY_SKIP must not skip the library build stage"
     );
 }
 

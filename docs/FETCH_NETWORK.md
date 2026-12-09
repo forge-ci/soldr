@@ -13,7 +13,7 @@ completed temporary file after the stream succeeds. A failed asset attempt is
 therefore retried from a clean temporary file, never resumed from unverified
 partial bytes.
 
-`dylints/ban_raw_network_access` enforces this boundary for production
+`ban_raw_network_access` enforces this boundary for production
 `soldr-fetch` Rust. The dependency guard additionally keeps `reqwest` owned by
 `soldr-fetch`, preventing the CLI facade or other internal crates from adding a
 parallel network path.

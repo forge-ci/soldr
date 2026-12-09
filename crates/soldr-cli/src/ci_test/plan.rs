@@ -5,16 +5,9 @@ use super::model::{
 use crate::core::{SoldrError, TargetTriple};
 use std::path::{Path, PathBuf};
 
-const DYLINTS: &[&str] = &[
-    "ban_raw_process_creation",
-    "ban_raw_network_access",
-    "ban_raw_local_socket_name",
-    "ban_raw_ipc_transport",
-    "ban_platform_cfg_outside_boundary",
-    "ban_raw_env_flag",
-    "ban_swallowed_child_stdio",
-    "ban_raw_sync_primitive",
-];
+const DYLINT_LIBRARY_STAGE: &str = "dylint-library-soldr_dylints";
+const DYLINT_COOK_STAGE: &str = "dylint-cook-soldr_dylints";
+const DYLINT_TEST_STAGE: &str = "dylint-test-soldr_dylints";
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) async fn freeze(
@@ -123,80 +116,45 @@ pub(crate) async fn freeze(
         &["rustfmt", "lint-ci"],
         &root,
     ));
-    let library_names: Vec<String> = DYLINTS
-        .iter()
-        .map(|lint| format!("dylint-library-{lint}"))
-        .collect();
-    for (index, lint) in DYLINTS.iter().enumerate() {
-        let dependency = if index == 0 {
-            "clippy"
-        } else {
-            library_names[index - 1].as_str()
-        };
-        stages.push(stage(
-            &library_names[index],
-            "dylint-libraries",
-            COMPILER,
-            cargo_command(
-                &[
-                    "build",
-                    "--manifest-path",
-                    "Cargo.toml",
-                    "--target-dir",
-                    dylint_libraries.to_string_lossy().as_ref(),
-                    "--profile",
-                    "release",
-                ],
-                &[],
-            ),
-            &[dependency],
-            &root.join("dylints").join(lint),
-        ));
-    }
-    // soldr#3460: pre-compile the UI tests' third-party dependency layer
-    // (dylint_testing -> compiletest_rs, git2, libgit2-sys, plus dylint's own
-    // build script) inside the Dylint branch, between the libraries and the
-    // workspace analysis. That is still the compile-only window -- Fresh
-    // Nextest starts only after `nextest-compile`, and the Dylint branch is
-    // shorter than the Nextest one -- which is what soldr#3042 required: none
-    // of these ~137 units may compile beside running tests. It used to be a
-    // serial workflow step ahead of `ci-test`, on the lane's critical path.
-    // One cook per lint crate: each is its own Cargo workspace whose cook key
-    // hashes its own manifest and lockfile.
-    let cook_names: Vec<String> = DYLINTS
-        .iter()
-        .map(|lint| format!("dylint-cook-{lint}"))
-        .collect();
-    if !invocation.no_run {
-        for (index, lint) in DYLINTS.iter().enumerate() {
-            let dependency = if index == 0 {
-                library_names
-                    .last()
-                    .expect("the frozen Dylint inventory is non-empty")
-                    .as_str()
-            } else {
-                cook_names[index - 1].as_str()
-            };
-            stages.push(stage(
-                &cook_names[index],
-                "dylint-ui-tests",
-                COMPILER,
-                dylint_tests_cook_command(&target_root),
-                &[dependency],
-                &root.join("dylints").join(lint),
-            ));
-        }
-    }
+    let lint_root = root.join("dylints/soldr_dylints");
+    stages.push(stage(
+        DYLINT_LIBRARY_STAGE,
+        "dylint-libraries",
+        COMPILER,
+        cargo_command(
+            &[
+                "build",
+                "--manifest-path",
+                "Cargo.toml",
+                "--target-dir",
+                dylint_libraries.to_string_lossy().as_ref(),
+                "--profile",
+                "release",
+            ],
+            &[],
+        ),
+        &["clippy"],
+        &lint_root,
+    ));
+    // Pre-compile the UI tests' dependencies before Nextest runs (soldr#3460).
     let workspace_dependency = if invocation.no_run {
-        library_names.last()
+        DYLINT_LIBRARY_STAGE
     } else {
-        cook_names.last()
-    }
-    .expect("the frozen Dylint inventory is non-empty");
+        stages.push(stage(
+            DYLINT_COOK_STAGE,
+            "dylint-ui-tests",
+            COMPILER,
+            dylint_tests_cook_command(&target_root),
+            &[DYLINT_LIBRARY_STAGE],
+            &lint_root,
+        ));
+        DYLINT_COOK_STAGE
+    };
     let mut dylint = vec![
         "dylint".into(),
         "--no-build".into(),
-        "--all".into(),
+        "--lib".into(),
+        "soldr_dylints".into(),
         "--".into(),
     ];
     dylint.extend(workspace_selection(&invocation.scope));
@@ -210,35 +168,24 @@ pub(crate) async fn freeze(
         &[workspace_dependency],
         &root,
     ));
-    let dylint_test_names: Vec<String> = DYLINTS
-        .iter()
-        .map(|lint| format!("dylint-test-{lint}"))
-        .collect();
     if !invocation.no_run {
-        for (index, lint) in DYLINTS.iter().enumerate() {
-            let dependency = if index == 0 {
-                "dylint-workspace"
-            } else {
-                dylint_test_names[index - 1].as_str()
-            };
-            stages.push(stage(
-                &dylint_test_names[index],
-                "dylint-ui-tests",
-                COMPILER,
-                cargo_command(
-                    &[
-                        "test",
-                        "--manifest-path",
-                        "Cargo.toml",
-                        "--target-dir",
-                        dylint_tests.to_string_lossy().as_ref(),
-                    ],
-                    &[],
-                ),
-                &[dependency],
-                &root.join("dylints").join(lint),
-            ));
-        }
+        stages.push(stage(
+            DYLINT_TEST_STAGE,
+            "dylint-ui-tests",
+            COMPILER,
+            cargo_command(
+                &[
+                    "test",
+                    "--manifest-path",
+                    "Cargo.toml",
+                    "--target-dir",
+                    dylint_tests.to_string_lossy().as_ref(),
+                ],
+                &[],
+            ),
+            &["dylint-workspace"],
+            &lint_root,
+        ));
     }
     let mut nextest_args = workspace_selection(&invocation.scope);
     nextest_args.extend([
@@ -282,11 +229,7 @@ pub(crate) async fn freeze(
     doctest.extend(workspace_selection(&invocation.scope));
     doctest.extend(["--doc".into(), "--target".into(), target.clone()]);
     doctest.extend(scope_args.clone());
-    let tail_dependencies = tail_join_dependencies(
-        dylint_test_names
-            .last()
-            .expect("the frozen Dylint test inventory is non-empty"),
-    );
+    let tail_dependencies = tail_join_dependencies(DYLINT_TEST_STAGE);
     if invocation.no_run {
         let mut archive = vec!["nextest".into(), "archive".into()];
         archive.extend(workspace_selection(&invocation.scope));
@@ -411,10 +354,18 @@ pub(crate) async fn freeze(
     }
     let mut compiler_execution_groups = vec![
         group("stable-clippy", "stable", vec!["clippy".into()]),
-        group("dylint-libraries", "dylint-libraries", library_names),
+        group(
+            "dylint-libraries",
+            "dylint-libraries",
+            vec![DYLINT_LIBRARY_STAGE.into()],
+        ),
     ];
     if !invocation.no_run {
-        compiler_execution_groups.push(group("dylint-ui-test-cook", "dylint-ui-tests", cook_names));
+        compiler_execution_groups.push(group(
+            "dylint-ui-test-cook",
+            "dylint-ui-tests",
+            vec![DYLINT_COOK_STAGE.into()],
+        ));
     }
     compiler_execution_groups.extend([group(
         "dylint-workspace",
@@ -425,7 +376,7 @@ pub(crate) async fn freeze(
         compiler_execution_groups.push(group(
             "dylint-ui-tests",
             "dylint-ui-tests",
-            dylint_test_names,
+            vec![DYLINT_TEST_STAGE.into()],
         ));
     }
     compiler_execution_groups.push(group(
@@ -641,14 +592,7 @@ fn wrapper_identity(cache_enabled: bool) -> String {
         .unwrap_or_else(|| "soldr-managed-zccache".into())
 }
 
-/// soldr#2945: the per-lint `rust-toolchain.toml` loop this used to run —
-/// keyed on the hard-coded `DYLINTS` name list — is now the shared, glob-aware
-/// reader in `crate::dylint_libraries`, which reads
-/// `workspace.metadata.dylint.libraries`, distinguishes no libraries from
-/// all-inherit, and reports disagreeing pins itself.
-/// `DYLINTS` survives only because the stage graph above still names one build
-/// and one UI-test stage per lint. Only the env-override refusal below is
-/// ci-test-specific.
+/// Resolve the nightly from the library declared in workspace metadata.
 async fn resolve_dylint_plan(
     root: &Path,
     host: &str,

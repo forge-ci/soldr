@@ -310,11 +310,10 @@ def checks(base: str | None = None) -> list[Check]:
             script("check_workflow_python_pin.py", "--with", "pyyaml"),
             "guards",
         ),
-        # soldr#2945 — the lint libraries are now the authority on Dylint's
-        # nightly, but nothing checked that the nightly they declare has drivers
+        # soldr#2945 — the lint library declares Dylint's nightly.
+        # The guard checks that the declared nightly has drivers
         # published. Soldr fetches a prebuilt driver and refuses to build one
-        # (binary-or-exit, #2432/#2484), so re-pinning `dylints/*/rust-
-        # toolchain.toml` to an undriven nightly compiles, tests, lints and
+        # (binary-or-exit, #2432/#2484), so re-pinning the lint library to an undriven nightly compiles, tests, lints and
         # merges — then breaks Dylint on every host until someone runs it. This
         # asserts the exact `<version>-<nightly>` driver asset exists for every
         # release-included canonical triple, not just the CI host's. Skipped, not

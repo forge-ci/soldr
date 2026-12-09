@@ -20,7 +20,7 @@ ATTRIBUTION RULE, AND WHY IT IS `cwd`-ONLY
     downstream unit that links against libgit2 carries
     `-L native=<target-dir>/build/libgit2-sys-<hash>/out` on its own command
     line, so an args-based predicate falsely attributed `git2`, `dylint`,
-    `dylint_internal`, `dylint_linting`, `dylint_testing`, and all six
+    `dylint_internal`, `dylint_linting`, `dylint_testing`, and the former
     `ban_*` lint cdylibs to libgit2-sys -- 438 records instead of the
     correct 416 on CI run 35257047535. Getting this wrong silently triples
     the answer, which is why the rule is spelled out here rather than

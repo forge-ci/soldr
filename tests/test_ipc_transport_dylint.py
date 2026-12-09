@@ -1,12 +1,12 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LINT = ROOT / "dylints" / "ban_raw_ipc_transport"
+LINT = ROOT / "dylints" / "soldr_dylints"
 
 
 def test_raw_ipc_transport_dylint_is_wired_and_documents_blessed_adapters() -> None:
-    source = (LINT / "src" / "lib.rs").read_text(encoding="utf-8")
-    readme = (LINT / "README.md").read_text(encoding="utf-8")
+    source = (LINT / "src" / "ban_raw_ipc_transport.rs").read_text(encoding="utf-8")
+    readme = (LINT / "docs" / "ban_raw_ipc_transport.md").read_text(encoding="utf-8")
     plan = (ROOT / "crates" / "soldr-cli" / "src" / "ci_test" / "plan.rs").read_text(
         encoding="utf-8"
     )
@@ -37,8 +37,7 @@ def test_raw_ipc_transport_dylint_is_wired_and_documents_blessed_adapters() -> N
     ):
         assert adapter in readme
 
-    assert '"ban_raw_ipc_transport"' in plan
-    assert 'format!("dylint-test-{lint}")' in plan
+    assert '"dylint-test-soldr_dylints"' in plan
     assert workflow.count("name: Run prescribed host validation") == 1
     assert "ci-test --target" in workflow
 

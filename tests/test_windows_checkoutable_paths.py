@@ -97,7 +97,7 @@ def test_the_detector_recognises_each_windows_rule() -> None:
         "crates/soldr-cli/src/main.rs",
         ".github/workflows/ci.yml",
         "docs/API.md",
-        "dylints/ban_raw_env_flag/Cargo.toml",
+        "dylints/soldr_dylints/Cargo.toml",
         "src/v1.2.3/mod.rs",
     ):
         assert windows_violation(ok) is None, ok

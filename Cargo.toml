@@ -57,7 +57,7 @@ targets = [
 ]
 
 [workspace.metadata.dylint]
-libraries = [{ path = "dylints/*" }]
+libraries = [{ path = "dylints/soldr_dylints" }]
 
 [workspace.dependencies]
 # The one zccache pin (soldr#3604): every member uses `workspace = true`.
