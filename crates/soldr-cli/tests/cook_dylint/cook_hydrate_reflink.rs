@@ -226,6 +226,7 @@ fn cross_worktree_plane2_cook_hydrate_reflink_e2e_and_gc() {
         .env("COOK_HYDRATE_BUILD_RS_MARKER", &marker_a)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WRAPPER")
+        .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
         .output()
         .expect("cargo check wt-a");
     assert!(
@@ -283,6 +284,7 @@ fn cross_worktree_plane2_cook_hydrate_reflink_e2e_and_gc() {
         .env("COOK_HYDRATE_BUILD_RS_MARKER", &marker_b)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WRAPPER")
+        .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
         .output()
         .expect("cargo check wt-b");
     let stderr_b = String::from_utf8_lossy(&out_b.stderr);

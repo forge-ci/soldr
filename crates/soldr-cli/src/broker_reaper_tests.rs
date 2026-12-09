@@ -306,7 +306,15 @@ fn seed_route(dir: &std::path::Path, stem: &str) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn dead_route_endpoints_are_removed_and_live_ones_are_not() {
-    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    // Use a short base dir on Unix so runner TMPDIR + 32-char random suffix +
+    // `.handoff.sock` never exceeds sockaddr_un's 107-byte sun_path limit.
+    let dir =
+        if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
+            kernal_api::fs::TemporaryDirectory::in_directory("/tmp", "br-")
+        } else {
+            kernal_api::fs::TemporaryDirectory::new()
+        }
+        .expect("tempdir");
     let dead = seed_route(dir.path(), "d-deadbeefdeadbeef");
     // A route whose daemon is still up: bind and listen so a connect succeeds.
     let live_stem = "d-cafecafecafecafe";
