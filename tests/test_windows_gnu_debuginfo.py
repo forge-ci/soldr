@@ -39,6 +39,7 @@ CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 # Cargo's profile-override spelling: CARGO_PROFILE_<PROFILE>_<KEY>, with the
 # profile name uppercased and `-` folded to `_`.
 OVERRIDE = "CARGO_PROFILE_CI_NEXTEST_DEBUG"
+STRIP_OVERRIDE = "CARGO_PROFILE_CI_NEXTEST_STRIP"
 
 
 @pytest.fixture(scope="module")
@@ -58,6 +59,42 @@ def test_the_gnu_lane_drops_debuginfo(cross_build_steps: list[dict]) -> None:
     step = find_step(cross_build_steps, OVERRIDE)
     assert f"{OVERRIDE}=false" in step["run"], step["run"]
     assert "GITHUB_ENV" in step["run"], "the override must reach later steps"
+
+
+def test_the_gnu_lane_strips_linked_symbols_and_debuginfo(
+    cross_build_steps: list[dict],
+) -> None:
+    """Drop precompiled DWARF and COFF symbol/string tables on windows-gnu.
+
+    `CARGO_PROFILE_CI_NEXTEST_DEBUG=false` stops rustc from emitting new DWARF
+    for workspace crates, but `[profile.ci-nextest]` sets `strip = "none"`, so
+    MinGW GNU ld still appends precompiled DWARF plus a 44-117 MiB COFF symbol
+    + string table to every windows-gnu PE (forge-ci/gh-runner#558,
+    soldr#4544). `strip = "symbols"` passes `-Wl,--strip-all` at link time,
+    matching windows-msvc (whose `.pdb` is never archived) while preserving PE
+    SEH unwinding.
+    """
+    debug_step = find_step(cross_build_steps, OVERRIDE)
+    strip_step = find_step(cross_build_steps, STRIP_OVERRIDE)
+    assert strip_step is debug_step, (
+        "strip override must share the pc-windows-gnu scoped env step"
+    )
+    assert f"{STRIP_OVERRIDE}=symbols" in strip_step["run"], strip_step["run"]
+    assert "GITHUB_ENV" in strip_step["run"], "the override must reach later steps"
+
+    doc = yaml.safe_load(CROSS_BUILD.read_text(encoding="utf-8"))
+    job_env = doc["jobs"]["cross-build"].get("env") or {}
+    assert STRIP_OVERRIDE not in job_env, (
+        "strip override must stay scoped to windows-gnu, not job-wide env"
+    )
+
+    step_names = [s.get("name") or "" for s in cross_build_steps]
+    strip_idx = cross_build_steps.index(strip_step)
+    build_idx = step_names.index("Cross-build soldr (ci-nextest profile)")
+    archive_idx = step_names.index("Build nextest archive")
+    assert strip_idx < build_idx < archive_idx, (
+        "strip override must run before Cross-build soldr and Build nextest archive"
+    )
 
 
 def test_the_override_is_scoped_to_windows_gnu(cross_build_steps: list[dict]) -> None:

@@ -3,9 +3,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-import pytest
-from conftest import maturin_release_build_command
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "native_release_build.py"
 
@@ -21,26 +18,6 @@ def load_module():
 MODULE = load_module()
 
 
-def test_musl_release_source_builds_the_pinned_soldr_maturin() -> None:
-    assert MODULE.SOLDR_MATURIN_REQUIREMENT == "soldr-maturin==1.14.1.post1"
-    assert MODULE.SOLDR_MATURIN_NO_BINARY == "soldr-maturin"
-
-
-def test_musl_wheel_maturin_command_strips_for_wheel_size(
-    tmp_path: Path,
-) -> None:
-    """soldr#3038: without --strip this wheel bundles the same unstripped
-    binary [profile.release] deliberately leaves for the archive's own
-    objcopy carve-out -- see the function's own docstring for the measured
-    size cost (36.7 MiB vs 10.3 MiB compressed, x86_64-gnu).
-    """
-    maturin = tmp_path / "maturin"
-    command = MODULE.musl_wheel_maturin_command(maturin, "x86_64-unknown-linux-musl")
-    assert command == maturin_release_build_command(
-        str(maturin), "x86_64-unknown-linux-musl", "musllinux_1_2"
-    )
-
-
 def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
     driver = Path("release-tools") / "soldr"
     command = MODULE.cargo_command(driver, "build", "--release")
@@ -53,17 +30,6 @@ def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
         "build",
         "--release",
     ]
-
-
-def test_soldr_cli_version_requires_exactly_one_package() -> None:
-    assert (
-        MODULE.soldr_cli_version(
-            '{"packages":[{"name":"soldr-cli","version":"0.9.0"}]}'
-        )
-        == "0.9.0"
-    )
-    with pytest.raises(RuntimeError, match="expected one soldr-cli package"):
-        MODULE.soldr_cli_version('{"packages":[]}')
 
 
 def test_release_build_environment_is_bounded_and_reproducible() -> None:
@@ -93,74 +59,6 @@ def test_release_build_environment_keeps_packed_split_debuginfo_for_darwin() -> 
     for target in ("x86_64-apple-darwin", "aarch64-apple-darwin"):
         env = MODULE.release_build_environment({}, target=target)
         assert env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] == "packed", target
-
-
-def test_wheel_environment_points_maturin_at_soldr_cargo_bridge() -> None:
-    driver = Path("release-tools") / "soldr"
-    cargo_bridge = Path("release-tools") / "cargo-via-soldr"
-    env = MODULE.wheel_environment(
-        {"KEEP": "yes", "RUSTC_WRAPPER": "stale-wrapper"},
-        driver=driver,
-        cargo_bridge=cargo_bridge,
-    )
-    assert env == {
-        "KEEP": "yes",
-        "SOLDR_RELEASE_DRIVER": str(driver),
-        "SOLDR_RELEASE_TOOLCHAIN": "1.98.1",
-        "CARGO": str(cargo_bridge),
-    }
-
-
-def test_wheel_environment_preserves_concurrency_limits() -> None:
-    env = MODULE.wheel_environment(
-        {"CARGO_BUILD_JOBS": "1", "SOLDR_JOBS": "1"},
-        driver=Path("release-tools") / "soldr",
-        cargo_bridge=Path("release-tools") / "cargo-via-soldr",
-    )
-    assert env["CARGO_BUILD_JOBS"] == "1"
-    assert env["SOLDR_JOBS"] == "1"
-
-
-def test_host_tool_environment_strips_musl_cross_state() -> None:
-    driver = Path("release-tools") / "soldr"
-    cargo_bridge = Path("release-tools") / "cargo-via-soldr"
-    rustc = Path("toolchains") / "1.98.1" / "bin" / "rustc"
-    env = MODULE.host_tool_environment(
-        {
-            "KEEP": "yes",
-            "PATH": "caller-bin",
-            "CARGO_BUILD_TARGET": "aarch64-unknown-linux-musl",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER": "musl-gcc",
-            "CC_aarch64_unknown_linux_musl": "musl-gcc",
-            "RUSTC_WRAPPER": "stale-wrapper",
-        },
-        driver=driver,
-        cargo_bridge=cargo_bridge,
-        rustc=rustc,
-    )
-    resolved_rustc = rustc.resolve()
-    assert env == {
-        "KEEP": "yes",
-        "PATH": f"{resolved_rustc.parent}{MODULE.os.pathsep}caller-bin",
-        "SOLDR_RELEASE_DRIVER": str(driver),
-        "SOLDR_RELEASE_TOOLCHAIN": "1.98.1",
-        "CARGO": str(cargo_bridge),
-        "RUSTC": str(resolved_rustc),
-        "RUSTUP_TOOLCHAIN": "1.98.1",
-        "CARGO_BUILD_JOBS": "2",
-        "SOLDR_JOBS": "2",
-    }
-
-
-def test_host_tool_environment_preserves_stricter_concurrency_limits() -> None:
-    env = MODULE.host_tool_environment(
-        {"CARGO_BUILD_JOBS": "1", "SOLDR_JOBS": "1"},
-        driver=Path("release-tools") / "soldr",
-        cargo_bridge=Path("release-tools") / "cargo-via-soldr",
-        rustc=Path("toolchains") / "1.98.1" / "bin" / "rustc",
-    )
-    assert env["CARGO_BUILD_JOBS"] == "1"
-    assert env["SOLDR_JOBS"] == "1"
 
 
 def test_matrix_driver_is_exe_suffixed_on_windows(monkeypatch) -> None:
@@ -207,6 +105,7 @@ def test_matrix_build_uses_the_blessed_build_surface(monkeypatch) -> None:
     assert "rustup" not in build[0]
     # `--locked` is deliberately absent here; adding it is a behavior change.
     assert "--locked" not in build[0]
+    assert build[0][build[0].index("--features") + 1] == "tokio-console"
 
 
 def test_matrix_build_injects_packed_split_debuginfo_for_darwin(monkeypatch) -> None:

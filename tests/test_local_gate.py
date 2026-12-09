@@ -288,3 +288,15 @@ def test_successful_checks_write_no_logs_and_stay_concise(
     assert "quiet success detail" not in out  # successful output stays off the console
     assert "full log" not in out
     assert not (git_dir / "local-gate").exists()  # no log machinery runs at all
+
+
+def test_cli_base_ref_is_accepted_and_forwarded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`soldr lint attest-plan` passes `--base-ref <sha>` to `ci/local_gate.py`."""
+    base_sha = "0123456789abcdef0123456789abcdef01234567"
+    code = GATE.main(["--lane", "guards", "--base-ref", base_sha, "--list"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert f"--base-ref {base_sha}" in out

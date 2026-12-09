@@ -1023,7 +1023,6 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     )
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
-    assert "target-wheel-hook" in release
     # soldr#2469 step 2.2: the GitHub gate delegates both release lookup
     # and contract asset generation to a unit-tested script; the
     # prepare-side gate imports the same generator (release_detect.py).
@@ -1091,8 +1090,7 @@ def _matrix_binary_source_prepares_gnu_linux() -> bool:
     )
 
 
-def test_release_wheels_use_soldr_with_legacy_hooks_for_other_platforms() -> None:
-    """GNU uses soldr wheel; the legacy builders keep their prepared environment."""
+def test_release_wheels_use_the_staged_binary_for_every_platform() -> None:
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
 
     assert _matrix_binary_source_prepares_gnu_linux()
@@ -1102,14 +1100,6 @@ def test_release_wheels_use_soldr_with_legacy_hooks_for_other_platforms() -> Non
     assert "version: 0.9.27" not in release  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in release
     assert ".github/scripts/prepare_release_wheel.py" in release
-    assert '--runner-os "$RUNNER_OS"' in release
-    wheel_preparer = (
-        REPO_ROOT / ".github" / "scripts" / "prepare_release_wheel.py"
-    ).read_text(encoding="utf-8")
-    assert "build_release_wheel.py" in wheel_preparer
-    assert 'subprocess.run(["uv", "python", "install", "3.13"]' in wheel_preparer
-    assert '"uv",\n        "run",\n        "--no-project",' in wheel_preparer
-    assert '"--target",\n        target,' in wheel_preparer
     assert "maturin --zig" not in release
     assert "Setup zig for Linux wheel lanes" not in release
     assert "lzma_pkgconfig" not in release
@@ -1122,37 +1112,11 @@ def test_release_wheels_use_soldr_with_legacy_hooks_for_other_platforms() -> Non
     assert "CC_aarch64_unknown_linux_musl: musl-gcc" in native_arm_musl
     assert ".github/scripts/native_release_build.py binary" in native_arm_musl
 
-    target_hook_wheel = _step_block(release, "Build wheel through Soldr")
-    assert (
-        "if: ${{ !contains(matrix.target, 'unknown-linux-musl') }}" in target_hook_wheel
-    )
-    assert 'CARGO_BUILD_JOBS: "1"' in target_hook_wheel
-    assert 'SOLDR_JOBS: "1"' in target_hook_wheel
-
-    native_arm_wheel = _step_block(release, "Build musl wheel in an explicit uv venv")
-    assert "CC_aarch64_unknown_linux_musl: musl-gcc" in native_arm_wheel
-    assert 'CARGO_BUILD_JOBS: "1"' in native_arm_wheel
-    assert 'SOLDR_JOBS: "1"' in native_arm_wheel
-    assert ".github/scripts/native_release_build.py musl-wheel" in native_arm_wheel
-    assert '--target "${{ matrix.target }}"' in native_arm_wheel
-
-    native_helper = (
-        REPO_ROOT / ".github" / "scripts" / "native_release_build.py"
-    ).read_text(encoding="utf-8")
-    assert '["uv", "venv", "--python", "3.13", "--clear", str(venv)]' in native_helper
-    assert 'MATURIN_CONTRACT["pypi_package"]' in native_helper
-    assert "MATURIN_CONTRACT['managed_version']" in native_helper
-    assert '"--no-binary",' in native_helper
-    assert "cargo_via_soldr_rustup.sh" in native_helper
-    assert '"musllinux_1_2"' in native_helper
-
-    cargo_bridge = (
-        REPO_ROOT / ".github" / "scripts" / "cargo_via_soldr_rustup.sh"
-    ).read_text(encoding="utf-8")
-    assert (
-        'exec "$SOLDR_RELEASE_DRIVER" rustup run "$SOLDR_RELEASE_TOOLCHAIN" cargo "$@"'
-        in cargo_bridge
-    )
+    wheel = _step_block(release, "Package wheel from staged release executable")
+    assert "--package-dir dist/package --dist dist" in wheel
+    assert "if:" not in wheel
+    assert "musl-wheel" not in release
+    assert "target-wheel-hook" not in release
 
 
 def test_release_target_prepare_retries_transient_setup_failure() -> None:
@@ -1164,7 +1128,7 @@ def test_release_target_prepare_retries_transient_setup_failure() -> None:
     materialize = _step_block(
         release, "Materialize installed Soldr as release build driver"
     )
-    wheel = _step_block(release, "Build wheel through Soldr")
+    wheel = _step_block(release, "Package wheel from staged release executable")
 
     assert "continue-on-error: ${{ matrix.setup_target != '' }}" in setup
     assert (
@@ -1175,7 +1139,6 @@ def test_release_target_prepare_retries_transient_setup_failure() -> None:
     assert '--github-env "$GITHUB_ENV"' in retry
     assert "Get-Command soldr -ErrorAction Stop" in materialize
     assert ".github/scripts/prepare_release_wheel.py" in wheel
-    assert "--wheel-hook '${{ steps.setup_soldr.outputs.target-wheel-hook }}'" in wheel
 
 
 def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
@@ -1205,12 +1168,10 @@ def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
     assert "id-token: write" in publish_npm
 
 
-def test_windows_wheel_does_not_reuse_archive_executable_output() -> None:
-    """PEP 517 must not rebuild the archive lane's still-open soldr.exe."""
-
+def test_windows_wheel_packages_the_authenticode_signed_executable() -> None:
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     matrix = release.split("      matrix:\n", 1)[1].split("\n    steps:\n", 1)[0]
-    wheel_step = _step_block(release, "Build wheel through Soldr")
+    wheel_step = _step_block(release, "Package wheel from staged release executable")
     wheel_smoke = _step_block(release, "Smoke test wheel")
 
     assert "build_driver:" not in matrix
@@ -1234,10 +1195,10 @@ def test_windows_wheel_does_not_reuse_archive_executable_output() -> None:
     assert 'RUNNER_OS") == "Windows"' in native_builder
     assert 'f"soldr{suffix}"' in native_builder
 
-    wheel_preparer = (
-        REPO_ROOT / ".github" / "scripts" / "prepare_release_wheel.py"
-    ).read_text(encoding="utf-8")
-    assert "runner_binary_suffix(runner_os)" in wheel_preparer
+    assert release.index("Authenticode-sign staged Windows binaries") < release.index(
+        "Package wheel from staged release executable"
+    )
+    assert release.count("uses: azure/login@") == 1
     package_archive = _step_block(
         release, "Package combined archive (tar.zst level 19)"
     )

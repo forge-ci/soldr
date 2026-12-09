@@ -9,7 +9,7 @@ use crate::core::{SoldrError, SoldrPaths};
 use crate::linker;
 
 use super::subcommand::{
-    cargo_args_specify_target, cargo_args_target_value, first_cargo_subcommand,
+    cargo_args_specify_target, cargo_args_target_value, cargo_args_targets, first_cargo_subcommand,
 };
 
 /// Whether soldr should inject its Windows MSVC build target, given the two
@@ -86,6 +86,9 @@ fn known_cargo_build_target_inner(
     // Cargo's explicit --target always outranks CARGO_BUILD_TARGET.
     if let Some(target) = cargo_args_target_value(args) {
         return Some(target);
+    }
+    if cargo_args_targets(args).nth(1).is_some() {
+        return None;
     }
     if let Some(target) = defaulted_target {
         return Some(target.to_string());
@@ -337,6 +340,11 @@ fn resolve_active_target_triple(
     args: &[String],
     explicit_target: Option<&str>,
 ) -> Result<String, SoldrError> {
+    if cargo_args_targets(args).nth(1).is_some() {
+        if let Some(target) = explicit_target {
+            return Ok(target.to_owned());
+        }
+    }
     let env_target = std::env::var_os("CARGO_BUILD_TARGET")
         .and_then(|target| target.to_str().map(str::to_string));
     if let Some(target) =

@@ -419,6 +419,8 @@ def stage_release_binaries(
     Never stages a macOS ``.dSYM`` and never carries an already-split Linux
     debug sidecar -- see the module docstring and :func:`stage_debug_symbols`,
     which strips the Linux binaries staged here in place as a second pass.
+    The wheel packer consumes the staged `soldr` after symbol extraction
+    and, on Windows, Authenticode signing.
     """
     suffix = binary_suffix(target)
     source = release_dir / f"soldr{suffix}"

@@ -81,6 +81,9 @@ async fn run_cargo_shorthand(
     let mut cargo_args = Vec::with_capacity(tool_args.len() + 1);
     cargo_args.push(verb.to_string());
     cargo_args.extend(tool_args.iter().cloned());
+    if let Some(code) = run_separate_clippy_targets(&mut cargo_args, flags)? {
+        guarded_exit(code);
+    }
     let cargo_args = crate::target_lifecycle::prepare_cargo_invocation(cargo_args).await?;
     if inject_msvc_host_env {
         // soldr#1105: bare-verb dispatch must also pre-inject
