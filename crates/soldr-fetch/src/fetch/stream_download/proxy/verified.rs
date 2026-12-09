@@ -37,6 +37,7 @@ pub(super) async fn serve_digest(
     req: &Req<'_>,
     expect: &Expect,
     index: bool,
+    peer_authority: bool,
 ) -> io::Result<()> {
     let go_key = matches!(expect, Expect::GoH1 { .. })
         .then(|| format!("go-sum|{}|{}", req.url, expect.encode()));
@@ -66,7 +67,9 @@ pub(super) async fn serve_digest(
     let outcome = loop {
         let cell = Arc::clone(inner.inflight.lock().entry(key.clone()).or_default());
         let outcome = cell
-            .get_or_init(|| fetch_and_store(inner, req, expect, &mut private_response))
+            .get_or_init(|| {
+                fetch_verified(inner, req, expect, peer_authority, &mut private_response)
+            })
             .await
             .clone();
         {
@@ -140,6 +143,60 @@ async fn serve_temporary(
     let file = temp.reopen()?;
     let length = file.metadata()?.len();
     serve_file(inner, socket, req, (file, length), BlobSource::Temporary).await
+}
+
+async fn fetch_verified(
+    inner: &Inner,
+    req: &Req<'_>,
+    expect: &Expect,
+    peer_authority: bool,
+    private_response: &mut Option<Response>,
+) -> Result<VerifiedBlob, u16> {
+    let (Some(peer), Expect::Sha256(digest)) = (&inner.peer, expect) else {
+        return fetch_and_store(inner, req, expect, private_response).await;
+    };
+    if !peer_authority || req.cache != inner.store || !req.cache_available {
+        return fetch_and_store(inner, req, expect, private_response).await;
+    }
+
+    let dir = req.cache.join("tmp");
+    let first_byte = tokio::sync::Notify::new();
+    let peer_fetch = peer.fetch(inner, digest, &dir, MAX_BLOB_BYTES, &first_byte);
+    tokio::pin!(peer_fetch);
+    let peer_result = tokio::select! {
+        biased;
+        result = &mut peer_fetch => result,
+        _ = first_byte.notified() => (&mut peer_fetch).await,
+        _ = tokio::time::sleep(peer.hedge_delay()) => {
+            let upstream = fetch_and_store(inner, req, expect, private_response);
+            tokio::pin!(upstream);
+            tokio::select! {
+                result = &mut peer_fetch => {
+                    if result.is_none() {
+                        return upstream.await;
+                    }
+                    result
+                }
+                result = &mut upstream => {
+                    if result.is_ok() {
+                        inner.stats.peer_hedge_wins.fetch_add(1, Ordering::Relaxed);
+                        return result;
+                    }
+                    let peer_result = peer_fetch.await;
+                    if peer_result.is_none() {
+                        return result;
+                    }
+                    peer_result
+                }
+            }
+        }
+    };
+    if let Some((temp, length, publish)) = peer_result {
+        inner.stats.peer_hits.fetch_add(1, Ordering::Relaxed);
+        inner.stats.peer_bytes.fetch_add(length, Ordering::Relaxed);
+        return publish_verified(inner, req, temp, digest.to_owned(), length, publish).await;
+    }
+    fetch_and_store(inner, req, expect, private_response).await
 }
 
 /// One upstream GET into a temp file, renamed to its sha256 blob only when
@@ -227,12 +284,23 @@ async fn fetch_and_store(
         );
         return Err(502);
     }
+    publish_verified(inner, req, temp, digest, upstream, publish).await
+}
+
+async fn publish_verified(
+    inner: &Inner,
+    req: &Req<'_>,
+    temp: tempfile::NamedTempFile,
+    digest: String,
+    length: u64,
+    publish: bool,
+) -> Result<VerifiedBlob, u16> {
     let blob = blob_path(&req.cache, &digest);
     if !publish || std::fs::create_dir_all(blob.parent().unwrap_or(&req.cache)).is_err() {
         return Ok(VerifiedBlob::Temporary(Arc::new(temp)));
     }
     if let Some(&max_bytes) = inner.routes.quotas.tiers.get(req.tier()) {
-        quota::warn_overage(req.tier(), upstream, max_bytes);
+        quota::warn_overage(req.tier(), length, max_bytes);
     }
     let fallback = persist_verified(temp, blob).await.map_err(|_| 502_u16)?;
     if let Some(temp) = fallback {

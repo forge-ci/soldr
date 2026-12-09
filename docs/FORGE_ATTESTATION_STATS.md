@@ -51,4 +51,8 @@ Set `FORGE_ATTESTATION_STATS_ORIGIN` and `FORGE_ATTESTATION_STATS_READ_TOKEN` on
 
 `soldr remote serve` writes an atomic JSON snapshot of active sessions, their current pipeline stage (`lock`, `prepare`, `command`, `postprocess`, `publish`), outbox delivery status, recent completions, and a bounded, secret-scrubbed rolling tail of stdout and stderr lines. By default the snapshot lives at `<root>/attestation-live.json`; set `SOLDR_ATTESTATION_LIVE_SNAPSHOT` to an explicit path (for example `/run/forge-attestation/paired-worker.json`) to publish it with mode `0644` for a read-only host metrics agent. The worker strips `SOLDR_ATTESTATION_LIVE_SNAPSHOT` alongside the stats tokens before spawning build commands.
 
+The snapshot's `slot_limit` is the number of [warm slots](REMOTE_BUILD.md#session-manifests-and-warm-slots) the worker allocates up to: the `remote serve --slots N` override, or the count calculated from the runner volume. It is the same value slot allocation enforces. The field is absent when `--slots 0` turns warm slots off. Each active session lists the `slot` it holds once it has one.
+
+The worker also rewrites the snapshot every 30 seconds while idle, so `observed_unix_ms` shows whether the worker is still running.
+
 `GET /v1/attestations/stats` preserves schema version 1 and also includes `lock_ms`, `preparation_ms`, and `postprocessing_ms` percentiles plus a bounded `recent` list of display-safe completion summaries from the window. Existing SQLite databases migrate in place on open.

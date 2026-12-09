@@ -13,7 +13,7 @@ use crate::remote_build::access::SessionAccess;
 use crate::remote_build::attestation_v2::{AttestationSigner, ATTESTATION_KEY_ENV};
 use crate::remote_build::auth::RunnerAuth;
 use crate::remote_build::wire::{self, Fetch};
-use crate::remote_build::{artifacts, control, retention};
+use crate::remote_build::{artifacts, control, retention, slots};
 
 #[derive(Clone)]
 struct RunnerState {
@@ -66,7 +66,13 @@ pub(in crate::remote_build) async fn serve_with_attestation_key(
         signer.public_key_hex(),
         signer.key_id()
     );
-    let live = LiveTracker::new(&root);
+    let published_slot_limit =
+        slots::effective_limit(&canonical_root, slot_limit).unwrap_or_else(|error| {
+            eprintln!("soldr remote: slot limit is not published: {error}");
+            None
+        });
+    let live = LiveTracker::new(&root, published_slot_limit);
+    live.start_heartbeat();
     outbox::start(&root, Arc::clone(&live));
     retention::maintain(canonical_root.clone());
     let state = RunnerState {

@@ -131,6 +131,7 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     "purge-targets", // alias of `gc`
     "attestation",
     "proxy",
+    "tailnet",
     "remote",
     "sign",
     "pair",

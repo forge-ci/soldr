@@ -186,6 +186,16 @@ fn disk_reserve(total: u64) -> u64 {
     (total / 20).max(MINIMUM_FREE)
 }
 
+/// The warm-slot count [`Lease::acquire`] enforces under `configured`; `None` when `--slots 0` turns slots off.
+pub(super) fn effective_limit(root: &Path, configured: Option<u32>) -> io::Result<Option<u32>> {
+    match configured {
+        Some(0) => Ok(None),
+        Some(limit) => Ok(Some(limit)),
+        None => kernal_api::platform::resources::total_space(root)
+            .map(|total| Some(auto_slot_limit(total))),
+    }
+}
+
 fn auto_slot_limit(total: u64) -> u32 {
     (total / BYTES_PER_AUTO_SLOT).clamp(1, 1024) as u32
 }
@@ -373,6 +383,18 @@ mod tests {
         assert_eq!(auto_slot_limit(8 * GIB), 1);
         assert_eq!(auto_slot_limit(2 * 1024 * GIB), 64);
         assert_eq!(auto_slot_limit(u64::MAX), 1024);
+    }
+
+    #[test]
+    fn effective_limit_matches_what_acquire_enforces() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(effective_limit(root.path(), Some(0)).unwrap(), None);
+        assert_eq!(effective_limit(root.path(), Some(7)).unwrap(), Some(7));
+        let total = kernal_api::platform::resources::total_space(root.path()).unwrap();
+        assert_eq!(
+            effective_limit(root.path(), None).unwrap(),
+            Some(auto_slot_limit(total))
+        );
     }
 
     #[test]

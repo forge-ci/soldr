@@ -264,7 +264,7 @@ fn blobs(store: &Path) -> Vec<Blob> {
     blobs
 }
 
-fn entries(store: &Path, kind: &str) -> Vec<Blob> {
+pub(super) fn entries(store: &Path, kind: &str) -> Vec<Blob> {
     let mut paths = Vec::new();
     files(&store.join(kind), &mut paths);
     paths

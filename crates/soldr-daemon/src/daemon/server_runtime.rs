@@ -577,6 +577,7 @@ async fn finish_graceful_shutdown(
     // any other shutdown work so pending writes flush through.
     shutdown_phase("shutdown-phase-compile-service");
     shutdown_compile_service(state).await;
+    shutdown_phase("shutdown-phase-durability");
     if let Err(error) = soldr_platform::durability::flush_process().await {
         tracing::warn!("daemon durability drain failed: {error}");
     }

@@ -371,7 +371,11 @@ def test_host_validation_publishes_output_before_cache_shutdown() -> None:
     assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload
     assert workflow.index(validation) < workflow.index(upload) < workflow.index(stop)
     assert "timeout-minutes: 2" in stop
-    assert "cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30" in stop
+    assert 'time -p "$source_soldr" cache shutdown' in stop
+    assert "--no-depgraph-save --shutdown-timeout-seconds 30 --json" in stop
+    assert 'time -p "$source_soldr" broker remove' in stop
+    assert "/proc/pressure/io" in stop
+    assert "shutdown-phase-" in stop
 
 
 def test_the_journal_report_runs_between_the_index_and_the_upload() -> None:
@@ -611,3 +615,21 @@ def test_build_log_upload_uses_v7_and_skips_green_runs() -> None:
         "if: (failure() || cancelled()) && steps.host_ci_cache.outcome == 'success'"
         in body
     )
+
+
+def test_the_host_lane_does_not_export_an_ignored_soldr_linker() -> None:
+    """soldr#4622: the lane links through soldr's managed gcc driver.
+
+    `soldr build` puts the managed gcc in `CARGO_TARGET_<T>_LINKER`, so a
+    `SOLDR_LINKER=fast` from setup-soldr's default was ignored with a warning
+    on every stage. rustc already passes `-fuse-ld=lld` to that driver, which
+    runs the runner's `ld.lld`: `fast` would select the same linker. The lane
+    opts out instead of exporting a setting that does nothing.
+    """
+    body = _step_body(
+        WORKFLOW.read_text(encoding="utf-8"), "Setup pinned soldr toolchain"
+    )
+    assert re.search(r"^\s+linker: platform-default\s*$", body, re.M), (
+        "the setup-soldr step must pass `linker: platform-default` (soldr#4622)"
+    )
+    assert "soldr#4622" in body
