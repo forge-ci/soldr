@@ -54,6 +54,8 @@
       "modules": [
         "cli_cache",
         "cli_cache_prune",
+        "cli_cache_snapshot",
+        "cli_cache_snapshot_scale",
         "cli_cache_trim",
         "cli_gc",
         "cli_gc_auto_sweep",
@@ -64,6 +66,7 @@
         "cli_gc_rustup_purge",
         "cli_gc_target",
         "cook_auto_gc",
+        "fjall_kv_metadata",
         "out_dir_cross_worktree"
       ],
       "disposition": "native-linux-once",
@@ -137,6 +140,7 @@
         "cli_cook",
         "cli_dylint_cook",
         "cook_hydrate_preflight",
+        "cook_hydrate_reflink",
         "cook_writes_index",
         "daemon_cook_index"
       ],
@@ -235,6 +239,20 @@
       ],
       "disposition": "target-replay",
       "reason": "Windows waits for replay children and must preserve their failure diagnostics without an invented Soldr fault."
+    },
+    {
+      "id": "perf-linux-once",
+      "package": "soldr-cli",
+      "binary": "perf",
+      "modules": [
+        "daemon_exclusive_db_perf",
+        "fjall_kv_perf",
+        "snapshot_plane_perf",
+        "snapshot_scale_perf",
+        "state_db_purge_perf"
+      ],
+      "disposition": "native-linux-once",
+      "reason": "Explicit-only performance proof benchmarks are ignored by default and run only on canonical Linux hosts."
     },
     {
       "id": "replay-guard-linux-once",
