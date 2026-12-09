@@ -22,7 +22,10 @@ pub use readiness::{
     START_STATUS_READY_TIMEOUT, STATUS_RETIRING_RETRY_TIMEOUT,
 };
 #[cfg(test)]
-pub(crate) use readiness::{status_with_retiring_retry, status_with_retiring_retry_and_liveness};
+pub(crate) use readiness::{
+    status_after_negotiated_route_with_liveness, status_with_retiring_retry,
+    status_with_retiring_retry_and_liveness,
+};
 pub(crate) use root_ownership::root_owner_lock_path;
 pub use root_ownership::{RootAcquireOutcome, RootOwnershipGuard};
 #[cfg(test)]

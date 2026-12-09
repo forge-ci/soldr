@@ -169,6 +169,9 @@ impl BrokerState {
         frame: Frame,
         peer: running_process::broker::server::PeerIdentity,
     ) -> HelloReply {
+        if let Ok(hello) = Hello::decode(frame.payload.as_slice()) {
+            prune_dead_or_zombie_route(&self.registry, &hello.service_name);
+        }
         let router = HelloRouter::with_lifecycle_monitor(&self.loader, &self.registry)
             .with_spawn_coordinator(&self.spawn_coordinator)
             .with_backend_launcher(&self.launcher);
@@ -213,6 +216,7 @@ impl BrokerState {
     fn private_control_endpoint_for_service(&self, service_name: &str) -> Option<String> {
         let debug = broker_debug_enabled();
         let started = Instant::now();
+        prune_dead_or_zombie_route(&self.registry, service_name);
         {
             let mut registry = self
                 .registry
@@ -925,73 +929,6 @@ fn duplicate_handoff_stream(
     stream: &interprocess::local_socket::tokio::Stream,
 ) -> io::Result<interprocess::local_socket::Stream> {
     crate::platform::ipc::broker::duplicate_stream(stream)
-}
-
-fn validate_client_host(request: &Frame) -> Option<HelloReply> {
-    let hello = match Hello::decode(request.payload.as_slice()) {
-        Ok(hello) => hello,
-        Err(_) => {
-            return Some(refused(
-                ErrorCode::ErrorPeerRejected,
-                "malformed broker Hello",
-                0,
-            ));
-        }
-    };
-    if hello.peer_attestation_nonce.is_empty() {
-        return Some(refused(
-            ErrorCode::ErrorPeerRejected,
-            "broker Hello omitted machine/boot attestation for the shared home",
-            0,
-        ));
-    }
-    let client = match ClientHostAttestation::decode(hello.peer_attestation_nonce.as_slice()) {
-        Ok(attestation) => attestation,
-        Err(_) => {
-            return Some(refused(
-                ErrorCode::ErrorPeerRejected,
-                "soldr Hello carried a malformed machine/boot attestation",
-                0,
-            ));
-        }
-    };
-    let local = running_process::broker::host_identity::current();
-    if client.machine_id != local.machine_id || client.boot_id != local.boot_id {
-        let mut reply = refused(
-            ErrorCode::ErrorPeerRejected,
-            "shared Soldr home points at a broker from another machine or boot; use a machine-local home",
-            0,
-        );
-        if let Some(hello_reply::Result::Refused(ref mut detail)) = reply.result {
-            detail
-                .details
-                .insert("client_machine_id".into(), client.machine_id);
-            detail
-                .details
-                .insert("broker_machine_id".into(), local.machine_id);
-            detail
-                .details
-                .insert("client_boot_id".into(), client.boot_id);
-            detail
-                .details
-                .insert("broker_boot_id".into(), local.boot_id);
-        }
-        return Some(reply);
-    }
-    None
-}
-
-fn refused(code: ErrorCode, reason: impl Into<String>, retry_after_ms: u64) -> HelloReply {
-    HelloReply {
-        result: Some(hello_reply::Result::Refused(Refused {
-            reason: reason.into(),
-            daemon_min_protocol: PROTOCOL_VERSION,
-            daemon_max_protocol: PROTOCOL_VERSION,
-            code: code as i32,
-            details: Default::default(),
-            retry_after_ms,
-        })),
-    }
 }
 
 include!("broker_server_io.rs");

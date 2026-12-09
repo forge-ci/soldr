@@ -248,3 +248,44 @@ fn other_rate_limited_refusals_keep_the_server_hint() {
         1_000
     );
 }
+
+#[test]
+fn wait_for_dead_or_zombie_route_prune_waits_for_reap_and_bounds_on_budget() {
+    // 1. Live route (no dead PID) returns on the first check without sleeping.
+    let mut checks = 0usize;
+    wait_for_dead_or_zombie_route_prune(
+        || {
+            checks += 1;
+            None
+        },
+        Duration::from_millis(200),
+        Duration::from_millis(5),
+    );
+    assert_eq!(checks, 1);
+
+    // 2. Zombie PID that gets reaped on the third poll stops immediately once pruned.
+    let mut checks = 0usize;
+    wait_for_dead_or_zombie_route_prune(
+        || {
+            checks += 1;
+            (checks < 3).then_some(4242)
+        },
+        Duration::from_millis(500),
+        Duration::from_millis(5),
+    );
+    assert_eq!(checks, 3);
+
+    // 3. Unreapable zombie is bounded by the wait budget.
+    let mut checks = 0usize;
+    let started = Instant::now();
+    wait_for_dead_or_zombie_route_prune(
+        || {
+            checks += 1;
+            Some(4242)
+        },
+        Duration::from_millis(40),
+        Duration::from_millis(5),
+    );
+    assert!(checks >= 2);
+    assert!(started.elapsed() >= Duration::from_millis(35));
+}

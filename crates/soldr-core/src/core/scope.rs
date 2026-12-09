@@ -119,11 +119,9 @@ pub fn lower_toolchain_dir_in(lower: &Path, channel: &str, host: &str) -> Option
     .find(|dir| dir.join(LOWER_TOOLCHAIN_STAMP).is_file())
 }
 
-/// Is `component` installed in the stamped lower toolchain `dir`? Reads
-/// rustup's `lib/rustlib/components` list, whose entries are
-/// `<component>-<target>` (or the bare component name).
+/// Does rustup's `lib/rustlib/components` manifest list `component`?
 #[must_use]
-pub fn lower_toolchain_has_component(dir: &Path, component: &str) -> bool {
+pub fn toolchain_manifest_has_component(dir: &Path, component: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(dir.join("lib").join("rustlib").join("components"))
     else {
         return false;
@@ -135,6 +133,73 @@ pub fn lower_toolchain_has_component(dir: &Path, component: &str) -> bool {
             || line == wanted
             || line.starts_with(&format!("{wanted}-"))
     })
+}
+
+/// Does the on-disk payload for `component` exist inside `toolchain_dir` for
+/// `host` (soldr#4687)?
+///
+/// Rustup's `lib/rustlib/components` manifest is only a claim: a concurrent or
+/// interrupted component unpack can leave the manifest entry present while the
+/// actual files are missing. Unknown components fall back to `true` so callers
+/// checking other components rely on the manifest entry.
+#[must_use]
+pub fn component_payload_present(toolchain_dir: &Path, host: &str, component: &str) -> bool {
+    match component.trim_end_matches("-preview") {
+        "rustc-dev" => {
+            let lib_dir = toolchain_dir
+                .join("lib")
+                .join("rustlib")
+                .join(host)
+                .join("lib");
+            let Ok(entries) = std::fs::read_dir(&lib_dir) else {
+                return false;
+            };
+            let mut has_data_structures = false;
+            let mut has_driver = false;
+            for entry in entries.filter_map(Result::ok) {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("librustc_data_structures-") && name.ends_with(".rmeta") {
+                    has_data_structures = true;
+                }
+                if name.starts_with("librustc_driver-") || name.starts_with("rustc_driver-") {
+                    has_driver = true;
+                }
+                if has_data_structures && has_driver {
+                    return true;
+                }
+            }
+            false
+        }
+        "rust-src" => toolchain_dir
+            .join("lib")
+            .join("rustlib")
+            .join("src")
+            .join("rust")
+            .join("library")
+            .join("core")
+            .join("src")
+            .join("lib.rs")
+            .is_file(),
+        "llvm-tools" => {
+            let bin_dir = toolchain_dir
+                .join("lib")
+                .join("rustlib")
+                .join(host)
+                .join("bin");
+            bin_dir.join("llvm-objcopy").is_file() || bin_dir.join("llvm-objcopy.exe").is_file()
+        }
+        _ => true,
+    }
+}
+
+/// Is `component` installed in the stamped lower toolchain `dir` for `host`?
+/// Requires BOTH the `lib/rustlib/components` manifest entry AND the on-disk
+/// component payload (soldr#4687).
+#[must_use]
+pub fn lower_toolchain_has_component(dir: &Path, host: &str, component: &str) -> bool {
+    toolchain_manifest_has_component(dir, component)
+        && component_payload_present(dir, host, component)
 }
 
 /// Is the `rust-std` for `target` installed in the stamped lower toolchain?
@@ -427,10 +492,88 @@ mod tests {
             "rustc-x86_64-unknown-linux-gnu\nllvm-tools-x86_64-unknown-linux-gnu\n",
         )
         .unwrap();
-        assert!(lower_toolchain_has_component(&dir, "rustc"));
-        assert!(lower_toolchain_has_component(&dir, "llvm-tools-preview"));
-        assert!(!lower_toolchain_has_component(&dir, "clippy"));
+        let host = "x86_64-unknown-linux-gnu";
+        assert!(lower_toolchain_has_component(&dir, host, "rustc"));
+        assert!(
+            !lower_toolchain_has_component(&dir, host, "llvm-tools-preview"),
+            "manifest claim without llvm-objcopy payload must not count as installed"
+        );
+        let llvm_bin = dir.join("lib/rustlib").join(host).join("bin");
+        std::fs::create_dir_all(&llvm_bin).unwrap();
+        std::fs::write(llvm_bin.join("llvm-objcopy"), b"").unwrap();
+        assert!(lower_toolchain_has_component(
+            &dir,
+            host,
+            "llvm-tools-preview"
+        ));
+        assert!(!lower_toolchain_has_component(&dir, host, "clippy"));
         assert!(lower_toolchain_has_target(&dir, "wasm32-unknown-unknown"));
         assert!(!lower_toolchain_has_target(&dir, "aarch64-apple-darwin"));
+    }
+
+    /// RED -> GREEN for soldr#4687: a toolchain whose `lib/rustlib/components`
+    /// lists `rustc-dev` / `rust-src` / `llvm-tools-preview` without their
+    /// on-disk payload files must fail `component_payload_present` and
+    /// `lower_toolchain_has_component`, and pass once those files exist.
+    #[test]
+    fn component_payload_verification_catches_poisoned_manifest_claims() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("toolchains").join("nightly-2026-08-15");
+        let host = "x86_64-unknown-linux-gnu";
+        std::fs::create_dir_all(dir.join("lib/rustlib")).unwrap();
+        std::fs::write(
+            dir.join("lib/rustlib/components"),
+            format!("rustc-dev-{host}\nrust-src\nllvm-tools-preview-{host}\n"),
+        )
+        .unwrap();
+
+        // Poisoned manifest: entries present, payloads absent.
+        assert!(!component_payload_present(&dir, host, "rustc-dev"));
+        assert!(!lower_toolchain_has_component(&dir, host, "rustc-dev"));
+        assert!(!component_payload_present(&dir, host, "rust-src"));
+        assert!(!lower_toolchain_has_component(&dir, host, "rust-src"));
+        assert!(!component_payload_present(&dir, host, "llvm-tools-preview"));
+        assert!(!lower_toolchain_has_component(
+            &dir,
+            host,
+            "llvm-tools-preview"
+        ));
+        // Unknown components fall back to the manifest check.
+        assert!(component_payload_present(&dir, host, "clippy"));
+
+        // Partial rustc-dev (only rustc_data_structures, no rustc_driver) still fails.
+        let host_lib = dir.join("lib/rustlib").join(host).join("lib");
+        std::fs::create_dir_all(&host_lib).unwrap();
+        std::fs::write(host_lib.join("librustc_data_structures-abc123.rmeta"), b"").unwrap();
+        assert!(!component_payload_present(&dir, host, "rustc-dev"));
+        assert!(!lower_toolchain_has_component(&dir, host, "rustc-dev"));
+
+        // Adding rustc_driver completes rustc-dev.
+        std::fs::write(host_lib.join("librustc_driver-abc123.so"), b"").unwrap();
+        assert!(component_payload_present(&dir, host, "rustc-dev"));
+        assert!(lower_toolchain_has_component(&dir, host, "rustc-dev"));
+
+        // Windows-style rustc_driver-*.dll also satisfies rustc-dev.
+        std::fs::remove_file(host_lib.join("librustc_driver-abc123.so")).unwrap();
+        std::fs::write(host_lib.join("rustc_driver-abc123.dll"), b"").unwrap();
+        assert!(component_payload_present(&dir, host, "rustc-dev"));
+        assert!(lower_toolchain_has_component(&dir, host, "rustc-dev"));
+
+        // Completing rust-src and llvm-tools-preview passes both checks.
+        let core_src = dir.join("lib/rustlib/src/rust/library/core/src");
+        std::fs::create_dir_all(&core_src).unwrap();
+        std::fs::write(core_src.join("lib.rs"), b"").unwrap();
+        assert!(component_payload_present(&dir, host, "rust-src"));
+        assert!(lower_toolchain_has_component(&dir, host, "rust-src"));
+
+        let host_bin = dir.join("lib/rustlib").join(host).join("bin");
+        std::fs::create_dir_all(&host_bin).unwrap();
+        std::fs::write(host_bin.join("llvm-objcopy.exe"), b"").unwrap();
+        assert!(component_payload_present(&dir, host, "llvm-tools-preview"));
+        assert!(lower_toolchain_has_component(
+            &dir,
+            host,
+            "llvm-tools-preview"
+        ));
     }
 }

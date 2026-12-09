@@ -431,6 +431,41 @@ fn register_daemon_service(
     Ok(installed)
 }
 
+/// Negotiate a broker route and wait for that daemon to become status-ready.
+///
+/// If `status_after_negotiated_route` returns `ClientError::NotRunning` (for
+/// instance when the broker returned a just-killed daemon route during a
+/// zombie-reap race), re-negotiate once within the remaining `budget`.
+pub(crate) fn negotiate_and_await_daemon_route<R, N, S, E>(
+    budget: std::time::Duration,
+    mut negotiate: N,
+    mut await_status: S,
+    format_status_error: E,
+) -> Result<(), SoldrError>
+where
+    N: FnMut(std::time::Duration) -> Result<R, SoldrError>,
+    S: FnMut(&R) -> Result<(), crate::daemon::lifecycle::NegotiatedRouteError>,
+    E: Fn(crate::daemon::lifecycle::NegotiatedRouteError) -> SoldrError,
+{
+    let started = std::time::Instant::now();
+    for attempt in 0..2 {
+        let remaining = budget.saturating_sub(started.elapsed());
+        let ready_route = negotiate(remaining)?;
+        match await_status(&ready_route) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if attempt == 0
+                    && matches!(err.error, crate::daemon::client::ClientError::NotRunning)
+                    && !budget.saturating_sub(started.elapsed()).is_zero() =>
+            {
+                continue;
+            }
+            Err(err) => return Err(format_status_error(err)),
+        }
+    }
+    unreachable!("negotiate_and_await_daemon_route always returns on attempt 0 or 1")
+}
+
 /// Ask the broker to launch (or adopt) the daemon route for `service_name`
 /// and wait until that daemon answers status.
 fn await_daemon_route(
@@ -439,25 +474,31 @@ fn await_daemon_route(
     service_name: &str,
     budget: std::time::Duration,
 ) -> Result<(), SoldrError> {
-    let ready_route =
-        crate::session_transport::ensure_broker_route(service_name, budget).map_err(|err| {
+    negotiate_and_await_daemon_route(
+        budget,
+        |remaining| {
+            crate::session_transport::ensure_broker_route(service_name, remaining).map_err(|err| {
+                SoldrError::Other(format!(
+                    "broker could not start soldr-daemon route {service_name}: {err}"
+                ))
+            })
+        },
+        |ready_route| {
+            crate::daemon::lifecycle::status_after_negotiated_route(
+                paths,
+                sock,
+                &ready_route.backend_pipe,
+                &ready_route.daemon_version,
+                crate::daemon::lifecycle::START_STATUS_READY_TIMEOUT,
+            )
+            .map(|_| ())
+        },
+        |err| {
             SoldrError::Other(format!(
-                "broker could not start soldr-daemon route {service_name}: {err}"
+                "broker route was published but soldr-daemon did not become status-ready: {err}"
             ))
-        })?;
-    crate::daemon::lifecycle::status_after_negotiated_route(
-        paths,
-        sock,
-        &ready_route.backend_pipe,
-        &ready_route.daemon_version,
-        crate::daemon::lifecycle::START_STATUS_READY_TIMEOUT,
+        },
     )
-    .map_err(|err| {
-        SoldrError::Other(format!(
-            "broker route was published but soldr-daemon did not become status-ready: {err}"
-        ))
-    })?;
-    Ok(())
 }
 
 /// Bring up the broker-owned daemon route without displacing any running
