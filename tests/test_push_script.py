@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import tomllib
 from pathlib import Path
 
@@ -98,6 +99,42 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
         else:
             index = args.index("--target")
             assert args[index + 1] == check.target
+
+
+def test_push_lint_pipelines_target_prep_and_isolates_failures(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.setenv("SOLDR_LINT_PARALLELISM", "1")
+    monkeypatch.delenv("CARGO_NET_OFFLINE", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    slow = "aarch64-apple-darwin"
+    ready = "aarch64-unknown-linux-musl"
+    ready_checked = threading.Event()
+    prepared = []
+    checked = []
+
+    def prepare(target, _print_lock):
+        prepared.append(target)
+        if target == slow:
+            assert ready_checked.wait(10), "slow prep blocked a ready check"
+            return 23
+        return 0
+
+    def check(step, *_args):
+        checked.append((step.tool, step.target))
+        if step.target == ready:
+            assert ("clippy", host) in checked
+            ready_checked.set()
+        return runner.RustLintResult(step, 0, 0.0, "")
+
+    monkeypatch.setattr(runner, "_prepare_target", prepare)
+    monkeypatch.setattr(runner, "_run_one", check)
+    plan = tuple(runner.rust_lint_commands([slow, ready], host))
+    assert runner._run_checks(plan, host) == 23
+    assert sorted(prepared) == sorted([slow, ready])
+    assert set(checked) == {
+        (tool, target) for tool in ("clippy", "dylint") for target in (host, ready)
+    }
 
 
 def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(

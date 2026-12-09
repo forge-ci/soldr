@@ -4,11 +4,9 @@ use std::io::Write;
 use tempfile::TempDir;
 
 #[test]
-fn cook_level_defaults_to_9_and_follows_soldr_zstd_level() {
-    // 9 packs a real obs-studio closure in 1.2 s at 53 MiB; 19 with the
-    // long window took 26 s for 38 MiB (soldr#4162).
-    assert_eq!(cook_zstd_level_from(None), 9);
-    assert_eq!(cook_zstd_level_from(Some(1)), 1);
+fn cook_level_defaults_to_3_and_follows_soldr_zstd_level() {
+    assert_eq!(cook_zstd_level_from(None), 3);
+    assert_eq!(cook_zstd_level_from(Some(9)), 9);
     assert_eq!(cook_zstd_level_from(Some(-3)), -3);
 }
 
@@ -281,6 +279,10 @@ fn verify_sha256_matches_packed_artifact() {
     write_file(&source.join("deps").join("libfoo-abc.rlib"), b"hello\n");
     let cook = dir.path().join("cook");
     let packed = pack_cook_archive(&source, &cook).expect("pack");
+    assert_eq!(
+        hash_file(&packed.path).expect("hash finished archive"),
+        (packed.sha256, packed.size_bytes)
+    );
     assert!(verify_sha256(&packed.path, &packed.sha256).expect("verify"));
     // Flip a byte → mismatch.
     let mut wrong = packed.sha256;

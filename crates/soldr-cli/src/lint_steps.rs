@@ -150,7 +150,6 @@ pub(crate) fn run_porcelain(
         .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
     let mut log = LintLog::create(&SoldrPaths::new()?, &cwd)?;
     let soldr = current_soldr_binary()?;
-    prepare_plan_targets(&steps)?;
     let host_triple = crate::pyo3_detect::host_triple();
     let mut outcomes = Vec::with_capacity(steps.len());
     let mut evidence = Vec::with_capacity(steps.len());
@@ -167,7 +166,7 @@ pub(crate) fn run_porcelain(
             }
             let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
             let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
-            if wave.len() > 1 && concurrency > 1 {
+            if wave.len() > 1 {
                 let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
                     &wave,
                     &soldr,
@@ -175,7 +174,7 @@ pub(crate) fn run_porcelain(
                     cache_enabled,
                     trust_inherited_soldr_env,
                     concurrency,
-                    false,
+                    crate::lint_steps_parallel::WaveMode::Standard(false),
                 )?;
                 let mut failed_mark = None;
                 for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
@@ -337,7 +336,6 @@ pub(crate) async fn run_planned_steps(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
-    prepare_plan_targets(&steps)?;
     let soldr = current_soldr_binary()?;
     let cwd = std::env::current_dir()
         .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
@@ -354,7 +352,7 @@ pub(crate) async fn run_planned_steps(
             }
             let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
             let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
-            if wave.len() > 1 && concurrency > 1 {
+            if wave.len() > 1 {
                 let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
                     &wave,
                     &soldr,
@@ -362,7 +360,7 @@ pub(crate) async fn run_planned_steps(
                     cache_enabled,
                     trust_inherited_soldr_env,
                     concurrency,
-                    true,
+                    crate::lint_steps_parallel::WaveMode::Standard(true),
                 )?;
                 let mut stderr = std::io::stderr().lock();
                 for result in &wave_outcome.results {

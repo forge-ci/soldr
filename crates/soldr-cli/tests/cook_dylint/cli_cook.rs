@@ -326,3 +326,42 @@ fn time_soldr(project: &std::path::Path, leading: &[&str], tail: &str) -> (Durat
     }
     (elapsed, output.status.success())
 }
+
+#[test]
+fn cook_builds_excluded_in_tree_dependency_without_chef() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let local = root.join("vendor/local");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(local.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n\
+         [workspace]\nexclude=['vendor/local']\n\
+         [dependencies]\nlocal={path='vendor/local'}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        local.join("Cargo.toml"),
+        "[package]\nname='local'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() { local::run(); }\n").unwrap();
+    let local_source = local.join("src/lib.rs");
+    let source = "pub fn run() {}\n";
+    std::fs::write(&local_source, source).unwrap();
+
+    let output = Command::new(common::soldr_bin())
+        .args(["--no-cache", "cook", "--no-index", "--no-trim"])
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("deps built from the real manifests"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(local_source).unwrap(), source);
+}

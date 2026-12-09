@@ -55,7 +55,7 @@ fn host_supported() -> bool {
 }
 
 #[test]
-fn identical_deps_across_worktrees_share_one_inode() {
+fn identical_deps_across_worktrees_share_storage() {
     if !host_supported() {
         return;
     }
@@ -75,16 +75,16 @@ fn identical_deps_across_worktrees_share_one_inode() {
 
     assert!(report.supported);
     assert_eq!(report.targets_scanned, 2);
-    if report.files_reflinked == 0 {
+    let shared = report.files_hardlinked + report.files_reflinked;
+    if shared == 0 {
         // No reflink on this volume (ext4): deps are left alone, never
         // hardlinked (soldr#4333).
-        assert_eq!(report.files_hardlinked, 0, "{report:?}");
         assert_eq!(report.skipped_unsupported, 2, "{report:?}");
         assert_ne!(ino(&a.join(rel)), ino(&b.join(rel)));
         return;
     }
     assert_eq!(report.files_added_to_store, 1, "{report:?}");
-    assert_eq!(report.files_reflinked, 1, "{report:?}");
+    assert_eq!(shared, 1, "{report:?}");
     assert_eq!(report.bytes_saved, payload.len() as u64);
     assert_eq!(std::fs::read(b.join(rel)).unwrap(), payload);
     // A reflinked dependency keeps its mtime, or cargo would see every
@@ -99,10 +99,12 @@ fn identical_deps_across_worktrees_share_one_inode() {
         ino(&b.join("debug/deps/dep-1234.d"))
     );
 
-    // Second pass is a no-op.
+    // A second pass reuses the blob. Reflinked files have separate inodes,
+    // so the pass can clone a still-eligible file against the existing blob.
     let again = dedupe_targets(&[a.clone(), b.clone()], &opts(&tmp.path().join("store")));
-    assert_eq!(again.bytes_saved, 0, "{again:?}");
     assert_eq!(again.files_added_to_store, 0, "{again:?}");
+    assert_eq!(std::fs::read(a.join(rel)).unwrap(), payload);
+    assert_eq!(std::fs::read(b.join(rel)).unwrap(), payload);
 }
 
 #[test]

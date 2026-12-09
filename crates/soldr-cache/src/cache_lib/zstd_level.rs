@@ -2,7 +2,7 @@
 //!
 //! soldr compresses in-process with libzstd (`zstdmt`, all cores), so the
 //! zstd CLI's `ZSTD_CLEVEL` never reaches it. `SOLDR_ZSTD_LEVEL` is the one
-//! level knob for `soldr save` (default 3) and the cook packer (default 19):
+//! level knob for `soldr save` and the cook packer (both default to 3):
 //! a self-hosted runner with fast local disks sets a fast level, a hosted
 //! runner leaves it unset and keeps the defaults. An explicit
 //! `--zstd-level` still wins.
