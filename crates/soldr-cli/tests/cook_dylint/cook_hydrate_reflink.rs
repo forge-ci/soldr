@@ -278,10 +278,13 @@ fn cross_worktree_plane2_cook_hydrate_reflink_e2e_and_gc() {
     // 5. Cargo in wt-b must report `Fresh cooked-dep` with ZERO build.rs reruns!
     let marker_b = root.join("build-rs-b.count");
     let out_b = Command::new(cargo_bin())
-        .args(["check", "--offline", "-v", "-p", "cooked-dep"])
+        .args(["check", "--color=never", "--offline", "-v", "-p", "cooked-dep"])
         .current_dir(&wt_b)
         .env("CARGO_HOME", &cargo_home)
+        .env("CARGO_TERM_COLOR", "never")
         .env("COOK_HYDRATE_BUILD_RS_MARKER", &marker_b)
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WRAPPER")
         .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
