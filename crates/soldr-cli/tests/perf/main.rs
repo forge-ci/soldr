@@ -12,5 +12,6 @@
 //! ```
 
 mod daemon_exclusive_db_perf;
+mod fjall_kv_perf;
 mod snapshot_plane_perf;
 mod state_db_purge_perf;
