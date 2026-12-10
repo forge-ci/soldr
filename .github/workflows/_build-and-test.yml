@@ -336,7 +336,7 @@ jobs:
       # phase 4) is retired: prooft pushes attest only rust/all/lint, so it
       # never matched and always fell back to these same restore-keys.
       - name: Restore Tier-2 zccache object store (soldr#3039)
-        if: env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_SEED_ZCCACHE == '1'
         id: zccache_unit_store
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -350,7 +350,7 @@ jobs:
             zccache-unit-v1-${{ inputs.target }}-
 
       - name: Attach restored Tier-2 zccache object store (soldr#4442)
-        if: env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_SEED_ZCCACHE == '1'
         shell: bash
         run: python3 .github/scripts/forge_env.py attach --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -417,7 +417,7 @@ jobs:
       # instead of invalidating it). Bumped to v2 because the key's semantics
       # changed (two more hashed globs), not just its inputs.
       - name: Restore Dylint libraries and analysis trees
-        if: env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_SEED_DYLINT == '1'
         id: dylint_trees
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -445,7 +445,7 @@ jobs:
       # step above already resolved) — not on lint sources, since the driver
       # and the prepared marker depend only on toolchain/tool identity.
       - name: Restore Dylint driver and prepared-plan marker
-        if: env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_SEED_DYLINT == '1'
         id: dylint_driver_cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -456,7 +456,7 @@ jobs:
           key: dylint-driver-v1-${{ inputs.target }}-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
 
       - name: Attach restored Dylint driver and prepared-plan marker (soldr#4442)
-        if: env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_SEED_DYLINT == '1'
         shell: bash
         run: python3 .github/scripts/forge_env.py attach --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -499,7 +499,7 @@ jobs:
         run: python3 .github/scripts/forge_env.py check-freshness
 
       - name: Attach restored Dylint trees to the node cache slot
-        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_FROM_ACTIONS == '1'
+        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_DYLINT == '1'
         shell: bash
         run: python3 .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
