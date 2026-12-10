@@ -9,6 +9,8 @@
     "FORGE_CACHE_ROOT",
     "FORGE_CACHE_WARM",
     "FORGE_COOK",
+    "FORGE_SEED_ZCCACHE",
+    "FORGE_SEED_DYLINT",
     "FORGE_SEED_FROM_ACTIONS",
     "FORGE_SAVE_TO_ACTIONS",
     "FORGE_REASON"
@@ -25,6 +27,8 @@
     "FORGE_CACHE_MODE",
     "FORGE_CACHE_WARM",
     "FORGE_COOK",
+    "FORGE_SEED_ZCCACHE",
+    "FORGE_SEED_DYLINT",
     "FORGE_SEED_FROM_ACTIONS",
     "FORGE_SAVE_TO_ACTIONS",
     "FORGE_REASON"
@@ -37,6 +41,8 @@
     "FORGE_CACHE_MODE": ["node", "actions", "none"],
     "FORGE_CACHE_WARM": ["0", "1"],
     "FORGE_COOK": ["on", "off"],
+    "FORGE_SEED_ZCCACHE": ["0", "1"],
+    "FORGE_SEED_DYLINT": ["0", "1"],
     "FORGE_SEED_FROM_ACTIONS": ["0", "1"],
     "FORGE_SAVE_TO_ACTIONS": ["0", "1"]
   }
