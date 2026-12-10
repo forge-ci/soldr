@@ -600,6 +600,9 @@ fn status_attempted_at(attempted_at_ms: i64) -> MaintenanceStatus {
         verdicts: ComponentOutcome::default(),
         legacy_zccache: ComponentOutcome::default(),
         toolchain_store: ComponentOutcome::default(),
+        dylint_libraries: ComponentOutcome::default(),
+        cargo_targets: ComponentOutcome::default(),
+        retired_versions: ComponentOutcome::default(),
         retired_store_bytes: None,
         retired_store_count: None,
         consecutive_full_deferrals: 0,
@@ -625,7 +628,7 @@ fn old_status_json_without_retired_and_starvation_fields_deserializes() {
     assert_eq!(decoded.consecutive_full_deferrals, 0);
 }
 
-fn completed_pass(attempted_at_ms: i64, usage_after_bytes: u64) -> MaintenanceStatus {
+pub(super) fn completed_pass(attempted_at_ms: i64, usage_after_bytes: u64) -> MaintenanceStatus {
     let mut status = status_attempted_at(attempted_at_ms);
     status.successful_at_ms = Some(attempted_at_ms);
     status.zccache = Some(disk_report(usage_after_bytes));
@@ -787,7 +790,8 @@ fn full_pass_markers_are_keyed_by_the_embedded_zccache_version() {
     assert!(full_attempt_marker_path(&paths).starts_with(&own));
 }
 
-fn store_test_daemon_identity() -> running_process::broker::backend_handle::DaemonProcess {
+pub(super) fn store_test_daemon_identity() -> running_process::broker::backend_handle::DaemonProcess
+{
     let endpoint = running_process::broker::protocol::Endpoint {
         namespace_id: "shared".into(),
         path: "soldr-maintenance-store-pass".into(),
