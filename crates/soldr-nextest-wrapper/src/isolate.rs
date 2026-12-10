@@ -51,7 +51,7 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// An outer `soldr --no-cache` exports `SOLDR_CACHE_ENABLED=0` for its own
 /// re-entries (soldr#4447); a test's nested soldr must not inherit it, or
 /// every cache-path assertion silently sees the cache disabled.
-const OUTER_SESSION_ENVS: [&str; 8] = [
+const OUTER_SESSION_ENVS: [&str; 9] = [
     "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
@@ -59,6 +59,7 @@ const OUTER_SESSION_ENVS: [&str; 8] = [
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
     "SOLDR_EXTRACT_CACHE_DIR",
+    "SOLDR_SHARED_TOOLS_DIR",
     "RUSTC_WRAPPER",
 ];
 

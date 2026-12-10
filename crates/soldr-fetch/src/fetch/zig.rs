@@ -80,13 +80,36 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     }
 
     let (asset, url) = zig_download_url(MANAGED_ZIG_VERSION)?;
+    let store = trust::PinnedChecksumStore::from_env()?;
+    let mode = trust::TrustMode::from_env();
+    let bin_dir = install_dir
+        .parent()
+        .ok_or_else(|| SoldrError::Other("zig install dir has no parent".into()))?;
+
+    // soldr#4744: when using the built-in Zig SHA-256 pin, route extraction
+    // through the host-shared extracted-tree store so distinct unscoped
+    // SOLDR_CACHE_DIR roots share one on-disk copy via hardlinks.
+    if store.lookup("zig", MANAGED_ZIG_VERSION, &asset).is_none() {
+        if let Some(expected_sha) = builtin_zig_sha256(MANAGED_ZIG_VERSION, &asset) {
+            return install_pinned_zig(
+                paths,
+                bin_dir,
+                &install_dir,
+                &asset,
+                &url,
+                expected_sha,
+                &store,
+                mode,
+            )
+            .await;
+        }
+    }
+
     eprintln!("soldr: fetching zig v{MANAGED_ZIG_VERSION} ({asset})...");
 
     let downloaded = download_zig_asset(&url).await?;
 
     let digest = downloaded.sha256();
-    let store = trust::PinnedChecksumStore::from_env()?;
-    let mode = trust::TrustMode::from_env();
     match verify_zig_download(&asset, digest, &store, mode)? {
         trust::VerifyOutcome::Verified { sha256 } => {
             eprintln!("soldr: trust: verified zig v{MANAGED_ZIG_VERSION} {asset} sha256={sha256}");
@@ -100,12 +123,99 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
         }
     }
 
-    let bin_dir = install_dir
-        .parent()
-        .ok_or_else(|| SoldrError::Other("zig install dir has no parent".into()))?;
     let dir = install_zig_archive(bin_dir, downloaded.path(), &asset)?;
     eprintln!("soldr: downloaded zig v{MANAGED_ZIG_VERSION}");
     Ok(dir)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares verified zig extraction state with ensure_zig"
+)]
+async fn install_pinned_zig(
+    paths: &SoldrPaths,
+    bin_dir: &Path,
+    install_dir: &Path,
+    asset: &str,
+    url: &str,
+    expected_sha: &str,
+    store: &trust::PinnedChecksumStore,
+    mode: trust::TrustMode,
+) -> Result<PathBuf, SoldrError> {
+    let dir_name = format!("zig-{MANAGED_ZIG_VERSION}");
+    let _lock = super::syslib_common::acquire_install_lock(bin_dir, &dir_name)?;
+    if let Some(dir) = completed_zig_dir(install_dir) {
+        return Ok(dir);
+    }
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        bin_dir,
+        &format!(".{dir_name}-staging-"),
+    )?;
+    super::extract_cache::pinned(
+        paths,
+        expected_sha,
+        "zig-archive/1",
+        asset,
+        staging.path(),
+        async |tree| {
+            eprintln!("soldr: fetching zig v{MANAGED_ZIG_VERSION} ({asset})...");
+            let downloaded = download_zig_asset(url).await?;
+            match verify_zig_download(asset, downloaded.sha256(), store, mode)? {
+                trust::VerifyOutcome::Verified { sha256 } => {
+                    eprintln!(
+                        "soldr: trust: verified zig v{MANAGED_ZIG_VERSION} {asset} sha256={sha256}"
+                    );
+                }
+                trust::VerifyOutcome::Unverified { sha256 } => {
+                    eprintln!(
+                        "soldr: trust: unverified zig v{MANAGED_ZIG_VERSION} {asset} sha256={sha256} (set {} to pin; run with {}=strict to require pins)",
+                        trust::CHECKSUMS_FILE_ENV_VAR,
+                        trust::TRUST_MODE_ENV_VAR
+                    );
+                }
+            }
+            extract_zig_tree(downloaded.path(), asset, tree)
+        },
+    )
+    .await?;
+    let resolved = managed_zig_binary_path(staging.path());
+    if !resolved.is_file() {
+        return Err(SoldrError::Archive(format!(
+            "zig binary not found after extract at {}",
+            resolved.display()
+        )));
+    }
+    std::fs::write(staging.path().join(".complete"), MANAGED_ZIG_VERSION)?;
+    let staging_path = staging.persist();
+    if let Err(error) = super::archive::promote_staged_tool_dir(&staging_path, install_dir) {
+        let _ = std::fs::remove_dir_all(&staging_path);
+        return Err(error);
+    }
+    eprintln!("soldr: downloaded zig v{MANAGED_ZIG_VERSION}");
+    completed_zig_dir(install_dir).ok_or_else(|| {
+        SoldrError::Archive(format!(
+            "zig install incomplete at {}",
+            install_dir.display()
+        ))
+    })
+}
+
+fn extract_zig_tree(archive: &Path, asset: &str, dest: &Path) -> Result<(), SoldrError> {
+    if asset.ends_with(".zip") {
+        extract_zip_tree(std::fs::File::open(archive)?, dest)?;
+    } else {
+        extract_tar_xz_tree(std::fs::File::open(archive)?, dest)?;
+    }
+    let resolved = managed_zig_binary_path(dest);
+    if !resolved.is_file() {
+        return Err(SoldrError::Archive(format!(
+            "zig binary not found after extract at {}",
+            resolved.display()
+        )));
+    }
+    let source = std::fs::metadata(&resolved)?.permissions();
+    crate::platform::fs::permissions::make_executable_from(&resolved, &source)?;
+    Ok(())
 }
 
 /// Verify a Zig download: a user pin (`SOLDR_CHECKSUMS_FILE`) wins, then the
