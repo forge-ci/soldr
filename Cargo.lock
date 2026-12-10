@@ -1882,7 +1882,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "kernal-api"
-version = "0.1.47"
+version = "0.1.48"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4269,7 +4269,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-agent"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "prost",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cache"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "prost",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "clap",
  "kernal-api",
@@ -4328,7 +4328,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-core"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4344,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-daemon"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4363,7 +4363,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-fetch"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "base64 0.22.1",
  "kernal-api",
@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-nextest-wrapper"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "soldr-core",
@@ -4394,7 +4394,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-platform"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "kernal-api",
  "libc",
@@ -5823,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "zccache"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -5866,7 +5866,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-artifact"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5884,7 +5884,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-audit"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "serde",
  "serde_json",
@@ -5894,7 +5894,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-cli-core"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bincode",
  "bytes",
@@ -5926,7 +5926,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compile-trace"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "zccache-audit",
  "zccache-core",
@@ -5934,7 +5934,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-compiler"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "clang",
  "kernal-api",
@@ -5947,7 +5947,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-core"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bincode",
  "dashmap",
@@ -5962,7 +5962,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-daemon-core"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "arc-swap",
  "bincode",
@@ -6000,7 +6000,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-depgraph"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bincode",
  "dashmap",
@@ -6020,7 +6020,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fingerprint"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "kernal-api",
  "rayon",
@@ -6035,7 +6035,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-fscache"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bincode",
  "dashmap",
@@ -6050,7 +6050,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-hash"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "kernal-api",
  "serde",
@@ -6058,7 +6058,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-ipc"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bytes",
  "dashmap",
@@ -6075,7 +6075,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-protocol"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "bytes",
  "kernal-api",
@@ -6090,7 +6090,7 @@ dependencies = [
 
 [[package]]
 name = "zccache-watcher"
-version = "1.15.28"
+version = "1.15.29"
 dependencies = [
  "kernal-api",
  "rayon",
