@@ -22,19 +22,19 @@ use std::time::{Duration, SystemTime};
 
 mod activity;
 mod build_safe_gc;
+mod eager_prune;
 mod persistence;
 mod retired_status;
 mod state_db_purge;
 mod toolchain_backfill;
 pub use activity::MaintenanceActivity;
 use persistence::{
-    atomic_write, filesystem_space, persist_status, read_last_full, read_last_full_attempt,
-    record_last_full, record_last_full_attempt, store_marker_dir, unix_millis,
+    atomic_write, filesystem_space, maintenance_dir, persist_status, read_last_full,
+    read_last_full_attempt, record_last_full, record_last_full_attempt, store_marker_dir,
+    unix_millis,
 };
 #[cfg(test)]
-use persistence::{
-    carry_forward_zccache_measurement, full_attempt_marker_path, full_marker_path, maintenance_dir,
-};
+use persistence::{carry_forward_zccache_measurement, full_attempt_marker_path, full_marker_path};
 
 pub const PRESSURE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub const FULL_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -123,6 +123,10 @@ pub struct MaintenanceStatus {
     /// Retired `<root>/v<X.Y.Z>` version directory GC outcome (soldr#4746).
     #[serde(default)]
     pub retired_versions: ComponentOutcome,
+    /// Eager keep-latest pruning of idle Cargo `target/` directories (soldr#3809).
+    /// Absent in status files written before this field existed.
+    #[serde(default)]
+    pub eager_prune: ComponentOutcome,
     /// Bytes held by retired embedded zccache version stores, measured before
     /// this pass swept them (soldr#3329). Retired stores sit beside the live
     /// store, so `zccache.usage_before_bytes` alone understates the footprint.
@@ -176,6 +180,7 @@ impl MaintenanceStatus {
             dylint_libraries: ComponentOutcome::default(),
             cargo_targets: ComponentOutcome::default(),
             retired_versions: ComponentOutcome::default(),
+            eager_prune: ComponentOutcome::default(),
             retired_store_bytes: None,
             retired_store_count: None,
             consecutive_full_deferrals: 0,
@@ -310,6 +315,7 @@ fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
             &status.dylint_libraries,
             &status.cargo_targets,
             &status.retired_versions,
+            &status.eager_prune,
         ]
         .iter()
         .all(|component| component.error.is_none())
@@ -369,6 +375,10 @@ async fn run_once_with_lease_state(
                 )
                 .await;
             }
+            // soldr#3809 / #4489: eager prune locks per target dir and never
+            // waits on host-wide `build_active`, so idle targets still prune
+            // while another checkout is actively building.
+            run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
             return RunOnceOutcome {
                 status,
                 lease_acquired: false,
@@ -416,6 +426,9 @@ async fn run_once_with_lease_state(
             )
         })
         .await;
+    // `maintenance_lease` is dropped before eager prune starts so per-target
+    // pruning never holds `root-maintenance.lock` (soldr#3809 / #4489).
+    run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
     match local {
         Ok(local) => apply_local_outcomes(context, kind, now, scheduled, local, &mut status),
         Err(error) => {
@@ -531,6 +544,33 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
             .map_err(|error| error.to_string())?;
     }
     Ok(status)
+}
+
+/// Build-safe, lease-free eager keep-latest prune pass (soldr#3809).
+async fn run_eager_prune_pass(
+    context: &MaintenanceContext,
+    now: SystemTime,
+    force: bool,
+    status: &mut MaintenanceStatus,
+) {
+    if !force && !eager_prune::is_due(&context.paths, now) {
+        return;
+    }
+    let paths = context.paths.clone();
+    let db_path = context.db_path.clone();
+    let shutdown = Arc::clone(&context.shutdown);
+    match context
+        .activity
+        .worker(None, move || {
+            eager_prune::run_if_due(&paths, &db_path, now, force, &|| shutdown.is_requested())
+        })
+        .await
+    {
+        Ok(outcome) => status.eager_prune = outcome,
+        Err(error) => {
+            status.eager_prune.error = Some(format!("eager_prune_worker_failed: {error}"));
+        }
+    }
 }
 
 /// Run the embedded store's disk pass and record its report or error.
