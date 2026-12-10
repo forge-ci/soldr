@@ -417,3 +417,156 @@ fn config_load_rejects_unknown_destructive_fields() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// Nested SOLDR_CACHE_DIR guard (soldr#4745).
+// ---------------------------------------------------------------------
+
+#[test]
+fn rejects_soldr_cache_dir_pointing_to_home_root_cache() {
+    let home_root = PathBuf::from("/synthetic-home/.soldr");
+    for candidate in [
+        home_root.join("cache"),
+        PathBuf::from("/synthetic-home/.soldr/cache/"),
+        PathBuf::from("/synthetic-home/.soldr/cache/."),
+        PathBuf::from("/synthetic-home/.soldr/sub/../cache"),
+    ] {
+        let error = match SoldrPaths::from_env_root_and_home(
+            Some(candidate.clone()),
+            Ok(home_root.clone()),
+        ) {
+            Ok(paths) => panic!(
+                "SOLDR_CACHE_DIR={} must be rejected, got root {}",
+                candidate.display(),
+                paths.root.display()
+            ),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("SOLDR_CACHE_DIR"),
+            "error must name SOLDR_CACHE_DIR: {message}"
+        );
+        assert!(
+            message.contains(&home_root.display().to_string()),
+            "error must name parent soldr root {}: {message}",
+            home_root.display()
+        );
+    }
+
+    // Pointing at the home root itself (or resolving back to it via `..`) still succeeds.
+    let direct =
+        SoldrPaths::from_env_root_and_home(Some(home_root.clone()), Ok(home_root.clone())).unwrap();
+    assert_eq!(direct.root, home_root);
+
+    let normalized_back = SoldrPaths::from_env_root_and_home(
+        Some(PathBuf::from("/synthetic-home/.soldr/cache/..")),
+        Ok(home_root.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        normalized_back.root,
+        Path::new("/synthetic-home/.soldr/cache/..")
+    );
+}
+
+#[test]
+fn rejects_soldr_cache_dir_pointing_to_existing_soldr_root_cache_subdir() {
+    let unrelated_home = PathBuf::from("/synthetic-home/.soldr");
+    let markers: &[(&str, bool)] = &[
+        ("state.sqlite3", false),
+        ("build-leases", true),
+        ("config.toml", false),
+        ("root-owner.lock", false),
+        ("v0.9.64", true),
+    ];
+
+    for (marker, is_dir) in markers {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let existing_root = temp.path().join("custom-soldr");
+        std::fs::create_dir_all(&existing_root).unwrap();
+        let marker_path = existing_root.join(marker);
+        if *is_dir {
+            std::fs::create_dir_all(&marker_path).unwrap();
+        } else {
+            std::fs::write(&marker_path, "").unwrap();
+        }
+        let nested_cache = existing_root.join("cache");
+
+        // Rejected both when home_root is unrelated and in headless mode (NoHomeDir).
+        for home_root in [Ok(unrelated_home.clone()), Err(SoldrError::NoHomeDir)] {
+            let error =
+                match SoldrPaths::from_env_root_and_home(Some(nested_cache.clone()), home_root) {
+                    Ok(paths) => panic!(
+                        "marker {marker} must reject SOLDR_CACHE_DIR={}, got {}",
+                        nested_cache.display(),
+                        paths.root.display()
+                    ),
+                    Err(error) => error,
+                };
+            let message = error.to_string();
+            assert!(
+                message.contains("SOLDR_CACHE_DIR"),
+                "marker {marker}: error must name SOLDR_CACHE_DIR: {message}"
+            );
+            assert!(
+                message.contains(&existing_root.display().to_string()),
+                "marker {marker}: error must name parent root {}: {message}",
+                existing_root.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_symlinked_soldr_cache_dir_pointing_to_home_root_cache() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let real_home = temp.path().join("real-home");
+    let home_root = real_home.join(".soldr");
+    std::fs::create_dir_all(&home_root).unwrap();
+
+    let link_home = temp.path().join("link-home");
+    if crate::platform::fs::links::create(&real_home.to_string_lossy(), &link_home, true).is_err() {
+        // Windows without Developer Mode / symlink privilege cannot create directory symlinks.
+        return;
+    }
+
+    let symlinked_cache = link_home.join(".soldr").join("cache");
+    let error =
+        match SoldrPaths::from_env_root_and_home(Some(symlinked_cache), Ok(home_root.clone())) {
+            Ok(paths) => panic!(
+                "symlinked home cache must be rejected, got {}",
+                paths.root.display()
+            ),
+            Err(error) => error,
+        };
+    let message = error.to_string();
+    assert!(
+        message.contains(&home_root.display().to_string()),
+        "error must name home soldr root {}: {message}",
+        home_root.display()
+    );
+}
+
+#[test]
+fn allows_soldr_cache_dir_named_cache_when_parent_is_not_a_soldr_root() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let unrelated_parent = temp.path().join("scratch");
+    std::fs::create_dir_all(unrelated_parent.join("vendor")).unwrap();
+    std::fs::create_dir_all(unrelated_parent.join("v1")).unwrap();
+    std::fs::write(unrelated_parent.join("notes.txt"), "unrelated").unwrap();
+
+    let cache_dir = unrelated_parent.join("cache");
+    let home_root = temp.path().join("home").join(".soldr");
+
+    let paths =
+        SoldrPaths::from_env_root_and_home(Some(cache_dir.clone()), Ok(home_root.clone())).unwrap();
+    assert_eq!(paths.root, cache_dir);
+
+    // `<HOME>/cache` (a sibling of `<HOME>/.soldr`, not inside `.soldr`) must also succeed.
+    let home_sibling_cache = temp.path().join("home").join("cache");
+    let sibling_paths =
+        SoldrPaths::from_env_root_and_home(Some(home_sibling_cache.clone()), Ok(home_root))
+            .unwrap();
+    assert_eq!(sibling_paths.root, home_sibling_cache);
+}
