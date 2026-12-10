@@ -331,12 +331,22 @@ pub(crate) fn print_maintenance_status(
         ("history", &status.history),
         ("pep517 targets", &status.pep517_targets),
         ("pep517 wheels", &status.pep517_wheels),
+        ("cargo targets", &status.cargo_targets),
+        ("dylint libraries", &status.dylint_libraries),
+        ("retired versions", &status.retired_versions),
         ("trash", &status.trash),
         ("workspace targets", &status.workspace_targets),
         ("daemon events", &status.daemon_events),
+        ("verdicts", &status.verdicts),
         ("legacy zccache", &status.legacy_zccache),
         ("toolchain store", &status.toolchain_store),
     ] {
+        if component.items_removed > 0 || component.bytes_reclaimed > 0 {
+            println!(
+                "  {name}: reclaimed={} bytes / {} items",
+                component.bytes_reclaimed, component.items_removed
+            );
+        }
         if let Some(error) = component.error.as_deref() {
             println!("  {name} error: {error}");
         }
