@@ -404,7 +404,7 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
 async fn checkpoints_only_at_explicit_boundaries() {
     use soldr_platform::durability::DurabilityMode;
 
-    if DurabilityMode::current() == DurabilityMode::Strict {
+    if DurabilityMode::current() != DurabilityMode::AsyncOnExit {
         return;
     }
 
@@ -439,4 +439,41 @@ async fn checkpoints_only_at_explicit_boundaries() {
     batcher.shutdown().await.unwrap();
     assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
     assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn durability_none_skips_wal_checkpoint_truncate_while_committing_rows() {
+    let prev = std::env::var_os("SOLDR_DURABILITY");
+    std::env::set_var("SOLDR_DURABILITY", "none");
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let wal = dir.path().join("state.sqlite3-wal");
+
+    let batcher = EventBatcher::start(path.clone());
+    for i in 0..200 {
+        batcher
+            .record(sample_event(77, &format!("crate-{i}"), Some(10)))
+            .await
+            .unwrap();
+    }
+    batcher.checkpoint().await.unwrap();
+
+    // Rows must be committed to SQLite while skipping PRAGMA wal_checkpoint(TRUNCATE).
+    let wal_len_after_checkpoint = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    let committed_before_shutdown = aggregate_session(&path, 77).unwrap().0;
+    batcher.shutdown().await.unwrap();
+    let committed_after_shutdown = aggregate_session(&path, 77).unwrap().0;
+
+    match prev {
+        Some(v) => std::env::set_var("SOLDR_DURABILITY", v),
+        None => std::env::remove_var("SOLDR_DURABILITY"),
+    }
+
+    assert!(
+        wal_len_after_checkpoint > 0,
+        "DurabilityMode::None must skip PRAGMA wal_checkpoint(TRUNCATE) on checkpoint"
+    );
+    assert_eq!(committed_before_shutdown, 200);
+    assert_eq!(committed_after_shutdown, 200);
 }

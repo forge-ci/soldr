@@ -351,6 +351,11 @@ impl SoldrZccacheService {
         self.inner.set_max_memory_bytes(max_memory_bytes);
     }
 
+    /// Whether embedded zccache checkpoints currently run `fsync` barriers (soldr#4742).
+    pub fn checkpoint_sync(&self) -> bool {
+        self.inner.checkpoint_sync()
+    }
+
     /// Register the daemon's [`FjallMetadataStore`] so Linux PSI / cgroup
     /// `memory.high` pressure can evict the coldest non-active repo shard whole.
     pub fn attach_kv_store(&self, store: Arc<zccache::core::kv_store::FjallMetadataStore>) {
