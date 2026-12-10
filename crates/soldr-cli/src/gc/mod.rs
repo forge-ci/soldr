@@ -29,6 +29,8 @@ mod delete_diagnosis;
 mod discovery;
 pub(crate) mod disk;
 mod holding_process;
+mod inventory_sync;
+mod pressure;
 mod purge;
 mod rustup_toolchain;
 mod stale_versions;

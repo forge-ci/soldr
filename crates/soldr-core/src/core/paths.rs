@@ -47,6 +47,10 @@ pub const MANAGED_SHIM_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct SoldrPaths {
     pub root: PathBuf,
     unscoped_root: PathBuf,
+    /// Home-anchored `~/.soldr` root when this instance came from an explicit
+    /// unscoped `SOLDR_CACHE_DIR` pointing outside `~/.soldr` (soldr#4489 §4).
+    /// Always `None` for the default `~/.soldr`, `with_root`, and `scoped`.
+    global_home_root: Option<PathBuf>,
     pub bin: PathBuf,
     /// Directory holding the pinned-zccache install (issue #426). Lives at
     /// the user's home-anchored `~/.soldr/bin/` independent of
@@ -111,6 +115,17 @@ impl SoldrPaths {
         &self.unscoped_root
     }
 
+    /// Home `~/.soldr` root for global private-root registration (soldr#4489 §4).
+    ///
+    /// Returns `Some(home_soldr_root)` only when constructed via env with an
+    /// explicit `SOLDR_CACHE_DIR` pointing outside `~/.soldr` and NOT under a
+    /// scope. Always `None` for `SoldrPaths::with_root`, `SoldrPaths::scoped`,
+    /// and the default `~/.soldr` root so synthetic/scoped runs never touch
+    /// `~/.soldr/state.sqlite3`.
+    pub fn global_registration_home_root(&self) -> Option<&Path> {
+        self.global_home_root.as_deref()
+    }
+
     /// Inner constructor split out so tests can inject explicit `env_root`
     /// and `home_root` values without mutating the process env. Other tests
     /// in this binary read HOME / USERPROFILE too, so global env mutation
@@ -152,6 +167,10 @@ impl SoldrPaths {
             (None, Ok(home)) => home.join("toolchain-store"),
             (None, Err(_)) => root.join("toolchain-store"),
         };
+        let global_home_root = match (&env_root, &home_root) {
+            (Some(env), Ok(home)) if !same_root_path(env, home) => Some(home.clone()),
+            _ => None,
+        };
         Ok(Self {
             bin: root.join("bin"),
             pinned_bin,
@@ -159,6 +178,7 @@ impl SoldrPaths {
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
+            global_home_root,
             root,
         })
     }
@@ -176,6 +196,7 @@ impl SoldrPaths {
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
+            global_home_root: None,
             root,
         }
     }
@@ -484,10 +505,10 @@ pub struct AutoGcConfig {
     #[serde(default = "AutoGcConfig::default_min_age_secs")]
     pub min_age_secs: u64,
     /// Age-based eviction of idle workspace `target/` directories
-    /// (soldr#4031). When non-zero, the background sweeper deletes every
-    /// registered or discovered `target/` (under the GC allowlist roots)
-    /// that has not been used for this many days, regardless of free
-    /// space. Defaults to 14; `0` disables the pass.
+    /// (soldr#4031, soldr#4489 §2). When non-zero, the background sweeper
+    /// deletes every registered or discovered `target/` (under the GC
+    /// allowlist roots) that has not been built for this many days,
+    /// regardless of free space. Defaults to 3; `0` disables the pass.
     #[serde(default = "AutoGcConfig::default_stale_target_days")]
     pub stale_target_days: u64,
     /// Content-addressed dedupe of immutable `target/` artifacts across
@@ -513,7 +534,7 @@ impl AutoGcConfig {
         3600
     }
     pub const fn default_stale_target_days() -> u64 {
-        14
+        3
     }
     pub const fn default_dedupe_targets() -> bool {
         true
@@ -590,6 +611,16 @@ pub fn resolve_rustup_home() -> Option<PathBuf> {
         return Some(path);
     }
     home_dir().ok().map(|home| home.join(".rustup"))
+}
+
+fn same_root_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    matches!(
+        (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+        (Ok(ca), Ok(cb)) if ca == cb
+    )
 }
 
 #[cfg(test)]

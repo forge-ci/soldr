@@ -108,11 +108,14 @@ impl TargetRegistry {
     /// Insert or update the row for `path` with the supplied unix timestamp.
     pub fn upsert_with_time(&self, path: &Path, unix_seconds: i64) -> Result<(), RegistryError> {
         let path_str = path_to_string(path);
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![path_str, unix_seconds],
         )?;
+        super::target_inventory::upsert_build_in_conn(&tx, path, unix_seconds)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -135,6 +138,7 @@ impl TargetRegistry {
         let mut written = 0usize;
         for (path, unix_seconds) in entries {
             written += stmt.execute(params![path_to_string(path), unix_seconds])?;
+            super::target_inventory::upsert_build_in_conn(&tx, path, *unix_seconds)?;
         }
         drop(stmt);
         tx.commit()?;
@@ -177,10 +181,13 @@ impl TargetRegistry {
     /// Remove the row for `path`. No-op if it doesn't exist.
     pub fn remove(&self, path: &Path) -> Result<bool, RegistryError> {
         let path_str = path_to_string(path);
-        let removed = self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        let removed = tx.execute(
             "DELETE FROM target_registry_targets WHERE key = ?1",
             params![path_str],
         )?;
+        super::target_inventory::remove_in_conn(&tx, path)?;
+        tx.commit()?;
         Ok(removed > 0)
     }
 
@@ -198,6 +205,7 @@ impl TargetRegistry {
                 "DELETE FROM target_registry_targets WHERE key = ?1",
                 params![key],
             )?;
+            super::target_inventory::remove_in_conn(&tx, path)?;
         }
         tx.commit()?;
         Ok(removed)
