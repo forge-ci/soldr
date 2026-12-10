@@ -30,10 +30,16 @@ uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr> [--c
 
 | Code | Meaning | What to do next |
 |---|---|---|
-| 0 | every check passed or was skipped | proceed (merge, report green) |
+| 0 | every check passed or was skipped | enqueue into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <sha>`); never `--admin` |
 | 1 | at least one check failed; names and job links are printed | open the first link with `gh run view <run> --job <job> --log-failed`, fix, push, run this again |
 | 2 | deadline hit or no checks ever appeared | report pending lanes; do not claim green |
 | 3 | `gh` error (auth, unknown PR) | fix the invocation |
+
+## Merge-queue push rule
+
+- **If the user asks to push a change (or push a PR / PR stack):** do **not** stop at a parked draft PR. Flip the PR or stacked rollup PR from draft to ready (`gh pr ready <pr>`), wait for green with `pr-wait-fast`, and submit/enqueue it into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <head-sha>`). Never bypass protections with `--admin`.
+- **If delivery intent is ambiguous** (the user did not specify whether to stop at a draft/open PR or land into the merge queue): raise an explicit question before finishing:
+  > `Do you want to push this PR (or PR stack(s)) to the merge queue?`
 
 ## Behaviour
 
