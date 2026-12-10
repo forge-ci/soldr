@@ -513,7 +513,7 @@ async fn http_post_bytes(
         match client.execute(req).await {
             Ok(resp) if (200..300).contains(&resp.status()) => return Ok(()),
             Ok(resp) if is_retryable_status(resp.status()) && attempt + 1 < attempts => {
-                tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
             }
             Ok(resp) => {
                 return Err(SoldrError::Network(format!(
@@ -522,7 +522,7 @@ async fn http_post_bytes(
                 )));
             }
             Err(_) if attempt + 1 < attempts => {
-                tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
             }
             Err(err) => {
                 return Err(SoldrError::Network(format!("POST {url} failed: {err}")));
@@ -562,7 +562,7 @@ async fn http_get_optional(
                 return Ok(Some(bytes));
             }
             Ok(resp) if is_retryable_status(resp.status()) && attempt + 1 < attempts => {
-                tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
             }
             Ok(resp) => {
                 return Err(SoldrError::Network(format!(
@@ -571,7 +571,7 @@ async fn http_get_optional(
                 )));
             }
             Err(_) if attempt + 1 < attempts => {
-                tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
+                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
             }
             Err(err) => {
                 return Err(SoldrError::Network(format!("GET {url} failed: {err}")));
@@ -617,7 +617,7 @@ pub enum ResolvedRestoreSource {
     None,
     Archive {
         path: PathBuf,
-        _fetched_dir: Option<tempfile::TempDir>,
+        _fetched_dir: Option<kernal_api::fs::TemporaryDirectory>,
     },
     AlreadyPresent {
         key_id: String,
@@ -646,9 +646,10 @@ pub async fn resolve_restore_source(
     let Some(url) = remote else {
         return Ok(ResolvedRestoreSource::None);
     };
-    let dl_dir = tempfile::Builder::new()
-        .prefix("soldr-remote-fetch-")
-        .tempdir()?;
+    let dl_dir = kernal_api::fs::TemporaryDirectory::in_directory(
+        std::env::temp_dir(),
+        "soldr-remote-fetch-",
+    )?;
     match fetch_latest_snapshot_if_missing(url, repo, compat_key, bases_dir, dl_dir.path()).await? {
         RemoteFetchOutcome::NotFound => Ok(ResolvedRestoreSource::None),
         RemoteFetchOutcome::AlreadyPresent { pointer } => {
@@ -681,7 +682,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn bearer_auth_enforced_401_fails_fast_and_valid_token_succeeds() {
         let store: Arc<soldr_platform::sync::Mutex<HashMap<String, Vec<u8>>>> =
             Arc::new(soldr_platform::sync::Mutex::new(HashMap::new()));
@@ -692,7 +693,7 @@ mod tests {
         let base_url = format!("http://{}", server.local_addr().unwrap());
         let store_srv = Arc::clone(&store);
         let hits_srv = Arc::clone(&hits);
-        let task = tokio::spawn(server.serve(move |req: ServerRequest| {
+        let task = kernal_api::rt::tokio::spawn(server.serve(move |req: ServerRequest| {
             let store_srv = Arc::clone(&store_srv);
             let hits_srv = Arc::clone(&hits_srv);
             async move {
@@ -715,7 +716,7 @@ mod tests {
             }
         }));
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = tmp.path().join("snap.tar.zst");
         std::fs::write(&archive, b"pax-zstd-payload-v1").unwrap();
 
@@ -780,7 +781,7 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn transient_503_retries_to_200_and_oci_endpoint_roundtrips_with_warm_short_circuit() {
         let store: Arc<soldr_platform::sync::Mutex<HashMap<String, Vec<u8>>>> =
             Arc::new(soldr_platform::sync::Mutex::new(HashMap::new()));
@@ -793,7 +794,7 @@ mod tests {
         let store_srv = Arc::clone(&store);
         let post_srv = Arc::clone(&post_attempts);
         let blob_srv = Arc::clone(&blob_gets);
-        let task = tokio::spawn(server.serve(move |req: ServerRequest| {
+        let task = kernal_api::rt::tokio::spawn(server.serve(move |req: ServerRequest| {
             let store_srv = Arc::clone(&store_srv);
             let post_srv = Arc::clone(&post_srv);
             let blob_srv = Arc::clone(&blob_srv);
@@ -820,7 +821,7 @@ mod tests {
             }
         }));
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let archive = tmp.path().join("oci.tar.zst");
         std::fs::write(&archive, b"oci-pax-archive-bytes").unwrap();
         let oci_url = format!("oci+{base_url}/v2/forge-ci/soldr");

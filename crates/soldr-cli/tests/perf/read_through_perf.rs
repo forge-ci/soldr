@@ -17,7 +17,7 @@ use soldr_cli::cache_lib::reflink_tree::{
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn perf_read_through_slot_avoids_private_copy_and_beats_legacy_restore() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let shared_bases = tmp.path().join("shared/snapshots/bases");
     let key_id = "perf-rt-base-01";
     let shared_base = shared_bases.join(key_id);

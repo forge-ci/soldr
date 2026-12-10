@@ -550,9 +550,8 @@ fn stage_and_commit_unit<F>(
 where
     F: FnMut(&str) -> Result<(), SoldrError>,
 {
-    let stage = tempfile::Builder::new()
-        .prefix(".soldr-seed-stage-")
-        .tempdir_in(dst_profile)?;
+    let stage =
+        kernal_api::fs::TemporaryDirectory::in_directory(dst_profile, ".soldr-seed-stage-")?;
     let mut staged_moves: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut staged_fp_dir: Option<(PathBuf, PathBuf)> = None;
 
@@ -709,10 +708,16 @@ fn stage_single_file(
 
 fn walk_regular_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for entry in jwalk::WalkDir::new(root).skip_hidden(false) {
-        let entry = entry.map_err(|err| io::Error::other(err.to_string()))?;
-        if entry.file_type().is_file() {
-            files.push(entry.path());
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                dirs.push(entry.path());
+            } else if ft.is_file() {
+                files.push(entry.path());
+            }
         }
     }
     files.sort();

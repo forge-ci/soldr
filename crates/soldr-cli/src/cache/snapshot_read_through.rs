@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn read_through_resolves_warm_shared_base_with_zero_private_bytes_and_isolates_writes() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let shared_bases = tmp.path().join("shared/snapshots/bases");
         let private_bases = tmp.path().join("slot/snapshots/bases");
         let slot_working_store = tmp.path().join("slot/zccache/working");
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn read_through_disabled_ignores_shared_store_and_uses_private_only() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let shared_bases = tmp.path().join("shared/snapshots/bases");
         let private_bases = tmp.path().join("slot/snapshots/bases");
         populate_shared_base(&shared_bases, "key-shared-only");

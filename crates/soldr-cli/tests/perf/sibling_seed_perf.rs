@@ -38,7 +38,7 @@ fn build_registry_crate(rustc: &str, src: &Path, deps_dir: &Path, fp_dir: &Path,
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn perf_sibling_seed_beats_fresh_worktree_registry_compiles() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let cargo_home = tmp.path().join("cargo-home");
     let sibling_ws = tmp.path().join("wt-sibling");
     let sibling_target = sibling_ws.join("target");

@@ -155,7 +155,7 @@ fn build_synthetic_sibling(root: &Path, cargo_home: &Path) -> (PathBuf, PathBuf,
 
 #[test]
 fn fresh_worktree_seeds_registry_and_git_units_and_skips_first_party_and_path_leaks() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path().join("cargo-home");
     let (sibling_ws, sibling_target, dest_target) =
         build_synthetic_sibling(tmp.path(), &cargo_home);
@@ -222,7 +222,7 @@ fn fresh_worktree_seeds_registry_and_git_units_and_skips_first_party_and_path_le
 
 #[test]
 fn mismatched_cargo_home_refuses_loudly_and_seeds_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home_a = tmp.path().join("cargo-home-a");
     let cargo_home_b = tmp.path().join("cargo-home-b");
     fs::create_dir_all(&cargo_home_b).unwrap();
@@ -252,7 +252,7 @@ fn mismatched_cargo_home_refuses_loudly_and_seeds_nothing() {
 
 #[test]
 fn interrupted_mid_seed_leaves_only_complete_units_and_resumes_cleanly() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cargo_home = tmp.path().join("cargo-home");
     let (sibling_ws, sibling_target, dest_target) =
         build_synthetic_sibling(tmp.path(), &cargo_home);
@@ -302,7 +302,7 @@ fn interrupted_mid_seed_leaves_only_complete_units_and_resumes_cleanly() {
 
 #[test]
 fn discover_sibling_worktrees_finds_added_git_worktree() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let main_wt = tmp.path().join("repo-main");
     let sibling_wt = tmp.path().join("repo-wt2");
     fs::create_dir_all(&main_wt).unwrap();

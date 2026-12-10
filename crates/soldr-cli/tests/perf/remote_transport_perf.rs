@@ -15,7 +15,10 @@ use soldr_cli::cache::snapshot_remote::{
     RemoteFetchOutcome, RetryPolicy,
 };
 
-async fn spawn_perf_auth_server() -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn spawn_perf_auth_server() -> (
+    String,
+    kernal_api::rt::tokio::task::JoinHandle<std::io::Result<()>>,
+) {
     let store: Arc<soldr_platform::sync::Mutex<HashMap<String, Vec<u8>>>> =
         Arc::new(soldr_platform::sync::Mutex::new(HashMap::new()));
     let limits = Limits {
@@ -27,7 +30,7 @@ async fn spawn_perf_auth_server() -> (String, tokio::task::JoinHandle<std::io::R
         .expect("bind local server");
     let base_url = format!("http://{}", server.local_addr().unwrap());
     let store_srv = Arc::clone(&store);
-    let task = tokio::spawn(server.serve(move |req: ServerRequest| {
+    let task = kernal_api::rt::tokio::spawn(server.serve(move |req: ServerRequest| {
         let store_srv = Arc::clone(&store_srv);
         async move {
             let ok_auth = req.header("authorization") == Some(b"Bearer perf-token");
@@ -53,7 +56,7 @@ async fn spawn_perf_auth_server() -> (String, tokio::task::JoinHandle<std::io::R
 #[test]
 #[ignore = "perf: explicit execution only"]
 fn perf_remote_warm_base_short_circuit_beats_full_archive_download() {
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
@@ -61,7 +64,7 @@ fn perf_remote_warm_base_short_circuit_beats_full_archive_download() {
     rt.block_on(async {
         let (base_url, task) = spawn_perf_auth_server().await;
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let archive = tmp.path().join("payload.tar.zst");
         // 8 MiB deterministic snapshot archive payload.
         let payload = vec![0x5Au8; 8 * 1024 * 1024];
