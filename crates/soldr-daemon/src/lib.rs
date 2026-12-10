@@ -38,6 +38,8 @@ pub(crate) mod memory_estimate;
 pub(crate) mod oom_evidence;
 pub(crate) mod resident_compile_admission;
 #[cfg(test)]
+pub(crate) use soldr_core::test_util::TEST_PROCESS_ENV_LOCK;
+#[cfg(test)]
 mod test_support;
 pub mod zccache_embedded;
 pub mod zccache_embedded_snapshot;
