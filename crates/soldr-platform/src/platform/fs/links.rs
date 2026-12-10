@@ -11,12 +11,31 @@ pub use crate::platform_imp::fs::links::{
 /// Remove a symlink or reparse point at `path`, treating `NotFound` as
 /// success so concurrent callers racing to delete the same link do not fail
 /// with `ENOENT` (RUST-036, soldr#4686, soldr#4694).
+///
+/// On NTFS, a concurrent delete can briefly report `PermissionDenied`
+/// (`STATUS_DELETE_PENDING`) while the sibling handle closes; retry briefly
+/// before surfacing a real permission error.
 pub fn remove_if_exists(path: &Path) -> std::io::Result<()> {
-    match remove(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    const MAX_ATTEMPTS: usize = 20;
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match remove(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                if attempt < 4 {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
+    Ok(())
 }
 
 /// Create a symlink at `dest` pointing at `target`, succeeding when a
@@ -27,37 +46,84 @@ pub fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 /// different target, the original `AlreadyExists` error is returned so
 /// conflicting filesystem entries are never silently masked.
 pub fn create_idempotent(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
-    match create(target, dest, is_dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if existing_link_matches(dest, target) {
-                Ok(())
+    const MAX_ATTEMPTS: usize = 32;
+
+    let first_err = match create(target, dest, is_dir) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => error,
+        Err(error) => return Err(error),
+    };
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match classify_existing_link(dest, target, is_dir) {
+            ExistingLinkState::Matches => return Ok(()),
+            ExistingLinkState::Conflict => return Err(first_err),
+            ExistingLinkState::Absent => match create(target, dest, is_dir) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            },
+            ExistingLinkState::Pending => {}
+        }
+        if attempt + 1 < MAX_ATTEMPTS {
+            if attempt < 4 {
+                std::thread::yield_now();
             } else {
-                Err(error)
+                std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
-        Err(error) => Err(error),
     }
+
+    Err(first_err)
 }
 
-fn existing_link_matches(dest: &Path, expected: &str) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(dest) else {
-        return false;
+#[derive(Debug, PartialEq, Eq)]
+enum ExistingLinkState {
+    Matches,
+    Conflict,
+    Absent,
+    Pending,
+}
+
+fn classify_existing_link(dest: &Path, expected: &str, is_dir: bool) -> ExistingLinkState {
+    let meta = match std::fs::symlink_metadata(dest) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ExistingLinkState::Absent;
+        }
+        Err(_) => return ExistingLinkState::Pending,
     };
     if !is_link_or_reparse(&meta) {
-        return false;
+        // NTFS `CreateSymbolicLinkW` is two-phase: it creates an empty
+        // placeholder file/directory before attaching the symlink reparse
+        // point (`FSCTL_SET_REPARSE_POINT`). Treat that exact shape as
+        // transiently pending so a racing caller retries instead of failing
+        // with `AlreadyExists` mid-creation; non-empty files and mismatched
+        // entry types fail immediately as conflicts.
+        let maybe_in_flight =
+            (is_dir && meta.is_dir()) || (!is_dir && meta.is_file() && meta.len() == 0);
+        return if maybe_in_flight {
+            ExistingLinkState::Pending
+        } else {
+            ExistingLinkState::Conflict
+        };
     }
     let Ok(actual) = std::fs::read_link(dest) else {
-        return false;
+        return ExistingLinkState::Pending;
     };
     if actual == Path::new(expected) {
-        return true;
+        return ExistingLinkState::Matches;
     }
     // Windows converts `/` separators in `create` to `\`, so compare
     // separator-normalized strings as well.
-    actual
+    if actual
         .to_str()
         .is_some_and(|actual_str| actual_str.replace('\\', "/") == expected.replace('\\', "/"))
+    {
+        ExistingLinkState::Matches
+    } else {
+        ExistingLinkState::Conflict
+    }
 }
 
 /// A unique sibling path for staging a link that [`replace`] renames over

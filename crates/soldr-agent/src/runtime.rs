@@ -278,10 +278,11 @@ mod tests {
             .unwrap();
         });
 
-        let error = kernal_api::rt::tokio::time::timeout(IO_LIMIT, open_socket(&url))
-            .await
-            .expect("client upgrade deadline")
-            .expect_err("invalid accept key must be rejected");
+        let error =
+            kernal_api::rt::tokio::time::timeout(Duration::from_secs(15), open_socket(&url))
+                .await
+                .expect("client upgrade deadline")
+                .expect_err("invalid accept key must be rejected");
         assert!(error
             .to_string()
             .contains("invalid signal WebSocket upgrade response"));

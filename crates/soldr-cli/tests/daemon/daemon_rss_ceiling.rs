@@ -255,6 +255,31 @@ fn newest_breach_summary(
 /// dies; a test driving that same process must not blame the connection
 /// error a dying daemon or broker produces without first checking whether a
 /// breach explains it.
+fn breach_detail_snippet(summary: &rss_ceiling::BreachSummary) -> String {
+    let mut extra = String::new();
+    if let Ok(stats) = fs::read_to_string(&summary.mimalloc_stats_path) {
+        extra.push_str("\nmimalloc-stats.json:\n");
+        extra.push_str(stats.trim());
+    }
+    if let Some(proc_path) = &summary.proc_status_path {
+        if let Ok(status) = fs::read_to_string(proc_path) {
+            let mem_lines: Vec<&str> = status
+                .lines()
+                .filter(|line| {
+                    line.starts_with("Vm")
+                        || line.starts_with("Rss")
+                        || line.starts_with("Threads:")
+                })
+                .collect();
+            if !mem_lines.is_empty() {
+                extra.push_str("\nproc-self-status:\n");
+                extra.push_str(&mem_lines.join("\n"));
+            }
+        }
+    }
+    extra
+}
+
 fn assert_build_succeeded_or_report_breach(
     args: &[&str],
     cache_root: &Path,
@@ -267,8 +292,9 @@ fn assert_build_succeeded_or_report_breach(
     if let Some(summary) = newest_breach_summary(cache_root, home_root) {
         panic!(
             "soldr {args:?} failed, but this is a memory-ceiling breach, not a bare \
-             transport error: {}",
-            rss_ceiling::legible_breach_message(&summary)
+             transport error: {}{}",
+            rss_ceiling::legible_breach_message(&summary),
+            breach_detail_snippet(&summary),
         );
     }
     panic!(

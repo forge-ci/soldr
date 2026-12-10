@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-SETUP_SOLDR_MANAGED_SHA = "c963258bb14917887954590ed3e7817bcb5e4276"
+SETUP_SOLDR_MANAGED_SHA = "383e5e87026bad632af3b74fae78157397480292"
 DIRECT_USE = re.compile(r"uses:\s*zackees/setup-soldr@([0-9a-f]{40})")
 
 

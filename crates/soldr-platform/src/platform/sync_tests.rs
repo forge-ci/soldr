@@ -105,10 +105,17 @@ fn timeout_flavor_acquires_a_free_lock() {
 fn poisoned_locks_are_recovered() {
     let mutex = std::sync::Arc::new(Mutex::new(7));
     let poisoner = std::sync::Arc::clone(&mutex);
+    // Silence the default panic hook during the intentional poison panic:
+    // under `RUST_BACKTRACE=1` on a loaded CI runner, DWARF backtrace
+    // symbolization runs while the MutexGuard is still live on the unwinding
+    // stack and can exceed the 15s lock-hold watchdog (soldr#3836).
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
     let _ = std::thread::spawn(move || {
         let _guard = poisoner.lock();
         panic!("poison");
     })
     .join();
+    std::panic::set_hook(prev_hook);
     assert_eq!(*mutex.lock(), 7);
 }

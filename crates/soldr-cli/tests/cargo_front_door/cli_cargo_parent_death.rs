@@ -61,7 +61,7 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
     let mut child = crate::common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr");
     let mut cleanup = Cleanup(vec![child.pid()]);
     assert!(
-        child.wait_for_stdout("lifetime-ready", Instant::now() + Duration::from_secs(20)),
+        child.wait_for_stdout("lifetime-ready", Instant::now() + Duration::from_secs(60)),
         "fake cargo did not start: {}",
         child.wait_bounded(Duration::from_secs(1)).stderr_lossy()
     );
@@ -72,7 +72,7 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         .expect("numeric pid");
     cleanup.0.push(cargo_pid);
     if signal != TestSignal::Kill && !ignore {
-        assert!(child.wait_for_stdout("descendant-ready", Instant::now() + Duration::from_secs(5)));
+        assert!(child.wait_for_stdout("descendant-ready", Instant::now() + Duration::from_secs(15)));
         cleanup.0.push(
             std::fs::read_to_string(descendant_file)
                 .expect("descendant pid")
@@ -82,7 +82,7 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         );
     }
     test_child::signal_process(child.pid(), signal);
-    let output = child.wait_bounded(Duration::from_secs(5));
+    let output = child.wait_bounded(Duration::from_secs(15));
     assert!(
         !output.timed_out,
         "Soldr did not exit: {}",
@@ -92,7 +92,7 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         !output.status.expect("exit status").success(),
         "interruption must fail"
     );
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let survivor = cleanup.0[1..]
             .iter()

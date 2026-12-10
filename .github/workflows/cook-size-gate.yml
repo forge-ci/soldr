@@ -93,7 +93,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@c963258bb14917887954590ed3e7817bcb5e4276
+        uses: zackees/setup-soldr@383e5e87026bad632af3b74fae78157397480292
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
