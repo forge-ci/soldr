@@ -88,10 +88,25 @@ fn looks_like_cargo_target(target_dir: &Path) -> bool {
         .any(|m| target_dir.join(m).exists())
 }
 
-fn collect_target_candidates(
-    root: &Path,
-    max_depth: usize,
-) -> (Vec<std::fs::DirEntry>, Vec<PathBuf>) {
+/// High-fanout non-Rust directories pruned during target discovery.
+///
+/// VCS metadata roots and JS/Python dependency or bytecode trees can hold
+/// thousands of files and never contain user-managed Rust `target/` dirs.
+/// Dot-prefixed tool sandboxes such as `.claude/worktrees/` are intentionally
+/// NOT listed here so their workspaces remain reclaimable (#680).
+const PRUNED_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".jj",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "site-packages",
+];
+
+fn collect_target_candidates(root: &Path, max_depth: usize) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut manifests = Vec::new();
     let mut orphan_targets = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -102,15 +117,16 @@ fn collect_target_candidates(
         let Ok(read_dir) = std::fs::read_dir(&directory) else {
             continue;
         };
-        let entries: Vec<_> = read_dir.flatten().collect();
-        let has_manifest = entries
-            .iter()
-            .any(|entry| entry.file_name() == concat!("Cargo", ".toml"));
-        for entry in entries {
+        let mut has_manifest = false;
+        let mut target_candidate: Option<PathBuf> = None;
+        for entry in read_dir.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name == concat!("Cargo", ".toml") {
-                manifests.push(entry);
+            if name == "Cargo.toml" {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    has_manifest = true;
+                    manifests.push(entry.path());
+                }
                 continue;
             }
             let Ok(file_type) = entry.file_type() else {
@@ -120,18 +136,16 @@ fn collect_target_candidates(
                 continue;
             }
             if name == "target" {
-                if !has_manifest {
-                    orphan_targets.push(entry.path());
-                }
+                target_candidate = Some(entry.path());
                 continue;
             }
-            if matches!(
-                name.as_ref(),
-                ".git" | ".hg" | ".svn" | ".jj" | "node_modules"
-            ) {
+            if PRUNED_DIRS.contains(&name.as_ref()) {
                 continue;
             }
             stack.push((entry.path(), depth + 1));
+        }
+        if let Some(target_dir) = target_candidate.filter(|_| !has_manifest) {
+            orphan_targets.push(target_dir);
         }
     }
     (manifests, orphan_targets)
@@ -139,12 +153,13 @@ fn collect_target_candidates(
 
 /// Walk `root` up to `max_depth` directories deep, collecting every
 /// workspace that has a sibling `target/` directory. VCS metadata
-/// (`.git/`, `.hg/`, `.svn/`, `.jj/`) and `node_modules/` are pruned;
-/// other dot-prefixed dirs (notably `.claude/worktrees/` where clud's
-/// `/clud-pr` skill puts feature-branch workspaces) are descended into
-/// because they routinely contain real Rust build artifacts that
-/// `soldr gc target --purge` should be able to reclaim. Symlinks are
-/// not followed.
+/// (`.git/`, `.hg/`, `.svn/`, `.jj/`), `node_modules/`, and Python
+/// environment/cache trees (`.venv/`, `venv/`, `__pycache__/`,
+/// `site-packages/`) are pruned; other dot-prefixed dirs (notably
+/// `.claude/worktrees/` where clud's `/clud-pr` skill puts
+/// feature-branch workspaces) are descended into because they routinely
+/// contain real Rust build artifacts that `soldr gc target --purge`
+/// should be able to reclaim. Symlinks are not followed.
 ///
 /// Issue #680: the previous `skip_hidden(true)` filter was too
 /// coarse — it conflated "VCS metadata" (skip) with "tool sandboxes
@@ -155,18 +170,10 @@ pub(crate) fn walk(root: &Path, max_depth: usize) -> Vec<TargetEntry> {
         return Vec::new();
     }
     let mut out: Vec<TargetEntry> = Vec::new();
-    let (manifest_entries, content_candidates) = collect_target_candidates(root, max_depth);
+    let (manifest_paths, content_candidates) = collect_target_candidates(root, max_depth);
 
     // Pass 1 — manifest discovery (the original behavior).
-    let walker = manifest_entries.into_iter().map(Some);
-    for entry in walker.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if entry.file_name().to_string_lossy() != "Cargo.toml" {
-            continue;
-        }
-        let manifest_path = entry.path();
+    for manifest_path in manifest_paths {
         let Some(workspace_root) = manifest_path.parent().map(|p| p.to_path_buf()) else {
             continue;
         };
@@ -529,5 +536,88 @@ mod tests {
         let content = serde_json::to_string(&TargetDiscovery::Content).expect("serialize");
         assert_eq!(manifest, "\"manifest\"");
         assert_eq!(content, "\"content\"");
+    }
+
+    #[test]
+    fn walk_handles_more_than_1200_manifests_without_exhausting_fds() {
+        // Issue #4743: returning `Vec<std::fs::DirEntry>` from
+        // `collect_target_candidates` kept every parent `DIR*` fd open on
+        // Unix until the vec dropped. Walking >1,024 `Cargo.toml`
+        // directories exhausted `RLIMIT_NOFILE=1024` (`EMFILE`), causing
+        // later `read_dir` and `fast_directory_size_and_files` calls to
+        // fail silently and report 0 entries.
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let root = tmp.path();
+
+        const GROUPS: usize = 25;
+        const CRATES_PER_GROUP: usize = 50; // 1,250 nested manifests total
+        let mut target_workspace = PathBuf::new();
+
+        for group in 0..GROUPS {
+            let group_dir = root.join(format!("group-{group:02}"));
+            for idx in 0..CRATES_PER_GROUP {
+                let crate_dir = group_dir.join(format!("crate-{idx:02}"));
+                std::fs::create_dir_all(&crate_dir).expect("create crate dir");
+                std::fs::write(crate_dir.join("Cargo.toml"), b"[package]\nname=\"x\"\n")
+                    .expect("write Cargo.toml");
+                if group == GROUPS - 1 && idx == CRATES_PER_GROUP - 1 {
+                    let target = crate_dir.join("target").join("debug");
+                    std::fs::create_dir_all(&target).expect("create target/debug");
+                    std::fs::write(target.join("blob.bin"), vec![0u8; 4096])
+                        .expect("write target blob");
+                    target_workspace = crate_dir;
+                }
+            }
+        }
+
+        let (manifests, orphan_targets) = collect_target_candidates(root, 8);
+        assert_eq!(
+            manifests.len(),
+            GROUPS * CRATES_PER_GROUP,
+            "every nested Cargo.toml must be discovered without EMFILE truncation",
+        );
+        assert!(orphan_targets.is_empty());
+
+        let entries = walk(root, 8);
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected the workspace target/ to be discovered after walking 1,250 manifests; got {entries:?}",
+        );
+        assert_eq!(entries[0].workspace_root, target_workspace);
+        assert_eq!(entries[0].discovery, TargetDiscovery::Manifest);
+        assert!(entries[0].size_bytes >= 4096);
+        assert!(entries[0].file_count >= 1);
+    }
+
+    #[test]
+    fn walk_prunes_python_high_fanout_dirs_while_walking_dot_claude() {
+        // Issue #4743 + #680: prune high-fanout Python environment/cache
+        // directories (`.venv`, `venv`, `__pycache__`, `site-packages`)
+        // while keeping `.claude/worktrees` walked.
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let root = tmp.path();
+
+        for pruned in [".venv", "venv", "__pycache__", "site-packages"] {
+            let _seeded = seed_workspace(&root.join(pruned), "ws", 2048);
+        }
+        let _nested_venv = seed_workspace(&root.join("py-app").join(".venv"), "nested-ws", 2048);
+        let _orphan_in_pycache =
+            seed_orphan_target(&root.join("__pycache__"), "scratch", "debug", 2048);
+
+        let claude_worktree = root
+            .join(".claude")
+            .join("worktrees")
+            .join("fix-4743-branch");
+        let expected = seed_workspace(&claude_worktree, "ws", 4096);
+
+        let entries = walk(root, 8);
+        let paths: Vec<&Path> = entries.iter().map(|e| e.workspace_root.as_path()).collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected only the `.claude/worktrees` workspace; got {paths:?}",
+        );
+        assert_eq!(entries[0].workspace_root, expected);
     }
 }
