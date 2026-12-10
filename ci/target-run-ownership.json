@@ -247,6 +247,9 @@
       "modules": [
         "daemon_exclusive_db_perf",
         "fjall_kv_perf",
+        "read_through_perf",
+        "remote_transport_perf",
+        "sibling_seed_perf",
         "single_repo_shard_perf",
         "snapshot_plane_perf",
         "snapshot_scale_perf",
