@@ -521,7 +521,7 @@ def test_the_object_store_key_rotates_and_falls_back() -> None:
     assert "attest resolve" not in workflow
     assert "ci-attestations" not in workflow
     assert "\n  actions: read\n" not in workflow
-    assert "if: env.FORGE_SEED_FROM_ACTIONS == '1'" in body
+    assert "if: env.FORGE_SEED_ZCCACHE == '1'" in body
     assert "zccache-unit-v1-${{ inputs.target }}-" in restore_lines
     assert any(
         line.startswith("zccache-unit-v1-${{ inputs.target }}-")
