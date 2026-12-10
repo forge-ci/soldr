@@ -359,9 +359,15 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "--cfg tokio_unstable -C link-arg=-Wl,--build-id"
-        run: >-
-          uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary
-          --target '${{ matrix.target }}'
+          MATRIX_TARGET: ${{ matrix.target }}
+        # setup-soldr's cross-targets step exports target-prep flags against its
+        # persistent cache root before `forge_env.py select` switches
+        # SOLDR_CACHE_DIR to FORGE_CACHE_ROOT. Leaving those stale vars set
+        # causes `soldr build` to prepend a second /imsvc + -resource-dir +
+        # -vfsoverlay set, breaking clang-cl's #include_next <stdint.h> on
+        # aarch64-pc-windows-msvc (ring@0.17.14). Clear them before invoking
+        # `soldr build` so it emits one consistent flag set from SOLDR_CACHE_DIR.
+        run: target_u="${MATRIX_TARGET//-/_}"; unset "CFLAGS_${target_u}" "CXXFLAGS_${target_u}" CARGO_ENCODED_RUSTFLAGS XWIN_CACHE_DIR; [[ "$MATRIX_TARGET" == *-unknown-linux-* ]] || unset "CARGO_TARGET_${target_u^^}_RUSTFLAGS"; uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
 
       - name: Build ARM64 musl release binary natively
         if: matrix.target == 'aarch64-unknown-linux-musl'
@@ -1035,12 +1041,11 @@ jobs:
             .github/workflows/_ci-target-run.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          enable-cache: false
+      # release_completeness.py uses stdlib Python only; running python3
+      # directly avoids setup-uv's download/extract memory spike inside
+      # forge-quick's 256 MiB cgroup (same pattern as path-selection, soldr#4548).
       - name: Verify canonical release execution contract
-        run: uv run --no-project --python 3.13 .github/scripts/release_completeness.py --verify-execution-contract
+        run: python3 .github/scripts/release_completeness.py --verify-execution-contract
 
   publish:
     name: Attest and publish release assets
