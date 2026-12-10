@@ -238,6 +238,7 @@ env_keys! {
     SoldrSegmentedDownloadN = "SOLDR_SEGMENTED_DOWNLOAD_N": Int, owned, internal, "Soldr configuration variable `SOLDR_SEGMENTED_DOWNLOAD_N`.";
     SoldrSessionDebug = "SOLDR_SESSION_DEBUG": Bool, owned, internal, "Soldr configuration variable `SOLDR_SESSION_DEBUG`.";
     SoldrSessionEndpointPath = "SOLDR_SESSION_ENDPOINT_PATH": Path, owned, public, "Soldr configuration variable `SOLDR_SESSION_ENDPOINT_PATH`.";
+    SoldrSharedToolsDir = "SOLDR_SHARED_TOOLS_DIR": Path, owned, public, "Host-shared root for immutable bin/ and sdk/ tool bundles and extracted trees across SOLDR_CACHE_DIR roots (set to off/0 to disable).";
     SoldrShutdownWatchdogSecs = "SOLDR_SHUTDOWN_WATCHDOG_SECS": DurationSecs, owned, public, "Hard watchdog timeout in seconds for daemon shutdown.";
     SoldrSnapshotRemoteToken = "SOLDR_SNAPSHOT_REMOTE_TOKEN": String, owned, public, "Optional bearer token for authenticated `soldr cache snapshot --remote` HTTP/OCI requests.";
     SoldrSourceBuildCache = "SOLDR_SOURCE_BUILD_CACHE": String, owned, public, "Soldr configuration variable `SOLDR_SOURCE_BUILD_CACHE`.";

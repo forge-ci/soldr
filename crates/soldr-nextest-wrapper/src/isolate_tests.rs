@@ -69,6 +69,7 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
     command.env("RUSTC_WRAPPER", "/caller/.soldr/shims/rustc");
     command.env("FORGE_NODE_CACHE", "1");
     command.env("SOLDR_EXTRACT_CACHE_DIR", "/caller/shared/extracted");
+    command.env("SOLDR_SHARED_TOOLS_DIR", "/caller/shared/tools");
     // soldr#4447: an outer `soldr --no-cache` exports this for its own
     // re-entries; a test's nested soldr must decide caching for itself.
     command.env("SOLDR_CACHE_ENABLED", "0");
