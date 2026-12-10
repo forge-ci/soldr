@@ -74,3 +74,25 @@ def test_reld_proof_clears_setup_action_linker_override() -> None:
         step for step in steps if step.get("name", "").startswith("Prove reld")
     )
     assert "unset SOLDR_LINKER" in proof["run"]
+
+
+def test_reld_proof_scopes_node_cache_root_to_checkout_version() -> None:
+    """Checkout-built soldr must isolate SOLDR_CACHE_DIR from setup-soldr (soldr#3456)."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    steps = workflow["jobs"]["reld-dogfood-proof-linux"]["steps"]
+    build_idx = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name") == "Build local soldr driver"
+    )
+    proof_idx = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name", "").startswith("Prove reld")
+    )
+    scope_steps = [
+        i
+        for i, step in enumerate(steps)
+        if "forge_env.py scope-version" in str(step.get("run", ""))
+    ]
+    assert any(build_idx < idx < proof_idx for idx in scope_steps)
