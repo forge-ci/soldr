@@ -1452,6 +1452,11 @@ jobs:
         env:
           SOLDR_RUSTC_WRAPPER: none
         run: soldr cargo build -p soldr-cli
+      # soldr#3456: the soldr built from this checkout must not share a
+      # node-cache root with the setup-soldr daemon of another version.
+      - name: Scope node cache root to this soldr version
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
       - name: Prove reld resolves to an absolute path and tokio_unstable survives
         run: |
           # setup-soldr defaults SOLDR_LINKER to fast; the proof must exercise
