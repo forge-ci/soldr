@@ -291,7 +291,9 @@ jobs:
         shell: bash
         run: |
           python3 .github/scripts/forge_env.py select
-          echo "SOLDR_CACHE_LIFECYCLE=command" >> "$GITHUB_ENV"
+          # soldr#4742: node mode persists across commands without Actions
+          # archiving, so flush at job boundaries instead of every command.
+          echo "SOLDR_CACHE_LIFECYCLE=${{ env.FORGE_CACHE_MODE == 'node' && 'job' || 'command' }}" >> "$GITHUB_ENV"
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
 
