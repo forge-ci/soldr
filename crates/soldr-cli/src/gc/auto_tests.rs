@@ -153,11 +153,11 @@ fn sweeper_spawn_declares_the_soldr_identity_and_the_self_spawn_edge() {
 }
 
 #[test]
-fn stale_target_eviction_is_on_by_default_at_14_days() {
+fn stale_target_eviction_is_on_by_default_at_3_days() {
     let config = crate::core::AutoGcConfig::default();
-    assert_eq!(config.stale_target_days, 14);
+    assert_eq!(config.stale_target_days, 3);
     assert!(config.dedupe_targets);
-    assert_eq!(stale_target_age_secs(&config), Some(14 * 86_400));
+    assert_eq!(stale_target_age_secs(&config), Some(3 * 86_400));
     let off = crate::core::AutoGcConfig {
         stale_target_days: 0,
         ..crate::core::AutoGcConfig::default()
@@ -169,7 +169,7 @@ fn stale_target_eviction_is_on_by_default_at_14_days() {
 fn stale_target_defaults_survive_partial_config_toml() {
     let config: crate::core::SoldrConfig =
         toml::from_str("[auto_gc]\nmin_age_secs = 7200\n").unwrap();
-    assert_eq!(config.auto_gc.stale_target_days, 14);
+    assert_eq!(config.auto_gc.stale_target_days, 3);
     assert!(config.auto_gc.dedupe_targets);
 }
 
@@ -226,7 +226,7 @@ fn stale_target_pass_evicts_idle_target_under_default_clud_worktrees_root() {
     );
     assert!(workspace.join("Cargo.toml").exists(), "workspace untouched");
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("stale-targets days=14"), "{text}");
+    assert!(text.contains("stale-targets days=3"), "{text}");
     assert!(text.contains("dedupe-targets"), "{text}");
 }
 
@@ -601,4 +601,215 @@ fn stale_target_pass_defers_when_target_pass_lock_is_held() {
         "deferred pass must not consume the daily stale-target marker"
     );
     drop(held);
+}
+
+/// #4489 Acceptance Criterion #4:
+/// - Target idle 3 days + 1 minute (measured by soldr's last-build record, even
+///   if directory mtime was touched to now) -> fully removed!
+/// - Target idle 2 days + 23 hours -> NOT removed (eligible for keep-latest prune only)!
+/// - Pinned target (`.soldr-gc-pin`) idle > 3 days -> preserved!
+#[test]
+fn stale_target_3day_uses_last_build_record_not_dir_mtime_and_respects_pin() {
+    use crate::cache_lib::target_inventory::{TargetInventory, GC_PIN_FILE};
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        format!(
+            "[gc]\nallowlist_roots = [{:?}]\n",
+            dev.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let make_target = |name: &str| {
+        let ws = dev.join(name);
+        let target = ws.join("target");
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(ws.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
+        std::fs::write(target.join("debug").join("app.rlib"), vec![0u8; 4096]).unwrap();
+        (ws, target)
+    };
+
+    let (stale_ws, stale_target) = make_target("idle-3d-1m");
+    let (_almost_ws, almost_target) = make_target("idle-2d-23h");
+    let (_pinned_ws, pinned_target) = make_target("pinned-stale");
+    std::fs::write(pinned_target.join(GC_PIN_FILE), b"").unwrap();
+
+    // Touch directory mtime of `stale_target` to NOW — proves Spec §2 measures
+    // idle age from soldr's last_build_unix, NOT directory mtime!
+    let now_ft = kernal_api::fs::FileTime::from_system_time(SystemTime::now());
+    kernal_api::fs::set_file_mtime(&stale_target, now_ft).unwrap();
+
+    let paths = SoldrPaths::with_root(root.clone());
+    let db_path = crate::cache_lib::data_db_path(&paths);
+    let now = 1_800_000_000_i64;
+    let three_days = 3 * 86_400;
+
+    {
+        let inv = TargetInventory::open(&db_path).unwrap();
+        inv.record_build(&stale_target, "vol-1", now - three_days - 60, 4096, false)
+            .unwrap();
+        inv.record_build(
+            &almost_target,
+            "vol-1",
+            now - (2 * 86_400 + 23 * 3_600),
+            4096,
+            false,
+        )
+        .unwrap();
+        inv.record_build(
+            &pinned_target,
+            "vol-1",
+            now - three_days - 3600,
+            4096,
+            false,
+        )
+        .unwrap();
+    }
+
+    let log = root.join("logs/auto-gc.log");
+    let report = reclaim_stale_targets_and_private_roots(&paths, three_days as u64, now, &log);
+
+    assert!(
+        !stale_target.exists(),
+        "target idle 3d+1m by last_build_unix must be fully removed even with fresh dir mtime: {report:?}"
+    );
+    assert!(
+        stale_ws.join("Cargo.toml").exists(),
+        "workspace source must never be touched"
+    );
+    assert!(
+        almost_target.exists(),
+        "target idle 2d23h must NOT be removed by 3-day stale tier"
+    );
+    assert!(
+        pinned_target.exists(),
+        "pinned target (.soldr-gc-pin) must be preserved"
+    );
+    assert!(report.removed_targets.contains(&stale_target));
+    assert!(report
+        .skipped_targets
+        .iter()
+        .any(|(p, r)| p == &pinned_target && r == "pinned"));
+}
+
+/// #4489 Spec §2 & §4: idle registered private `SOLDR_CACHE_DIR` roots are
+/// reclaimed after the 3-day threshold, while active roots and roots holding a
+/// live build lease are preserved.
+#[test]
+fn stale_target_pass_reclaims_idle_private_soldr_roots_and_preserves_leased_roots() {
+    use crate::cache_lib::build_active::BuildRootLease;
+    use crate::cache_lib::target_inventory::TargetInventory;
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let active_root = tmp.path().join("active-soldr");
+    let idle_private = tmp.path().join("repo/.git/private-cache");
+    let leased_private = tmp.path().join("scratch/leased-soldr-root");
+    let fresh_private = tmp.path().join("scratch/fresh-soldr-root");
+    for dir in [&active_root, &idle_private, &leased_private, &fresh_private] {
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+    }
+    let dev = tmp.path().join("dev");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        active_root.join("config.toml"),
+        format!(
+            "[gc]\nallowlist_roots = [{:?}]\n",
+            dev.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let paths = SoldrPaths::with_root(active_root.clone());
+    let leased_paths = SoldrPaths::with_root(leased_private.clone());
+    let _active_lease = BuildRootLease::acquire(&leased_paths).expect("lease on private root");
+
+    let db_path = crate::cache_lib::data_db_path(&paths);
+    let now = 1_800_000_000_i64;
+    let three_days = 3 * 86_400;
+    {
+        let inv = TargetInventory::open(&db_path).unwrap();
+        inv.record_private_root(&active_root, now - three_days - 120, 1024)
+            .unwrap();
+        inv.record_private_root(&idle_private, now - three_days - 120, 20_000)
+            .unwrap();
+        inv.record_private_root(&leased_private, now - three_days - 120, 20_000)
+            .unwrap();
+        inv.record_private_root(&fresh_private, now - 3600, 20_000)
+            .unwrap();
+    }
+
+    let log = active_root.join("logs/auto-gc.log");
+    let report = reclaim_stale_targets_and_private_roots(&paths, three_days as u64, now, &log);
+
+    assert!(
+        !idle_private.exists(),
+        "idle private SOLDR_CACHE_DIR root must be reclaimed: {report:?}"
+    );
+    assert!(active_root.exists(), "active root must never be deleted");
+    assert!(
+        leased_private.exists(),
+        "private root with active BuildRootLease must be preserved"
+    );
+    assert!(
+        fresh_private.exists(),
+        "recently used private root must be preserved"
+    );
+    assert_eq!(report.removed_private_roots, vec![idle_private]);
+}
+
+/// #4489 Spec §0 & §2: an active host-wide `BuildRootLease` (e.g. a build
+/// running in checkout A) MUST NOT prevent `run_auto_gc_background` from
+/// reclaiming an idle stale target in checkout B!
+#[test]
+fn active_host_build_lease_does_not_block_stale_target_reclaim_of_idle_checkout() {
+    use crate::cache_lib::build_active::BuildRootLease;
+    use crate::cache_lib::target_inventory::TargetInventory;
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        format!(
+            "[gc]\nallowlist_roots = [{:?}]\n[auto_gc]\nenabled = false\ndedupe_targets = false\n",
+            dev.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let (active_target, active_rmeta) = make_old_pressure_target(&dev, "checkout-a");
+    let (idle_target, _idle_rmeta) = make_old_pressure_target(&dev, "checkout-b");
+    let _cargo_lock_a = hold_test_cargo_lock(&active_target.join(".cargo-lock"));
+
+    let paths = SoldrPaths::with_root(root.clone());
+    // Hold a host-wide BuildRootLease simulating an active build on checkout A!
+    let _host_build_lease = BuildRootLease::acquire(&paths).expect("acquire host BuildRootLease");
+
+    let db_path = crate::cache_lib::data_db_path(&paths);
+    let old_unix = crate::cache_lib::target_inventory::current_unix_seconds().unwrap() - 4 * 86_400;
+    {
+        let inv = TargetInventory::open(&db_path).unwrap();
+        inv.record_build(&active_target, "vol-1", old_unix, 300 * 1024 * 1024, false)
+            .unwrap();
+        inv.record_build(&idle_target, "vol-1", old_unix, 300 * 1024 * 1024, false)
+            .unwrap();
+    }
+
+    let log = root.join("logs/auto-gc.log");
+    run_auto_gc_background(paths, log.clone());
+
+    assert!(
+        !idle_target.exists(),
+        "idle checkout B must be reclaimed even while host-wide BuildRootLease is held on checkout A"
+    );
+    assert!(
+        active_rmeta.exists(),
+        "checkout A with live .cargo-lock must be preserved"
+    );
 }

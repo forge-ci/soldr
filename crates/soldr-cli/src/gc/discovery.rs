@@ -16,6 +16,58 @@ use crate::core::{SoldrError, SoldrPaths};
 /// layout already sits at depth 6).
 pub(super) const AUTO_GC_DISCOVERY_MAX_DEPTH: usize = 8;
 
+/// Default inventory discovery roots when `[gc] allowlist_roots` is unset
+/// (soldr#4489 §4): `~/dev`, `~/.clud/worktrees`, and `~/.claude/worktrees`.
+pub(super) fn default_inventory_discovery_roots(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    vec![
+        home.join("dev"),
+        home.join(".clud").join("worktrees"),
+        home.join(".claude").join("worktrees"),
+    ]
+}
+
+/// Resolve discovery roots for off-pressure-path target inventory
+/// reconciliation (soldr#4489 §4): configured `gc.allowlist_roots` (or
+/// `~/dev`, `~/.clud/worktrees`, `~/.claude/worktrees` when unset) plus any
+/// observed `CARGO_TARGET_DIR` directory.
+pub(super) fn resolve_inventory_discovery_roots(
+    paths: &SoldrPaths,
+) -> Result<Vec<std::path::PathBuf>, SoldrError> {
+    let config = paths
+        .load_config()
+        .map_err(|error| SoldrError::Other(error.to_string()))?;
+    let mut roots: Vec<std::path::PathBuf> = config
+        .gc
+        .allowlist_roots
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| crate::core::expand_user_home(&r))
+        .collect();
+    if roots.is_empty() {
+        if let Ok(home) = crate::core::user_home_dir() {
+            roots = default_inventory_discovery_roots(&home);
+        }
+    }
+    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        if target_dir.is_dir() {
+            let parent_or_self = target_dir
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_path_buf())
+                .unwrap_or(target_dir);
+            if !roots.contains(&parent_or_self) {
+                roots.push(parent_or_self);
+            }
+        }
+    }
+    Ok(roots)
+}
+
 /// Synthesize registry rows for `target/` dirs the registry never saw
 /// (soldr#2700).
 ///

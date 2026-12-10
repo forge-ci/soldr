@@ -52,6 +52,25 @@ pub(crate) fn reclaim_target_dirs_for_block(build_volume: &std::path::Path) -> u
     let Some(build_key) = probe.volume_key(build_volume) else {
         return 0;
     };
+    let (validated, _) = crate::cache_lib::auto_gc::validate_config(&config.auto_gc);
+    // soldr#4227 / #4489 §3: query the precomputed SQLite pressure shortlist
+    // directly with zero filesystem walks, excluding the blocked build's own
+    // tree and respecting per-target `.cargo-lock` probes.
+    let pressure = super::pressure::run_pressure_reclaim_for_volume(
+        &paths,
+        super::pressure::VolumePressureRequest {
+            volume_key: &build_key,
+            probe_path: build_volume,
+            log_path: None,
+            exclude_tree: Some(build_volume.to_path_buf()),
+        },
+        &validated,
+        &probe,
+        &probe,
+    );
+    if pressure.reclaimed_bytes > 0 {
+        return pressure.reclaimed_bytes;
+    }
     let targets: Vec<std::path::PathBuf> = enumerate_auto_gc_paths(&paths)
         .into_iter()
         .filter(|entry| matches!(entry.kind, AutoGcPathKind::WorkspaceTarget))
@@ -62,14 +81,6 @@ pub(crate) fn reclaim_target_dirs_for_block(build_volume: &std::path::Path) -> u
     if targets.is_empty() {
         return 0;
     }
-    let (validated, _) = crate::cache_lib::auto_gc::validate_config(&config.auto_gc);
-    // soldr#2700 deliberately does NOT add the filesystem discovery walk
-    // here. This path runs synchronously in front of a build that is
-    // already blocked on disk space, under `BLOCK_TIER_PRUNE_BUDGET`; a
-    // sized walk of every dev root costs far more than the budget it is
-    // trying to spend on deleting. The background sweeper's tier 2 does
-    // the discovery, so a blocked build still benefits from it on the
-    // next firing.
     run_soldr_target_purge_background(&paths, &targets, Vec::new(), validated.min_age_secs, None)
         .reclaimed
 }
