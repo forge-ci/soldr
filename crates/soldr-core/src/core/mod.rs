@@ -78,7 +78,7 @@ pub use installer_watchdog::{
 };
 pub use paths::{
     resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig, InstallConfig,
-    PinsConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths, MANAGED_SHIM_VERSION,
+    PinsConfig, PruneConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths, MANAGED_SHIM_VERSION,
     SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
 };
 pub use scope::{

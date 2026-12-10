@@ -282,6 +282,47 @@ pub struct SoldrConfig {
     /// `soldr install` source-cache retention knobs (soldr#2310).
     #[serde(default)]
     pub install: InstallConfig,
+    /// Eager background `prune-target --keep-latest` settings (soldr#3809).
+    #[serde(default)]
+    pub prune: PruneConfig,
+}
+
+/// `prune` section of `config.toml` (soldr#3809).
+///
+/// ```toml
+/// [prune]
+/// enabled   = true  # opt-out; on by default
+/// idle_secs = 3600  # prune targets idle for at least 1 hour
+/// ```
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PruneConfig {
+    /// Whether the daemon eagerly runs keep-latest pruning on idle Cargo
+    /// `target/` directories. Defaults to `true` (opt-out).
+    #[serde(default = "PruneConfig::default_enabled")]
+    pub enabled: bool,
+    /// Minimum idle duration (in seconds since last build) before a target
+    /// directory becomes eligible for eager keep-latest pruning.
+    #[serde(default = "PruneConfig::default_idle_secs")]
+    pub idle_secs: u64,
+}
+
+impl PruneConfig {
+    pub const fn default_enabled() -> bool {
+        true
+    }
+    pub const fn default_idle_secs() -> u64 {
+        3600
+    }
+}
+
+impl Default for PruneConfig {
+    fn default() -> Self {
+        Self {
+            enabled: Self::default_enabled(),
+            idle_secs: Self::default_idle_secs(),
+        }
+    }
 }
 
 /// `install` section of `config.toml` (soldr#2310).

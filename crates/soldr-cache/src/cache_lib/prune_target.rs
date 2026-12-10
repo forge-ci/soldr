@@ -22,9 +22,12 @@
 //! 6. If `target/.cargo-lock` or any `target/<profile>/.cargo-lock` is
 //!    present, refuse to run — that signals an active build.
 
+use super::path_safety::is_link_or_reparse;
+use super::target_lease::TargetGcLease;
 use super::target_registry::RegistryError;
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -132,42 +135,94 @@ pub struct PruneTargetReport {
     /// back to the entry's own filesystem mtime.
     pub keep_decisions_from_fingerprint: usize,
     pub keep_decisions_from_mtime: usize,
+    /// True when the pass stopped early because a cooperative abort callback
+    /// triggered (e.g. a build acquired the target, the pass time budget
+    /// expired, or daemon shutdown was requested).
+    pub aborted: bool,
 }
 
 /// Scan a cargo `target/` directory and prune stale per-prefix
-/// artifacts, keeping only the newest build of each `(parent_dir,
-/// prefix)` bucket.
+/// artifacts, keeping only the newest build of each bucket.
 ///
 /// Idempotent: a second run on the same directory is a no-op (every
 /// remaining bucket has a single entry, so nothing is deletable).
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub fn prune_target(opts: &PruneTargetOptions) -> Result<PruneTargetReport, RegistryError> {
-    let target_dir = &opts.target_dir;
-    let metadata = fs::metadata(target_dir).map_err(RegistryError::Io)?;
-    if !metadata.is_dir() {
+    prune_target_until(opts, &|| false)
+}
+
+/// Like [`prune_target`], but checks `should_stop` cooperatively between scan
+/// directories and entry deletions so background passes can honor time budgets
+/// or daemon shutdown cleanly.
+pub fn prune_target_until(
+    opts: &PruneTargetOptions,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<PruneTargetReport, RegistryError> {
+    validate_target_dir(&opts.target_dir)?;
+    let _cargo_locks =
+        match super::cargo_lock::probe(&opts.target_dir).map_err(RegistryError::Io)? {
+            super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
+            super::cargo_lock::CargoLockProbe::Active(lock) => {
+                return Err(RegistryError::Io(std::io::Error::other(format!(
+                    "active cargo lock at {}; refusing to prune",
+                    lock.display()
+                ))));
+            }
+        };
+    prune_target_locked_inner(opts, should_stop)
+}
+
+/// Like [`prune_target_until`], for callers that already hold a
+/// [`TargetGcLease`] (which owns both the per-target lock and Cargo's
+/// `.cargo-lock` guards). Aborts cleanly between entries if `should_stop` fires
+/// or if a build begins waiting on `lease`.
+pub fn prune_target_with_lease(
+    opts: &PruneTargetOptions,
+    lease: &TargetGcLease,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<PruneTargetReport, RegistryError> {
+    validate_target_dir(&opts.target_dir)?;
+    prune_target_locked_inner(opts, &|| should_stop() || lease.build_is_waiting())
+}
+
+fn validate_target_dir(target_dir: &Path) -> Result<(), RegistryError> {
+    let metadata = fs::symlink_metadata(target_dir).map_err(RegistryError::Io)?;
+    if !metadata.is_dir() || is_link_or_reparse(&metadata) {
         return Err(RegistryError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "prune-target requires a directory: {}",
+                "prune-target requires a real directory: {}",
                 target_dir.display()
             ),
         )));
     }
+    Ok(())
+}
 
-    let _cargo_locks = match super::cargo_lock::probe(target_dir).map_err(RegistryError::Io)? {
-        super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
-        super::cargo_lock::CargoLockProbe::Active(lock) => {
-            return Err(RegistryError::Io(std::io::Error::other(format!(
-                "active cargo lock at {}; refusing to prune",
-                lock.display()
-            ))));
-        }
-    };
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+fn prune_target_locked_inner(
+    opts: &PruneTargetOptions,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<PruneTargetReport, RegistryError> {
+    let target_dir = &opts.target_dir;
+    if should_stop() {
+        return Ok(PruneTargetReport {
+            aborted: true,
+            ..PruneTargetReport::default()
+        });
+    }
 
     let scan_dirs = collect_scan_dirs(target_dir);
     let mut entries: Vec<PruneTargetEntry> = Vec::new();
 
     for parent in &scan_dirs {
+        if should_stop() {
+            return Ok(PruneTargetReport {
+                scanned: entries.len(),
+                aborted: true,
+                ..PruneTargetReport::default()
+            });
+        }
+        let is_incremental = parent.file_name() == Some(OsStr::new(INCREMENTAL_SUBDIR));
         let read_dir = match fs::read_dir(parent) {
             Ok(it) => it,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -191,12 +246,19 @@ pub fn prune_target(opts: &PruneTargetOptions) -> Result<PruneTargetReport, Regi
             let Some((prefix, hash)) = split_hash_suffix(&name) else {
                 continue;
             };
-            let file_metadata = match dirent.metadata() {
+            let file_metadata = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            if is_link_or_reparse(&file_metadata) {
+                // Never traverse or delete symlinks / directory junctions.
+                continue;
+            }
             let size_bytes = entry_size_bytes(&path, &file_metadata);
-            let mtime_unix = entry_mtime_unix(&file_metadata);
+            let mut mtime_unix = entry_mtime_unix(&file_metadata);
+            if is_incremental && file_metadata.is_dir() {
+                mtime_unix = mtime_unix.max(freshest_child_mtime_unix(&path));
+            }
             let entry = PruneTargetEntry {
                 path,
                 prefix: prefix.to_string(),
@@ -235,22 +297,32 @@ pub fn prune_target(opts: &PruneTargetOptions) -> Result<PruneTargetReport, Regi
         ..PruneTargetReport::default()
     };
 
-    if !opts.dry_run {
+    if opts.dry_run {
         for entry in &entries {
+            match entry.action {
+                PruneAction::Keep => report.kept += 1,
+                PruneAction::Delete => {
+                    report.deleted += 1;
+                    report.reclaimed_bytes =
+                        report.reclaimed_bytes.saturating_add(entry.size_bytes);
+                }
+            }
+        }
+    } else {
+        for entry in &mut entries {
             if entry.action != PruneAction::Delete {
+                report.kept += 1;
+                continue;
+            }
+            if should_stop() {
+                report.aborted = true;
+                entry.action = PruneAction::Keep;
+                report.kept += 1;
                 continue;
             }
             delete_entry(&entry.path).map_err(RegistryError::Io)?;
-        }
-    }
-
-    for entry in &entries {
-        match entry.action {
-            PruneAction::Keep => report.kept += 1,
-            PruneAction::Delete => {
-                report.deleted += 1;
-                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.size_bytes);
-            }
+            report.deleted += 1;
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.size_bytes);
         }
     }
     report.entries = entries;
@@ -298,24 +370,49 @@ fn classify_per_parent_prefix(
     }
 }
 
-/// Aggressive per-`prefix` bucketing (issue #316 — `--keep-latest`).
-/// All entries sharing a prefix across `deps/`, `.fingerprint/`,
-/// `incremental/`, and `build/` form a single bucket. The newest
-/// **hash family** wins — every entry whose hash matches the winning
-/// hash is kept; entries with any other hash are deleted.
+/// Profile root owning `entry` (e.g. `target/debug`,
+/// `target/x86_64-pc-windows-msvc/debug`,
+/// `target/dylint/target/nightly/release`, or `target/cook-123/debug`).
+fn profile_root_for_entry(entry: &PruneTargetEntry) -> PathBuf {
+    entry
+        .path
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// Aggressive per-`(profile_root, prefix)` bucketing (issue #316 / #3809 —
+/// `--keep-latest`).
 ///
-/// Cargo expects the four subdirs to stay consistent (a `deps/` entry
-/// for hash X must have a matching `.fingerprint/<prefix>-X/`), so
-/// keeping the whole family avoids partially-orphaned state.
+/// Within each profile root, all entries sharing a prefix across `deps/`,
+/// `.fingerprint/`, and `build/` form a single bucket so the newest **hash
+/// family** wins across those three subdirs. `incremental/` entries are
+/// bucketed separately per `(profile_root, prefix)` because Cargo names
+/// `incremental/<crate>-<base36>` with a base36 hash while `deps/`,
+/// `.fingerprint/`, and `build/` use a 16-char hex hash — keeping them in
+/// separate buckets ensures the newest incremental session per crate always
+/// survives.
+///
+/// Bucketing per `profile_root` ensures host profiles (`target/debug`,
+/// `target/release`), cross-target triple dirs (`target/<triple>/<profile>`),
+/// and nested roots (`target/dylint/target/...`, `target/cook-*`) never
+/// clobber one another.
 fn classify_per_prefix(
     entries: &mut [PruneTargetEntry],
     target_dir: &Path,
     fingerprint_decisions: &mut usize,
     mtime_decisions: &mut usize,
 ) {
-    let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut buckets: HashMap<(PathBuf, bool, String), Vec<usize>> = HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
-        buckets.entry(entry.prefix.clone()).or_default().push(idx);
+        let profile_root = profile_root_for_entry(entry);
+        let is_incremental =
+            entry.path.parent().and_then(Path::file_name) == Some(OsStr::new(INCREMENTAL_SUBDIR));
+        buckets
+            .entry((profile_root, is_incremental, entry.prefix.clone()))
+            .or_default()
+            .push(idx);
     }
     for indices in buckets.values_mut() {
         rank_indices(
@@ -377,10 +474,10 @@ fn rank_indices(
 }
 
 /// Resolve the recency timestamp for one entry. Prefers cargo's
-/// authoritative `.fingerprint/<crate>-<hash>/invoked.timestamp`
-/// mtime, since cargo touches it on every invocation that consults
-/// the artifact; falls back to the entry's own mtime when the
-/// fingerprint file is missing or unreadable.
+/// authoritative `<profile_root>/.fingerprint/<crate>-<hash>/invoked.timestamp`
+/// mtime inside the entry's own profile root (so triple dirs and nested
+/// `dylint`/`cook-*` roots consult their own fingerprints), falling back to
+/// the entry's own mtime when the fingerprint file is missing or unreadable.
 ///
 /// Cargo names `.fingerprint/` dirs after the unadorned crate name
 /// (e.g. `foo-<hash>`), but the corresponding `deps/` entries carry
@@ -388,32 +485,23 @@ fn rank_indices(
 /// `libfoo-<hash>.rlib`). We look up `<prefix>-<hash>` first; if
 /// `<prefix>` starts with `lib` and that misses, we retry against
 /// `<prefix without lib>-<hash>`.
-pub(crate) fn entry_recency(entry: &PruneTargetEntry, target_dir: &Path) -> (i64, RecencySource) {
+pub(crate) fn entry_recency(entry: &PruneTargetEntry, _target_dir: &Path) -> (i64, RecencySource) {
     let lib_stripped = entry.prefix.strip_prefix("lib");
     let candidates: &[&str] = match lib_stripped {
         Some(stripped) => &[entry.prefix.as_str(), stripped],
         None => &[entry.prefix.as_str()],
     };
-    let profiles = match fs::read_dir(target_dir) {
-        Ok(it) => it,
-        Err(_) => return (entry.mtime_unix, RecencySource::EntryMtime),
-    };
-    let profile_paths: Vec<PathBuf> = profiles.flatten().map(|e| e.path()).collect();
-    for candidate_prefix in candidates {
-        let stem = format!("{candidate_prefix}-{}", entry.hash);
-        for profile_path in &profile_paths {
-            let invoked = profile_path
-                .join(".fingerprint")
-                .join(&stem)
-                .join("invoked.timestamp");
-            if let Ok(meta) = fs::metadata(&invoked) {
-                let ts = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                return (ts, RecencySource::FingerprintInvokedTimestamp);
+    let profile_root = profile_root_for_entry(entry);
+    if !profile_root.as_os_str().is_empty() {
+        let fp_dir = profile_root.join(".fingerprint");
+        for candidate_prefix in candidates {
+            let stem = format!("{candidate_prefix}-{}", entry.hash);
+            let invoked = fp_dir.join(&stem).join("invoked.timestamp");
+            if let Ok(meta) = fs::symlink_metadata(&invoked) {
+                if !is_link_or_reparse(&meta) {
+                    let ts = entry_mtime_unix(&meta);
+                    return (ts, RecencySource::FingerprintInvokedTimestamp);
+                }
             }
         }
     }
@@ -458,24 +546,136 @@ pub const NEVER_ARCHIVE: &[&str] = &[".cargo-lock"];
 /// CI job's invocation.
 pub const INCREMENTAL_SUBDIR: &str = "incremental";
 
-fn collect_scan_dirs(target_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let profiles = match fs::read_dir(target_dir) {
-        Ok(it) => it,
-        Err(_) => return out,
+fn is_real_dir(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir() && !is_link_or_reparse(&meta),
+        Err(_) => false,
+    }
+}
+
+fn has_profile_subdirs(dir: &Path) -> bool {
+    SUBDIRS_WITH_HASH_SUFFIXES
+        .iter()
+        .any(|sub| is_real_dir(&dir.join(sub)))
+}
+
+/// Discover profile roots directly under `root` (`<root>/<profile>`) and one
+/// triple level deeper (`<root>/<triple>/<profile>`), without following any
+/// symlinks or directory junctions.
+fn collect_profiles_in_target_root(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
     };
-    for entry in profiles.flatten() {
-        let profile_path = entry.path();
-        let metadata = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
         };
-        if !metadata.is_dir() {
+        if name.starts_with('.') || !is_real_dir(&path) {
             continue;
         }
+        if has_profile_subdirs(&path) {
+            out.push(path);
+            continue;
+        }
+        let Ok(sub_entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for sub_entry in sub_entries.flatten() {
+            let sub_path = sub_entry.path();
+            let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if sub_name.starts_with('.') || !is_real_dir(&sub_path) {
+                continue;
+            }
+            if has_profile_subdirs(&sub_path) {
+                out.push(sub_path);
+            }
+        }
+    }
+}
+
+/// Discover all Cargo profile roots inside `target_dir` without following
+/// symlinks or Windows directory junctions (soldr#3809):
+/// - host profiles: `target/<profile>`
+/// - cross-target triple profiles: `target/<triple>/<profile>`
+/// - soldr nested roots: `target/dylint/target/<toolchain>/<profile>` (and
+///   `<triple>/<profile>`), `target/cook-*/<profile>` (and `<triple>/<profile>`).
+///
+/// Explicitly ignores `target/dylint/libraries` (which links into
+/// `~/.soldr/dylint/libraries`) and any symlinked/junctioned directories.
+pub fn collect_profile_roots(target_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(target_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || !is_real_dir(&path) {
+            continue;
+        }
+        if name == "dylint" {
+            let dylint_target = path.join("target");
+            if is_real_dir(&dylint_target) {
+                if let Ok(toolchains) = fs::read_dir(&dylint_target) {
+                    for tc in toolchains.flatten() {
+                        let tc_path = tc.path();
+                        let Some(tc_name) = tc_path.file_name().and_then(|n| n.to_str()) else {
+                            continue;
+                        };
+                        if tc_name.starts_with('.') || !is_real_dir(&tc_path) {
+                            continue;
+                        }
+                        collect_profiles_in_target_root(&tc_path, &mut out);
+                    }
+                }
+            }
+            continue;
+        }
+        if name.starts_with("cook-") {
+            if has_profile_subdirs(&path) {
+                out.push(path);
+            } else {
+                collect_profiles_in_target_root(&path, &mut out);
+            }
+            continue;
+        }
+        if has_profile_subdirs(&path) {
+            out.push(path);
+            continue;
+        }
+        // Potential `<triple>` dir containing `<triple>/<profile>`.
+        let Ok(sub_entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for sub_entry in sub_entries.flatten() {
+            let sub_path = sub_entry.path();
+            let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if sub_name.starts_with('.') || !is_real_dir(&sub_path) {
+                continue;
+            }
+            if has_profile_subdirs(&sub_path) {
+                out.push(sub_path);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn collect_scan_dirs(target_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for profile_path in collect_profile_roots(target_dir) {
         for sub in SUBDIRS_WITH_HASH_SUFFIXES {
             let candidate = profile_path.join(sub);
-            if candidate.is_dir() {
+            if is_real_dir(&candidate) {
                 out.push(candidate);
             }
         }
@@ -531,17 +731,54 @@ fn directory_size(path: &Path) -> u64 {
             Err(_) => continue,
         };
         for entry in read_dir.flatten() {
-            let Ok(metadata) = entry.metadata() else {
+            let entry_path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&entry_path) else {
                 continue;
             };
+            if is_link_or_reparse(&metadata) {
+                continue;
+            }
             if metadata.is_dir() {
-                stack.push(entry.path());
+                stack.push(entry_path);
             } else if metadata.is_file() {
                 total = total.saturating_add(metadata.len());
             }
         }
     }
     total
+}
+
+/// Freshest mtime across direct non-symlink children (and one level of files
+/// inside session subdirs) of an `incremental/<crate>-<hash>/` directory, so
+/// rustc session updates inside `s-*` directories accurately rank recency even
+/// when the parent directory mtime itself did not advance.
+fn freshest_child_mtime_unix(dir: &Path) -> i64 {
+    let mut newest: i64 = 0;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return newest;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_link_or_reparse(&meta) {
+            continue;
+        }
+        newest = newest.max(entry_mtime_unix(&meta));
+        if meta.is_dir() {
+            if let Ok(inner) = fs::read_dir(&path) {
+                for sub in inner.flatten() {
+                    if let Ok(sub_meta) = fs::symlink_metadata(sub.path()) {
+                        if !is_link_or_reparse(&sub_meta) {
+                            newest = newest.max(entry_mtime_unix(&sub_meta));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    newest
 }
 
 fn entry_mtime_unix(metadata: &fs::Metadata) -> i64 {
@@ -561,6 +798,9 @@ fn delete_entry(path: &Path) -> Result<(), std::io::Error> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
+    if is_link_or_reparse(&metadata) {
+        return Ok(());
+    }
     if metadata.is_dir() {
         fs::remove_dir_all(path)
     } else {

@@ -600,6 +600,7 @@ fn status_attempted_at(attempted_at_ms: i64) -> MaintenanceStatus {
         verdicts: ComponentOutcome::default(),
         legacy_zccache: ComponentOutcome::default(),
         toolchain_store: ComponentOutcome::default(),
+        eager_prune: ComponentOutcome::default(),
         retired_store_bytes: None,
         retired_store_count: None,
         consecutive_full_deferrals: 0,
