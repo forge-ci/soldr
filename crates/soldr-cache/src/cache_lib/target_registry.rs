@@ -466,6 +466,61 @@ pub enum GuardOutcome {
     Skipped(String),
 }
 
+/// Marker file protecting a `target/` directory from GC reclamation
+/// (soldr#3978). Placing `.soldr-gc-pin` in either the `target/` directory or
+/// its owning workspace root skips the target with reason `pinned`.
+pub const GC_PIN_MARKER: &str = ".soldr-gc-pin";
+
+/// Whether `target_dir` or its owning `workspace_root` carries a
+/// [`GC_PIN_MARKER`] file.
+pub fn is_target_pinned(target_dir: &Path, workspace_root: &Path) -> bool {
+    target_dir.join(GC_PIN_MARKER).exists() || workspace_root.join(GC_PIN_MARKER).exists()
+}
+
+/// Apply the proposal's safety guards to a candidate `target/` directory and
+/// return a typed [`super::gc_skip::GcSkipReason`] plus detail message on skip.
+pub fn evaluate_safety_guards_typed(
+    target_dir: &Path,
+    workspace_root: &Path,
+    dev_roots: &[PathBuf],
+    stale_age_seconds: u64,
+    now_unix_seconds: i64,
+) -> Result<(), (super::gc_skip::GcSkipReason, String)> {
+    super::gc::evaluate_target_metadata_guards_typed(
+        target_dir,
+        workspace_root,
+        dev_roots,
+        stale_age_seconds,
+        now_unix_seconds,
+    )?;
+
+    // A registry row can outlive a target directory and be replaced by a
+    // non-directory entry. Let the purge phase report that malformed row as a
+    // deletion failure instead of silently hiding it behind a lock-probe I/O
+    // error.
+    if !target_dir.is_dir() {
+        return Ok(());
+    }
+
+    match super::cargo_lock::probe(target_dir) {
+        Ok(super::cargo_lock::CargoLockProbe::Idle(_guard)) => {}
+        Ok(super::cargo_lock::CargoLockProbe::Active(lock)) => {
+            return Err((
+                super::gc_skip::GcSkipReason::ActiveLease,
+                format!("active cargo build lock present at {}", lock.display()),
+            ));
+        }
+        Err(error) => {
+            return Err((
+                super::gc_skip::GcSkipReason::ActiveLease,
+                format!("cargo build lock probe failed closed: {error}"),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Apply the proposal's three safety guards to a candidate `target/`
 /// directory:
 ///
@@ -482,39 +537,16 @@ pub fn evaluate_safety_guards(
     stale_age_seconds: u64,
     now_unix_seconds: i64,
 ) -> GuardOutcome {
-    let metadata = super::gc::evaluate_target_metadata_guards(
+    match evaluate_safety_guards_typed(
         target_dir,
         workspace_root,
         dev_roots,
         stale_age_seconds,
         now_unix_seconds,
-    );
-    if !matches!(metadata, GuardOutcome::Eligible) {
-        return metadata;
+    ) {
+        Ok(()) => GuardOutcome::Eligible,
+        Err((_reason, detail)) => GuardOutcome::Skipped(detail),
     }
-
-    // A registry row can outlive a target directory and be replaced by a
-    // non-directory entry. Let the purge phase report that malformed row as a
-    // deletion failure instead of silently hiding it behind a lock-probe I/O
-    // error.
-    if !target_dir.is_dir() {
-        return GuardOutcome::Eligible;
-    }
-
-    match super::cargo_lock::probe(target_dir) {
-        Ok(super::cargo_lock::CargoLockProbe::Idle(_guard)) => {}
-        Ok(super::cargo_lock::CargoLockProbe::Active(lock)) => {
-            return GuardOutcome::Skipped(format!(
-                "active cargo build lock present at {}",
-                lock.display()
-            ));
-        }
-        Err(error) => {
-            return GuardOutcome::Skipped(format!("cargo build lock probe failed closed: {error}"));
-        }
-    }
-
-    GuardOutcome::Eligible
 }
 
 /// Whether `path` lies under any of the supplied `dev_roots` after

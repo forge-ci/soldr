@@ -6,10 +6,13 @@
 //! parses flags, builds a [`GcOptions`], and prints the
 //! [`GcReport`] / decides whether to invoke [`GcPlan::apply`].
 
+pub use super::gc_skip::{
+    format_skip_reason_breakdown, group_skip_reasons, skip_reason_counts_map, GcSkipReason,
+};
 use super::target_registry::{
-    current_unix_seconds, directory_size, evaluate_safety_guards, human_age, human_size,
-    workspace_root_for_target, GuardOutcome, RegistryError, TargetRegistry, TargetRow,
-    DEFAULT_STALE_AGE_SECONDS, DEFAULT_STALE_SIZE_BYTES,
+    current_unix_seconds, directory_size, evaluate_safety_guards_typed, human_age, human_size,
+    is_target_pinned, looks_like_cargo_target, workspace_root_for_target, GuardOutcome,
+    RegistryError, TargetRegistry, TargetRow, DEFAULT_STALE_AGE_SECONDS, DEFAULT_STALE_SIZE_BYTES,
 };
 use std::{
     io::Write,
@@ -46,6 +49,8 @@ pub struct GcCandidate {
     pub size_bytes: u64,
     pub age_seconds: i64,
     pub eligible: bool,
+    /// Typed skip reason when `eligible` is `false` (soldr#3978).
+    pub skip_reason: Option<GcSkipReason>,
     pub reason: Option<String>,
     /// Whether this `target/` belongs to a linked git worktree rather
     /// than a primary checkout. Eviction takes these first *once they have
@@ -65,6 +70,28 @@ pub struct GcReport {
     /// Number of registry rows whose path didn't exist on disk and
     /// were quietly dropped.
     pub dropped_missing: usize,
+}
+
+impl GcReport {
+    /// Grouped skip-reason counts across [`Self::skipped`], ordered by
+    /// count descending then reason name ascending.
+    pub fn skip_reason_counts(&self) -> Vec<(GcSkipReason, usize)> {
+        group_skip_reasons(
+            self.skipped
+                .iter()
+                .map(|entry| entry.skip_reason.unwrap_or(GcSkipReason::Unknown)),
+        )
+    }
+
+    /// Grouped skip-reason counts keyed by snake_case reason name for JSON
+    /// payloads.
+    pub fn skip_reason_counts_map(&self) -> std::collections::BTreeMap<String, usize> {
+        skip_reason_counts_map(
+            self.skipped
+                .iter()
+                .map(|entry| entry.skip_reason.unwrap_or(GcSkipReason::Unknown)),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,19 +206,32 @@ pub fn scan(registry: &TargetRegistry, options: &GcOptions) -> Result<GcReport, 
     scan_snapshot(snapshot, options)
 }
 
-/// Check the allowlist and workspace lockfile age without walking the target.
-/// A caller that mutates the target must also acquire its Cargo locks.
-pub fn evaluate_target_metadata_guards(
+/// Check pin marker, allowlist, and workspace lockfile age without walking
+/// the target, returning a typed [`GcSkipReason`] on skip.
+pub fn evaluate_target_metadata_guards_typed(
     target_dir: &Path,
     workspace_root: &Path,
     dev_roots: &[PathBuf],
     stale_age_seconds: u64,
     now_unix_seconds: i64,
-) -> GuardOutcome {
+) -> Result<(), (GcSkipReason, String)> {
+    if is_target_pinned(target_dir, workspace_root) {
+        return Err((
+            GcSkipReason::Pinned,
+            format!(
+                "pinned via {} marker",
+                super::target_registry::GC_PIN_MARKER
+            ),
+        ));
+    }
+
     if !super::target_registry::is_under_any_root(target_dir, dev_roots) {
-        return GuardOutcome::Skipped(format!(
-            "outside configured gc.allowlist_roots ({} roots)",
-            dev_roots.len()
+        return Err((
+            GcSkipReason::OutsideAllowlist,
+            format!(
+                "outside configured gc.allowlist_roots ({} roots)",
+                dev_roots.len()
+            ),
         ));
     }
 
@@ -204,16 +244,99 @@ pub fn evaluate_target_metadata_guards(
             {
                 let age = now_unix_seconds.saturating_sub(elapsed);
                 if (age as u64) < stale_age_seconds {
-                    return GuardOutcome::Skipped(format!(
-                        "Cargo.lock modified {} ago (< staleness threshold)",
-                        human_age(age)
+                    return Err((
+                        GcSkipReason::RecentCargoLock,
+                        format!(
+                            "Cargo.lock modified {} ago (< staleness threshold)",
+                            human_age(age)
+                        ),
                     ));
                 }
             }
         }
     }
 
-    GuardOutcome::Eligible
+    Ok(())
+}
+
+/// Check the allowlist and workspace lockfile age without walking the target.
+/// A caller that mutates the target must also acquire its Cargo locks.
+pub fn evaluate_target_metadata_guards(
+    target_dir: &Path,
+    workspace_root: &Path,
+    dev_roots: &[PathBuf],
+    stale_age_seconds: u64,
+    now_unix_seconds: i64,
+) -> GuardOutcome {
+    match evaluate_target_metadata_guards_typed(
+        target_dir,
+        workspace_root,
+        dev_roots,
+        stale_age_seconds,
+        now_unix_seconds,
+    ) {
+        Ok(()) => GuardOutcome::Eligible,
+        Err((_reason, detail)) => GuardOutcome::Skipped(detail),
+    }
+}
+
+/// Evaluate thresholds and safety guards for a single live `target/` entry.
+/// Shared by `scan_snapshot` (`gc` / `gc purge` / `gc status`) and `gc list`
+/// so every command reports the exact same eligibility and skip reason.
+pub fn evaluate_target_eligibility(
+    path: &Path,
+    age_seconds: i64,
+    size_bytes: u64,
+    options: &GcOptions,
+    now_unix_seconds: i64,
+) -> Result<(), (GcSkipReason, String)> {
+    let workspace = workspace_root_for_target(path);
+    if is_target_pinned(path, &workspace) {
+        return Err((
+            GcSkipReason::Pinned,
+            format!(
+                "pinned via {} marker",
+                super::target_registry::GC_PIN_MARKER
+            ),
+        ));
+    }
+
+    if (age_seconds as u64) < options.older_than_seconds {
+        return Err((
+            GcSkipReason::Young,
+            format!(
+                "younger than threshold ({} < {})",
+                human_age(age_seconds),
+                human_age(options.older_than_seconds as i64)
+            ),
+        ));
+    }
+
+    if size_bytes < options.larger_than_bytes {
+        return Err((
+            GcSkipReason::Small,
+            format!(
+                "smaller than threshold ({} < {})",
+                human_size(size_bytes),
+                human_size(options.larger_than_bytes)
+            ),
+        ));
+    }
+
+    if path.is_dir() && !looks_like_cargo_target(path) {
+        return Err((
+            GcSkipReason::NotTargetDir,
+            "directory has no cargo target markers".to_string(),
+        ));
+    }
+
+    evaluate_safety_guards_typed(
+        path,
+        &workspace,
+        &options.dev_roots,
+        options.older_than_seconds,
+        now_unix_seconds,
+    )
 }
 
 /// How old a tracked `target/` is, taking the *most recent* of two
@@ -300,64 +423,26 @@ pub fn scan_snapshot(
         let size = directory_size(&row.path);
         let in_worktree = in_linked_git_worktree(&row.path);
 
-        if (age as u64) < options.older_than_seconds {
-            report.skipped.push(GcCandidate {
-                path: row.path,
-                size_bytes: size,
-                age_seconds: age,
-                in_worktree,
-                eligible: false,
-                reason: Some(format!(
-                    "younger than threshold ({} < {})",
-                    human_age(age),
-                    human_age(options.older_than_seconds as i64)
-                )),
-            });
-            continue;
-        }
-
-        if size < options.larger_than_bytes {
-            report.skipped.push(GcCandidate {
-                path: row.path,
-                size_bytes: size,
-                age_seconds: age,
-                in_worktree,
-                eligible: false,
-                reason: Some(format!(
-                    "smaller than threshold ({} < {})",
-                    human_size(size),
-                    human_size(options.larger_than_bytes)
-                )),
-            });
-            continue;
-        }
-
-        let workspace = workspace_root_for_target(&row.path);
-        let outcome = evaluate_safety_guards(
-            &row.path,
-            &workspace,
-            &options.dev_roots,
-            options.older_than_seconds,
-            now,
-        );
-        match outcome {
-            GuardOutcome::Eligible => {
+        match evaluate_target_eligibility(&row.path, age, size, options, now) {
+            Ok(()) => {
                 report.candidates.push(GcCandidate {
                     path: row.path,
                     size_bytes: size,
                     age_seconds: age,
                     in_worktree,
                     eligible: true,
+                    skip_reason: None,
                     reason: None,
                 });
             }
-            GuardOutcome::Skipped(reason) => {
+            Err((skip_reason, reason)) => {
                 report.skipped.push(GcCandidate {
                     path: row.path,
                     size_bytes: size,
                     age_seconds: age,
                     in_worktree,
                     eligible: false,
+                    skip_reason: Some(skip_reason),
                     reason: Some(reason),
                 });
             }

@@ -29,9 +29,11 @@ mod delete_diagnosis;
 mod discovery;
 pub(crate) mod disk;
 mod holding_process;
+mod list;
 mod purge;
 mod rustup_toolchain;
 mod stale_versions;
+mod status;
 pub(crate) mod target_dedupe;
 pub(crate) use target_dedupe::run_gc_dedupe_command;
 pub(crate) mod target_walker;
@@ -43,11 +45,13 @@ pub(crate) use auto::{maybe_spawn_auto_gc_sweeper, run_gc_auto_sweep_command};
 pub(crate) use cargo_native::{
     run_gc_cargo_command, run_gc_locations_command, run_gc_sweep_command,
 };
+pub(crate) use list::run_gc_list_command;
 pub(crate) use purge::{
     run_gc_purge_git_checkouts_command, run_gc_purge_registry_src_command,
     run_gc_purge_target_subtree_command,
 };
 pub(crate) use rustup_toolchain::{run_gc_purge_rustup_toolchain_command, rustup_homes_for_store};
+pub(crate) use status::run_gc_status_command;
 
 // Items the tests file reaches through `super::*`. Keeping these
 // `use`d inside `mod.rs` makes the visibility explicit and survives
@@ -312,6 +316,9 @@ pub(super) struct GcCandidateOutput {
     pub(super) age_seconds: i64,
     pub(super) age_human: String,
     pub(super) eligible: bool,
+    /// Typed skip reason when `eligible` is `false` (soldr#3978).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) skip_reason: Option<&'static str>,
     pub(super) reason: Option<String>,
     /// Taxonomy discriminator (#323 slice 1). Always `cargo_target` for
     /// now — later slices emit other kinds from new walkers.
@@ -327,8 +334,13 @@ struct GcOutput {
     mode: &'static str,
     dry_run: bool,
     registry_path: String,
+    older_than_seconds: u64,
+    older_than_human: String,
+    larger_than_bytes: u64,
+    larger_than_human: String,
     candidate_count: usize,
     skipped_count: usize,
+    skip_reasons: std::collections::BTreeMap<String, usize>,
     total_reclaimable_bytes: u64,
     total_reclaimable_human: String,
     candidates: Vec<GcCandidateOutput>,
@@ -383,10 +395,10 @@ pub(crate) fn run_gc_command(invocation: GcInvocation) -> Result<(), SoldrError>
 
     if is_summary {
         if !invocation.json {
-            print_gc_summary(&db_path, &report, total_reclaimable_bytes);
+            print_gc_summary(&db_path, &options, &report, total_reclaimable_bytes);
         }
     } else if !invocation.json {
-        print_gc_purge_scan(&db_path, &report, total_reclaimable_bytes);
+        print_gc_purge_scan(&db_path, &options, &report, total_reclaimable_bytes);
     }
 
     if !is_summary {
@@ -409,46 +421,77 @@ pub(crate) fn run_gc_command(invocation: GcInvocation) -> Result<(), SoldrError>
     }
 
     if invocation.json {
-        let output = GcOutput {
-            schema_version: GC_JSON_SCHEMA_VERSION,
-            command: "gc",
-            mode: if is_summary { "summary" } else { "purge" },
-            dry_run: is_summary,
-            registry_path: db_path.display().to_string(),
-            candidate_count: report.candidates.len(),
-            skipped_count: report.skipped.len(),
+        let output = build_gc_output(
+            is_summary,
+            &db_path,
+            &options,
+            report,
             total_reclaimable_bytes,
-            total_reclaimable_human: crate::cache_lib::target_registry::human_size(
-                total_reclaimable_bytes,
-            ),
-            largest_candidates: gc_largest_candidates(&report.candidates, 5)
-                .into_iter()
-                .map(gc_candidate_output)
-                .collect(),
-            candidates: report
-                .candidates
-                .into_iter()
-                .map(gc_candidate_output)
-                .collect(),
-            skipped: report
-                .skipped
-                .into_iter()
-                .map(gc_candidate_output)
-                .collect(),
-            dropped_missing: report.dropped_missing,
             deleted_paths,
-            selected_count: purge_summary.selected_count,
-            succeeded_count: purge_summary.succeeded_count,
-            failed_count: purge_summary.failed_count,
-            reclaimed_bytes: purge_summary.reclaimed_bytes,
-            reclaimed_human: crate::cache_lib::target_registry::human_size(
-                purge_summary.reclaimed_bytes,
-            ),
-            error_log_path: error_log_path.map(|p| p.display().to_string()),
-        };
+            purge_summary,
+            error_log_path,
+        );
         print_json(&output)?;
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_gc_output(
+    is_summary: bool,
+    db_path: &std::path::Path,
+    options: &crate::cache_lib::gc::GcOptions,
+    report: crate::cache_lib::gc::GcReport,
+    total_reclaimable_bytes: u64,
+    deleted_paths: Vec<String>,
+    purge_summary: crate::cache_lib::gc::GcPurgeSummary,
+    error_log_path: Option<std::path::PathBuf>,
+) -> GcOutput {
+    let skip_reasons = report.skip_reason_counts_map();
+    GcOutput {
+        schema_version: GC_JSON_SCHEMA_VERSION,
+        command: "gc",
+        mode: if is_summary { "summary" } else { "purge" },
+        dry_run: is_summary,
+        registry_path: db_path.display().to_string(),
+        older_than_seconds: options.older_than_seconds,
+        older_than_human: crate::cache_lib::target_registry::human_age(
+            options.older_than_seconds as i64,
+        ),
+        larger_than_bytes: options.larger_than_bytes,
+        larger_than_human: crate::cache_lib::target_registry::human_size(options.larger_than_bytes),
+        candidate_count: report.candidates.len(),
+        skipped_count: report.skipped.len(),
+        skip_reasons,
+        total_reclaimable_bytes,
+        total_reclaimable_human: crate::cache_lib::target_registry::human_size(
+            total_reclaimable_bytes,
+        ),
+        largest_candidates: gc_largest_candidates(&report.candidates, 5)
+            .into_iter()
+            .map(gc_candidate_output)
+            .collect(),
+        candidates: report
+            .candidates
+            .into_iter()
+            .map(gc_candidate_output)
+            .collect(),
+        skipped: report
+            .skipped
+            .into_iter()
+            .map(gc_candidate_output)
+            .collect(),
+        dropped_missing: report.dropped_missing,
+        deleted_paths,
+        selected_count: purge_summary.selected_count,
+        succeeded_count: purge_summary.succeeded_count,
+        failed_count: purge_summary.failed_count,
+        reclaimed_bytes: purge_summary.reclaimed_bytes,
+        reclaimed_human: crate::cache_lib::target_registry::human_size(
+            purge_summary.reclaimed_bytes,
+        ),
+        error_log_path: error_log_path.map(|p| p.display().to_string()),
+    }
 }
 
 #[derive(Serialize)]
@@ -499,161 +542,16 @@ pub(super) struct GcListEntryOutput {
     ///   missing / locked / schema-drift / has no row for this entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) last_used_source: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-struct GcListOutput {
-    schema_version: u32,
-    command: &'static str,
-    mode: &'static str,
-    registry_path: String,
-    entry_count: usize,
-    pruned_missing: usize,
-    entries: Vec<GcListEntryOutput>,
-}
-
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-pub(crate) fn run_gc_list_command(
-    json: bool,
-    kind_filter: Option<GcListKindFilter>,
-) -> Result<(), SoldrError> {
-    use rayon::prelude::*;
-    use walks::{absolute_path_string, fast_directory_size_and_files};
-
-    let paths = SoldrPaths::new()?;
-    let db_path = crate::cache_lib::data_db_path(&paths);
-    // Scoped: the rayon sizing walk below visits every tracked target
-    // tree, so the handle must not be held across it. The batched
-    // `remove_many` reopens briefly once the walk is done (#1681).
-    let rows = daemon_registry_rows(&paths)?;
-    let now = crate::cache_lib::target_registry::current_unix_seconds()
-        .map_err(|e| SoldrError::Other(format!("gc list clock error: {e}")))?;
-
-    // Partition rows into those still on disk and those that have
-    // disappeared since the registry was written. Missing rows are
-    // never reported — they're swept out of the registry at the end
-    // via a single batched delete.
-    let (live_rows, missing_paths): (Vec<_>, Vec<_>) = rows.into_par_iter().partition_map(|row| {
-        if row.path.exists() {
-            rayon::iter::Either::Left(row)
-        } else {
-            rayon::iter::Either::Right(row.path)
-        }
-    });
-
-    let include_targets =
-        kind_filter.is_none() || matches!(kind_filter, Some(GcListKindFilter::CargoTarget));
-    let include_registry_src =
-        kind_filter.is_none() || matches!(kind_filter, Some(GcListKindFilter::CargoRegistrySrc));
-    let include_git_checkouts =
-        kind_filter.is_none() || matches!(kind_filter, Some(GcListKindFilter::CargoGitCheckouts));
-
-    let mut entries: Vec<GcListEntryOutput> = if include_targets {
-        live_rows
-            .clone()
-            .into_par_iter()
-            .map(|row| {
-                let (size_bytes, file_count) = fast_directory_size_and_files(&row.path);
-                // soldr#2134: the same age eviction uses, not the raw
-                // registry stamp. The stamp goes stale while a directory
-                // stays hot (a repo built with bare `cargo` never updates
-                // it), so reporting it made `soldr gc target` disagree
-                // with the decision it exists to explain.
-                let age_seconds =
-                    crate::cache_lib::gc::effective_age_seconds(&row.path, row.last_used, now);
-                GcListEntryOutput {
-                    path: absolute_path_string(&row.path),
-                    last_used_unix: row.last_used,
-                    age_seconds,
-                    age_human: crate::cache_lib::target_registry::human_age(age_seconds),
-                    size_bytes,
-                    size_human: crate::cache_lib::target_registry::human_size(size_bytes),
-                    file_count,
-                    kind: KIND_CARGO_TARGET,
-                    purge_safety: PURGE_SAFETY_DERIVED,
-                    in_worktree: Some(crate::cache_lib::gc::in_linked_git_worktree(&row.path)),
-                    owner_crate: None,
-                    owner_workspace: Some(
-                        crate::cache_lib::target_registry::workspace_root_for_target(&row.path)
-                            .display()
-                            .to_string(),
-                    ),
-                    owner_repo: None,
-                    owner_binary: None,
-                    owner_toolchain: None,
-                    last_used_source: None,
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    if include_registry_src {
-        if let Some(cargo_home) = crate::core::resolve_cargo_home() {
-            entries.extend(walks::walk_cargo_registry_src(&cargo_home, now));
-        }
-    }
-
-    if include_git_checkouts {
-        if let Some(cargo_home) = crate::core::resolve_cargo_home() {
-            entries.extend(walks::walk_cargo_git_checkouts(&cargo_home, now));
-        }
-    }
-
-    entries.extend(walks::walk_cargo_target_subtrees(
-        &live_rows,
-        now,
-        kind_filter,
-    ));
-
-    if let Some(cargo_home) = crate::core::resolve_cargo_home() {
-        entries.extend(walks::walk_cargo_report_only(&cargo_home, now, kind_filter));
-    }
-
-    // Both rustup homes the purge surface operates on (soldr#3507): the
-    // caller's own `$RUSTUP_HOME` and the managed `<root>/rustup`, so
-    // `gc list` can never show a toolchain the purge would not — the 20 GB
-    // of #3507 lives in the managed home and used to be invisible here.
-    for home in rustup_toolchain::homes_for_enumeration(Some(&paths)) {
-        entries.extend(walks::walk_rustup_toolchains(&home.path, now, kind_filter));
-    }
-
-    // Bounded reopen for the batched removal (#1681).
-    let pruned_missing = daemon_remove_registry_rows(&paths, missing_paths)?;
-
-    if json {
-        let output = GcListOutput {
-            schema_version: GC_JSON_SCHEMA_VERSION,
-            command: "gc",
-            mode: "list",
-            registry_path: db_path.display().to_string(),
-            entry_count: entries.len(),
-            pruned_missing,
-            entries,
-        };
-        print_json(&output)?;
-    } else {
-        println!("soldr gc list: registry: {}", db_path.display());
-        println!(
-            "soldr gc list: {} tracked target dir{}",
-            entries.len(),
-            if entries.len() == 1 { "" } else { "s" }
-        );
-        for entry in &entries {
-            println!(
-                "  {}  size={}  files={}  age={}  kind={}",
-                entry.path, entry.size_human, entry.file_count, entry.age_human, entry.kind,
-            );
-        }
-        if pruned_missing > 0 {
-            println!(
-                "soldr gc list: pruned {pruned_missing} missing row{} from registry",
-                if pruned_missing == 1 { "" } else { "s" }
-            );
-        }
-    }
-    Ok(())
+    /// Whether this `cargo_target` entry currently meets the active purge
+    /// thresholds and safety guards (soldr#3978). Omitted for non-target kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) eligible: Option<bool>,
+    /// Typed skip reason when `eligible == Some(false)` (soldr#3978).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) skip_reason: Option<&'static str>,
+    /// Human-readable skip detail when `eligible == Some(false)` (soldr#3978).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reason: Option<String>,
 }
 
 pub(crate) fn emit_startup_target_warning_if_due() {
