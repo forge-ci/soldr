@@ -132,7 +132,16 @@ impl Capacity {
                 requested
             }
         } else {
-            requested.min(total.saturating_sub(state.resident).max(1))
+            let max_compile = total.saturating_sub(state.resident).max(1);
+            // soldr#4740: at low adaptive limits (limit <= 2), cap per-compile
+            // cost to one slot (`per_slot`) so two standard 16-CGU compiles run
+            // concurrently at limit = 2 instead of serializing to 1 running.
+            let effective_cap = if self.target.adaptive() && state.limit <= 2 {
+                max_compile.min(per_slot)
+            } else {
+                max_compile
+            };
+            requested.min(effective_cap)
         };
         if units > total.saturating_sub(state.held)
             || (!resident && state.running == self.target.ceiling)
@@ -165,6 +174,11 @@ impl Capacity {
     pub(crate) fn available_permits(&self) -> usize {
         let state = self.state.lock();
         (state.limit * self.units_per_slot()).saturating_sub(state.held) / self.units_per_slot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running_compiles(&self) -> usize {
+        self.state.lock().running
     }
 
     pub(crate) fn status(&self) -> Option<WireAdaptiveAdmission> {

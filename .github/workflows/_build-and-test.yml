@@ -80,10 +80,10 @@ jobs:
       CARGO_TERM_COLOR: always
       # The shared fsx host guards runner memory even when memory.max is
       # unbounded. Budget the source daemon and Nextest before either starts.
-      # Each uses 2 GiB per slot or test and reserves 8 GiB for the rest of
-      # the job, including the compiler/Nextest overlap.
+      # The daemon uses 2 GiB per slot with a 4 GiB reserve out of 16 GiB
+      # (6 startup slots, soldr#4740); Nextest reserves 8 GiB at 2 GiB/test.
       SOLDR_MEMORY_BUDGET_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '16384' || '' }}
-      SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '8589934592' || '' }}
+      SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '4294967296' || '' }}
       SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2147483648' || '' }}
       SOLDR_CI_TEST_MEMORY_RESERVE_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '8192' || '' }}
       SOLDR_CI_TEST_PER_TEST_MEMORY_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2048' || '' }}
