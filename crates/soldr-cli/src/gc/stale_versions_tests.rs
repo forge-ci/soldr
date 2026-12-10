@@ -177,12 +177,14 @@ fn stamp_is_refreshed_at_most_hourly_and_never_creates_the_version_dir() {
     assert!(std::fs::metadata(&stamp).unwrap().modified().unwrap() > first);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_version_whose_binary_is_running_is_in_use() {
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap();
-    assert!(executed_by_live_process(dir));
+    // Only hosts with procfs can answer "yes"; elsewhere the scan says no.
+    if Path::new("/proc/self/exe").exists() {
+        assert!(executed_by_live_process(dir));
+    }
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     assert!(!executed_by_live_process(tmp.path()));
 }
