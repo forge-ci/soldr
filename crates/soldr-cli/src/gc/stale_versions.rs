@@ -17,8 +17,14 @@
 //!   `rustup` entries are left to their own owners.
 //!
 //! "Used" is the newest mtime among directories and mtime/atime among files,
-//! two levels deep. Directory atimes are excluded: the GC walk itself reads
-//! those directories and must not renew their retention on every sweep.
+//! two levels deep, which includes the `.last-used` stamp every Cargo wrapper
+//! resolution refreshes ([`touch_version_last_used`]). Directory atimes are
+//! excluded: the GC walk itself reads those directories and must not renew
+//! their retention on every sweep. Shim images are written once and then only
+//! executed, and build disks mount `noatime`, so without the stamp a version
+//! in continuous use looked unused and was deleted under its running builds
+//! (`could not execute process .../v0.9.66/shims/rustc`, 2026-12 Dell CI).
+//! A version dir whose files a live process is executing is never deleted.
 //!
 //! Content-addressed sharing across versions was evaluated: shim images are
 //! already keyed by binary hash and no hash recurs across releases, so
@@ -72,7 +78,10 @@ pub(super) fn sweep_stale_versions(
         if version == current || Some(&version) == previous.as_ref() {
             continue;
         }
-        if is_stale(&path, now, max_unused) && std::fs::remove_dir_all(&path).is_ok() {
+        if is_stale(&path, now, max_unused)
+            && !executed_by_live_process(&path)
+            && std::fs::remove_dir_all(&path).is_ok()
+        {
             report.version_dirs_removed.push(file_name(&path));
         }
     }
@@ -104,7 +113,7 @@ pub(super) fn sweep_stale_versions(
             .into_iter()
             .chain(live.into_iter().skip(KEEP_TOOL_REVISIONS));
         for (path, used) in candidates {
-            if !older_than(used, now, max_unused) {
+            if !older_than(used, now, max_unused) || executed_by_live_process(&path) {
                 continue;
             }
             if std::fs::remove_dir_all(&path).is_ok() {
@@ -195,6 +204,56 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Name of the per-version last-use stamp inside `v<version>/`.
+pub(crate) const LAST_USED_STAMP: &str = ".last-used";
+/// Refresh the stamp at most this often; the GC window is measured in days.
+const STAMP_REFRESH: Duration = Duration::from_secs(60 * 60);
+
+/// Mark this soldr version as in use. Cheap (one `stat`, and a write at most
+/// once an hour) and best effort: a read-only root must never fail a build.
+pub(crate) fn touch_version_last_used(paths: &SoldrPaths) {
+    touch_last_used_at(&paths.versioned_root(), SystemTime::now());
+}
+
+fn touch_last_used_at(version_root: &Path, now: SystemTime) {
+    let stamp = version_root.join(LAST_USED_STAMP);
+    let fresh = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .is_ok_and(|m| now.duration_since(m).is_ok_and(|age| age < STAMP_REFRESH));
+    if fresh || !version_root.is_dir() {
+        return;
+    }
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&stamp)
+    {
+        let _ = file.set_modified(now);
+    }
+}
+
+/// True when a live process's executable lives under `dir` (Linux `/proc`
+/// scan). Elsewhere, or when `/proc` is unreadable, this answers `false` and
+/// the timestamp policy decides alone.
+fn executed_by_live_process(dir: &Path) -> bool {
+    executed_by_live_process_in(Path::new("/proc"), dir)
+}
+
+fn executed_by_live_process_in(proc_root: &Path, dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return false;
+    };
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        std::fs::read_link(entry.path().join("exe"))
+            .is_ok_and(|exe| exe.starts_with(&canonical) || exe.starts_with(dir))
+    })
 }
 
 fn is_stale(path: &Path, now: SystemTime, max_unused: Duration) -> bool {

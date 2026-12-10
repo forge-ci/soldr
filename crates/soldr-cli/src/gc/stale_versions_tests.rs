@@ -139,3 +139,50 @@ fn recently_executed_tool_still_protects_old_version() {
     .unwrap();
     assert!(!is_stale(tmp.path(), SystemTime::now(), 14 * DAY));
 }
+
+#[test]
+fn last_used_stamp_keeps_an_old_but_running_version() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
+    for v in ["v0.9.40", "v0.9.46", "v0.9.48"] {
+        mkdir_with_file(&tmp.path().join(v));
+    }
+    let later = SystemTime::now() + 365 * DAY;
+    // v0.9.40 is still being run by a pinned job: its wrappers refresh the stamp.
+    touch_last_used_at(&tmp.path().join("v0.9.40"), later);
+    let report = sweep_stale_versions(&paths, "0.9.48", later, 14 * DAY);
+    assert!(tmp.path().join("v0.9.40").is_dir(), "{report:?}");
+    assert_eq!(report.version_dirs_removed, Vec::<String>::new());
+}
+
+#[test]
+fn stamp_is_refreshed_at_most_hourly_and_never_creates_the_version_dir() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let missing = tmp.path().join("v0.9.1");
+    touch_last_used_at(&missing, SystemTime::now());
+    assert!(!missing.exists());
+
+    let dir = tmp.path().join("v0.9.2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let t0 = SystemTime::now();
+    touch_last_used_at(&dir, t0);
+    let stamp = dir.join(LAST_USED_STAMP);
+    let first = std::fs::metadata(&stamp).unwrap().modified().unwrap();
+    touch_last_used_at(&dir, first + Duration::from_secs(60));
+    assert_eq!(
+        std::fs::metadata(&stamp).unwrap().modified().unwrap(),
+        first
+    );
+    touch_last_used_at(&dir, first + 2 * STAMP_REFRESH);
+    assert!(std::fs::metadata(&stamp).unwrap().modified().unwrap() > first);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_version_whose_binary_is_running_is_in_use() {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap();
+    assert!(executed_by_live_process(dir));
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    assert!(!executed_by_live_process(tmp.path()));
+}
