@@ -514,3 +514,82 @@ fn the_block_tier_prune_budget_is_bounded_and_plausible() {
         "a budget this large is the unbounded stall soldr#2134 asked to avoid: {budget:?}",
     );
 }
+
+#[test]
+fn gc_purge_scan_and_summary_name_grouped_skip_reasons_and_thresholds() {
+    use crate::cache_lib::gc::{GcCandidate, GcOptions, GcReport, GcSkipReason};
+    use std::path::PathBuf;
+
+    let report = GcReport {
+        candidates: Vec::new(),
+        skipped: vec![
+            GcCandidate {
+                path: PathBuf::from("/dev/a/target"),
+                size_bytes: 512 * 1024 * 1024,
+                age_seconds: 600,
+                eligible: false,
+                skip_reason: Some(GcSkipReason::Young),
+                reason: Some("younger than threshold (0h10m < 10d0h)".to_string()),
+                in_worktree: false,
+            },
+            GcCandidate {
+                path: PathBuf::from("/dev/b/target"),
+                size_bytes: 1024 * 1024 * 1024,
+                age_seconds: 1200,
+                eligible: false,
+                skip_reason: Some(GcSkipReason::Young),
+                reason: Some("younger than threshold (0h20m < 10d0h)".to_string()),
+                in_worktree: false,
+            },
+            GcCandidate {
+                path: PathBuf::from("/dev/c/target"),
+                size_bytes: 2 * 1024 * 1024 * 1024,
+                age_seconds: 20 * 86_400,
+                eligible: false,
+                skip_reason: Some(GcSkipReason::Pinned),
+                reason: Some("pinned via .soldr-gc-pin marker".to_string()),
+                in_worktree: false,
+            },
+            GcCandidate {
+                path: PathBuf::from("/dev/d/target"),
+                size_bytes: 700 * 1024 * 1024,
+                age_seconds: 20 * 86_400,
+                eligible: false,
+                skip_reason: Some(GcSkipReason::ActiveLease),
+                reason: Some("active cargo build lock present".to_string()),
+                in_worktree: false,
+            },
+        ],
+        dropped_missing: 1,
+    };
+    let options = GcOptions::default();
+    let db_path = PathBuf::from("/home/u/.soldr/state.sqlite3");
+
+    let purge_text = super::purge::format_gc_purge_scan(&db_path, &options, &report, 0);
+    assert!(
+        purge_text.contains("4 skipped (young=2, active_lease=1, pinned=1)"),
+        "{purge_text}"
+    );
+    assert!(purge_text.contains("1 dropped missing"), "{purge_text}");
+    assert!(
+        purge_text.contains("thresholds: older_than=10d0h larger_than=256.0 MB"),
+        "{purge_text}"
+    );
+    assert!(purge_text.contains("reason=young"), "{purge_text}");
+    assert!(purge_text.contains("reason=pinned"), "{purge_text}");
+    assert!(purge_text.contains("reason=active_lease"), "{purge_text}");
+
+    let summary_text = super::purge::format_gc_summary(&db_path, &options, &report, 0);
+    assert!(
+        summary_text.contains("skipped: 4 (young=2, active_lease=1, pinned=1)"),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains("thresholds: older_than=10d0h larger_than=256.0 MB"),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains("top skipped targets:"),
+        "{summary_text}"
+    );
+}

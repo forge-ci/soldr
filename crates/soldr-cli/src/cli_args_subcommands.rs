@@ -347,7 +347,8 @@ pub(crate) enum GcSubcommand {
         subcommand_caches: bool,
     },
     /// List every `target/` directory currently tracked in the soldr
-    /// registry, without applying any age or size thresholds.
+    /// registry, showing active thresholds and per-directory eligibility or
+    /// skip reason without deleting anything.
     List {
         /// Emit the stable machine-facing JSON form for this command.
         #[arg(long)]
@@ -355,6 +356,22 @@ pub(crate) enum GcSubcommand {
         /// Narrow the listing to a single taxonomy kind.
         #[arg(long, value_enum)]
         kind: Option<GcListKind>,
+        /// Minimum age threshold used to classify each `target/` as eligible
+        /// or skipped (e.g. `10d`, `4w`).
+        #[arg(long, default_value = "10d", value_name = "DURATION")]
+        older_than: String,
+        /// Minimum on-disk size threshold used to classify each `target/` as
+        /// eligible or skipped (e.g. `256M`, `1GB`).
+        #[arg(long, default_value = "256M", value_name = "SIZE")]
+        larger_than: String,
+    },
+    /// Report GC health: last maintenance/auto-gc pass, bytes reclaimed in the
+    /// last 24h, top registered target candidates, grouped skip reasons, and
+    /// zero-reclamation warnings (soldr#3978, soldr#4489 Spec §5).
+    Status {
+        /// Emit the stable machine-facing JSON form for this command.
+        #[arg(long)]
+        json: bool,
     },
     /// Run cargo's native `clean gc` against `$CARGO_HOME`. Requires
     /// a nightly toolchain because the command lives behind the

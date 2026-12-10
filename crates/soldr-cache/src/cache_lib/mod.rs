@@ -20,6 +20,7 @@ pub mod cook_index;
 pub mod dir_footprint;
 pub mod gc;
 pub mod gc_policy;
+pub mod gc_skip;
 pub mod log_rotate;
 pub mod path_safety;
 pub mod pep517_gc;

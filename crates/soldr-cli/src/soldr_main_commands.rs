@@ -621,7 +621,13 @@ fn gc_kind_display_name(kind: GcListKind) -> &'static str {
 async fn run_gc_subcommand(subcommand: GcSubcommand) -> Result<(), SoldrError> {
     match subcommand {
         GcSubcommand::Purge { .. } => unreachable!("run_gc_cli handles `soldr gc purge`"),
-        GcSubcommand::List { json, kind } => gc::run_gc_list_command(json, kind.map(Into::into)),
+        GcSubcommand::List {
+            json,
+            kind,
+            older_than,
+            larger_than,
+        } => gc::run_gc_list_command(json, kind.map(Into::into), &older_than, &larger_than),
+        GcSubcommand::Status { json } => gc::run_gc_status_command(json),
         GcSubcommand::Cargo(args) => gc::run_gc_cargo_command(*args),
         GcSubcommand::Locations { json } => gc::run_gc_locations_command(json),
         GcSubcommand::Sweep(args) => gc::run_gc_sweep_command(*args),

@@ -178,6 +178,9 @@ pub(super) fn walk_cargo_registry_src(
                 owner_binary: None,
                 owner_toolchain: None,
                 last_used_source: Some(last_used_source),
+                eligible: None,
+                skip_reason: None,
+                reason: None,
             });
         }
     }
@@ -332,6 +335,9 @@ pub(super) fn walk_cargo_git_checkouts(
                 owner_binary: None,
                 owner_toolchain: None,
                 last_used_source: Some(last_used_source),
+                eligible: None,
+                skip_reason: None,
+                reason: None,
             });
         }
     }
@@ -704,6 +710,9 @@ fn entry_output_for_path(
         owner_binary: owners.owner_binary,
         owner_toolchain: owners.owner_toolchain,
         last_used_source: Some(LAST_USED_FROM_FS_MTIME),
+        eligible: None,
+        skip_reason: None,
+        reason: None,
     })
 }
 
