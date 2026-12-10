@@ -633,3 +633,14 @@ def test_the_host_lane_does_not_export_an_ignored_soldr_linker() -> None:
         "the setup-soldr step must pass `linker: platform-default` (soldr#4622)"
     )
     assert "soldr#4622" in body
+
+
+def test_node_cache_mode_uses_job_cache_lifecycle() -> None:
+    """soldr#4742: node mode uses SOLDR_CACHE_LIFECYCLE=job; Actions mode keeps command."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    domain = _step_body(workflow, CANONICAL_CACHE)
+    assert (
+        'echo "SOLDR_CACHE_LIFECYCLE='
+        "${{ env.FORGE_CACHE_MODE == 'node' && 'job' || 'command' }}\""
+        ' >> "$GITHUB_ENV"'
+    ) in domain
