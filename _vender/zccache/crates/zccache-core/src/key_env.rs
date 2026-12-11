@@ -163,6 +163,12 @@ pub fn gcc_message_locale(env: &[(String, String)]) -> Option<String> {
 ///   (forge-ci/soldr#4519).
 const VOLATILE_CARGO_ENV_VARS: &[&str] = &[
     "CARGO",
+    // soldr#4774: build orchestration, never compiler output identity.
+    "CARGO_BUILD_JOBS",
+    "CARGO_BUILD_PIPELINING",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_TARGET_DIR",
     "CARGO_ENCODED_RUSTFLAGS",
     "CARGO_HOME",
     "CARGO_MANIFEST_DIR",
@@ -501,6 +507,28 @@ mod tests {
         assert!(is_volatile_cargo_env_var("CARGO_TARGET_TMPDIR"));
         assert!(!is_conservatively_keyed_cargo_env("CARGO_TARGET_TMPDIR"));
         assert!(!is_volatile_cargo_env_var("CARGO_PKG_VERSION"));
+    }
+
+    /// soldr#4774: Cargo build orchestration knobs never reach compiler
+    /// output. Keying them made every Clippy, Dylint and proc-macro-loading
+    /// rustc unit miss whenever `CARGO_BUILD_JOBS` changed.
+    #[test]
+    fn cargo_build_orchestration_vars_are_volatile_not_keyed() {
+        for var in [
+            "CARGO_BUILD_JOBS",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_PIPELINING",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            assert!(is_volatile_cargo_env_var(var), "{var} must be volatile");
+            assert!(
+                !is_conservatively_keyed_cargo_env(var),
+                "{var} must not be conservatively keyed"
+            );
+        }
+        // Build settings that do change output stay keyed.
+        assert!(is_conservatively_keyed_cargo_env("CARGO_BUILD_RUSTFLAGS"));
     }
 
     #[test]
