@@ -39,6 +39,7 @@ mod replay_nextest;
 mod replay_nextest_windows;
 mod runtime_alias_identity;
 mod static_liblzma;
+mod target_hygiene;
 mod unoptimized_profile_hashing;
 mod version_lockstep;
 mod zccache_lifecycle_retirement_lint;

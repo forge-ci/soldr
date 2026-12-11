@@ -56,23 +56,6 @@ toml_edit = { workspace = true }
 # download-client archive stack for no reachable code path.
 zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 
-# libc powers the daemon's Unix-only PID-liveness probe (kill(pid, 0))
-# and detached spawn (setsid). On Windows the equivalent
-# OpenProcess / GetExitCodeProcess calls are declared inline so no
-# extra crate is needed.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-] }
-
 [dev-dependencies]
 soldr-platform = { path = "../soldr-platform" }
 serde_json = { workspace = true }
@@ -100,3 +83,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "soldr"
 path = "src/main.rs"
+# soldr#4775: `src/main.rs` is a 3-line shim over `soldr_cli::run()` with no
+# tests, so an `--all-targets` pass must not build a test harness for it.
+test = false
