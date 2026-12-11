@@ -175,9 +175,13 @@ def test_the_workflow_invokes_matrix_binary_and_keeps_the_profile_env() -> None:
         "Build release binary (soldr-driven)"
     )[-1]
     assert 'case "$RUNNER_OS" in' not in blessed_step
-    # Clear stale pre-select setup-soldr flag vars so `soldr build` does not
-    # prepend duplicate /imsvc + -resource-dir trees for aarch64-pc-windows-msvc.
-    assert 'unset "CFLAGS_${target_u}" "CXXFLAGS_${target_u}"' in blessed_step
+    # Clear stale pre-select setup-soldr target vars (including CC/CXX wrappers
+    # whose baked-in /imsvc paths point at setup-soldr's root) so `soldr build`
+    # emits one consistent toolchain from the selected SOLDR_CACHE_DIR.
+    assert (
+        'unset "CC_${target_u}" "CXX_${target_u}" "AR_${target_u}" "RANLIB_${target_u}" "CFLAGS_${target_u}" "CXXFLAGS_${target_u}"'
+        in blessed_step
+    )
 
 
 def test_release_matrix_build_keeps_no_cache(monkeypatch) -> None:
