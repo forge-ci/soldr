@@ -194,6 +194,8 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
+        with:
+          version: "0.13.7"  # seeded in the forge-quick image; latest trips memguard
       - name: Delete guest disk artifact
         run: >-
           uv run --no-project --python 3.13 python ci/windows_guest_probe.py

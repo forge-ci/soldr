@@ -1480,6 +1480,9 @@ jobs:
       - name: Setup uv for pinned release scripts
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
+          # The forge-quick image seeds uv 0.13.7 in the tool cache; an unpinned
+          # setup-uv downloads latest and trips the 256 MiB memguard.
+          version: "0.13.7"
           enable-cache: false
       - name: Require a merged main commit with green main-push CI
         env:
