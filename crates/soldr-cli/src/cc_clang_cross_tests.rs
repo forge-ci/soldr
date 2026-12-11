@@ -363,3 +363,61 @@ fn incomplete_driver_dir_is_replaced() {
     assert!(!dir.join("leftover").exists());
     assert!(cc.is_file());
 }
+
+// Regression: the v0.9.67 release ran `soldr --no-cache build
+// --target x86_64-pc-windows-msvc` under a setup-soldr-exported CC_<t> naming
+// setup's cc-driver. The inner build kept that driver (its own SDK root baked in)
+// next to CFLAGS_<t> for a different root, and ring's <stdint.h> lost int32_t.
+#[test]
+fn msvc_compiler_env_replaces_another_roots_cc_driver() {
+    let ours = Path::new(
+        "/opt/forge-cache/zccache/soldr-host-ci/bin/cc-driver/v2/x86_64-pc-windows-msvc/4a05/x86_64-pc-windows-msvc-clang-cl",
+    );
+    let setup = "/opt/forge/soldr/linux-x64-u1001/setup-soldr-soldr/bin/cc-driver/v2/x86_64-pc-windows-msvc/71de/x86_64-pc-windows-msvc-clang-cl";
+    let env = msvc_compiler_env("x86_64-pc-windows-msvc", ours, |name| {
+        matches!(
+            name,
+            "CC_x86_64_pc_windows_msvc"
+                | "CXX_x86_64_pc_windows_msvc"
+                | "CC_x86_64-pc-windows-msvc"
+        )
+        .then(|| setup.into())
+    });
+    let ours_s = ours.to_string_lossy().into_owned();
+    for key in [
+        "CC_x86_64_pc_windows_msvc",
+        "CXX_x86_64_pc_windows_msvc",
+        "CC_x86_64-pc-windows-msvc",
+    ] {
+        assert!(
+            env.contains(&(key.to_string(), ours_s.clone())),
+            "{key} must point at this root's driver: {env:?}"
+        );
+    }
+    assert!(env.iter().all(|(_, value)| value == &ours_s), "{env:?}");
+}
+
+#[test]
+fn msvc_compiler_env_keeps_explicit_and_own_compilers() {
+    let ours = Path::new(
+        "/root/bin/cc-driver/v2/x86_64-pc-windows-msvc/abcd/x86_64-pc-windows-msvc-clang-cl",
+    );
+    for inherited in [
+        "/usr/bin/clang-cl".to_string(),
+        "/opt/llvm/cc-driver/latest/clang-cl".to_string(),
+        ours.to_string_lossy().into_owned(),
+    ] {
+        let env = msvc_compiler_env("x86_64-pc-windows-msvc", ours, |name| {
+            (name == "CC_x86_64-pc-windows-msvc").then(|| inherited.clone().into())
+        });
+        assert!(
+            !env.iter().any(|(name, _)| name.starts_with("CC_")),
+            "explicit CC {inherited} must be inherited: {env:?}"
+        );
+        assert!(env
+            .iter()
+            .any(|(name, _)| name == "CXX_x86_64_pc_windows_msvc"));
+    }
+    let unset = msvc_compiler_env("x86_64-pc-windows-msvc", ours, |_| None);
+    assert_eq!(unset.len(), 2, "{unset:?}");
+}
