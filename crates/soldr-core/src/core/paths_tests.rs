@@ -12,6 +12,11 @@ fn scoped_paths_move_every_writable_path_under_the_scope_root() {
         base.toolchain_store,
         Path::new("/home/u/.soldr/toolchain-store")
     );
+    assert_eq!(base.shared_tools_root, Path::new("/home/u/.soldr"));
+    assert_eq!(
+        base.default_extract_cache_dir(),
+        Path::new("/home/u/.soldr/proxy/trees")
+    );
     let scope = crate::core::scope::ScopeId::sanitize("job-1").unwrap();
     let scoped = base.scoped(&scope);
     let root = Path::new("/srv/soldr/scopes/job-1");
@@ -23,6 +28,15 @@ fn scoped_paths_move_every_writable_path_under_the_scope_root() {
         root.join("toolchain-store"),
         "scoped runs must isolate writable toolchain_store under the scope root"
     );
+    assert_eq!(
+        scoped.shared_tools_root, root,
+        "scoped runs must isolate shared_tools_root under the scope root"
+    );
+    assert_eq!(
+        scoped.default_extract_cache_dir(),
+        Path::new("/srv/soldr/proxy/trees"),
+        "scoped extract cache must stay under caller's SOLDR_CACHE_DIR, never $HOME/.soldr"
+    );
     assert_eq!(scoped.cache, root.join("cache"));
     assert_eq!(scoped.config_file, root.join("config.toml"));
     assert_eq!(scoped.scoped(&scope).root, root);
@@ -30,6 +44,7 @@ fn scoped_paths_move_every_writable_path_under_the_scope_root() {
         scoped.scoped(&scope).toolchain_store,
         root.join("toolchain-store")
     );
+    assert_eq!(scoped.scoped(&scope).shared_tools_root, root);
 }
 
 #[test]
@@ -204,6 +219,134 @@ fn toolchain_store_collapses_into_root_with_synthetic_root() {
     let root = PathBuf::from("/tmp/synthetic-soldr-root");
     let paths = SoldrPaths::with_root(root.clone());
     assert_eq!(paths.toolchain_store, root.join("toolchain-store"));
+}
+
+#[test]
+fn shared_tools_root_is_shared_across_different_soldr_cache_dir_roots() {
+    let home_root = PathBuf::from("/synthetic-home/.soldr");
+    let root_a = PathBuf::from("/synthetic-cache-a");
+    let root_b = PathBuf::from("/synthetic-cache-b");
+
+    let paths_a = SoldrPaths::from_env_root_and_home_with_stores(
+        Some(root_a.clone()),
+        Ok(home_root.clone()),
+        None,
+        SharedToolsOverride::Default,
+    )
+    .unwrap();
+    let paths_b = SoldrPaths::from_env_root_and_home_with_stores(
+        Some(root_b.clone()),
+        Ok(home_root.clone()),
+        None,
+        SharedToolsOverride::Default,
+    )
+    .unwrap();
+
+    assert_eq!(paths_a.root, root_a);
+    assert_eq!(paths_b.root, root_b);
+    assert_eq!(paths_a.shared_tools_root, home_root);
+    assert_eq!(paths_b.shared_tools_root, home_root);
+    assert_eq!(
+        paths_a.default_extract_cache_dir(),
+        home_root.join("proxy/trees")
+    );
+    assert_eq!(
+        paths_b.default_extract_cache_dir(),
+        home_root.join("proxy/trees")
+    );
+}
+
+#[test]
+fn shared_tools_root_honors_explicit_env_override_and_opt_out() {
+    let home_root = PathBuf::from("/synthetic-home/.soldr");
+    let env_root = PathBuf::from("/synthetic-cache-dir");
+    let explicit = PathBuf::from("/srv/shared-tools");
+
+    let paths = SoldrPaths::from_env_root_and_home_with_stores(
+        Some(env_root.clone()),
+        Ok(home_root.clone()),
+        None,
+        shared_tools_override_from_env(Some(explicit.as_os_str())),
+    )
+    .unwrap();
+    assert_eq!(paths.shared_tools_root, explicit);
+    assert_eq!(
+        paths.default_extract_cache_dir(),
+        explicit.join("proxy/trees")
+    );
+
+    // Override also applies when no home directory is available.
+    let headless = SoldrPaths::from_env_root_and_home_with_stores(
+        Some(PathBuf::from("/sandbox/.soldr")),
+        Err(SoldrError::NoHomeDir),
+        None,
+        shared_tools_override_from_env(Some(explicit.as_os_str())),
+    )
+    .unwrap();
+    assert_eq!(headless.shared_tools_root, explicit);
+
+    // `off`, `OFF`, and `0` disable host-level sharing and collapse to `root`.
+    for opt_out in ["off", "OFF", "0"] {
+        let disabled = SoldrPaths::from_env_root_and_home_with_stores(
+            Some(env_root.clone()),
+            Ok(home_root.clone()),
+            None,
+            shared_tools_override_from_env(Some(OsStr::new(opt_out))),
+        )
+        .unwrap();
+        assert_eq!(
+            disabled.shared_tools_root, env_root,
+            "SOLDR_SHARED_TOOLS_DIR={opt_out} must collapse to root"
+        );
+        assert_eq!(
+            disabled.default_extract_cache_dir(),
+            env_root.join("proxy/trees")
+        );
+    }
+
+    // Empty override falls back to home-anchored default.
+    let empty = SoldrPaths::from_env_values_with_shared(
+        Some(OsStr::new("/tmp/custom-cache")),
+        None,
+        Some(OsStr::new("")),
+    )
+    .unwrap();
+    assert_ne!(empty.shared_tools_root, Path::new(""));
+
+    // Scoped paths collapse shared_tools_root under `<root>/scopes/<id>/` even
+    // when an explicit override was set on the unscoped base (soldr#4308).
+    let scope = crate::core::scope::ScopeId::sanitize("worker-42").unwrap();
+    let scoped = paths.scoped(&scope);
+    assert_eq!(scoped.shared_tools_root, scoped.root);
+    assert_eq!(
+        scoped.default_extract_cache_dir(),
+        env_root.join("proxy/trees")
+    );
+}
+
+#[test]
+fn shared_tools_root_falls_back_to_env_root_when_no_home_available() {
+    let env_root = PathBuf::from("/sandbox/.soldr");
+    let paths = SoldrPaths::from_env_root_and_home_with_stores(
+        Some(env_root.clone()),
+        Err(SoldrError::NoHomeDir),
+        None,
+        SharedToolsOverride::Default,
+    )
+    .unwrap();
+    assert_eq!(paths.shared_tools_root, env_root);
+    assert_eq!(
+        paths.default_extract_cache_dir(),
+        env_root.join("proxy/trees")
+    );
+}
+
+#[test]
+fn shared_tools_root_collapses_into_root_with_synthetic_root() {
+    let root = PathBuf::from("/tmp/synthetic-soldr-root");
+    let paths = SoldrPaths::with_root(root.clone());
+    assert_eq!(paths.shared_tools_root, root);
+    assert_eq!(paths.default_extract_cache_dir(), root.join("proxy/trees"));
 }
 
 #[test]

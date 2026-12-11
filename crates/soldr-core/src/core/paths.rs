@@ -15,6 +15,12 @@ pub const SOLDR_CACHE_DIR_ENV_VAR: &str = "SOLDR_CACHE_DIR";
 /// (soldr#4516). When unset or empty, [`SoldrPaths::toolchain_store`] anchors
 /// at `~/.soldr/toolchain-store` independent of `SOLDR_CACHE_DIR`.
 pub const SOLDR_TOOLCHAIN_STORE_ENV_VAR: &str = "SOLDR_TOOLCHAIN_STORE";
+/// Optional override for the host-shared immutable tools/SDK root (soldr#4744).
+/// When unset or empty, [`SoldrPaths::shared_tools_root`] anchors at `~/.soldr`
+/// independent of `SOLDR_CACHE_DIR` so distinct cache roots reuse stamped `bin/`
+/// and `sdk/` trees and share verified extracted trees via hardlinks. Set to
+/// `off` or `0` to disable host-level sharing and keep tools isolated per root.
+pub const SOLDR_SHARED_TOOLS_DIR_ENV_VAR: &str = "SOLDR_SHARED_TOOLS_DIR";
 const CARGO_ABORT_LOG_FILE: &str = "cargo-aborts.jsonl";
 /// Persistent record of every small-tool probe (soldr#3389).
 pub const SMALL_TOOL_LOG_FILE: &str = "small-tools.jsonl";
@@ -66,28 +72,70 @@ pub struct SoldrPaths {
     /// `root.join("toolchain-store")` so isolated runs never share writable
     /// state or write under `~/.soldr`.
     pub toolchain_store: PathBuf,
+    /// Host-shared root for immutable fetched `bin/`, `sdk/`, and verified
+    /// extracted-tree caches (soldr#4744). Resolves to `$SOLDR_SHARED_TOOLS_DIR`
+    /// when set and non-empty (with `off`/`0` collapsing to `root`), otherwise
+    /// anchored at `~/.soldr` independent of `SOLDR_CACHE_DIR` (falling back to
+    /// `root` when no home directory exists). For synthetic-root construction
+    /// (`SoldrPaths::with_root`, used by tests) and scoped roots
+    /// (`SoldrPaths::scoped`, soldr#4308), this collapses to `root` so isolated
+    /// runs never share writable state or touch `~/.soldr`.
+    pub shared_tools_root: PathBuf,
     pub cache: PathBuf,
     pub config_file: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SharedToolsOverride {
+    Default,
+    Disabled,
+    Explicit(PathBuf),
+}
+
+fn shared_tools_override_from_env(value: Option<&OsStr>) -> SharedToolsOverride {
+    match non_empty_env_path(value) {
+        None => SharedToolsOverride::Default,
+        Some(path)
+            if path
+                .to_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("off") || s == "0") =>
+        {
+            SharedToolsOverride::Disabled
+        }
+        Some(path) => SharedToolsOverride::Explicit(path),
+    }
+}
+
 impl SoldrPaths {
     pub fn new() -> Result<Self, SoldrError> {
-        Self::from_env_values(
+        Self::from_env_values_with_shared(
             std::env::var_os(SOLDR_CACHE_DIR_ENV_VAR).as_deref(),
             std::env::var_os(SOLDR_TOOLCHAIN_STORE_ENV_VAR).as_deref(),
+            std::env::var_os(SOLDR_SHARED_TOOLS_DIR_ENV_VAR).as_deref(),
         )
     }
 
+    #[cfg(test)]
     fn from_env_values(
         cache_dir_value: Option<&OsStr>,
         toolchain_store_value: Option<&OsStr>,
     ) -> Result<Self, SoldrError> {
+        Self::from_env_values_with_shared(cache_dir_value, toolchain_store_value, None)
+    }
+
+    fn from_env_values_with_shared(
+        cache_dir_value: Option<&OsStr>,
+        toolchain_store_value: Option<&OsStr>,
+        shared_tools_value: Option<&OsStr>,
+    ) -> Result<Self, SoldrError> {
         let env_root = soldr_root_from_env_var(cache_dir_value).transpose()?;
         let env_toolchain_store = non_empty_env_path(toolchain_store_value);
-        let paths = Self::from_env_root_and_home_with_store(
+        let env_shared_tools = shared_tools_override_from_env(shared_tools_value);
+        let paths = Self::from_env_root_and_home_with_stores(
             env_root,
             home_dir().map(|h| h.join(default_home_dir_name())),
             env_toolchain_store,
+            env_shared_tools,
         )?;
         Ok(match super::scope::current_scope() {
             Some(scope) => paths.scoped(&scope),
@@ -96,8 +144,9 @@ impl SoldrPaths {
     }
 
     /// soldr#4308: move every writable path under `<root>/scopes/<id>/`.
-    /// Both `pinned_bin` and `toolchain_store` follow the scope root: a scope
-    /// never sees another scope's writable state or writes under `~/.soldr`.
+    /// `pinned_bin`, `toolchain_store`, and `shared_tools_root` all follow the
+    /// scope root: a scope never sees another scope's writable state or writes
+    /// under `~/.soldr`.
     #[must_use]
     pub fn scoped(&self, scope: &super::scope::ScopeId) -> Self {
         let mut paths = Self::with_root(scope.apply_to_root(&self.root));
@@ -109,6 +158,25 @@ impl SoldrPaths {
     /// Root for public caches shared by scopes.
     pub fn unscoped_root(&self) -> &Path {
         &self.unscoped_root
+    }
+
+    /// Default extracted-tree cache directory (`<dir>/proxy/trees`).
+    ///
+    /// For unscoped runs this anchors at `shared_tools_root/proxy/trees`
+    /// (`~/.soldr/proxy/trees` or `$SOLDR_SHARED_TOOLS_DIR/proxy/trees`,
+    /// collapsing to `root/proxy/trees` for `SoldrPaths::with_root`), so
+    /// distinct `SOLDR_CACHE_DIR` roots share verified extracted trees via
+    /// hardlinks (soldr#4744). For scoped runs (`SoldrPaths::scoped`), it
+    /// stays under `unscoped_root/proxy/trees` (preserving soldr#4322
+    /// intra-root scope sharing without touching `$HOME/.soldr` when
+    /// `SOLDR_CACHE_DIR` is set).
+    #[must_use]
+    pub fn default_extract_cache_dir(&self) -> PathBuf {
+        if self.root != self.unscoped_root {
+            self.unscoped_root.join("proxy/trees")
+        } else {
+            self.shared_tools_root.join("proxy/trees")
+        }
     }
 
     /// Inner constructor split out so tests can inject explicit `env_root`
@@ -123,10 +191,25 @@ impl SoldrPaths {
         Self::from_env_root_and_home_with_store(env_root, home_root, None)
     }
 
+    #[cfg(test)]
     fn from_env_root_and_home_with_store(
         env_root: Option<PathBuf>,
         home_root: Result<PathBuf, SoldrError>,
         toolchain_store_override: Option<PathBuf>,
+    ) -> Result<Self, SoldrError> {
+        Self::from_env_root_and_home_with_stores(
+            env_root,
+            home_root,
+            toolchain_store_override,
+            SharedToolsOverride::Default,
+        )
+    }
+
+    fn from_env_root_and_home_with_stores(
+        env_root: Option<PathBuf>,
+        home_root: Result<PathBuf, SoldrError>,
+        toolchain_store_override: Option<PathBuf>,
+        shared_tools_override: SharedToolsOverride,
     ) -> Result<Self, SoldrError> {
         let root = match (&env_root, &home_root) {
             (Some(env), _) => env.clone(),
@@ -152,10 +235,20 @@ impl SoldrPaths {
             (None, Ok(home)) => home.join("toolchain-store"),
             (None, Err(_)) => root.join("toolchain-store"),
         };
+        // Same host-anchoring rule for immutable fetched bin/ & sdk/ tools and
+        // verified extracted trees (soldr#4744), with `SOLDR_SHARED_TOOLS_DIR`
+        // override (or `off`/`0` opt-out).
+        let shared_tools_root = match (shared_tools_override, &home_root) {
+            (SharedToolsOverride::Disabled, _) => root.clone(),
+            (SharedToolsOverride::Explicit(explicit), _) => explicit,
+            (SharedToolsOverride::Default, Ok(home)) => home.clone(),
+            (SharedToolsOverride::Default, Err(_)) => root.clone(),
+        };
         Ok(Self {
             bin: root.join("bin"),
             pinned_bin,
             toolchain_store,
+            shared_tools_root,
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
@@ -167,12 +260,13 @@ impl SoldrPaths {
         let bin = root.join("bin");
         Self {
             bin: bin.clone(),
-            // Tests use synthetic roots and rely on the pin and toolchain
-            // store landing inside the test workspace. Collapse them into
-            // `root` so isolation works; production goes through
-            // `from_env_values` which anchors them at the user's home.
+            // Tests use synthetic roots and rely on the pin, toolchain store,
+            // and shared tools root landing inside the test workspace. Collapse
+            // them into `root` so isolation works; production goes through
+            // `from_env_values_with_shared` which anchors them at the user's home.
             pinned_bin: bin,
             toolchain_store: root.join("toolchain-store"),
+            shared_tools_root: root.clone(),
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
             unscoped_root: root.clone(),
