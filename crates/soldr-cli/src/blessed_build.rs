@@ -410,16 +410,11 @@ fn configure_msvc_sdk(
 fn add_msvc_tool_env(prep: &mut BlessedPrep, target: &str, driver: &Path) {
     let target_u = target.replace('-', "_");
     let target_u_upper = target_u.to_uppercase();
-    // cc-rs checks the dashed spelling before the underscored spelling.
-    // Inherit either explicit setting, including non-UTF-8 executable paths.
-    for family in [crate::core::EnvFamily::Cc, crate::core::EnvFamily::Cxx] {
-        let key = family.target_underscored(target);
-        let dashed = family.target(target);
-        if key.get_os().is_none() && dashed.get_os().is_none() {
-            prep.env
-                .push((key.name().to_owned(), driver.to_string_lossy().into_owned()));
-        }
-    }
+    // Keeps an explicit CC/CXX, replaces another soldr root's cc-driver.
+    prep.env
+        .extend(crate::cc_clang_cross::msvc_compiler_env_from_process(
+            target, driver,
+        ));
     prep.env
         .push((format!("AR_{target_u}"), "llvm-lib".to_string()));
     prep.env.push((
