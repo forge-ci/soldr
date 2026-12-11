@@ -50,6 +50,11 @@ pub fn run() -> i32 {
     let cli = Cli::parse();
     // soldr#4810: the daemon fetches too; same opt-in as the CLI.
     soldr_fetch::fetch::tls_roots::apply_platform_roots_env();
+    // soldr#4763: detach the long-lived daemon process from any ephemeral
+    // caller workspace cwd (including when launched by an older broker or
+    // systemd-run) before opening persistent stores or serving compiles.
+    let preferred_cwd = crate::core::SoldrPaths::new().ok().map(|paths| paths.root);
+    crate::platform::process::spawn::release_process_cwd(preferred_cwd.as_deref());
     // The broker launches this entrypoint only after it has placed the image
     // in the route's stable runtime tree.  Never relocate or spawn from here:
     // doing so would replace the broker-owned child PID with an untracked
