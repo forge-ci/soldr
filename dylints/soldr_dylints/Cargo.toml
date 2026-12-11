@@ -20,10 +20,11 @@ rustc_private = true
 [workspace]
 
 # cargo-dylint discovers prebuilt libraries in the `release` profile directory.
-# Keep that directory contract without paying shipped-binary optimization costs
-# for a CI-only lint plugin.
+# Keep that directory contract without paying shipped-binary costs (LTO, one
+# codegen unit). The lint passes run on every checked crate, so they are built
+# at opt-level 2 (soldr#4776); the library is cached across runs.
 [profile.release]
-opt-level = 0
+opt-level = 2
 lto = false
 codegen-units = 16
 strip = "none"
