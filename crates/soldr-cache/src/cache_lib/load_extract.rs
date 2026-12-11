@@ -153,11 +153,13 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
     // is also what the per-file extract workers run on, so this single
     // knob governs all load-time parallelism.
     let effective_threads = load_worker_count_override().or(opts.threads);
-    let pool = build_pool(effective_threads)?;
-    // Holds the mtime-replay job once we've parsed the manifest and
-    // dispatched the work onto rayon. We poll on it after the tar
-    // stream is fully drained.
-    let mut replay_handle: Option<std::sync::mpsc::Receiver<Vec<ReplayOutcome>>> = None;
+    let pool = Arc::new(build_pool(effective_threads)?);
+    let extract_workers = pool.current_num_threads().max(1);
+    // Holds the mtime-replay coordinator thread once we've parsed the manifest.
+    // The thread runs `pool.install(|| par_iter())` exclusively on the rayon
+    // compute pool while cache-file extraction runs on separate dedicated OS
+    // threads — zero rayon pool oversubscription (soldr#4767).
+    let mut replay_task: Option<ReplayTask> = None;
 
     // #575 parallel extraction infrastructure. Spun up lazily on the first
     // cache entry so mtimes_only loads pay zero overhead.
@@ -165,7 +167,7 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
     let extract_error: Arc<Mutex<Option<SaveLoadError>>> = Arc::new(Mutex::new(None));
     let cache_files_counter = Arc::new(AtomicU64::new(0));
     let profile = if opts.profile_extract {
-        Some(Arc::new(ExtractProfile::new(pool.current_num_threads())))
+        Some(Arc::new(ExtractProfile::new(extract_workers)))
     } else {
         None
     };
@@ -211,16 +213,8 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
                 }
                 let manifest_for_replay = manifest.clone();
                 let ws_owned = replay_workspace_root(ws);
-                let (tx, rx) = std::sync::mpsc::channel();
-                pool.spawn(move || {
-                    let outcomes: Vec<ReplayOutcome> = manifest_for_replay
-                        .files
-                        .par_iter()
-                        .map(|e| replay_one(&ws_owned, e))
-                        .collect();
-                    let _ = tx.send(outcomes);
-                });
-                replay_handle = Some(rx);
+                let replay_pool = Arc::clone(&pool);
+                replay_task = Some(ReplayTask::start(replay_pool, manifest_for_replay, ws_owned)?);
             }
             manifest_decoded = Some(manifest);
             continue;
@@ -298,15 +292,17 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
         }
 
         // Lazy-start the dispatch on first cache entry.
-        let dispatch = extract_dispatch.get_or_insert_with(|| {
-            ExtractDispatch::start(
-                &pool,
-                opts.threads,
+        if extract_dispatch.is_none() {
+            extract_dispatch = Some(ExtractDispatch::start(
+                extract_workers,
                 Arc::clone(&extract_error),
                 Arc::clone(&cache_files_counter),
                 profile.as_ref().map(Arc::clone),
-            )
-        });
+            )?);
+        }
+        let dispatch = extract_dispatch
+            .as_ref()
+            .expect("extract_dispatch initialized above");
 
         let job = ExtractJob {
             dest,
@@ -316,9 +312,12 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
             mtime_ns,
             mode_bits,
         };
-        if dispatch.send(job).is_err() {
-            // Receivers are gone — there must be a stored error already.
-            break;
+        if let Err(err) = dispatch.send(job) {
+            if extract_error.lock().is_some() {
+                // Receivers are gone — surface the recorded worker error below.
+                break;
+            }
+            return Err(err);
         }
     }
 
@@ -376,16 +375,9 @@ pub fn load(opts: &LoadOptions<'_>) -> Result<LoadReport> {
         )?;
     }
 
-    // If we kicked off the replay early, wait for it. Otherwise (no
-    // workspace, or first-run before manifest seen) run it inline
-    // here for completeness.
-    if let Some(rx) = replay_handle {
-        let outcomes = rx.recv_timeout(REPLAY_WORKER_RECV_TIMEOUT).map_err(|err| {
-            SaveLoadError::BareIo(std::io::Error::other(format!(
-                "replay worker did not finish within {}s: {err}",
-                REPLAY_WORKER_RECV_TIMEOUT.as_secs()
-            )))
-        })?;
+    // If we kicked off the replay early, join its coordinator thread cleanly.
+    if let Some(task) = replay_task {
+        let outcomes = task.finish()?;
         for o in outcomes {
             match o {
                 ReplayOutcome::Applied => report.mtimes_applied += 1,
@@ -423,146 +415,216 @@ struct ExtractJob {
     mode_bits: Option<u32>,
 }
 
-/// Bounded-channel + worker-thread bundle that owns the parallel extraction
-/// of cache-file entries. Wraps the existing rayon pool — no new thread
-/// runtime, no new direct deps. Bounded so the driver pauses if workers
-/// can't keep up (caps in-memory body buffer at ~`bound × entry_size`).
+/// Dedicated coordinator thread driving `manifest_for_replay.files.par_iter()`
+/// on the rayon compute pool (`soldr#4767`). Dropping it on an early `?` error
+/// path still joins the thread cleanly so it never outlives `load()`.
+struct ReplayTask {
+    handle: Option<std::thread::JoinHandle<Vec<ReplayOutcome>>>,
+}
+
+impl ReplayTask {
+    fn start(
+        pool: Arc<rayon::ThreadPool>,
+        manifest: Manifest,
+        ws_owned: PathBuf,
+    ) -> Result<Self> {
+        let handle = std::thread::Builder::new()
+            .name("soldr-load-replay".to_string())
+            .spawn(move || {
+                pool.install(|| {
+                    manifest
+                        .files
+                        .par_iter()
+                        .map(|e| replay_one(&ws_owned, e))
+                        .collect::<Vec<ReplayOutcome>>()
+                })
+            })
+            .map_err(SaveLoadError::BareIo)?;
+        Ok(Self {
+            handle: Some(handle),
+        })
+    }
+
+    fn finish(mut self) -> Result<Vec<ReplayOutcome>> {
+        let Some(handle) = self.handle.take() else {
+            return Ok(Vec::new());
+        };
+        crate::platform::wait::join_for(handle, REPLAY_WORKER_RECV_TIMEOUT).map_err(|(_, err)| {
+            SaveLoadError::BareIo(std::io::Error::other(format!(
+                "replay worker did not finish within {}s: {err}",
+                REPLAY_WORKER_RECV_TIMEOUT.as_secs()
+            )))
+        })
+    }
+}
+
+impl Drop for ReplayTask {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = crate::platform::wait::join_for(handle, REPLAY_WORKER_RECV_TIMEOUT);
+        }
+    }
+}
+
+/// Bounded-channel + dedicated OS-thread worker bundle that owns the parallel
+/// extraction of cache-file entries (`soldr#575`, `soldr#4767`).
+///
+/// Dedicated OS threads (instead of `rayon::ThreadPool::spawn` + `Barrier`)
+/// guarantee two invariants:
+/// 1. Blocking file I/O workers never oversubscribe or starve `rayon`'s
+///    compute pool while `manifest_for_replay.files.par_iter()` is running.
+/// 2. Thread exit is monotonic: once a worker drains the channel and exits,
+///    its `JoinHandle` stays joinable regardless of how long a sibling
+///    straggler takes — eliminating the asymmetric `Barrier::wait_for`
+///    quorum-loss deadlock (`soldr#4767`).
 struct ExtractDispatch {
-    /// `Option` so shutdown can close the channel exactly once, whether it
-    /// is reached through [`ExtractDispatch::finish`] or through `Drop`.
+    /// `Option` so shutdown closes the channel exactly once, whether reached
+    /// through [`ExtractDispatch::finish`] or through `Drop`.
     tx: Option<std::sync::mpsc::SyncSender<ExtractJob>>,
-    /// Barrier joined when every worker exits; size = num_workers + 1
-    /// (workers + the driver caller).
-    barrier: Arc<crate::platform::wait::Barrier>,
-    /// Guards against waiting on `barrier` twice. A `Barrier` is reusable:
-    /// a second wait opens a new generation that only `n_workers + 1`
-    /// further arrivals could release, so double-waiting would hang.
+    /// Dedicated worker handles joined monotonically on shutdown.
+    workers: Vec<std::thread::JoinHandle<()>>,
+    /// Guards against shutting down twice.
     shutdown_done: bool,
 }
 
 impl ExtractDispatch {
     fn start(
-        pool: &rayon::ThreadPool,
-        _threads: Option<usize>,
+        n_workers: usize,
         err_slot: Arc<Mutex<Option<SaveLoadError>>>,
         counter: Arc<AtomicU64>,
         profile: Option<Arc<ExtractProfile>>,
-    ) -> Self {
-        // Worker count = pool size. The pool was built by `build_pool` with
-        // the user's `--threads` value (or rayon's default), so trusting it
-        // here keeps the user's intent intact AND guarantees we never spawn
-        // more closures than the pool has threads to run (which would
-        // deadlock our barrier if the spawned closures wait for siblings
-        // that never get scheduled).
-        let n_workers = pool.current_num_threads().max(1);
+    ) -> Result<Self> {
+        let n_workers = n_workers.max(1);
         // Bounded queue. 64 = trade-off between (1) the driver getting
         // throttled by slow workers vs (2) the resident memory of in-flight
         // bodies. With cache-archive entries averaging <200 KiB, 64 caps
         // memory at ~13 MiB which is negligible.
         let (tx, rx) = sync_channel::<ExtractJob>(64);
         let rx = Arc::new(Mutex::new(rx));
-        let barrier = Arc::new(crate::platform::wait::Barrier::new(n_workers + 1));
+        let mut workers = Vec::with_capacity(n_workers);
 
         for worker_idx in 0..n_workers {
             let rx = Arc::clone(&rx);
             let err_slot = Arc::clone(&err_slot);
             let counter = Arc::clone(&counter);
-            let barrier = Arc::clone(&barrier);
             let profile = profile.as_ref().map(Arc::clone);
-            pool.spawn(move || {
-                loop {
-                    let job = {
-                        // soldr#3836: bounded on both sides -- a waiter gives
-                        // up after one poll interval and loops, and the
-                        // holder polls for at most that long, so a slow
-                        // driver never trips the lock watchdog.
-                        let Ok(guard) = rx.lock_for(EXTRACT_WORKER_RECV_TIMEOUT) else {
-                            continue;
+            let spawned = std::thread::Builder::new()
+                .name(format!("soldr-load-{worker_idx}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            // soldr#3836: bounded on both sides -- a waiter gives
+                            // up after one poll interval and loops, and the
+                            // holder polls for at most that long, so a slow
+                            // driver never trips the lock watchdog.
+                            let Ok(guard) = rx.lock_for(EXTRACT_WORKER_RECV_TIMEOUT) else {
+                                continue;
+                            };
+                            match guard.recv_timeout(EXTRACT_WORKER_RECV_TIMEOUT) {
+                                Ok(j) => j,
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
                         };
-                        match guard.recv_timeout(EXTRACT_WORKER_RECV_TIMEOUT) {
-                            Ok(j) => j,
-                            // Only a closed channel means "no more work".
-                            // A timeout means the driver is merely slow --
-                            // a big zstd frame, a stalled disk. Treating it
-                            // as disconnect (the previous behaviour) retired
-                            // every worker permanently, after which the
-                            // SyncSender still accepted up to `bound` jobs
-                            // that nobody would ever extract; `finish()`
-                            // then returned Ok and `load()` reported success
-                            // with files silently absent from the tree.
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        // If a sibling already recorded an error, drain remaining
+                        // jobs without doing more I/O (keeps the driver moving
+                        // toward the finish line so we can surface the error
+                        // promptly).
+                        if err_slot.lock().is_some() {
+                            continue;
                         }
-                    };
-                    // If a sibling already recorded an error, drain remaining
-                    // jobs without doing more I/O (keeps the driver moving
-                    // toward the finish line so we can surface the error
-                    // promptly).
-                    if err_slot.lock().is_some() {
-                        continue;
-                    }
-                    let is_regular = job.entry_type == kernal_api::archive::streaming::TarEntryType::Regular;
-                    let job_start = profile.is_some().then(std::time::Instant::now);
-                    if let Err(e) = extract_one(&job) {
-                        let mut slot = err_slot.lock();
-                        if slot.is_none() {
-                            *slot = Some(e);
+                        let is_regular =
+                            job.entry_type == kernal_api::archive::streaming::TarEntryType::Regular;
+                        let job_start = profile.is_some().then(std::time::Instant::now);
+                        if let Err(e) = extract_one(&job) {
+                            let mut slot = err_slot.lock();
+                            if slot.is_none() {
+                                *slot = Some(e);
+                            }
+                            continue;
                         }
-                        continue;
+                        if is_regular {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if let (Some(prof), Some(t0)) = (profile.as_ref(), job_start) {
+                            let us = t0.elapsed().as_micros() as u64;
+                            prof.record(worker_idx, us);
+                        }
                     }
-                    if is_regular {
-                        counter.fetch_add(1, Ordering::Relaxed);
+                });
+            match spawned {
+                Ok(handle) => workers.push(handle),
+                Err(err) => {
+                    // Join any workers already spawned before propagating the error.
+                    drop(tx);
+                    for handle in workers {
+                        let _ = crate::platform::wait::join_for(
+                            handle,
+                            EXTRACT_WORKER_JOIN_TIMEOUT,
+                        );
                     }
-                    if let (Some(prof), Some(t0)) = (profile.as_ref(), job_start) {
-                        let us = t0.elapsed().as_micros() as u64;
-                        prof.record(worker_idx, us);
-                    }
+                    return Err(SaveLoadError::BareIo(err));
                 }
-                let _ = barrier.wait_for(crate::platform::wait::HELPER_JOIN);
-            });
+            }
         }
 
-        ExtractDispatch {
+        Ok(ExtractDispatch {
             tx: Some(tx),
-            barrier,
+            workers,
             shutdown_done: false,
-        }
+        })
     }
 
-    fn send(
-        &self,
-        job: ExtractJob,
-    ) -> std::result::Result<(), std::sync::mpsc::SendError<ExtractJob>> {
+    fn send(&self, job: ExtractJob) -> Result<()> {
         match self.tx.as_ref() {
-            Some(tx) => crate::platform::wait::send_for(tx, job, crate::platform::wait::LONG_CHILD)
-                .map_err(|(job, _)| std::sync::mpsc::SendError(job)),
-            // Only reachable after shutdown, which the driver never does
-            // before its last send. Report it as a send failure rather
-            // than panicking so a future refactor degrades loudly but
-            // safely.
-            None => Err(std::sync::mpsc::SendError(job)),
+            Some(tx) => crate::platform::wait::send_for(tx, job, EXTRACT_SEND_TIMEOUT).map_err(
+                |(_, err)| {
+                    SaveLoadError::BareIo(std::io::Error::other(format!(
+                        "extract worker channel send failed after {}s: {err}",
+                        EXTRACT_SEND_TIMEOUT.as_secs()
+                    )))
+                },
+            ),
+            None => Err(SaveLoadError::BareIo(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "extract worker channel already closed",
+            ))),
         }
     }
 
-    /// Close the channel and block until every worker has exited.
-    /// Idempotent, and shared with `Drop` so the wait cannot be skipped.
-    fn shutdown(&mut self) {
+    /// Close the channel and monotonically join every worker thread.
+    /// Idempotent, and shared with `Drop` so early `?` returns still wait
+    /// for in-flight file writes (`soldr#1909`, `soldr#3098`).
+    fn shutdown(&mut self) -> Result<()> {
         if self.shutdown_done {
-            return;
+            return Ok(());
         }
         self.shutdown_done = true;
-        // Dropping the sender is what lets workers observe `Disconnected`
-        // and leave their receive loop.
+        // Dropping the sender lets workers observe `Disconnected` and exit.
         self.tx = None;
-        let _ = self.barrier.wait_for(crate::platform::wait::LONG_CHILD);
+        let mut first_err: Option<SaveLoadError> = None;
+        for handle in self.workers.drain(..) {
+            if let Err((_, err)) =
+                crate::platform::wait::join_for(handle, EXTRACT_WORKER_JOIN_TIMEOUT)
+            {
+                if first_err.is_none() {
+                    first_err = Some(SaveLoadError::BareIo(std::io::Error::other(format!(
+                        "extract worker did not exit within {}s: {err}",
+                        EXTRACT_WORKER_JOIN_TIMEOUT.as_secs()
+                    ))));
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
-    /// Close the channel and block until every worker has exited.
-    /// Returns Ok(()) regardless of worker errors — those land in the
-    /// shared err_slot the caller passed to `start`.
+    /// Close the channel and join every worker thread. Propagates join
+    /// timeouts or worker panics loudly instead of discarding them.
     fn finish(mut self) -> Result<()> {
-        self.shutdown();
-        Ok(())
+        self.shutdown()
     }
 }
 
@@ -599,7 +661,7 @@ fn staging_path_for(dest: &Path) -> PathBuf {
 /// closures, so dropping the pool did not rescue this either.
 impl Drop for ExtractDispatch {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }
 
