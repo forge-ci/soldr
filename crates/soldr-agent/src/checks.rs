@@ -25,7 +25,7 @@ impl Drop for ProcessGroup {
         // Also kill descendants that kept running after their parent exited.
         let _ = terminate::terminate_tree(&mut self.0);
         if let Err(err) = soldr_platform::wait::wait_for(&mut self.0, Duration::from_millis(100)) {
-            tracing::debug!("soldr-agent: probe child reap on drop ended with {err}");
+            eprintln!("soldr-agent: probe child reap on drop ended with {err}");
         }
     }
 }

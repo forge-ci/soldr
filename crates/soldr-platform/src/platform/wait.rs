@@ -16,6 +16,7 @@
 
 use std::fs::File;
 use std::io;
+use std::panic::Location;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
@@ -84,8 +85,10 @@ fn backoff_sleep(backoff: &mut Duration, deadline: Instant) {
 // ---------------------------------------------------------------------------
 
 /// Receive one value, waiting at most `bound`.
+#[track_caller]
 #[must_use = "wait::recv_for timeout/disconnect errors must be handled explicitly"]
 pub fn recv_for<T>(rx: &Receiver<T>, bound: Duration) -> Result<T, WaitError> {
+    let _ticket = super::sync::WaitTicket::enter("wait::recv_for", Location::caller());
     rx.recv_timeout(bound).map_err(|error| match error {
         RecvTimeoutError::Timeout => WaitError::TimedOut(bound),
         RecvTimeoutError::Disconnected => WaitError::Disconnected,
@@ -94,8 +97,10 @@ pub fn recv_for<T>(rx: &Receiver<T>, bound: Duration) -> Result<T, WaitError> {
 
 /// Send one value on a bounded channel, waiting at most `bound` for room.
 /// On failure the value is returned with the reason.
+#[track_caller]
 #[must_use = "wait::send_for timeout/disconnect errors must be handled explicitly"]
 pub fn send_for<T>(tx: &SyncSender<T>, value: T, bound: Duration) -> Result<(), (T, WaitError)> {
+    let _ticket = super::sync::WaitTicket::enter("wait::send_for", Location::caller());
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     let mut value = value;
@@ -121,11 +126,13 @@ pub fn send_for<T>(tx: &SyncSender<T>, value: T, bound: Duration) -> Result<(), 
 /// Join a thread, waiting at most `bound` for it to finish. On timeout the
 /// handle is returned so the caller can decide (detach, retry, report).
 /// A panicked thread is reported as [`WaitError::Disconnected`].
+#[track_caller]
 #[must_use = "wait::join_for timeout/panic results must be handled explicitly"]
 pub fn join_for<T>(
     handle: JoinHandle<T>,
     bound: Duration,
 ) -> Result<T, (Option<JoinHandle<T>>, WaitError)> {
+    let _ticket = super::sync::WaitTicket::enter("wait::join_for", Location::caller());
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     while !handle.is_finished() {
@@ -372,8 +379,10 @@ pub fn status_for(command: &mut std::process::Command, bound: Duration) -> io::R
 fn lock_for(
     file: &File,
     bound: Duration,
+    site: &'static Location<'static>,
     try_lock: impl Fn(&File) -> io::Result<()>,
 ) -> io::Result<()> {
+    let _ticket = super::sync::WaitTicket::enter("wait::file_lock_for", site);
     let deadline = Instant::now() + bound;
     let mut backoff = Duration::from_micros(50);
     loop {
@@ -396,16 +405,28 @@ fn is_lock_contention(error: &io::Error) -> bool {
 
 /// Take an exclusive advisory lock on `file`, waiting at most `bound`.
 /// The lock remains held until the file is closed or explicitly unlocked.
+#[track_caller]
 #[must_use = "wait::lock_exclusive_for errors must be handled explicitly"]
 pub fn lock_exclusive_for(file: &File, bound: Duration) -> io::Result<()> {
-    lock_for(file, bound, kernal_api::fs_try_lock_exclusive)
+    lock_for(
+        file,
+        bound,
+        Location::caller(),
+        kernal_api::fs_try_lock_exclusive,
+    )
 }
 
 /// Take a shared advisory lock on `file`, waiting at most `bound`.
 /// The lock remains held until the file is closed or explicitly unlocked.
+#[track_caller]
 #[must_use = "wait::lock_shared_for errors must be handled explicitly"]
 pub fn lock_shared_for(file: &File, bound: Duration) -> io::Result<()> {
-    lock_for(file, bound, kernal_api::fs_try_lock_shared)
+    lock_for(
+        file,
+        bound,
+        Location::caller(),
+        kernal_api::fs_try_lock_shared,
+    )
 }
 
 /// Like [`lock_exclusive_for`], announcing on stderr when another process

@@ -56,6 +56,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
         ban_raw_sync_primitive::BAN_BLOCKING_IN_RAYON,
         ban_raw_sync_primitive::BAN_LONG_CHILD_INTERNAL_SYNC,
         ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
+        ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
     ]);
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::new(ban_raw_sync_primitive::BanRawSyncPrimitive)
@@ -81,6 +82,7 @@ fn test_ui(lint: &str) {
         "ban_blocking_in_rayon",
         "ban_long_child_internal_sync",
         "ban_discarded_wait_result",
+        "ban_blocking_in_async",
         "ban_swallowed_child_stdio",
     ]
     .into_iter()

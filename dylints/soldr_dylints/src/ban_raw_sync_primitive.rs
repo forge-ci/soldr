@@ -64,12 +64,22 @@ dylint_linting::declare_lint! {
     "do not discard bounded wait results with `let _ =`"
 }
 
+dylint_linting::declare_lint! {
+    /// Rejects blocking `soldr_platform::wait::*` calls directly inside `async`
+    /// bodies of daemon/agent crates (`soldr#4769`). Use async primitives or
+    /// offload to `spawn_blocking`.
+    pub BAN_BLOCKING_IN_ASYNC,
+    Deny,
+    "do not call blocking soldr_platform::wait helpers directly inside async daemon/agent code"
+}
+
 dylint_linting::declare_lint_pass!(BanRawSyncPrimitive => [
     BAN_RAW_SYNC_PRIMITIVE,
     BAN_PRODUCTION_BARRIER,
     BAN_BLOCKING_IN_RAYON,
     BAN_LONG_CHILD_INTERNAL_SYNC,
-    BAN_DISCARDED_WAIT_RESULT
+    BAN_DISCARDED_WAIT_RESULT,
+    BAN_BLOCKING_IN_ASYNC
 ]);
 
 /// `(crate, type, method)` triples. The crate is the first def-path segment;
@@ -222,6 +232,39 @@ impl<'tcx> LateLintPass<'tcx> for BanRawSyncPrimitive {
         let path = cx.get_def_path(def_id);
         let first = path.first().map(Symbol::as_str);
         let last = path.last().map(Symbol::as_str);
+        if first == Some("soldr_platform")
+            && path.iter().any(|part| part.as_str() == "wait")
+            && matches!(
+                last,
+                Some(
+                    "recv_for"
+                        | "send_for"
+                        | "join_for"
+                        | "wait_for"
+                        | "try_wait_for"
+                        | "status_for"
+                        | "output_for"
+                        | "lock_exclusive_for"
+                        | "lock_shared_for"
+                )
+            )
+            && is_async_daemon_or_agent(cx, expr.span)
+            && cx
+                .tcx
+                .coroutine_kind(cx.tcx.hir_enclosing_body_owner(expr.hir_id))
+                .is_some()
+        {
+            cx.opt_span_lint(
+                BAN_BLOCKING_IN_ASYNC,
+                Some(expr.span),
+                DiagDecorator(|diag| {
+                    diag.primary_message(
+                        "blocking `soldr_platform::wait::*` called directly inside an async daemon/agent body; use an async primitive or `spawn_blocking` (soldr#4769)",
+                    );
+                }),
+            );
+            return;
+        }
         if (matches!(first, Some("std" | "tokio")) && path_ends_with(&path, &[&"Barrier", &"new"]))
             || (first == Some("tokio") && path_ends_with(&path, &[&"Barrier", &"wait"]))
             || (first == Some("soldr_platform")
@@ -355,6 +398,11 @@ fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
     }
 }
 
+fn is_async_daemon_or_agent(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
+    let filename = source_filename(cx, span).replace('\\', "/");
+    filename.contains("crates/soldr-daemon/src/") || filename.contains("crates/soldr-agent/src/")
+}
+
 fn call_def_id<'tcx>(
     cx: &LateContext<'tcx>,
     expr: &'tcx Expr<'tcx>,
@@ -387,13 +435,7 @@ fn check_long_child_internal_sync<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr
         && callee_path.iter().any(|part| part.as_str() == "wait")
         && matches!(
             callee_path.last().map(Symbol::as_str),
-            Some(
-                "join_for"
-                    | "recv_for"
-                    | "send_for"
-                    | "lock_exclusive_for"
-                    | "lock_shared_for"
-            )
+            Some("join_for" | "recv_for" | "send_for" | "lock_exclusive_for" | "lock_shared_for")
         );
     if !is_internal_sync {
         return;

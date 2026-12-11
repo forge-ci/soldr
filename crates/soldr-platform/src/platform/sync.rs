@@ -220,6 +220,33 @@ impl Drop for Ticket {
     }
 }
 
+/// Report-only registration for blocking waits in `soldr_platform::wait`
+/// (`soldr#4769`). Because it stays in `Phase::Waiting` (never `Phase::Holding`),
+/// `soldr-lock-watchdog` emits one diagnostic naming `site` and thread if the
+/// wait outlives `hold_limit()`, and never aborts the process.
+pub(crate) struct WaitTicket(u64);
+
+impl WaitTicket {
+    pub(crate) fn enter(kind: &'static str, site: &'static Location<'static>) -> Self {
+        Self(register_waiting(kind, site))
+    }
+}
+
+impl Drop for WaitTicket {
+    fn drop(&mut self) {
+        unregister(self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn has_registered_wait(kind: &str) -> bool {
+    with_registry(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.phase == Phase::Waiting && entry.kind == kind)
+    })
+}
+
 /// Poll `attempt` until it yields or `timeout` passes, backing off from 50 us
 /// to 5 ms between attempts.
 fn poll_for<G>(
