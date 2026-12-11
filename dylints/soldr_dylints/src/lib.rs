@@ -23,8 +23,9 @@ dylint_linting::dylint_library!();
 
 #[no_mangle]
 #[allow(clippy::no_mangle_with_rust_abi)]
-pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
-    dylint_linting::init_config(sess);
+pub fn register_lints(_sess: &Session, lint_store: &mut LintStore) {
+    // soldr#4776: no lint reads dylint.toml, so skip the config loader, which
+    // spawns a Cargo metadata query once per checked crate.
     lint_store
         .register_lints(&[ban_platform_cfg_outside_boundary::BAN_PLATFORM_CFG_OUTSIDE_BOUNDARY]);
     lint_store.register_pre_expansion_lint_pass(Box::new(|| {
