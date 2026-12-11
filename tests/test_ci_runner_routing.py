@@ -20,6 +20,8 @@ def fleet_runs_on(var: str) -> str:
 
 
 QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
+# uv seeded in the forge-quick image tool cache (soldrix image/quick).
+FORGE_QUICK_UV = "0.13.7"
 ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 # soldr#4624: full-coverage falls back to hosted ubuntu-24.04 once any need
 # failed or was cancelled so a dead run cannot stall in the forge pool queue.
@@ -152,6 +154,16 @@ def test_quick_jobs_fit_the_forge_quick_budget() -> None:
                 if uses.startswith("actions/checkout@"):
                     params = step.get("with") or {}
                     assert params.get("sparse-checkout"), (workflow, job_id, step)
+                # The image seeds uv 0.13.7; an unpinned setup-uv downloads the
+                # latest uv and peaks past the memguard pre-kill (soldr v0.9.67
+                # release run 48669463001).
+                if uses.startswith("astral-sh/setup-uv@"):
+                    params = step.get("with") or {}
+                    assert str(params.get("version")) == FORGE_QUICK_UV, (
+                        workflow,
+                        job_id,
+                        step,
+                    )
 
 
 def _needs(job: dict) -> list[str]:
