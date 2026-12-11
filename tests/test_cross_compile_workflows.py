@@ -656,9 +656,9 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
         "${{ needs.ci-mode.outputs.checkout_sha }}" in producer
     )
     bootstrap_setup = _step_block(producer, "Set up soldr for bootstrap build")
-    assert "toolchain: 1.98.1" in bootstrap_setup
+    assert "toolchain: nightly-2026-08-15" in bootstrap_setup
     assert "uses: zackees/setup-soldr@" in bootstrap_setup
-    assert "toolchain: 1.98.1" in host_template
+    assert "toolchain: nightly-2026-08-15" in host_template
     assert "cargo build --profile dev --package soldr-cli" in producer
     assert "soldr cargo build --profile dev -p soldr-cli" in host_build
     assert "target/x86_64-unknown-linux-gnu/debug/soldr" in producer

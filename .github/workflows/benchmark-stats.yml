@@ -121,20 +121,20 @@ jobs:
           submodules: recursive
           path: soldr
 
-      # soldr#1340 — pre-cache the 1.98.1 toolchain in ~/.rustup so
+      # soldr#1340 — pre-cache the nightly-2026-08-15 toolchain in ~/.rustup so
       # setup-soldr uses it (Setup soldr build cache drops from ~22 s
       # to ~2-7 s on cache HIT). Same pattern as #1341/#1342/#1343/
       # #1345/#1346.
-      - name: Cache rustup 1.98.1 in ~/.rustup
+      - name: Cache rustup nightly-2026-08-15 in ~/.rustup
         id: rustup_cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ~/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu
-          key: rustup-1.98.1-linux-x64-v1
+          path: ~/.rustup/toolchains/nightly-2026-08-15-x86_64-unknown-linux-gnu
+          key: rustup-nightly-2026-08-15-linux-x64-v1
 
-      - name: Install rustup 1.98.1 to ~/.rustup (if not cached)
+      - name: Install rustup nightly-2026-08-15 to ~/.rustup (if not cached)
         if: steps.rustup_cache.outputs.cache-hit != 'true'
-        run: rustup toolchain install 1.98.1 --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: pre-seeds ~/.rustup before setup-soldr puts soldr on PATH (soldr#1340)
+        run: rustup toolchain install nightly-2026-08-15 --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: pre-seeds ~/.rustup before setup-soldr puts soldr on PATH (soldr#1340)
 
       - name: Setup soldr build cache
         uses: zackees/setup-soldr@383e5e87026bad632af3b74fae78157397480292
@@ -150,7 +150,7 @@ jobs:
           # (0.8.23) predates #1820 and GCs live target/ artifacts after every
           # build, so the next build recompiles the world. See
           # tests/test_setup_soldr_version_pins.py.
-          toolchain: 1.98.1
+          toolchain: nightly-2026-08-15
           cache: true
           zccache-seed-strict: true
           s3-bucket: forge-ci-cache
