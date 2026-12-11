@@ -83,6 +83,35 @@ def skip_reason(root: Path, changed: list[str] | None) -> str | None:
     )
 
 
+# `[workspace.metadata.soldr.lint].dylint_targets` names -> Cargo selectors.
+# The same key and spellings `soldr lint` reads (cargo_metadata_soldr.rs).
+DYLINT_TARGET_FLAGS = {
+    "lib": "--lib",
+    "bins": "--bins",
+    "tests": "--tests",
+    "examples": "--examples",
+    "benches": "--benches",
+    "all-targets": "--all-targets",
+}
+
+
+def dylint_target_flags(root: Path = ROOT) -> tuple[str, ...]:
+    """Cargo target selectors for a workspace Dylint run (soldr#4776).
+
+    Read from `[workspace.metadata.soldr.lint].dylint_targets`, so every
+    Dylint entry point checks the same targets; `--all-targets` when unset.
+    """
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    lint = manifest.get("workspace", {}).get("metadata", {}).get("soldr", {})
+    names = lint.get("lint", {}).get("dylint_targets")
+    if not names:
+        return ("--all-targets",)
+    unknown = [name for name in names if name not in DYLINT_TARGET_FLAGS]
+    if unknown:
+        raise ValueError(f"unknown dylint_targets entries: {unknown}")
+    return tuple(DYLINT_TARGET_FLAGS[name] for name in names)
+
+
 def command(target: str) -> list[str]:
     return [
         "soldr",
@@ -91,7 +120,7 @@ def command(target: str) -> list[str]:
         "--all",
         "--",
         "--workspace",
-        "--all-targets",
+        *dylint_target_flags(),
         "--target",
         target,
     ]

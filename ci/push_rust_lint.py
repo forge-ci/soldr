@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from crate_graph import changed_paths
-from cross_dylint import reaches_rust_compile, skip_reason
+from cross_dylint import dylint_target_flags, reaches_rust_compile, skip_reason
 from local_gate import run_captured
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,12 +80,13 @@ def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]
             yield RustLintCheck(
                 "clippy", target, (*clippy, "--target", target, *deny_warnings)
             )
+    dylint_scope = ("--workspace", *dylint_target_flags())
     for target in (host, *cross):
         target_flags = () if target == host else ("--target", target)
         yield RustLintCheck(
             "dylint",
             target,
-            ("soldr", "cargo", "dylint", "--all", "--", *scope, *target_flags),
+            ("soldr", "cargo", "dylint", "--all", "--", *dylint_scope, *target_flags),
         )
 
 
