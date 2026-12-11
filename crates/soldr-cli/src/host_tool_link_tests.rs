@@ -93,6 +93,49 @@ fn the_rewrite_table() {
     }
 }
 
+/// soldr#4774: a host-tool link with no `-C linker=` (Dylint's Cargo) is
+/// rewritten to the very argv the managed-shim spelling (Clippy's Cargo)
+/// produces, so both runs link the proc-macro identically and key it once.
+#[test]
+fn a_default_linker_host_unit_matches_the_managed_shim_rewrite() {
+    let base = |linker: Option<&str>| {
+        let mut argv = args(&[
+            "rustc",
+            "--crate-name",
+            "serde_derive",
+            "--crate-type",
+            "proc-macro",
+            "--emit=dep-info,link",
+            "-C",
+            "metadata=0136d59a1ce5ed59",
+        ]);
+        if let Some(linker) = linker {
+            argv.extend(args(&["-C", &format!("linker={linker}")]));
+        }
+        argv
+    };
+    let from_shim = rewrite_host_tool_link(&base(Some(SHIM)), cc().as_deref(), X86_LINUX)
+        .expect("shim spelling is rewritten");
+    let from_default = rewrite_host_tool_link(&base(None), cc().as_deref(), X86_LINUX)
+        .expect("default-linker spelling is rewritten");
+    let linkers = |argv: &[String]| {
+        argv.iter()
+            .filter(|a| a.starts_with("linker="))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(linkers(&from_default), vec![format!("linker={CC}")]);
+    assert_eq!(linkers(&from_shim), linkers(&from_default));
+    assert!(from_default.iter().any(|a| a == "linker-features=-lld"));
+    // A final link with no linker is not a host tool and is left alone.
+    let mut final_bin = base(None);
+    final_bin[4] = "bin".to_string();
+    final_bin[2] = "app".to_string();
+    assert_eq!(rewrite_host_tool_link(&final_bin, cc().as_deref(), X86_LINUX), None);
+    // No system cc: nothing to rewrite to.
+    assert_eq!(rewrite_host_tool_link(&base(None), None, X86_LINUX), None);
+}
+
 #[test]
 fn a_rewritten_unit_links_through_cc_without_clang_driver_args() {
     let out = rewrite_host_tool_link(
