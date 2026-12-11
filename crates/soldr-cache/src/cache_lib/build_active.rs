@@ -6,6 +6,10 @@
 //! sessions cannot clear one another's activity.
 
 use crate::cache_lib::cargo_lock::lock_is_held;
+pub use crate::cache_lib::target_lease::{
+    target_has_waiting_build, target_lease_key, target_lease_lock_path, try_lock_target_for_gc,
+    TargetBuildLease, TargetBusyReason, TargetGcLease, TargetGcLockOutcome,
+};
 use crate::core::SoldrPaths;
 use std::fs::{self, File, OpenOptions};
 use std::io;
