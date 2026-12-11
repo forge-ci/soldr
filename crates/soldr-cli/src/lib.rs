@@ -465,6 +465,8 @@ pub use soldr_core::{
 pub use soldr_daemon::{daemon, zccache_embedded};
 pub use soldr_fetch::fetch;
 
+/// soldr#4777 -- workspace-scoped `-Zallow-features=` for primary member units.
+mod allow_features;
 mod attestation_stats;
 mod forge_sign_in;
 mod http_server;
