@@ -1,0 +1,215 @@
+//! The single late lint pass that drives every soldr late lint (soldr#4776).
+//!
+//! The six late lints used to register six passes, and each one resolved the
+//! source filename of every expression in the crate before looking at what
+//! the expression was. Here the work is shared: the pass returns early on
+//! expression kinds no lint inspects, then looks up and normalizes the
+//! filename once, resolves the callee's def path at most once, and hands the
+//! same context to each lint. Every lint keeps its own scope rule and its
+//! own diagnostics, so the merge does not change what is reported.
+
+use std::cell::OnceCell;
+
+use rustc_hir::def::Res;
+use rustc_hir::{Expr, ExprKind, Item};
+use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
+use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
+
+use crate::{
+    ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access,
+    ban_raw_process_creation, ban_raw_sync_primitive, ban_swallowed_child_stdio,
+};
+
+/// Every lint the merged pass emits. `register_lints` registers exactly this
+/// list, and a unit test pins it against the late-lint modules.
+pub(crate) fn late_lints() -> LintVec {
+    vec![
+        ban_raw_ipc_transport::BAN_RAW_IPC_TRANSPORT,
+        ban_raw_local_socket_name::BAN_RAW_LOCAL_SOCKET_NAME,
+        ban_raw_network_access::BAN_RAW_NETWORK_ACCESS,
+        ban_raw_process_creation::BAN_RAW_PROCESS_CREATION,
+        ban_raw_sync_primitive::BAN_RAW_SYNC_PRIMITIVE,
+        ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
+    ]
+}
+
+#[derive(Default)]
+pub(crate) struct SoldrLatePass;
+
+impl LintPass for SoldrLatePass {
+    fn name(&self) -> &'static str {
+        "SoldrLatePass"
+    }
+
+    fn get_lints(&self) -> LintVec {
+        late_lints()
+    }
+}
+
+/// What every late lint needs to know about one expression.
+pub(crate) struct ExprCtx<'a, 'tcx> {
+    pub cx: &'a LateContext<'tcx>,
+    pub expr: &'tcx Expr<'tcx>,
+    /// The expression's source filename with `\` normalized to `/`.
+    pub file: String,
+    /// Whether this is a `--test` harness build.
+    pub is_test_crate: bool,
+    def_path: OnceCell<Option<Vec<Symbol>>>,
+}
+
+impl ExprCtx<'_, '_> {
+    /// The def path of a method call's or a path expression's target,
+    /// resolved once and shared by every lint.
+    pub fn def_path(&self) -> Option<&[Symbol]> {
+        self.def_path
+            .get_or_init(|| {
+                let def_id = match self.expr.kind {
+                    ExprKind::MethodCall(..) => self
+                        .cx
+                        .typeck_results()
+                        .type_dependent_def_id(self.expr.hir_id),
+                    ExprKind::Path(qpath) => match self.cx.qpath_res(&qpath, self.expr.hir_id) {
+                        Res::Def(_, def_id) => Some(def_id),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                def_id.map(|def_id| self.cx.get_def_path(def_id).to_vec())
+            })
+            .as_deref()
+    }
+}
+
+/// Whether any late lint can act on an expression of this kind. Every lint
+/// matches a method call or a resolved path; `ban_swallowed_child_stdio`
+/// also matches struct literals.
+pub(crate) fn kind_is_linted(kind: &ExprKind<'_>) -> bool {
+    matches!(
+        kind,
+        ExprKind::MethodCall(..) | ExprKind::Path(..) | ExprKind::Struct(..)
+    )
+}
+
+impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
+    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        if !kind_is_linted(&expr.kind) {
+            return;
+        }
+        let ctx = ExprCtx {
+            cx,
+            expr,
+            file: normalized_filename(cx, expr.span),
+            is_test_crate: cx.sess().is_test_crate(),
+            def_path: OnceCell::new(),
+        };
+        ban_raw_ipc_transport::check_expr(&ctx);
+        ban_raw_local_socket_name::check_expr(&ctx);
+        ban_raw_network_access::check_expr(&ctx);
+        ban_raw_process_creation::check_expr(&ctx);
+        ban_raw_sync_primitive::check_expr(&ctx);
+        ban_swallowed_child_stdio::check_expr(&ctx);
+    }
+
+    fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+        ban_raw_process_creation::check_item(cx, item);
+    }
+}
+
+/// The source filename of `span`, with `\` normalized to `/`.
+pub(crate) fn normalized_filename(cx: &LateContext<'_>, span: Span) -> String {
+    let filename = match cx.sess().source_map().span_to_filename(span) {
+        FileName::Real(real_filename) => real_filename
+            .local_path()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                real_filename
+                    .path(RemapPathScopeComponents::DIAGNOSTICS)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+        filename => filename
+            .display(RemapPathScopeComponents::DIAGNOSTICS)
+            .to_string(),
+    };
+    filename.replace('\\', "/")
+}
+
+/// Whether `path` ends with the segments in `expected`. Compares symbol text,
+/// so nothing is interned per call.
+pub(crate) fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
+    path.len() >= expected.len()
+        && path[path.len() - expected.len()..]
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| actual.as_str() == *expected)
+}
+
+/// Every `src/<lint>.rs` module that declares a late lint.
+#[cfg(test)]
+const LATE_LINT_MODULES: &[&str] = &[
+    "ban_raw_ipc_transport",
+    "ban_raw_local_socket_name",
+    "ban_raw_network_access",
+    "ban_raw_process_creation",
+    "ban_raw_sync_primitive",
+    "ban_swallowed_child_stdio",
+];
+
+/// A lint left out of the merged pass is registered nowhere, so its UI tests
+/// would fail -- but only if someone also remembered its UI test. This pins
+/// the merged pass to the lint declarations directly.
+#[test]
+fn merged_pass_carries_every_late_lint() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut declared = Vec::new();
+    for entry in std::fs::read_dir(&src).expect("read src/") {
+        let path = entry.expect("dir entry").path();
+        let text = std::fs::read_to_string(&path).expect("read lint source");
+        if path.file_name().is_some_and(|name| name != "late_pass.rs")
+            && text.contains("pub(crate) fn check_expr(ctx: &ExprCtx")
+        {
+            declared.push(
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .expect("utf-8 file stem")
+                    .to_string(),
+            );
+        }
+    }
+    declared.sort();
+    assert_eq!(declared, LATE_LINT_MODULES, "late-lint modules drifted");
+
+    let registered: Vec<String> = late_lints().iter().map(|lint| lint.name_lower()).collect();
+    assert_eq!(
+        registered, LATE_LINT_MODULES,
+        "merged pass lint list drifted"
+    );
+
+    let pass = std::fs::read_to_string(src.join("late_pass.rs")).expect("read late_pass.rs");
+    for module in LATE_LINT_MODULES {
+        assert!(
+            pass.contains(&format!("{module}::check_expr(&ctx);")),
+            "SoldrLatePass::check_expr does not call {module}"
+        );
+    }
+}
+
+#[test]
+fn only_linted_kinds_reach_the_lints() {
+    let pass = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/late_pass.rs"),
+    )
+    .expect("read late_pass.rs");
+    let check_expr = pass
+        .split("fn check_expr(&mut self")
+        .nth(1)
+        .expect("SoldrLatePass::check_expr");
+    let gate = check_expr.find("kind_is_linted").expect("kind gate");
+    let lookup = check_expr
+        .find("normalized_filename")
+        .expect("filename lookup");
+    assert!(
+        gate < lookup,
+        "the expression-kind gate must run before the source-file lookup"
+    );
+}

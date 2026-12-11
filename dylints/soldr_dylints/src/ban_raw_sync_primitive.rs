@@ -1,8 +1,7 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind};
-use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents};
+use rustc_lint::LintContext;
+
+use crate::late_pass::{path_ends_with, ExprCtx};
 
 dylint_linting::declare_lint! {
     /// ### What it does
@@ -26,8 +25,6 @@ dylint_linting::declare_lint! {
     Deny,
     "use soldr_platform::sync bounded-wait locks instead of raw concurrency primitives"
 }
-
-dylint_linting::declare_lint_pass!(BanRawSyncPrimitive => [BAN_RAW_SYNC_PRIMITIVE]);
 
 /// `(crate, type, method)` triples. The crate is the first def-path segment;
 /// the type and method are the last two, so private module paths inside the
@@ -107,78 +104,67 @@ const BANNED_WAITS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-impl<'tcx> LateLintPass<'tcx> for BanRawSyncPrimitive {
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        if !span_is_in_scope(cx, expr.span) {
-            return;
-        }
-        let def_id = match expr.kind {
-            ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
-            // UFCS calls and function items resolve through a path; matching
-            // only method-call syntax would be bypassable mechanically.
-            ExprKind::Path(qpath) => match cx.qpath_res(&qpath, expr.hir_id) {
-                Res::Def(_, def_id) => Some(def_id),
-                _ => None,
-            },
-            _ => None,
+pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
+    if !is_in_scope(&ctx.file, ctx.is_test_crate) {
+        return;
+    }
+    let Some(path) = ctx.def_path() else {
+        return;
+    };
+    if let Some((krate, ty, method)) = BANNED.iter().find(|(krate, ty, method)| {
+        path.first().map(|symbol| symbol.as_str()) == Some(*krate)
+            && path_ends_with(path, &[*ty, *method])
+    }) {
+        let shown = match *krate {
+            "std" => "std::sync",
+            "tokio" => "tokio::sync",
+            _ => "parking_lot",
         };
-        let Some(def_id) = def_id else {
-            return;
+        let message = if *method == "new" {
+            format!(
+                "raw `{shown}::{ty}` constructed outside the bounded-wait boundary; use \
+                 `soldr_platform::sync::{ty}` (soldr#3836)"
+            )
+        } else if method.starts_with("try_") {
+            format!(
+                "raw `{shown}::{ty}::{method}` bypasses the bounded-wait boundary; use \
+                 `soldr_platform::sync` (`try_lock`, or `lock_for`/`read_for`/`write_for` \
+                 for a timeout) (soldr#3836)"
+            )
+        } else {
+            format!(
+                "raw `{shown}::{ty}::{method}` can wait without a bound; use \
+                 `soldr_platform::sync` -- `lock()`/`read()`/`write()` for a critical section \
+                 (watchdog-bounded) or `lock_for`/`read_for`/`write_for` for a timeout \
+                 (soldr#3836)"
+            )
         };
-        let path = cx.get_def_path(def_id);
-        if let Some((krate, ty, method)) = BANNED.iter().find(|(krate, ty, method)| {
-            path.first() == Some(&Symbol::intern(krate)) && path_ends_with(&path, &[ty, method])
-        }) {
-            let shown = match *krate {
-                "std" => "std::sync",
-                "tokio" => "tokio::sync",
-                _ => "parking_lot",
-            };
-            let message = if *method == "new" {
-                format!(
-                    "raw `{shown}::{ty}` constructed outside the bounded-wait boundary; use \
-                     `soldr_platform::sync::{ty}` (soldr#3836)"
-                )
-            } else if method.starts_with("try_") {
-                format!(
-                    "raw `{shown}::{ty}::{method}` bypasses the bounded-wait boundary; use \
-                     `soldr_platform::sync` (`try_lock`, or `lock_for`/`read_for`/`write_for` \
-                     for a timeout) (soldr#3836)"
-                )
-            } else {
-                format!(
-                    "raw `{shown}::{ty}::{method}` can wait without a bound; use \
-                     `soldr_platform::sync` -- `lock()`/`read()`/`write()` for a critical section \
-                     (watchdog-bounded) or `lock_for`/`read_for`/`write_for` for a timeout \
-                     (soldr#3836)"
-                )
-            };
-            cx.opt_span_lint(
-                BAN_RAW_SYNC_PRIMITIVE,
-                Some(expr.span),
-                DiagDecorator(move |diag| {
-                    diag.primary_message(message);
-                }),
-            );
-            return;
-        }
-        if let Some((krate, ty, method, replacement)) =
-            BANNED_WAITS.iter().find(|(krate, ty, method, _)| {
-                path.first() == Some(&Symbol::intern(krate)) && path_ends_with(&path, &[ty, method])
-            })
-        {
-            let message = format!(
-                "raw `{krate}::..::{ty}::{method}` blocks without a bound; use `{replacement}`, \
-                 which takes a mandatory timeout (soldr#3836)"
-            );
-            cx.opt_span_lint(
-                BAN_RAW_SYNC_PRIMITIVE,
-                Some(expr.span),
-                DiagDecorator(move |diag| {
-                    diag.primary_message(message);
-                }),
-            );
-        }
+        ctx.cx.opt_span_lint(
+            BAN_RAW_SYNC_PRIMITIVE,
+            Some(ctx.expr.span),
+            DiagDecorator(move |diag| {
+                diag.primary_message(message);
+            }),
+        );
+        return;
+    }
+    if let Some((krate, ty, method, replacement)) =
+        BANNED_WAITS.iter().find(|(krate, ty, method, _)| {
+            path.first().map(|symbol| symbol.as_str()) == Some(*krate)
+                && path_ends_with(path, &[*ty, *method])
+        })
+    {
+        let message = format!(
+            "raw `{krate}::..::{ty}::{method}` blocks without a bound; use `{replacement}`, \
+             which takes a mandatory timeout (soldr#3836)"
+        );
+        ctx.cx.opt_span_lint(
+            BAN_RAW_SYNC_PRIMITIVE,
+            Some(ctx.expr.span),
+            DiagDecorator(move |diag| {
+                diag.primary_message(message);
+            }),
+        );
     }
 }
 
@@ -191,13 +177,12 @@ impl<'tcx> LateLintPass<'tcx> for BanRawSyncPrimitive {
 /// linted -- by the same crate's non-test build. Test barriers such as
 /// `TEST_PROCESS_ENV_LOCK` are held for a whole test body, which a
 /// critical-section watchdog must not bound.
-fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
-    let filename = source_filename(cx, span).replace('\\', "/");
+fn is_in_scope(filename: &str, is_test_crate: bool) -> bool {
     let is_ui_fixture = filename.starts_with("ui/") || filename.contains("/ui/");
     if is_ui_fixture {
         return true;
     }
-    if cx.sess().is_test_crate() {
+    if is_test_crate {
         return false;
     }
     let in_crate_src = filename.contains("crates/") && filename.contains("/src/");
@@ -207,31 +192,6 @@ fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
         || filename.ends_with("_tests.rs")
         || filename.ends_with("/tests.rs");
     in_crate_src && !is_boundary && !is_test_only
-}
-
-fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
-    match cx.sess().source_map().span_to_filename(span) {
-        FileName::Real(real_filename) => real_filename
-            .local_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                real_filename
-                    .path(RemapPathScopeComponents::DIAGNOSTICS)
-                    .to_string_lossy()
-                    .into_owned()
-            }),
-        filename => filename
-            .display(RemapPathScopeComponents::DIAGNOSTICS)
-            .to_string(),
-    }
-}
-
-fn path_ends_with(path: &[Symbol], expected: &[&&str]) -> bool {
-    path.len() >= expected.len()
-        && path[path.len() - expected.len()..]
-            .iter()
-            .zip(expected)
-            .all(|(actual, expected)| *actual == Symbol::intern(expected))
 }
 
 #[test]
