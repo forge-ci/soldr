@@ -396,3 +396,16 @@ def test_an_incomplete_draft_is_never_published() -> None:
 
     assert MODULE.publish_release(REPO, TAG, run, empty) == 1
     assert not run.calls
+
+
+def test_publish_job_downloads_sdist_before_checksums() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+        encoding="utf-8"
+    )
+    publish_job = workflow.split("\n  publish:\n", 1)[1].split(
+        "\n  verify_github_release:\n", 1
+    )[0]
+    assert "name: pypi-sdist-soldr" in publish_job
+    assert publish_job.index("name: pypi-sdist-soldr") < publish_job.index(
+        "- name: Generate release checksums"
+    )
