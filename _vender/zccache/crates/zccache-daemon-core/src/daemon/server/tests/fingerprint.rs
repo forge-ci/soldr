@@ -869,3 +869,40 @@ fn request_fingerprint_keeps_external_out_dirs_distinct() {
          because their --out-dir paths are not root-relative"
     );
 }
+
+/// soldr#4774: the L1 request fingerprint ignores rustc thread-count flags.
+#[test]
+fn request_fingerprint_ignores_rustc_thread_count_flags() {
+    let cwd = std::path::Path::new("/w");
+    let rustc = std::path::Path::new("/nonexistent/rustc");
+    let to = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let base = request_fingerprint(
+        rustc,
+        &to(&["--crate-name", "a", "lib.rs"]),
+        cwd,
+        None,
+        None,
+    );
+    for extra in [
+        &["--jobs-frontend=8"][..],
+        &["--jobs-frontend", "1"],
+        &["-Zthreads=8"],
+        &["-Z", "threads=8"],
+    ] {
+        let mut argv = to(&["--crate-name", "a", "lib.rs"]);
+        argv.splice(2..2, extra.iter().map(|s| (*s).to_string()));
+        assert_eq!(
+            request_fingerprint(rustc, &argv, cwd, None, None),
+            base,
+            "{extra:?}"
+        );
+    }
+    let other = request_fingerprint(
+        rustc,
+        &to(&["--crate-name", "b", "lib.rs"]),
+        cwd,
+        None,
+        None,
+    );
+    assert_ne!(other, base);
+}

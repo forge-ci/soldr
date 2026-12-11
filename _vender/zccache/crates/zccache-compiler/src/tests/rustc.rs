@@ -1007,3 +1007,28 @@ fn rustc_nightly_dash_z_flag_with_separate_value_is_cacheable() {
         other => panic!("expected -Z <opt> compile to be cacheable, got: {other:?}"),
     }
 }
+
+/// soldr#4774: thread-count flags are cacheable in every spelling and do not
+/// enter the key-bearing `unknown_flags`.
+#[test]
+fn rustc_thread_count_flags_are_cacheable_and_unkeyed() {
+    let base = args(&["--crate-type", "rlib", "--crate-name", "a", "lib.rs"]);
+    let ParsedInvocation::Cacheable(plain) = parse_invocation("rustc", &base) else {
+        panic!("baseline must be cacheable");
+    };
+    for extra in [
+        &["--jobs-frontend", "8"][..],
+        &["--jobs-frontend=1"],
+        &["--jobs-backend", "4"],
+        &["--jobs-linker", "2"],
+        &["-Zthreads=8"],
+        &["-Z", "threads=1"],
+    ] {
+        let mut argv = base.clone();
+        argv.splice(2..2, extra.iter().map(|s| (*s).to_string()));
+        let ParsedInvocation::Cacheable(c) = parse_invocation("rustc", &argv) else {
+            panic!("{extra:?} must stay cacheable");
+        };
+        assert_eq!(c.unknown_flags, plain.unknown_flags, "{extra:?}");
+    }
+}
