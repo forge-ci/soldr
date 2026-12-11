@@ -1,6 +1,7 @@
-"""Per-target Dylint for the local gate's `cross` lane (soldr#3787).
+"""Per-target Dylint skip proof, used by `ci/push_rust_lint.py` (soldr#3787).
 
-Per-target Dylint is ~90% of the `cross` lane and is redundant for most
+The local gate's former `cross` lane was retired in soldr#4775: the `rust`
+lane lints every declared target. Per-target Dylint is redundant for most
 diffs: `.github/scripts/platform_cfg_boundary_ratchet.py` (Lint lane) bans
 host-platform selection outside `crates/soldr-platform/`, so a `.rs` change in
 any other workspace crate compiles identically for every target and the host

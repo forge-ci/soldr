@@ -26,13 +26,6 @@ Lanes:
 - `rust`: rustfmt and the push Clippy/Dylint commands for every target, run by the
   host's soldr. Local only (the remote `build-linux-x64` job runs the same
   stages inside `soldr ci-test`).
-- `cross`: Clippy and Dylint for `x86_64-pc-windows-msvc` and
-  `aarch64-apple-darwin`, cross-checked from this Linux host (zackees/ci.yml
-  #198 phase 2). They attest `rust/<target>/{clippy,dylint}`; no PR job
-  covers those targets, so this is added coverage, not a skipped job.
-  Per-target Dylint skips on proof (`ci/cross_dylint.py`, soldr#3787): a
-  change outside `soldr-platform`, `Cargo.toml` and `build.rs` is covered by
-  host Dylint; cross Clippy always runs.
 - `wine`: Windows-MSVC unit tests of the crates that pass in full under
   Wine, cross-built here and executed in `docker/wine-test`, never on the
   host (`ci/wine_lane.py`; zackees/ci.yml#202 phase 3).
@@ -47,7 +40,7 @@ Lanes:
 
 Native *execution* (macOS, Windows, linux-arm64 target-runs) cannot run here
 and stays remote; it is the residual first-push risk. Their *lints* run here
-(`cross` lane).
+(the `rust` lane covers every declared target, soldr#4775).
 
 Checks in a lane run in parallel; each one's output is shown only when it
 fails -- as a bounded tail, with the complete output persisted under
@@ -100,17 +93,11 @@ LANES = (
     "guards",
     "ci-lint",
     "rust",
-    "cross",
     "wine",
     "winvm",
     "tests",
     "python-tests",
 )
-# zackees/ci.yml#198 phase 2: Clippy and Dylint for the non-Linux targets, run
-# from this Linux host. No ordinary PR job lints these targets, so the
-# attestation adds coverage rather than replacing a remote job (experiment X1
-# found three Windows-only clippy warnings on main that way).
-CROSS_TARGETS = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 # `--lane lint` is exactly the remote Lint job (GATE-001 mirror).
 LINT_ALIAS = ("py-static", "guards")
 PY = ("uv", "run", "--no-project", "--python", "3.13")
@@ -481,39 +468,6 @@ def checks(base: str | None = None) -> list[Check]:
             exclusive=True,
         ),
     ]
-    cross = [
-        Check(
-            "cross targets (rust-std)",
-            ("soldr", "rustup", "target", "add", *CROSS_TARGETS),
-            "cross",
-        )
-    ]
-    for target in CROSS_TARGETS:
-        cross += [
-            Check(
-                f"clippy ({target})",
-                (
-                    "soldr",
-                    "cargo",
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--target",
-                    target,
-                    "--",
-                    "-D",
-                    "warnings",
-                ),
-                "cross",
-                exclusive=True,
-            ),
-            Check(
-                f"dylint ({target})",
-                (*PY, "python", "ci/cross_dylint.py", target),
-                "cross",
-                exclusive=True,
-            ),
-        ]
     wine = [
         Check(
             "windows-msvc unit tests (wine, container)",
@@ -560,7 +514,7 @@ def checks(base: str | None = None) -> list[Check]:
             tree_nonce=True,
         )
     ]
-    return lint + rust + cross + wine + winvm + tests
+    return lint + rust + wine + winvm + tests
 
 
 @dataclass(frozen=True)
