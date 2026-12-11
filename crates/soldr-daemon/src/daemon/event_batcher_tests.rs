@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::daemon::db::{aggregate_session, list_builds, EventKind};
+use crate::test_support::EnvVarGuard;
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 use kernal_api::fs::TemporaryDirectory as TempDir;
 use kernal_api::rt::tokio::runtime::Builder;
 
@@ -350,7 +352,10 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
             Box::new(FnSink(move |_path: &Path, _batch: &[Event]| {
                 if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                     let _ = entered_tx.send(());
-                    let _ = release_rx.lock().unwrap().recv();
+                    let _ = release_rx
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recv();
                 }
                 Ok(())
             }))
@@ -400,43 +405,92 @@ fn flushes_queued_behind_an_in_flight_flush_coalesce_into_one_write() {
     });
 }
 
-#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
-async fn checkpoints_only_at_explicit_boundaries() {
+#[test]
+fn checkpoints_only_at_explicit_boundaries() {
     use soldr_platform::durability::DurabilityMode;
 
-    if DurabilityMode::current() == DurabilityMode::Strict {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if DurabilityMode::current() != DurabilityMode::AsyncOnExit {
         return;
     }
 
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("state.sqlite3");
-    let wal = dir.path().join("state.sqlite3-wal");
-    let conn = open_state_db(&path).unwrap();
-    let sync: i64 = conn
-        .query_row("PRAGMA synchronous", [], |r| r.get(0))
-        .unwrap();
-    let autocheckpoint: i64 = conn
-        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!((sync, autocheckpoint), (0, 0));
-    drop(conn);
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        let wal = dir.path().join("state.sqlite3-wal");
+        let conn = open_state_db(&path).unwrap();
+        let sync: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let autocheckpoint: i64 = conn
+            .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((sync, autocheckpoint), (0, 0));
+        drop(conn);
 
-    let batcher = EventBatcher::start(path.clone());
-    let large_name = "crate".repeat(500);
-    for _ in 0..2_000 {
-        batcher
-            .record(sample_event(99, &large_name, Some(10)))
-            .await;
-    }
-    batcher.flush().await.unwrap();
+        let batcher = EventBatcher::start(path.clone());
+        let large_name = "crate".repeat(500);
+        for _ in 0..2_000 {
+            batcher
+                .record(sample_event(99, &large_name, Some(10)))
+                .await;
+        }
+        batcher.flush().await.unwrap();
 
-    // Cross the legacy 1,000-page auto-checkpoint threshold.
-    assert!(std::fs::metadata(&wal).unwrap().len() > 4_096 * 1_000);
-    batcher.checkpoint().await.unwrap();
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        // Cross the legacy 1,000-page auto-checkpoint threshold.
+        assert!(std::fs::metadata(&wal).unwrap().len() > 4_096 * 1_000);
+        batcher.checkpoint().await.unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
 
-    batcher.record(sample_event(99, "last", Some(20))).await;
-    batcher.shutdown().await.unwrap();
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
-    assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
+        batcher.record(sample_event(99, "last", Some(20))).await;
+        batcher.shutdown().await.unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
+    });
+}
+
+#[test]
+fn durability_none_skips_wal_checkpoint_truncate_while_committing_rows() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _durability = EnvVarGuard::set("SOLDR_DURABILITY", "none");
+
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let (wal_len_after_checkpoint, committed_before_shutdown, committed_after_shutdown) = rt
+        .block_on(async {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("state.sqlite3");
+            let wal = dir.path().join("state.sqlite3-wal");
+
+            let batcher = EventBatcher::start(path.clone());
+            for i in 0..200 {
+                batcher
+                    .record(sample_event(77, &format!("crate-{i}"), Some(10)))
+                    .await
+                    .unwrap();
+            }
+            batcher.checkpoint().await.unwrap();
+
+            // Rows must be committed to SQLite while skipping PRAGMA wal_checkpoint(TRUNCATE).
+            let wal_len_after_checkpoint = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+            let committed_before_shutdown = aggregate_session(&path, 77).unwrap().0;
+            batcher.shutdown().await.unwrap();
+            let committed_after_shutdown = aggregate_session(&path, 77).unwrap().0;
+            (
+                wal_len_after_checkpoint,
+                committed_before_shutdown,
+                committed_after_shutdown,
+            )
+        });
+
+    assert!(
+        wal_len_after_checkpoint > 0,
+        "DurabilityMode::None must skip PRAGMA wal_checkpoint(TRUNCATE) on checkpoint"
+    );
+    assert_eq!(committed_before_shutdown, 200);
+    assert_eq!(committed_after_shutdown, 200);
 }

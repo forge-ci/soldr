@@ -269,6 +269,13 @@ impl BatchSink for PersistentWriter {
     }
 
     fn checkpoint(&mut self, db_path: &Path) -> std::io::Result<()> {
+        // soldr#4742: under SOLDR_DURABILITY=none, pending batches have already
+        // been committed by `flush_batch`; skip blocking full WAL truncation.
+        if soldr_platform::durability::DurabilityMode::current()
+            == soldr_platform::durability::DurabilityMode::None
+        {
+            return Ok(());
+        }
         if self.conn.is_none() {
             if !db_path.try_exists()? {
                 return Ok(());
