@@ -173,14 +173,18 @@ where
             .map_err(|error| {
                 SoldrError::Other(format!("could not create build-tool runtime: {error}"))
             })?;
-        crate::platform::wait::block_on_for(&runtime, future, crate::platform::wait::LONG_CHILD)
-            .unwrap_or_else(|error| {
-                Err(SoldrError::Other(format!(
-                    "build-tool provisioning: {error}"
-                )))
-            })
+        crate::platform::wait::block_on_for(
+            &runtime,
+            future,
+            crate::platform::wait::OPERATION_JOIN,
+        )
+        .unwrap_or_else(|error| {
+            Err(SoldrError::Other(format!(
+                "build-tool provisioning: {error}"
+            )))
+        })
     });
-    crate::platform::wait::join_for(handle, crate::platform::wait::LONG_CHILD).map_err(|_| {
+    crate::platform::wait::join_for(handle, crate::platform::wait::OPERATION_JOIN).map_err(|_| {
         SoldrError::Other("build-tool provisioning thread panicked or overran".to_string())
     })?
 }
