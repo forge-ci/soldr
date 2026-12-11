@@ -21,6 +21,68 @@ use msvc_driver::{config_quote, msvc_runtime_policy, render_msvc_driver};
 
 const DRIVER_FORMAT_VERSION: &str = "v2";
 
+/// True when `value` is a soldr-generated target cc-driver
+/// (`<bin>/cc-driver/<version>/<target>/<digest>/...`) other than `ours`.
+/// Such a shim carries a specific soldr root's SDK flags; any other
+/// compiler a caller exports is an explicit choice and is honoured.
+pub(crate) fn is_foreign_soldr_cc_driver(value: &Path, ours: &Path) -> bool {
+    if value == ours {
+        return false;
+    }
+    let parts: Vec<_> = value.components().collect();
+    parts.windows(2).any(|w| {
+        w[0].as_os_str() == "cc-driver"
+            && w[1].as_os_str().to_str().is_some_and(|v| {
+                v.len() > 1 && v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+    })
+}
+
+/// `CC_<t>` / `CXX_<t>` for a blessed MSVC build whose driver is `driver`.
+///
+/// cc-rs checks the dashed spelling before the underscored one. Either
+/// explicit setting is inherited (including non-UTF-8 paths), EXCEPT another
+/// soldr root's cc-driver: it bakes that root's `-resource-dir` + `/imsvc`
+/// paths, and next to this root's `CFLAGS_<t>` clang sees two resource dirs.
+/// `<stdint.h>`'s `#include_next` then reaches the other copy, whose guard is
+/// already set, and `int32_t` / `uintptr_t` vanish (ring, blake3). A
+/// setup-soldr-exported `CC_<t>` broke the v0.9.67 release that way.
+pub(crate) fn msvc_compiler_env(
+    target: &str,
+    driver: &Path,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(String, String)> {
+    let target_u = target.replace('-', "_");
+    let driver_value = driver.to_string_lossy().into_owned();
+    let mut env = Vec::new();
+    for prefix in ["CC", "CXX"] {
+        let key = format!("{prefix}_{target_u}");
+        let dashed = format!("{prefix}_{target}");
+        let inherited: Vec<(String, std::ffi::OsString)> = [&dashed, &key]
+            .into_iter()
+            .filter_map(|name| lookup(name).map(|value| (name.clone(), value)))
+            .collect();
+        if inherited
+            .iter()
+            .any(|(_, value)| !is_foreign_soldr_cc_driver(Path::new(value), driver))
+        {
+            continue;
+        }
+        for (name, value) in &inherited {
+            eprintln!(
+                "soldr build: replacing inherited {name}={} (another soldr root's \
+                 cc-driver; its baked SDK paths conflict with this build's) with {driver_value}",
+                Path::new(value).display()
+            );
+            if name != &key {
+                env.push((name.clone(), driver_value.clone()));
+            }
+        }
+        env.push((key, driver_value.clone()));
+    }
+    env
+}
+
 /// What `soldr cc --target T` needs for an Apple or MSVC target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClangCross {
