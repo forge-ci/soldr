@@ -367,7 +367,7 @@ jobs:
         # -vfsoverlay set, breaking clang-cl's #include_next <stdint.h> on
         # aarch64-pc-windows-msvc (ring@0.17.14). Clear them before invoking
         # `soldr build` so it emits one consistent flag set from SOLDR_CACHE_DIR.
-        run: target_u="${MATRIX_TARGET//-/_}"; unset "CFLAGS_${target_u}" "CXXFLAGS_${target_u}" CARGO_ENCODED_RUSTFLAGS XWIN_CACHE_DIR; [[ "$MATRIX_TARGET" == *-unknown-linux-* ]] || unset "CARGO_TARGET_${target_u^^}_RUSTFLAGS"; uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
+        run: target_u="${MATRIX_TARGET//-/_}"; target_u_upper="$(printf '%s' "$target_u" | tr '[:lower:]' '[:upper:]')"; unset "CFLAGS_${target_u}" "CXXFLAGS_${target_u}" CARGO_ENCODED_RUSTFLAGS XWIN_CACHE_DIR; [[ "$MATRIX_TARGET" == *-unknown-linux-* ]] || unset "CARGO_TARGET_${target_u_upper}_RUSTFLAGS"; uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
 
       - name: Build ARM64 musl release binary natively
         if: matrix.target == 'aarch64-unknown-linux-musl'
