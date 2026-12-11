@@ -49,20 +49,29 @@ pub(crate) enum WaveMode<'a> {
     Attestation(&'a mut [AttestationChild]),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AttestationTree {
-    Stable,
-    Nightly,
-}
-
-fn attestation_tree(step: &PlannedStep) -> Option<AttestationTree> {
+/// The Cargo target directory a step locks, or `None` when it locks none.
+///
+/// Attestation runs a step only while no active step locks the same directory
+/// (soldr#4777). Cross-target steps get the same disjoint
+/// `lint-targets/<subcommand>-<target>` directory the standard wave assigns,
+/// host Dylint builds under `<base>/dylint`, and host Clippy keeps `<base>`.
+/// Scheduling follows the directory, not the compiler: once Clippy and Dylint
+/// share one pinned nightly, a toolchain label can no longer tell them apart.
+fn target_lock(step: &PlannedStep, base_target_dir: &Path) -> Option<PathBuf> {
     let PlannedStep::Cargo { args, .. } = step else {
         return None;
     };
     match cargo_front_door::first_cargo_subcommand(args) {
         Some("fmt") => None,
-        Some("dylint") => Some(AttestationTree::Nightly),
-        _ => Some(AttestationTree::Stable),
+        subcommand => Some(
+            disjoint_target_dir(base_target_dir, args).unwrap_or_else(|| {
+                if subcommand == Some("dylint") {
+                    base_target_dir.join("dylint")
+                } else {
+                    base_target_dir.to_path_buf()
+                }
+            }),
+        ),
     }
 }
 
@@ -269,6 +278,9 @@ fn spawn_wave_step(
     let mut standard_command;
     let command = if let Some(child) = attestation {
         if matches!(step, PlannedStep::Cargo { .. }) {
+            if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
+                child.command.env("CARGO_TARGET_DIR", target_dir);
+            }
             child
                 .command
                 .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
@@ -504,10 +516,11 @@ where
                 let (index, target) = &pending[position];
                 let index = *index;
                 if attesting
-                    && attestation_tree(wave[index]).is_some_and(|tree| {
-                        active
-                            .iter()
-                            .any(|child| attestation_tree(wave[child.index]) == Some(tree))
+                    && target_lock(wave[index], ctx.base_target_dir).is_some_and(|lock| {
+                        active.iter().any(|child| {
+                            target_lock(wave[child.index], ctx.base_target_dir).as_ref()
+                                == Some(&lock)
+                        })
                     })
                 {
                     position += 1;
