@@ -388,3 +388,103 @@ fn cgroup_memory_psi_is_named_in_the_decision() {
     assert_eq!(shrink.slots, 15);
     assert_eq!(shrink.reason, "cgroup memory PSI");
 }
+
+#[test]
+fn recovery_below_floor_ignores_host_io_psi_and_cpu_busy_without_bursting_above_floor() {
+    let tgt = target();
+    let floor = tgt.startup_floor();
+    assert_eq!(floor, 10);
+
+    for signals in [
+        HostPressure {
+            available_bytes: Some(32 * GIB),
+            memory: Pressure::default(),
+            cgroup_memory: Some(Pressure::default()),
+            io: Pressure {
+                some: 80.0,
+                full: 70.0,
+            },
+            ..idle()
+        },
+        HostPressure {
+            available_bytes: Some(32 * GIB),
+            memory: Pressure::default(),
+            cgroup_memory: Some(Pressure::default()),
+            cpu_busy: 95.0,
+            io: Pressure {
+                some: 80.0,
+                full: 70.0,
+            },
+            ..idle()
+        },
+    ] {
+        // Starting latched at 1 slot with calm memory must recover toward floor
+        // even under heavy host I/O PSI and CPU saturation.
+        let mut slots = 1;
+        let first = decide(tgt, Some(signals), slots, 5);
+        assert!(
+            first.slots > 1,
+            "expected recovery from 1 slot under calm memory, got {} ({})",
+            first.slots,
+            first.reason
+        );
+        for _ in 0..16 {
+            slots = decide(tgt, Some(signals), slots, 5).slots;
+        }
+        assert_eq!(
+            slots, floor,
+            "recovery must reach startup_floor ({floor}) without bursting above it"
+        );
+        // Once at floor, heavy I/O or CPU pressure must prevent bursting above floor.
+        assert_eq!(decide(tgt, Some(signals), floor, 5).slots, floor);
+    }
+
+    // Active memory PSI must still prevent recovery and keep OOM safeguard active.
+    let mem_pressure = HostPressure {
+        available_bytes: Some(32 * GIB),
+        memory: Pressure {
+            some: 5.0,
+            full: 0.0,
+        },
+        ..idle()
+    };
+    assert_eq!(decide(tgt, Some(mem_pressure), 1, 5).slots, 1);
+    assert_eq!(decide(tgt, Some(mem_pressure), 2, 5).slots, 1);
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn two_standard_sixteen_cgu_compiles_run_concurrently_at_limit_two() {
+    use std::sync::Arc;
+
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 2,
+        ceiling: 8,
+        memory: Default::default(),
+        logical_cpus: 16,
+    }));
+    assert_eq!(capacity.current_limit(), 2);
+
+    let args = vec!["-Ccodegen-units=16".to_string()];
+    let units = compile_cost(1, false, true, codegen_cost(&args, 16));
+    assert_eq!(units, 4);
+
+    let first = capacity.acquire(units, false).await;
+    let second = kernal_api::rt::tokio::time::timeout(
+        Duration::from_millis(250),
+        capacity.acquire(units, false),
+    )
+    .await
+    .expect("two standard 16-CGU compiles must acquire concurrently at limit=2");
+    assert_eq!(capacity.running_compiles(), 2);
+
+    let mut third = std::pin::pin!(capacity.acquire(units, false));
+    assert!(
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            std::task::Poll::Ready(third.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    drop((first, second));
+    let _third = third.await;
+}
