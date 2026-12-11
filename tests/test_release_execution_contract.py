@@ -373,3 +373,10 @@ def test_publish_requires_execution_contract_gate() -> None:
     )[0]
     assert "needs.prepare.result == 'skipped'" in npm
     assert "validate_npm_release_recovery.py" in npm
+    # Runs inside forge-quick's 256 MiB cgroup using stdlib Python directly.
+    assert "astral-sh/setup-uv" not in gate
+    assert "uv run" not in gate
+    assert (
+        "python3 .github/scripts/release_completeness.py --verify-execution-contract"
+        in gate
+    )

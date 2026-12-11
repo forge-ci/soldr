@@ -171,12 +171,13 @@ def test_the_workflow_invokes_matrix_binary_and_keeps_the_profile_env() -> None:
     # moving them into Python would mean reimplementing the matrix there.
     assert "CARGO_PROFILE_RELEASE_LTO: ${{ contains(matrix.target," in workflow
     # The inline implementation must be gone, not merely bypassed.
-    assert (
-        'case "$RUNNER_OS" in'
-        not in workflow.split("Build ARM64 musl")[0].split(
-            "Build release binary (soldr-driven)"
-        )[-1]
-    )
+    blessed_step = workflow.split("Build ARM64 musl")[0].split(
+        "Build release binary (soldr-driven)"
+    )[-1]
+    assert 'case "$RUNNER_OS" in' not in blessed_step
+    # Clear stale pre-select setup-soldr flag vars so `soldr build` does not
+    # prepend duplicate /imsvc + -resource-dir trees for aarch64-pc-windows-msvc.
+    assert 'unset "CFLAGS_${target_u}" "CXXFLAGS_${target_u}"' in blessed_step
 
 
 def test_release_matrix_build_keeps_no_cache(monkeypatch) -> None:

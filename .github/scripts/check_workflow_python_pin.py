@@ -279,6 +279,15 @@ def stdlib_only_job(job: dict) -> bool:
     return bool(scripts) and scripts <= STDLIB_SCRIPTS
 
 
+def _is_forge_quick_job(job: dict) -> bool:
+    """True when `job` runs on `FORGE_QUICK_LABELS` (256 MiB cgroup)."""
+    runs_on = job.get("runs-on")
+    if not isinstance(runs_on, str):
+        return False
+    quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
+    return bool(quick and quick.group(1) == "FORGE_QUICK_LABELS")
+
+
 def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
     """Does `job` fix which Python runs its repo scripts?
 
@@ -299,7 +308,10 @@ def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
     """
     if job.get("container") and not release_job:
         return True
-    if not release_job and stdlib_only_job(job):
+    # forge-quick jobs run inside a 256 MiB cgroup where setup-uv OOMs
+    # (soldr#4548); allow allowlisted stdlib-only scripts to run directly
+    # under the versioned runner's python3 even in auto-release.yml.
+    if stdlib_only_job(job) and (not release_job or _is_forge_quick_job(job)):
         return True
     uses = job_uses_text(job)
     if SETUP_PYTHON_PATTERN.search(uses) and not release_job:

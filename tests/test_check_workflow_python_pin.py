@@ -561,3 +561,18 @@ jobs:
 """,
     )
     assert guard.unpinned_jobs(tmp_path) == {guard.JobRef("ci-pre.yml", "cache-budget")}
+
+
+def test_forge_quick_stdlib_job_in_release_workflow_counts_as_pinned(guard, tmp_path):
+    write_workflow(
+        tmp_path,
+        "auto-release.yml",
+        """
+jobs:
+  release_execution_contract:
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    steps:
+      - run: python3 .github/scripts/release_completeness.py --verify-execution-contract
+""",
+    )
+    assert guard.unpinned_jobs(tmp_path) == set()
