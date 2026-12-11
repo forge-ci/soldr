@@ -198,17 +198,21 @@ pub(super) fn root_relative_out_dir_value(
     if !out_dir.is_absolute() {
         return None;
     }
+    // zccache#2269: Cargo names a build-script `OUT_DIR`
+    // `<target>/[<triple>/]<profile>/build/<pkg>-<hash>/out`, where `<hash>`
+    // already covers the profile, target and build-script unit.
+    // soldr#4774: it keys by that target-relative
+    // suffix even inside the root, so in-worktree target dirs
+    // (`target/lint-targets/<lane>`) do not embed the lane into the key and
+    // `rebase_into_current_out_dir` can serve another lane's entry.
+    if let Some(suffix) = target_relative_out_dir_suffix(out_dir) {
+        return Some(format!("{TARGET_RELATIVE_OUT_DIR_PREFIX}{suffix}"));
+    }
     if let Some(relative) = key_root.and_then(|root| out_dir.strip_prefix(root).ok()) {
         let relative = crate::core::path::normalize_for_key(relative);
         return (!relative.is_empty()).then(|| format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}{relative}"));
     }
-    // zccache#2269: a registry/git dependency's root is its own source
-    // directory, while its `OUT_DIR` lives in each checkout's target dir.
-    // Cargo names it `<target>/[<triple>/]<profile>/build/<pkg>-<hash>/out`,
-    // where `<hash>` already covers the profile, target and build-script
-    // unit. The same output-text proof as the root-relative rule applies.
-    target_relative_out_dir_suffix(out_dir)
-        .map(|suffix| format!("{TARGET_RELATIVE_OUT_DIR_PREFIX}{suffix}"))
+    None
 }
 
 /// `build/<pkg>-<hash>/out` for a Cargo build-script `OUT_DIR`.
@@ -941,6 +945,31 @@ mod tests {
         assert_eq!(
             rebase_into_current_out_dir(&current.join("x.rs"), Some(&remap_env(&current))),
             None
+        );
+    }
+
+    /// soldr#4774: disjoint lint target dirs inside the worktree
+    /// (`<repo>/target/lint-targets/<lane>`) must key a build-script
+    /// `OUT_DIR` identically, so the lane name cannot split the cache.
+    #[test]
+    fn in_worktree_lane_target_dirs_share_out_dir_key() {
+        let root = Path::new("/repo");
+        let value = |out_dir: &str| {
+            let env = vec![
+                ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+                ("OUT_DIR".to_string(), out_dir.to_string()),
+            ];
+            root_relative_out_dir_value(Some(&env), Some(root))
+        };
+        let unit = "debug/build/prost-0123456789abcdef/out";
+        let a = value(&format!("/repo/target/lint-targets/clippy-a/{unit}"));
+        let b = value(&format!("/repo/target/lint-targets/dylint-b/{unit}"));
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        // A non-Cargo OUT_DIR under the root keeps its root-relative identity.
+        assert_eq!(
+            value("/repo/gen/out"),
+            Some(format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}gen/out"))
         );
     }
 }
