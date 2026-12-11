@@ -483,6 +483,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
 
   # Per-platform `build workspace + run unit/smoke tests` jobs.
