@@ -125,3 +125,46 @@ def test_markdown_marks_a_busy_host() -> None:
     )
     assert "BUSY" in text
     assert "| test-build | baseline | 1 (0) |" in text
+
+
+def test_session_env_turns_verdict_reuse_off(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SOLDR_VERDICTS", "on")
+    env = fleet_bench.session_env(tmp_path / "c", tmp_path / "t")
+    assert env["SOLDR_VERDICTS"] == "off"
+
+
+def test_low_disk_is_refused(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(fleet_bench.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(fleet_bench, "free_gib", lambda _path: 4.4)
+    code = fleet_bench.main(
+        [
+            "--baseline",
+            "/nonexistent/a",
+            "--candidate",
+            "/nonexistent/b",
+            "--work-dir",
+            str(tmp_path),
+            "--out-json",
+            str(tmp_path / "o.json"),
+            "--out-md",
+            str(tmp_path / "o.md"),
+        ]
+    )
+    assert code == 4
+    assert not (tmp_path / "o.json").exists()
+
+
+def test_measured_run_reports_the_childs_own_cpu_and_exit(tmp_path: Path) -> None:
+    log = (tmp_path / "log").open("w", encoding="utf-8")
+    argv = [
+        "/bin/sh",
+        "-c",
+        "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 3",
+    ]
+    code, user, system, peak = fleet_bench._run_measured(  # pylint: disable=protected-access
+        argv, dict(fleet_bench.os.environ), log
+    )
+    log.close()
+    assert code == 3
+    assert user + system > 0
+    assert peak > 0

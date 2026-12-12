@@ -21,9 +21,11 @@ Scenarios, in order, sharing one cache root per session:
 ``test-build``
     ``soldr cargo test -p <package> --no-run`` in a new target dir.
 
-Per scenario the report records wall time, child CPU (user and system),
-the peak RSS of any child process, and the ``soldr[cache] <unit> [HIT!]`` /
-``[MISS]`` / ``[NC]`` lines soldr prints as each unit resolves.
+Per scenario the report records wall time, the CPU time and peak RSS of the
+soldr front door and the cargo it drives (compiles run inside the soldr
+daemon and are not counted there), and the ``soldr[cache] <unit> [HIT!]`` /
+``[MISS]`` / ``[NC]`` lines soldr prints as each unit resolves. Verdict
+reuse is turned off (``SOLDR_VERDICTS=off``) so a repeat run really runs.
 
 The machine must be quiet for the numbers to mean anything. The run refuses
 to start when the one-minute load average per CPU is above
@@ -43,7 +45,6 @@ import argparse
 import json
 import os
 import re
-import resource
 import shutil
 import statistics
 import subprocess
@@ -69,6 +70,8 @@ CACHE_LINE = re.compile(r"soldr\[cache\]\s+\S+\s+\[(HIT!|MISS|NC)\]")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 DEFAULT_MAX_LOAD_PER_CPU = 0.5
+# soldr refuses to build below 5 GiB free; each session needs several target dirs.
+DEFAULT_MIN_FREE_GIB = 20.0
 SCENARIO_TIMEOUT_SECS = 3600
 
 
@@ -122,11 +125,21 @@ class LoadVerdict:
 
 def load_verdict(
     max_load_per_cpu: float,
-    loadavg: Callable[[], tuple[float, float, float]] = os.getloadavg,
-    cpu_count: Callable[[], int | None] = os.cpu_count,
+    loadavg: Callable[[], tuple[float, float, float]] | None = None,
+    cpu_count: Callable[[], int | None] | None = None,
 ) -> LoadVerdict:
-    """Read the current load. Injectable for tests."""
-    return LoadVerdict(loadavg()[0], cpu_count() or 1, max_load_per_cpu)
+    """Read the current load. Injectable for tests.
+
+    The defaults are looked up at call time so a patched ``os`` is honoured.
+    """
+    load = (loadavg or os.getloadavg)()[0]
+    cpus = (cpu_count or os.cpu_count)() or 1
+    return LoadVerdict(load, cpus, max_load_per_cpu)
+
+
+def free_gib(path: Path) -> float:
+    """Free space on the volume holding ``path``."""
+    return shutil.disk_usage(path).free / 2**30
 
 
 def interleaved_sessions(labels: Sequence[str], runs: int) -> list[tuple[str, int]]:
@@ -180,17 +193,41 @@ def session_env(cache_dir: Path, target_dir: Path) -> dict[str, str]:
     env["SOLDR_CACHE_DIR"] = str(cache_dir)
     env["CARGO_TARGET_DIR"] = str(target_dir)
     env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    # A verdict hit skips the tool entirely ("inputs match a passing run"),
+    # which would time a no-op instead of the cache.
+    env["SOLDR_VERDICTS"] = "off"
     for leaked in ("RUSTC_WRAPPER", "SOLDR_BUILD_SESSION_ID", "SOLDR_BROKER_SERVICE"):
         env.pop(leaked, None)
     return env
 
 
-def _children_usage() -> tuple[float, float, float]:
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return usage.ru_utime, usage.ru_stime, usage.ru_maxrss / 1024.0
+def _run_measured(
+    argv: list[str], env: dict[str, str], log
+) -> tuple[int, float, float, float]:
+    """Run one command; return (exit code, user s, sys s, peak RSS MiB).
+
+    ``os.wait4`` reports the rusage of this child and the descendants it
+    waited for -- the soldr front door and the cargo it drives. Compiles the
+    soldr daemon runs are not its descendants, so they are not included.
+    """
+    proc = subprocess.Popen(  # pylint: disable=consider-using-with
+        argv, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT
+    )
+    deadline = time.monotonic() + SCENARIO_TIMEOUT_SECS
+    while True:
+        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+        if pid == proc.pid:
+            break
+        if time.monotonic() > deadline:
+            proc.kill()
+            pid, status, usage = os.wait4(proc.pid, 0)
+            break
+        time.sleep(0.2)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return proc.returncode, usage.ru_utime, usage.ru_stime, usage.ru_maxrss / 1024.0
 
 
-def run_scenario(  # pylint: disable=too-many-arguments
+def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
     *,
     label: str,
     run: int,
@@ -201,36 +238,30 @@ def run_scenario(  # pylint: disable=too-many-arguments
     log_dir: Path,
 ) -> ScenarioResult:
     """Run one scenario, capturing its output to a log file."""
-    user0, sys0, _ = _children_usage()
     load = os.getloadavg()[0]
     start = time.monotonic()
     exit_code = 0
+    user = system = peak = 0.0
     log_path = log_dir / f"{label}-run{run}-{scenario}.log"
     with log_path.open("w", encoding="utf-8") as log:
         for argv in scenario_argv(soldr, scenario, package):
             log.write(f"$ {' '.join(argv)}\n")
             log.flush()
-            proc = subprocess.run(  # pylint: disable=subprocess-run-check
-                argv,
-                cwd=REPO_ROOT,
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=SCENARIO_TIMEOUT_SECS,
-            )
-            exit_code = exit_code or proc.returncode
+            code, cmd_user, cmd_sys, cmd_peak = _run_measured(argv, env, log)
+            exit_code = exit_code or code
+            user += cmd_user
+            system += cmd_sys
+            peak = max(peak, cmd_peak)
     wall = time.monotonic() - start
-    stderr_text = log_path.read_text(encoding="utf-8", errors="replace")
-    user1, sys1, peak = _children_usage()
-    counts = parse_cache_lines(stderr_text)
+    counts = parse_cache_lines(log_path.read_text(encoding="utf-8", errors="replace"))
     return ScenarioResult(
         label=label,
         run=run,
         scenario=scenario,
         exit_code=exit_code,
         wall_s=round(wall, 2),
-        cpu_user_s=round(user1 - user0, 2),
-        cpu_sys_s=round(sys1 - sys0, 2),
+        cpu_user_s=round(user, 2),
+        cpu_sys_s=round(system, 2),
         peak_child_rss_mib=round(peak, 1),
         hits=counts.hits,
         misses=counts.misses,
@@ -343,7 +374,7 @@ def render_markdown(summaries: Sequence[Summary], verdict: LoadVerdict) -> str:
         f"Host: {verdict.cpus} CPUs, 1-min load {verdict.load_1m:.1f} "
         f"({verdict.per_cpu:.2f}/CPU, limit {verdict.max_load_per_cpu}) -- {note}",
         "",
-        "| Scenario | Binary | Runs (failed) | Wall s | CPU s | Peak child RSS MiB "
+        "| Scenario | Binary | Runs (failed) | Wall s | Front-door CPU s | Front-door peak RSS MiB "
         "| Hits | Misses | Hit ratio |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
@@ -370,6 +401,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-load-per-cpu", type=float, default=DEFAULT_MAX_LOAD_PER_CPU
     )
+    parser.add_argument("--min-free-gib", type=float, default=DEFAULT_MIN_FREE_GIB)
     parser.add_argument(
         "--allow-busy",
         action="store_true",
@@ -398,6 +430,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 3
         print(message + "; continuing because --allow-busy was given", file=sys.stderr)
+    probe = args.work_dir or Path(tempfile.gettempdir())
+    free = free_gib(probe)
+    if free < args.min_free_gib:
+        print(
+            f"fleet_bench: only {free:.1f} GiB free under {probe} "
+            f"(need {args.min_free_gib}); refusing",
+            file=sys.stderr,
+        )
+        return 4
     binaries = {"baseline": args.baseline, "candidate": args.candidate}
     work_dir = Path(tempfile.mkdtemp(prefix="fleet-bench-", dir=args.work_dir))
     log_dir = args.out_json.parent / (args.out_json.stem + "-logs")
