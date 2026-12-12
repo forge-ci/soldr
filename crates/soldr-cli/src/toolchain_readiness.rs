@@ -36,7 +36,7 @@
 //! destructively repaired automatically: the error names the exact directory
 //! and explicit recovery command.
 
-use crate::core::toolchain_homes::{ToolchainEnv, ToolchainHomes};
+use crate::core::toolchain_homes::{RustupHomeSearch, ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
 use crate::core::{
     run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
@@ -218,15 +218,6 @@ fn probe_toolchain_state_at(
 /// The `RUSTUP_HOME` that [`crate::prepare_cmd::rustup_add_target`] forces
 /// on its child: the caller's env value when set, the soldr-managed home
 /// otherwise.
-fn effective_rustup_home() -> Result<PathBuf, SoldrError> {
-    let paths = SoldrPaths::new()?;
-    Ok(
-        ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
-            .rustup_home
-            .value,
-    )
-}
-
 fn pinned_channel() -> Result<Option<String>, SoldrError> {
     let workspace_root = std::env::current_dir().map_err(SoldrError::from)?;
     // soldr#3633: nearest pin in cwd or ancestors, like cargo/rustup.
@@ -242,11 +233,67 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
     let Some(channel) = pinned_channel()? else {
         return Ok(());
     };
-    ensure_toolchain_installed_at(
-        &effective_rustup_home()?,
+    ensure_toolchain_in_search(
+        &rustup_home_search()?,
         &channel,
         crate::pyo3_detect::host_triple(),
     )
+}
+
+/// The homes to search for an installed toolchain, for this process.
+pub(crate) fn rustup_home_search() -> Result<RustupHomeSearch, SoldrError> {
+    let paths = SoldrPaths::new()?;
+    Ok(RustupHomeSearch::resolve(
+        &ToolchainEnv::from_process(),
+        &paths,
+        std::env::current_dir().ok().as_deref(),
+        crate::core::user_home_dir().ok().as_deref(),
+    ))
+}
+
+/// The first home in `search` that holds a usable `channel` (shallow check),
+/// or the install home when none does. Additive work (a target, a
+/// component) goes to the home the toolchain lives in (soldr#4855).
+pub(crate) fn serving_rustup_home(search: &RustupHomeSearch, channel: &str, host: &str) -> PathBuf {
+    search
+        .candidates
+        .iter()
+        .find(|home| probe_toolchain_state(&home.value, channel, host) == ToolchainReadiness::Ready)
+        .unwrap_or(&search.install)
+        .value
+        .clone()
+}
+
+/// Find it before you fetch it (soldr#4855): a complete `channel` in any
+/// searched home is used where it is and nothing is installed. A defective
+/// copy is passed over with a named warning. Only when no home has it is it
+/// installed, into the search's install home.
+fn ensure_toolchain_in_search(
+    search: &RustupHomeSearch,
+    channel: &str,
+    host: &str,
+) -> Result<(), SoldrError> {
+    for home in &search.candidates {
+        match probe_toolchain_state_at(&home.value, channel, host, VerifyDepth::Deep) {
+            ToolchainReadiness::Ready => return Ok(()),
+            ToolchainReadiness::Missing => {}
+            ToolchainReadiness::Partial(missing) if home.value != search.install.value => {
+                let directory = home
+                    .value
+                    .join("toolchains")
+                    .join(toolchain_dir_name(channel, host));
+                eprintln!(
+                    "soldr: not using toolchain {channel} at {}: it is defective ({}). Soldr \
+                     does not repair a home it does not manage; looking elsewhere.",
+                    directory.display(),
+                    describe_defects(&directory, missing),
+                );
+            }
+            // The install home's own defect is repaired, or reported, below.
+            ToolchainReadiness::Partial(_) => {}
+        }
+    }
+    ensure_toolchain_installed_at(&search.install.value, channel, host)
 }
 
 /// Lock-free fast path; a mutation re-probes under the home lock so only the

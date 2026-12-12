@@ -284,8 +284,16 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
     let env = ToolchainEnv::from_process();
     let homes = ToolchainHomes::provision(&env, &paths);
     let effective_channel = pinned_channel.clone().or_else(|| env.explicit_toolchain());
-    let caller_selected_home = env.rustup_home_is_caller_selected();
-    let rustup_home = homes.rustup_home.value;
+    // soldr#4855: add targets to the home that already holds the toolchain,
+    // not beside a second copy of it. Soldr repairs std only in a home it
+    // manages, so any other serving home is treated as the caller's.
+    let search = crate::toolchain_readiness::rustup_home_search()?;
+    let rustup_home = match effective_channel.as_deref() {
+        Some(channel) => crate::toolchain_readiness::serving_rustup_home(&search, channel, host),
+        None => search.install.value.clone(),
+    };
+    let caller_selected_home =
+        env.rustup_home_is_caller_selected() || rustup_home != paths.managed_rustup_home();
 
     // Lock-free fast path: every requested target already has libcore on disk.
     let missing = missing_targets_for_add(&rustup_home, effective_channel.as_deref(), &requested);

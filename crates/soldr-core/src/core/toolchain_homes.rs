@@ -8,10 +8,10 @@
 //! [`ToolchainHomes`] is the pure resolution on top, so a test can state an
 //! environment instead of mutating the process's.
 //!
-//! This module records the rules as they are. Where two rules disagree (an
-//! empty `RUSTUP_HOME` selects the managed home for provisioning, while an
-//! empty `CARGO_HOME` is passed through as given) the disagreement is
-//! preserved here and resolved by soldr#4843, not silently by this type.
+//! An empty value means unset for every key (soldr#4843).
+//! [`RustupHomeSearch`] is the "find it before you fetch it" rule
+//! (soldr#4855): the homes a toolchain may already be installed in, and the
+//! one to install into when it is in none of them.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -117,8 +117,8 @@ pub struct ToolchainHomes {
 impl ToolchainHomes {
     /// Where soldr installs toolchains, targets and components: the caller's
     /// `RUSTUP_HOME` when non-empty, else the managed home, whether or not it
-    /// exists yet. `CARGO_HOME` is taken as given when set at all (an empty
-    /// value included), else the managed cargo home.
+    /// exists yet. Likewise `CARGO_HOME`: an empty value means unset
+    /// (soldr#4843; it used to be exported as an empty path).
     #[must_use]
     pub fn provision(env: &ToolchainEnv, paths: &SoldrPaths) -> Self {
         let rustup_home = match env.explicit_rustup_home() {
@@ -131,7 +131,7 @@ impl ToolchainHomes {
                 origin: HomeOrigin::Managed,
             },
         };
-        let cargo_home = match &env.cargo_home {
+        let cargo_home = match non_empty(env.cargo_home.as_ref()) {
             Some(value) => Resolved {
                 value: PathBuf::from(value),
                 origin: HomeOrigin::Env,
@@ -184,6 +184,104 @@ impl ToolchainHomes {
             value: home.join(".rustup"),
             origin: HomeOrigin::UserDefault,
         })
+    }
+}
+
+/// A relative home is resolved once, against `base` (the working directory),
+/// so a later `cd` or a child with another cwd cannot make it mean a second
+/// directory (soldr#4843).
+fn absolutize(path: PathBuf, base: Option<&Path>) -> PathBuf {
+    match base {
+        Some(base) if path.is_relative() && !path.as_os_str().is_empty() => base.join(path),
+        _ => path,
+    }
+}
+
+/// The nearest `.rustup` directory in `start_dir` or an ancestor, stopping
+/// below the user's home: `~/.rustup` is the standard home, not a
+/// repository's, and nothing at or above the home directory is either.
+fn repo_local_rustup_home(
+    start_dir: Option<&Path>,
+    user_home: Option<&Path>,
+) -> Option<Resolved<PathBuf>> {
+    for dir in start_dir?.ancestors() {
+        if user_home.is_some_and(|home| home.starts_with(dir)) {
+            return None;
+        }
+        let candidate = dir.join(".rustup");
+        if candidate.is_dir() {
+            return Some(Resolved {
+                value: candidate,
+                origin: HomeOrigin::RepoLocal,
+            });
+        }
+    }
+    None
+}
+
+/// Where a toolchain may already be installed, and where to install it if it
+/// is not (soldr#4855: find it before you fetch it).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RustupHomeSearch {
+    /// Homes to look in, in order. The first that holds a complete toolchain
+    /// serves it; nothing is downloaded.
+    pub candidates: Vec<Resolved<PathBuf>>,
+    /// Where soldr installs when no candidate has the toolchain.
+    pub install: Resolved<PathBuf>,
+}
+
+impl RustupHomeSearch {
+    /// The search for an environment:
+    ///
+    /// - `RUSTUP_HOME` set (non-empty): that home only. An explicit override
+    ///   is a statement of intent; soldr does not use `~/.rustup` instead.
+    /// - otherwise: the nearest ancestor `.rustup` of `start_dir` (below the
+    ///   user's home), then the
+    ///   managed home, then `<user_home>/.rustup`. A new toolchain is
+    ///   installed into the repo-local home when there is one, else the
+    ///   managed home.
+    #[must_use]
+    pub fn resolve(
+        env: &ToolchainEnv,
+        paths: &SoldrPaths,
+        start_dir: Option<&Path>,
+        user_home: Option<&Path>,
+    ) -> Self {
+        if let Some(explicit) = env.explicit_rustup_home() {
+            let home = Resolved {
+                value: absolutize(explicit, start_dir),
+                origin: HomeOrigin::Env,
+            };
+            return Self {
+                candidates: vec![home.clone()],
+                install: home,
+            };
+        }
+        let managed = Resolved {
+            value: paths.managed_rustup_home(),
+            origin: HomeOrigin::Managed,
+        };
+        let mut candidates: Vec<Resolved<PathBuf>> = Vec::new();
+        let mut push = |home: Resolved<PathBuf>| {
+            if !candidates.iter().any(|seen| seen.value == home.value) {
+                candidates.push(home);
+            }
+        };
+        let repo_local = repo_local_rustup_home(start_dir, user_home);
+        if let Some(home) = repo_local.clone() {
+            push(home);
+        }
+        push(managed.clone());
+        if let Some(user_home) = user_home {
+            push(Resolved {
+                value: user_home.join(".rustup"),
+                origin: HomeOrigin::UserDefault,
+            });
+        }
+        Self {
+            candidates,
+            install: repo_local.unwrap_or(managed),
+        }
     }
 }
 
