@@ -216,6 +216,57 @@ fn auto_gc_config_default_round_trip() {
     assert_eq!(cfg.auto_gc.trigger_free_percent, None);
     assert_eq!(cfg.auto_gc.target_free_percent, None);
     assert_eq!(cfg.auto_gc.min_age_secs, 3600);
+    assert_eq!(cfg.auto_gc.stale_target_days, 3);
+}
+
+#[test]
+fn global_registration_home_root_only_applies_to_unscoped_private_env_roots() {
+    let home_root = PathBuf::from("/synthetic-home/.soldr");
+    let private_root = PathBuf::from("/work/repo/.git/private-cache");
+
+    let private = SoldrPaths::from_env_root_and_home_with_store(
+        Some(private_root.clone()),
+        Ok(home_root.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        private.global_registration_home_root(),
+        Some(home_root.as_path()),
+        "unscoped private SOLDR_CACHE_DIR must expose home root for global registration"
+    );
+
+    let scope = crate::core::scope::ScopeId::sanitize("job-1").unwrap();
+    let scoped = private.scoped(&scope);
+    assert_eq!(
+        scoped.global_registration_home_root(),
+        None,
+        "scoped roots must never register into ~/.soldr"
+    );
+
+    let default =
+        SoldrPaths::from_env_root_and_home_with_store(None, Ok(home_root.clone()), None).unwrap();
+    assert_eq!(
+        default.global_registration_home_root(),
+        None,
+        "default ~/.soldr root is not a private root"
+    );
+
+    let same_as_home =
+        SoldrPaths::from_env_root_and_home_with_store(Some(home_root.clone()), Ok(home_root), None)
+            .unwrap();
+    assert_eq!(
+        same_as_home.global_registration_home_root(),
+        None,
+        "SOLDR_CACHE_DIR matching ~/.soldr is not a private root"
+    );
+
+    let synthetic = SoldrPaths::with_root(private_root);
+    assert_eq!(
+        synthetic.global_registration_home_root(),
+        None,
+        "SoldrPaths::with_root must never register into ~/.soldr"
+    );
 }
 
 #[test]

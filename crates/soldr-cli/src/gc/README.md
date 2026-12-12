@@ -6,23 +6,27 @@ automatic sweeper that runs alongside builds.
 | File | Responsibility |
 |---|---|
 | `mod.rs` | Module wiring and the `gc` command entry points |
-| `auto.rs` | The automatic sweeper — throttling, deferral while a build is active, the maintenance lease, and the tiered passes |
+| `auto.rs` | The automatic sweeper — throttling, root-wide maintenance lease, and the tiered passes |
+| `pressure.rs` | Disk-pressure override (<10% free, hysteresis to 15%, <5% loud critical warning) backed by precomputed SQLite shortlist with per-target locking, per-volume lock, and no-progress cooldown (soldr#4227, soldr#4489 §3) |
+| `inventory_sync.rs` | Off-pressure-path SQLite target inventory reconciliation, private `SOLDR_CACHE_DIR` root inbox draining, and local git ancestry merge-evidence verification (soldr#4227, soldr#4489 §4) |
 | `purge.rs` | Explicit `soldr gc purge` (`--all`, `--older-than`, `--larger-than`) |
 | `rustup_toolchain.rs` | `gc purge --kind rustup_toolchain` (soldr#3507) — enumerates the caller + managed rustup homes, protects the active/default/pin toolchains, and delegates deletion to `rustup toolchain uninstall` |. `--unused-days N` keeps toolchains used within N days (stamps from `toolchain_store.rs`, soldr#4027)
 | `disk.rs` | Free-space probing that decides which pressure tier applies |
 | `cargo_native.rs` | `cargo`-native GC (`registry/src`, git checkouts) and `gc sweep` |
 | `target_walker.rs`, `walks.rs` | Directory traversal used to size and prune `target/` trees |
 | `discovery.rs` | Bridges the `target_walker` into registry-shaped rows so auto-GC sees targets the registry never recorded |
-| `stale_targets.rs` | `auto_gc.stale_target_days` pass (default 14 days): evicts idle `target/` dirs regardless of disk pressure, once a day, then runs the dedupe pass (soldr#4031) |
+| `stale_targets.rs` | `auto_gc.stale_target_days` pass (default 3 days): evicts idle `target/` dirs (measured from soldr's last-build record, not mtime) and idle private `SOLDR_CACHE_DIR` roots regardless of disk pressure, once a day, then runs the dedupe pass (soldr#4031, soldr#4489 §2) |
 | `target_dedupe.rs` | Content-addressed dedupe of immutable `deps/` and build-script `out/` artifacts across worktrees, `soldr gc dedupe`, shared/unique byte accounting (soldr#4033) |
 | `tests.rs` | Shared unit tests for the module |
 
 ## Auto-GC ordering
 
-`run_auto_gc_background` defers to an active build before doing anything —
-competing with `cargo` for IO and the `.package-cache` mutex is worse than
-sweeping late. It then takes a maintenance lease so two sweepers never run
-together.
+`run_auto_gc_background` gates legacy root-wide maintenance (scratch, stale
+versions, offline event prune, install source, offline cook GC) behind the
+root-wide `MaintenanceLease` / `build_active` check, while target stale removal
+(Spec §2) and disk-pressure override (Spec §3) always proceed using per-target
+non-blocking `.cargo-lock` probes so an active build in checkout A never
+starves GC of idle checkout B.
 
 Tier-0 work is unconditional and bounded: it runs even when the volume is above
 the pressure trigger, so nothing can grow without limit between firings.
