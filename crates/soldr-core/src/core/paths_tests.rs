@@ -602,6 +602,7 @@ fn config_load_rejects_unknown_destructive_fields() {
         ),
         ("auto.toml", "[auto_gc]\nenabled = true\nunknown = true\n"),
         ("cook.toml", "[cook]\nauto_hydrate = true\nunknown = true\n"),
+        ("prune.toml", "[prune]\nenabled = true\nunknown = true\n"),
     ] {
         let path = temp.path().join(name);
         std::fs::write(&path, text).unwrap();
@@ -763,4 +764,20 @@ fn allows_soldr_cache_dir_named_cache_when_parent_is_not_a_soldr_root() {
         SoldrPaths::from_env_root_and_home(Some(home_sibling_cache.clone()), Ok(home_root))
             .unwrap();
     assert_eq!(sibling_paths.root, home_sibling_cache);
+}
+
+#[test]
+fn prune_config_defaults_and_custom_values_parse() {
+    let empty: SoldrConfig = toml::from_str("").unwrap();
+    assert_eq!(empty.prune, PruneConfig::default());
+    assert!(empty.prune.enabled);
+    assert_eq!(empty.prune.idle_secs, 3600);
+
+    let section_only: SoldrConfig = toml::from_str("[prune]\n").unwrap();
+    assert_eq!(section_only.prune, PruneConfig::default());
+
+    let custom: SoldrConfig =
+        toml::from_str("[prune]\nenabled = false\nidle_secs = 1800\n").unwrap();
+    assert!(!custom.prune.enabled);
+    assert_eq!(custom.prune.idle_secs, 1800);
 }
