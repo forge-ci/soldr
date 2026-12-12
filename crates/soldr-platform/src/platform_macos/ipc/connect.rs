@@ -18,7 +18,11 @@ pub async fn connect_local_socket(
 /// Connect an AF_UNIX socket to `path` with the given socket timeouts.
 /// The write timeout is the caller's deadline; the read timeout is at
 /// least 200ms so a short reply deadline never starves a frame read.
-pub fn connect_unix(path: &Path, read_timeout: Duration, write_timeout: Duration) -> io::Result<BoxedSyncStream> {
+pub fn connect_unix(
+    path: &Path,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> io::Result<BoxedSyncStream> {
     let stream = std::os::unix::net::UnixStream::connect(path)?;
     stream.set_write_timeout(Some(write_timeout))?;
     stream.set_read_timeout(Some(read_timeout.max(Duration::from_millis(200))))?;
