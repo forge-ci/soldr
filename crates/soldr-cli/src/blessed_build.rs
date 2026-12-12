@@ -502,12 +502,20 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
     // stderr, which stays attached to the terminal, and the exit status is checked.
     #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
     command.stdout(Stdio::null());
-    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-        .map_err(|error| {
-            SoldrError::Other(format!(
-                "unable to provision dsymutil: failed to invoke rustup: {error}"
-            ))
-        })?;
+    // soldr#4836: under the lock of the home this child mutates.
+    let home = crate::toolchain_funnel::command_home(&command);
+    let status = crate::toolchain_funnel::with_command_home_lock(
+        home,
+        "rustup component add llvm-tools-preview",
+        |_guard| {
+            crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
+                .map_err(|error| {
+                    SoldrError::Other(format!(
+                        "unable to provision dsymutil: failed to invoke rustup: {error}"
+                    ))
+                })
+        },
+    )?;
     if status.success() {
         if let Some(path) = find_dsymutil_in_rustup() {
             if let Some(parent) = path.parent() {

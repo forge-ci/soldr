@@ -331,7 +331,7 @@ pub(crate) fn discard_partial_listed(
     command.args(["toolchain", "uninstall", &name]);
     crate::apply_implicit_toolchain_homes(&mut command);
     crate::core::suppress_windows_console_window(&mut command);
-    crate::toolchain::run_toolchain_command(
+    crate::toolchain_funnel::run_mutation(
         &mut command,
         &format!("rustup toolchain uninstall {name}"),
     )?;

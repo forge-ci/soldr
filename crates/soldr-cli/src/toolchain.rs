@@ -916,8 +916,10 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     ]);
     apply_implicit_toolchain_homes(&mut command);
     suppress_windows_console_window(&mut command);
-    let status =
-        run_toolchain_command(&mut command, &format!("rustup toolchain install {channel}"))?;
+    let status = crate::toolchain_funnel::run_mutation(
+        &mut command,
+        &format!("rustup toolchain install {channel}"),
+    )?;
     Ok(status.code().unwrap_or(1))
 }
 
