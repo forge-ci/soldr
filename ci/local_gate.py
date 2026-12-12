@@ -8,9 +8,9 @@ on its first push:
     uv run --no-project --python 3.13 python ci/local_gate.py --lane lint # = the remote Lint job
     uv run --no-project --python 3.13 python ci/local_gate.py --list
 
-Use ./push to run and attest the lint checks for a PR. To run the
-standalone tree-bound gate configured in local-gate.toml, use
-`soldr lint gate run`.
+Use ./push to run and attest the lint checks and Python tests for a PR.
+To run the standalone tree-bound gate configured in local-gate.toml,
+use `soldr lint gate run`.
 
 Lanes:
 
@@ -18,9 +18,10 @@ Lanes:
   The Lint job runs exactly `ci/local_gate.py --lane lint` and nothing else
   (GATE-001), so this list is the single source of truth for it.
   `py-static` (Ruff and basedpyright) reads only Python;
-  `guards` (repository-scanning guard scripts, the Python tests) read
-  everything. They are separate lanes so the gate can cache them separately
-  (GATE-007, zackees/ci.yml#177).
+  `guards` (repository-scanning guard scripts) reads everything. They are
+  separate lanes so the gate can cache them separately (GATE-007,
+  zackees/ci.yml#177).
+- `python-tests`: the full Python suite, run by both ./push and hosted CI.
 - `ci-lint`: the CI policy scan and dependency policy (deny bans, audit,
   machete) -- seconds, CI surfaces and lockfiles.
 - `rust`: rustfmt and the push Clippy/Dylint commands for every target, run by the
@@ -870,6 +871,16 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
             )
 
 
+def _print_parallel_result(result: Result) -> None:
+    print(
+        f"{'ok  ' if result.code == 0 else 'FAIL'} {result.seconds:6.1f}s  {result.check.name}",
+        flush=True,
+    )
+    if result.check.lane == "python-tests" and result.code == 0:
+        summary = result.output.rstrip().rpartition("\n")[2].strip("= ")
+        print(f"Python tests: {summary or 'passed'}", flush=True)
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -929,10 +940,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         for future in as_completed([pool.submit(_run, c) for c in parallel]):
             result = future.result()
             results.append(result)
-            print(
-                f"{'ok  ' if result.code == 0 else 'FAIL'} {result.seconds:6.1f}s  {result.check.name}",
-                flush=True,
-            )
+            _print_parallel_result(result)
     _run_exclusive_checks([c for c in selected if c.exclusive], results)
 
     return report_results(results, args.lane, start, hosted_attestation or signed_main)

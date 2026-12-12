@@ -249,12 +249,12 @@ def test_only_the_non_compiling_lanes_are_light() -> None:
         assert lane.get("weight", "heavy") in {"light", "heavy"}, name
 
 
-# ci.yml GATE-019 (owner directive 2026-11-28): the gate behind ./push is
-# lint only; tests, cross, Wine and the Windows VM run in CI.
+# ./push runs Rust lint and Python tests in the prooft lint stage.
+# Rust tests, cross, Wine and the Windows VM still run separately.
 PUSH_LANES = {"py-static", "guards", "ci-lint", "rust"}
 
 
-def test_the_push_gate_is_lint_only() -> None:
+def test_push_keeps_rust_test_lanes_separate() -> None:
     lanes = tomllib.loads((ROOT / "local-gate.toml").read_text(encoding="utf-8"))[
         "gate"
     ]["lanes"]
