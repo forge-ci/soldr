@@ -398,3 +398,24 @@ fn short_broker_identity_keeps_version_and_digest_prefix() {
     );
     assert_eq!(short_broker_identity("opaque"), "opaque");
 }
+
+#[test]
+fn durable_cwd_candidates_prioritize_preferred_then_temp_then_root() {
+    let preferred = std::path::PathBuf::from("/opt/forge/soldr");
+    let with_pref = crate::platform::process::spawn::durable_cwd_candidates(Some(&preferred));
+    assert_eq!(with_pref[0], preferred);
+    assert_eq!(with_pref[1], std::env::temp_dir());
+    let expect_unix_root = !matches!(
+        crate::platform::host::facts::os(),
+        crate::platform::host::facts::HostOs::Windows
+    );
+    if expect_unix_root {
+        assert_eq!(with_pref.last(), Some(&std::path::PathBuf::from("/")));
+    }
+
+    let without_pref = crate::platform::process::spawn::durable_cwd_candidates(None);
+    assert_eq!(without_pref[0], std::env::temp_dir());
+    if expect_unix_root {
+        assert_eq!(without_pref.last(), Some(&std::path::PathBuf::from("/")));
+    }
+}

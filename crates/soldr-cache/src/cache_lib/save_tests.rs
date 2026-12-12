@@ -713,19 +713,13 @@ fn extract_one_returns_error_with_failing_path() {
 #[test]
 fn dropping_dispatch_without_finish_still_waits_for_workers() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let pool = build_pool(Some(2)).expect("pool");
     let err_slot: Arc<Mutex<Option<SaveLoadError>>> = Arc::new(Mutex::new(None));
     let counter = Arc::new(AtomicU64::new(0));
 
     let dest = tmp.path().join("nested").join("payload.bin");
     {
-        let dispatch = ExtractDispatch::start(
-            &pool,
-            Some(2),
-            Arc::clone(&err_slot),
-            Arc::clone(&counter),
-            None,
-        );
+        let dispatch = ExtractDispatch::start(2, Arc::clone(&err_slot), Arc::clone(&counter), None)
+            .expect("start extract dispatch");
         dispatch
             .send(ExtractJob {
                 dest: dest.clone(),

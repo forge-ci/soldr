@@ -153,8 +153,12 @@ pub enum SoldrError {
 // Version
 // ---------------------------------------------------------------------------
 
+/// The version this binary reports: the Cargo version, plus `+<suffix>` when
+/// it was built with `SOLDR_VERSION_SUFFIX` (a locally patched build, e.g. the
+/// Dell override `0.9.67+dell.<sha12>`). Compatibility checks that must match
+/// the release line use `env!("CARGO_PKG_VERSION")` directly.
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    env!("SOLDR_DISPLAY_VERSION")
 }
 
 /// The git commit this binary was built from, when the build stamped one.

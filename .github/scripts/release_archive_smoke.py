@@ -30,6 +30,7 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import subprocess
 import sys
@@ -133,6 +134,18 @@ def version_json_problem(output: str, expected_version: str) -> str | None:
     return None
 
 
+def expected_reported_version(version: str, suffix: str | None) -> str:
+    """The version the archive's soldr must report.
+
+    A locally patched build (gh-runner#930, `SOLDR_VERSION_SUFFIX=dell.<sha12>`)
+    reports `<base>+<suffix>`; soldr-core's build.rs refuses a suffix on an
+    official release build, so a release smoke never sees one.
+    """
+    base = normalized_release_version(version)
+    suffix = (suffix or "").strip()
+    return f"{base}+{suffix}" if suffix else base
+
+
 def find_pdb(extract_dir: Path) -> Path | None:
     for name in ("soldr.pdb", "soldr_cli.pdb"):
         candidate = extract_dir / name
@@ -196,7 +209,8 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
 
     version_json = run([str(soldr), "version", "--json"])
     problem = version_json_problem(
-        version_json.stdout, normalized_release_version(args.version)
+        version_json.stdout,
+        expected_reported_version(args.version, os.environ.get("SOLDR_VERSION_SUFFIX")),
     )
     if problem:
         raise SmokeError(problem)

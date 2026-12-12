@@ -257,6 +257,7 @@ env_keys! {
     SoldrTargetRegistryRecorded = "SOLDR_TARGET_REGISTRY_RECORDED": String, owned, internal, "Soldr configuration variable `SOLDR_TARGET_REGISTRY_RECORDED`.";
     SoldrTargetWarnFreeGb = "SOLDR_TARGET_WARN_FREE_GB": Int, owned, public, "Soldr configuration variable `SOLDR_TARGET_WARN_FREE_GB`.";
     SoldrTimestampLines = "SOLDR_TIMESTAMP_LINES": Bool, owned, public, "Prefix relayed output lines with elapsed seconds.";
+    SoldrTlsPlatformRoots = "SOLDR_TLS_PLATFORM_ROOTS": Bool, owned, public, "Also trust the OS certificate store (or SSL_CERT_FILE/SSL_CERT_DIR) on top of the bundled webpki roots for every HTTPS download (soldr#4810).";
     SoldrTmpdir = "SOLDR_TMPDIR": Path, owned, internal, "Soldr configuration variable `SOLDR_TMPDIR`.";
     SoldrToolchainAuthToken = "SOLDR_TOOLCHAIN_AUTH_TOKEN": String, owned, internal, "Soldr configuration variable `SOLDR_TOOLCHAIN_AUTH_TOKEN`.";
     SoldrToolchainBinCache = "SOLDR_TOOLCHAIN_BIN_CACHE": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_BIN_CACHE`.";
@@ -278,6 +279,7 @@ env_keys! {
     SoldrVerdictDir = "SOLDR_VERDICT_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_VERDICT_DIR`.";
     SoldrVerdictNested = "SOLDR_VERDICT_NESTED": String, owned, internal, "Soldr configuration variable `SOLDR_VERDICT_NESTED`.";
     SoldrVersionGcDays = "SOLDR_VERSION_GC_DAYS": Int, owned, internal, "Soldr configuration variable `SOLDR_VERSION_GC_DAYS`.";
+    SoldrVersionSuffix = "SOLDR_VERSION_SUFFIX": String, owned, internal, "Build-time: semver build metadata appended to the reported version of a locally patched build (`0.9.67+dell.<sha12>`).";
     SoldrVswhere = "SOLDR_VSWHERE": String, owned, internal, "Soldr configuration variable `SOLDR_VSWHERE`.";
     SoldrWindowsLinuxCrossGuard = "SOLDR_WINDOWS_LINUX_CROSS_GUARD": String, owned, internal, "Soldr configuration variable `SOLDR_WINDOWS_LINUX_CROSS_GUARD`.";
     SoldrWindowsPipeListenerPool = "SOLDR_WINDOWS_PIPE_LISTENER_POOL": Int, owned, public, "Soldr configuration variable `SOLDR_WINDOWS_PIPE_LISTENER_POOL`.";
