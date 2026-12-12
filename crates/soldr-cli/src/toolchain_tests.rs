@@ -292,6 +292,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
                 channel_manifest: true,
                 native_rustc: true,
                 host_std: false,
+                component_state: false,
             }),
         ),
         (
@@ -303,6 +304,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
                 channel_manifest: true,
                 native_rustc: false,
                 host_std: false,
+                component_state: false,
             }),
         ),
         (
@@ -314,6 +316,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
                 channel_manifest: false,
                 native_rustc: true,
                 host_std: false,
+                component_state: false,
             }),
         ),
         (
@@ -325,6 +328,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
                 channel_manifest: true,
                 native_rustc: true,
                 host_std: false,
+                component_state: false,
             }),
         ),
         ("complete", true, true, true, ToolchainReadiness::Ready),
@@ -385,6 +389,7 @@ fn dylint_blessed_and_cargo_share_the_readiness_matrix() {
             channel_manifest: false,
             native_rustc: false,
             host_std: true,
+            component_state: false,
         });
     assert_eq!(
         probe_toolchain_state(&key.rustup_home, channel, host),

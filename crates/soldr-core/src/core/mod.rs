@@ -50,6 +50,7 @@ pub mod tool_output;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
 mod toolchain_resolve;
+pub mod toolchain_verify;
 pub mod wire;
 
 /// Encode bytes as lowercase hexadecimal.
