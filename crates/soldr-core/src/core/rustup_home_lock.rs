@@ -65,6 +65,12 @@ pub enum RustupHomeLockError {
         idle_secs: u64,
         stall_secs: u64,
     },
+    /// Another process holds the lock and the caller asked not to wait.
+    #[error(
+        "the rustup home at {home} is busy: its lock is held by {holder}. \
+         Nothing was changed; retry when that work finishes."
+    )]
+    Busy { home: PathBuf, holder: String },
     /// The lock call itself failed.
     #[error("locking the rustup home at {path} failed: {source}")]
     Io { path: PathBuf, source: io::Error },
@@ -139,6 +145,31 @@ where
     E: From<RustupHomeLockError>,
     F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
 {
+    lock_and_run(home, what, Some(policy), operation)
+}
+
+/// Like [`with_rustup_home_lock`], but never waits: when another process
+/// holds the lock this returns [`RustupHomeLockError::Busy`] naming the
+/// holder and `operation` does not run. For maintenance (GC) that must not
+/// queue behind, or remove a toolchain out from under, a running install.
+pub fn try_with_rustup_home_lock<T, E, F>(home: &Path, what: &str, operation: F) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    lock_and_run(home, what, None, operation)
+}
+
+fn lock_and_run<T, E, F>(
+    home: &Path,
+    what: &str,
+    wait: Option<RustupHomeLockPolicy>,
+    operation: F,
+) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
     let unavailable = |path: &Path, source| RustupHomeLockError::Unavailable {
         path: path.to_path_buf(),
         source,
@@ -158,7 +189,18 @@ where
         .open(&lock_path)
         .map_err(|source| unavailable(&lock_path, source))?;
     let holder_path = home.join(HOLDER_FILE);
-    acquire(&file, &lock_path, &holder_path, what, policy)?;
+    match wait {
+        Some(policy) => acquire(&file, &lock_path, &holder_path, what, policy)?,
+        None => {
+            if kernal_api::fs_try_lock_exclusive(&file).is_err() {
+                return Err(RustupHomeLockError::Busy {
+                    home,
+                    holder: describe_holder(&holder_path),
+                }
+                .into());
+            }
+        }
+    }
 
     let _held = Held::enter(file, home, holder_path, what);
     operation(&guard)
