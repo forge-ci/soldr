@@ -32,6 +32,7 @@
       "semver",
       "serde",
       "serde_json",
+      "tempfile",
       "thiserror",
       "toml",
       "toml_edit",

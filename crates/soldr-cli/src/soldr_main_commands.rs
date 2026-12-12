@@ -666,6 +666,11 @@ async fn run_gc_subcommand(subcommand: GcSubcommand) -> Result<(), SoldrError> {
             dry_run,
             json,
         } => gc::run_gc_dedupe_command(paths, dry_run, json),
+        GcSubcommand::Roots {
+            purge,
+            idle_hours,
+            json,
+        } => gc::run_gc_roots_command(purge, idle_hours, json),
         GcSubcommand::Maintain { root, json } => {
             let status = crate::daemon::maintenance::run_manual_root(root)
                 .await

@@ -108,13 +108,14 @@ pub(crate) fn run_toolchain_dedupe(
     } else {
         for entry in &report.homes {
             eprintln!(
-                "soldr toolchain dedupe: {}: {} files, {} deduplicated ({}), {} new objects, {} skipped",
+                "soldr toolchain dedupe: {}: {} files, {} deduplicated ({}), {} new objects, {} skipped, {} toolchains busy",
                 entry.rustup_home.display(),
                 entry.stats.files,
                 entry.stats.deduplicated_files,
                 crate::cache_lib::target_registry::human_size(entry.stats.deduplicated_bytes),
                 entry.stats.new_objects,
-                entry.stats.skipped_files
+                entry.stats.skipped_files,
+                entry.stats.busy_toolchains
             );
         }
         eprintln!(
