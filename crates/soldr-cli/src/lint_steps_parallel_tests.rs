@@ -203,7 +203,10 @@ fn attestation_locks_follow_the_target_dir_not_the_compiler() {
     let lock = |args: &[&str]| target_lock(&cargo_step("s", args), base);
     let linux = lock(&["clippy", "--target", "x86_64-unknown-linux-gnu"]);
     let windows = lock(&["clippy", "--target", "x86_64-pc-windows-msvc"]);
-    assert_ne!(linux, windows, "cross-target Clippy steps lock disjoint dirs");
+    assert_ne!(
+        linux, windows,
+        "cross-target Clippy steps lock disjoint dirs"
+    );
     assert_eq!(
         linux,
         Some(base.join("lint-targets/clippy-x86_64-unknown-linux-gnu"))
@@ -273,7 +276,11 @@ fn attestation_runs_cross_target_steps_concurrently() {
             let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
             let mut command = Command::new(&executable);
             command
-                .args(["--ignored", "--exact", "lint_steps_parallel::tests::lint_wave_stdin_blocker"])
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "lint_steps_parallel::tests::lint_wave_stdin_blocker",
+                ])
                 .stdin(Stdio::piped())
                 .stdout(output_file.try_clone().unwrap())
                 .stderr(Stdio::null());
