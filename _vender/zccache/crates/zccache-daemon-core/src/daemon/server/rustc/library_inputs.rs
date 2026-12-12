@@ -532,8 +532,8 @@ pub(in crate::daemon::server) async fn complete_context(
     let probe_cwd = cwd.to_path_buf();
     let probe_env = super::super::compiler_spawn::rustup_probe_env(client_env);
     let resolved = kernal_api::async_engine::launch_blocking(move || {
-        // soldr#4763: initialize the durable metadata store on the blocking
-        // pool rather than on a Tokio async worker thread.
+        // Open/initialize the durable library-metadata cache on the blocking
+        // pool rather than on a Tokio worker thread (soldr#4763).
         library_metadata::set_durable_dir(state.cache_dir.as_path());
         let files = state.cache_system.metadata();
         let probe = ProbeContext {

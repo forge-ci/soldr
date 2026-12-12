@@ -233,7 +233,7 @@ Option C is a documented opt-in, not a default (section 7).
 ### 4.1 Configuration schema
 
 The profile lives in the existing soldr metadata table, which is read by
-`crates/soldr-cli/src/cargo_metadata_soldr.rs`, the same place as
+`crates/soldr-cli-build/src/cargo_metadata_soldr.rs`, the same place as
 `[workspace.metadata.soldr.lint]` (soldr#3958). It needs no new file, Cargo
 ignores it, and `soldr`, `soldr lint` and `ci-test` already parse this table.
 

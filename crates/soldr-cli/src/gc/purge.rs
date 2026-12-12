@@ -521,13 +521,36 @@ pub(super) fn gc_total_reclaimable_bytes(candidates: &[crate::cache_lib::gc::GcC
     candidates.iter().map(|c| c.size_bytes).sum()
 }
 
-pub(super) fn print_gc_summary(
+pub(super) fn format_skipped_count_summary(report: &crate::cache_lib::gc::GcReport) -> String {
+    let counts = report.skip_reason_counts();
+    if counts.is_empty() {
+        format!("{} skipped", report.skipped.len())
+    } else {
+        format!(
+            "{} skipped ({})",
+            report.skipped.len(),
+            crate::cache_lib::gc::format_skip_reason_breakdown(&counts)
+        )
+    }
+}
+
+pub(super) fn format_gc_summary(
     db_path: &std::path::Path,
+    options: &crate::cache_lib::gc::GcOptions,
     report: &crate::cache_lib::gc::GcReport,
     total_reclaimable_bytes: u64,
-) {
-    println!("soldr gc: registry: {}", db_path.display());
-    println!(
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "soldr gc: registry: {}", db_path.display());
+    let _ = writeln!(
+        out,
+        "soldr gc: thresholds: older_than={} larger_than={}",
+        crate::cache_lib::target_registry::human_age(options.older_than_seconds as i64),
+        crate::cache_lib::target_registry::human_size(options.larger_than_bytes),
+    );
+    let _ = writeln!(
+        out,
         "soldr gc: eligible: {} target dir{}; reclaimable: {}",
         report.candidates.len(),
         if report.candidates.len() == 1 {
@@ -537,9 +560,20 @@ pub(super) fn print_gc_summary(
         },
         crate::cache_lib::target_registry::human_size(total_reclaimable_bytes)
     );
-    println!(
-        "soldr gc: skipped: {}; dropped missing rows: {}",
+    let counts = report.skip_reason_counts();
+    let skip_detail = if counts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ({})",
+            crate::cache_lib::gc::format_skip_reason_breakdown(&counts)
+        )
+    };
+    let _ = writeln!(
+        out,
+        "soldr gc: skipped: {}{}; dropped missing rows: {}",
         report.skipped.len(),
+        skip_detail,
         report.dropped_missing
     );
 
@@ -559,7 +593,8 @@ pub(super) fn print_gc_summary(
             (count + 1, bytes.saturating_add(candidate.size_bytes))
         });
     if worktree_count > 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "soldr gc: of those, {worktree_count} in linked worktree{} ({}) — \
              cheapest to reclaim, and taken first",
             if worktree_count == 1 { "" } else { "s" },
@@ -568,7 +603,8 @@ pub(super) fn print_gc_summary(
     }
 
     if report.candidates.is_empty() {
-        println!("soldr gc: nothing to reclaim.");
+        let _ = writeln!(out, "soldr gc: nothing to reclaim.");
+        append_top_skipped_targets(&mut out, &report.skipped);
     } else {
         // soldr#2134: show what `gc purge` will actually take, in the
         // order it will take it. This used to list the five *largest*
@@ -581,12 +617,13 @@ pub(super) fn print_gc_summary(
         // accurate and something may consume it — but a human reading
         // this is about to run `gc purge`, and the question they have
         // is which directory is next, not which is biggest.
-        println!("soldr gc: next to be reclaimed (eviction order):");
+        let _ = writeln!(out, "soldr gc: next to be reclaimed (eviction order):");
         for cand in report.candidates.iter().take(5) {
             // soldr#4033: hardlinked bytes are only freed when the last
             // link goes, so show what deleting this target really frees.
             let sharing = super::target_dedupe::measure_target_sharing(&cand.path);
-            println!(
+            let _ = writeln!(
+                out,
                 "  {}{}  size={}  shared={}  unique={}  last_used={}",
                 cand.path.display(),
                 if cand.in_worktree {
@@ -600,31 +637,90 @@ pub(super) fn print_gc_summary(
                 crate::cache_lib::target_registry::human_age(cand.age_seconds),
             );
         }
-        println!("Run 'soldr gc purge' to delete eligible target directories.");
+        let _ = writeln!(
+            out,
+            "Run 'soldr gc purge' to delete eligible target directories."
+        );
     }
+    out
 }
 
-pub(super) fn print_gc_purge_scan(
+pub(super) fn print_gc_summary(
     db_path: &std::path::Path,
+    options: &crate::cache_lib::gc::GcOptions,
     report: &crate::cache_lib::gc::GcReport,
     total_reclaimable_bytes: u64,
 ) {
-    eprintln!(
-        "soldr gc purge: scanned registry at {} ({} candidate dir{}, {} skipped, {} dropped missing, {} reclaimable)",
+    print!(
+        "{}",
+        format_gc_summary(db_path, options, report, total_reclaimable_bytes)
+    );
+}
+
+fn append_top_skipped_targets(out: &mut String, skipped: &[crate::cache_lib::gc::GcCandidate]) {
+    use std::fmt::Write as _;
+    if skipped.is_empty() {
+        return;
+    }
+    let mut top_skipped: Vec<&crate::cache_lib::gc::GcCandidate> = skipped.iter().collect();
+    top_skipped.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let _ = writeln!(out, "soldr gc: top skipped targets:");
+    for entry in top_skipped.into_iter().take(10) {
+        let code = entry
+            .skip_reason
+            .unwrap_or(crate::cache_lib::gc::GcSkipReason::Unknown)
+            .as_str();
+        let detail = entry
+            .reason
+            .as_deref()
+            .map(|r| format!("  ({r})"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {}  size={}  age={}  reason={code}{detail}",
+            entry.path.display(),
+            crate::cache_lib::target_registry::human_size(entry.size_bytes),
+            crate::cache_lib::target_registry::human_age(entry.age_seconds),
+        );
+    }
+}
+
+pub(super) fn format_gc_purge_scan(
+    db_path: &std::path::Path,
+    options: &crate::cache_lib::gc::GcOptions,
+    report: &crate::cache_lib::gc::GcReport,
+    total_reclaimable_bytes: u64,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "soldr gc purge: scanned registry at {} ({} candidate dir{}, {}, {} dropped missing, {} reclaimable)",
         db_path.display(),
         report.candidates.len(),
         if report.candidates.len() == 1 { "" } else { "s" },
-        report.skipped.len(),
+        format_skipped_count_summary(report),
         report.dropped_missing,
         crate::cache_lib::target_registry::human_size(total_reclaimable_bytes)
     );
+    let _ = writeln!(
+        out,
+        "soldr gc purge: thresholds: older_than={} larger_than={}",
+        crate::cache_lib::target_registry::human_age(options.older_than_seconds as i64),
+        crate::cache_lib::target_registry::human_size(options.larger_than_bytes),
+    );
 
     if report.candidates.is_empty() {
-        eprintln!("soldr gc purge: nothing to delete.");
+        let _ = writeln!(out, "soldr gc purge: nothing to delete.");
     } else {
-        eprintln!("soldr gc purge: candidates");
+        let _ = writeln!(out, "soldr gc purge: candidates");
         for cand in &report.candidates {
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "  {}  size={}  age={}",
                 cand.path.display(),
                 crate::cache_lib::target_registry::human_size(cand.size_bytes),
@@ -632,6 +728,41 @@ pub(super) fn print_gc_purge_scan(
             );
         }
     }
+
+    if !report.skipped.is_empty() {
+        let _ = writeln!(out, "soldr gc purge: skipped");
+        for skipped in &report.skipped {
+            let code = skipped
+                .skip_reason
+                .unwrap_or(crate::cache_lib::gc::GcSkipReason::Unknown)
+                .as_str();
+            let detail = skipped
+                .reason
+                .as_deref()
+                .map(|r| format!("  ({r})"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "  {}  size={}  age={}  reason={code}{detail}",
+                skipped.path.display(),
+                crate::cache_lib::target_registry::human_size(skipped.size_bytes),
+                crate::cache_lib::target_registry::human_age(skipped.age_seconds),
+            );
+        }
+    }
+    out
+}
+
+pub(super) fn print_gc_purge_scan(
+    db_path: &std::path::Path,
+    options: &crate::cache_lib::gc::GcOptions,
+    report: &crate::cache_lib::gc::GcReport,
+    total_reclaimable_bytes: u64,
+) {
+    eprint!(
+        "{}",
+        format_gc_purge_scan(db_path, options, report, total_reclaimable_bytes)
+    );
 }
 
 pub(super) fn print_gc_purge_result(
@@ -675,6 +806,9 @@ pub(super) fn gc_candidate_output(c: crate::cache_lib::gc::GcCandidate) -> GcCan
         age_human: crate::cache_lib::target_registry::human_age(c.age_seconds),
         age_seconds: c.age_seconds,
         eligible: c.eligible,
+        skip_reason: c
+            .skip_reason
+            .map(crate::cache_lib::gc::GcSkipReason::as_str),
         reason: c.reason,
         kind: KIND_CARGO_TARGET,
         purge_safety: PURGE_SAFETY_DERIVED,

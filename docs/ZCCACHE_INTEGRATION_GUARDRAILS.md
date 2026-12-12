@@ -34,7 +34,7 @@ soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test
 soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_cargo_wrappers::/)'
 soldr --no-cache cargo nextest run -p soldr-cli --test cache_gc -E 'test(/^cli_cache::/)'
 soldr --no-cache cargo nextest run -p soldr-cli --lib cache::session::tests
-soldr --no-cache cargo nextest run -p soldr-cli --lib native_cc::tests
+soldr --no-cache cargo nextest run -p soldr-cli-build --lib native_cc::tests
 soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_cargo_native_cc::/)'
 soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_wrapper_perf::/)'
 soldr --no-cache cargo nextest run -p soldr-cli --test guards -E 'test(/^no_timed_test_guard::/)'
