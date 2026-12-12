@@ -202,6 +202,8 @@ pub fn run() -> std::process::ExitCode {
     // path in the environment. Restoring it here — before anything reads argv
     // — is what makes the trampoline and hardlink shapes the same program.
     let raw_args = multicall::apply_shim_argv0_override(raw_args);
+    // soldr#4810: opt-in platform trust roots, before any HTTP client exists.
+    soldr_fetch::fetch::tls_roots::apply_platform_roots_env();
 
     let inherited_provenance = crate::replay_nextest::InheritedProvenance::capture();
     let compiler_callback = match crate::wrapper_role::capture(&raw_args) {
