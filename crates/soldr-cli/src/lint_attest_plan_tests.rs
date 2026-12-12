@@ -246,3 +246,23 @@ fn parse_options_validates_flags_and_rejects_unknown() {
     assert!(AttestPlanOptions::parse(&["--bogus".into()]).is_err());
     assert!(AttestPlanOptions::parse(&["--format".into(), "xml".into()]).is_err());
 }
+
+#[test]
+fn ruff_steps_scan_the_same_trees_as_ci_lint() {
+    // CI's Lint job runs ruff over `ci/local_gate.py` PY_DIRS, never `.`;
+    // scanning `.` pulled vendored and fixture trees into the attested gate.
+    let gate = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/local_gate.py"),
+    )
+    .expect("read ci/local_gate.py");
+    let start = gate.find("PY_DIRS = (").expect("PY_DIRS in local_gate.py");
+    let body = &gate[start..start + gate[start..].find(')').expect("PY_DIRS close")];
+    let ci_dirs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    assert_eq!(ci_dirs, PY_DIRS.to_vec());
+    for (gate, _, argv) in python_lint_steps() {
+        if gate.contains("ruff") {
+            assert!(!argv.contains(&"."), "{gate} must not scan `.`: {argv:?}");
+            assert!(argv.ends_with(&PY_DIRS), "{gate}: {argv:?}");
+        }
+    }
+}
