@@ -1,6 +1,5 @@
 //! Linux user identity and elevation.
 
-
 /// The current user id.
 pub fn uid() -> u32 {
     // SAFETY: getuid has no failure mode.

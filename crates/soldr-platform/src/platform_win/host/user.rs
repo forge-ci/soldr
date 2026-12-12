@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::process::Command;
 
-
 /// The current user id. Windows has no uid concept in the paths the
 /// callers build; the caller only consults this on the Unix branch.
 pub fn uid() -> u32 {
@@ -20,9 +19,12 @@ pub fn is_owned_by_current_uid(_metadata: &std::fs::Metadata) -> bool {
 /// Probes a registry read of `HKLM\SECURITY` — only admin processes can
 /// open this key, so a read failure means non-admin.
 pub fn is_elevated() -> bool {
-    crate::platform::wait::output_for(Command::new("reg").args(["query", r"HKLM\SECURITY"]), crate::platform::wait::PROBE)
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+    crate::platform::wait::output_for(
+        Command::new("reg").args(["query", r"HKLM\SECURITY"]),
+        crate::platform::wait::PROBE,
+    )
+    .map(|output| output.status.success())
+    .unwrap_or(false)
 }
 
 /// Relaunch the current binary elevated via UAC, blocking until the

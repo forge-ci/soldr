@@ -153,8 +153,8 @@ pub fn executable_path_matches(pid: u32, expected_path: &Path) -> bool {
     let Some(actual) = executable_path(pid) else {
         return false;
     };
-    let expected = std::fs::canonicalize(expected_path)
-        .unwrap_or_else(|_| expected_path.to_path_buf());
+    let expected =
+        std::fs::canonicalize(expected_path).unwrap_or_else(|_| expected_path.to_path_buf());
     actual
         .to_string_lossy()
         .eq_ignore_ascii_case(&expected.to_string_lossy())

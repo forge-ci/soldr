@@ -294,6 +294,17 @@ pub(crate) fn run_rustc_wrapper(
         &compile_args,
         crate::pyo3_detect::host_triple(),
     );
+    // soldr#4777: forbid `#![feature]` in the declaring workspace's own crates
+    // only; dependencies and nested workspaces (Dylint libraries) keep theirs.
+    let allow_features = matches!(tool_stem, "rustc" | "clippy-driver")
+        .then(crate::allow_features::flag_for_current_unit)
+        .flatten();
+    let compile_args: std::borrow::Cow<[String]> = match allow_features {
+        Some(flag) => {
+            std::borrow::Cow::Owned(crate::allow_features::inject(&compile_args, Some(flag)))
+        }
+        None => compile_args,
+    };
 
     // L2 cold-build skip (issue #980): some rustc invocations cargo
     // issues through RUSTC_WRAPPER can NEVER hit the cache — `--print

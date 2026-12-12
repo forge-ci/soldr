@@ -67,7 +67,9 @@ fn io_worker(
     commands: mpsc::Receiver<IoCommand>,
     startup: mpsc::Sender<io::Result<()>>,
 ) {
-    use kernal_api::ipc::raw::os::windows::named_pipe::{pipe_mode::Bytes, tokio::DuplexPipeStream};
+    use kernal_api::ipc::raw::os::windows::named_pipe::{
+        pipe_mode::Bytes, tokio::DuplexPipeStream,
+    };
     use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let runtime = match kernal_api::rt::tokio::runtime::Builder::new_current_thread()
@@ -80,34 +82,34 @@ fn io_worker(
             return;
         }
     };
-    let mut stream =
-        match crate::platform::wait::block_on_for(
-            &runtime,
-            DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-                endpoint.as_str(),
-                kernal_api::ipc::raw::ConnectWaitMode::Timeout(connect_timeout),
-            ),
-            connect_timeout + crate::platform::wait::PROBE,
-        )
-        .unwrap_or_else(|error| Err(error.into()))
-        {
-            Ok(stream) => stream,
-            Err(error) => {
-                let _ = startup.send(Err(error));
-                return;
-            }
-        };
+    let mut stream = match crate::platform::wait::block_on_for(
+        &runtime,
+        DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
+            endpoint.as_str(),
+            kernal_api::ipc::raw::ConnectWaitMode::Timeout(connect_timeout),
+        ),
+        connect_timeout + crate::platform::wait::PROBE,
+    )
+    .unwrap_or_else(|error| Err(error.into()))
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = startup.send(Err(error));
+            return;
+        }
+    };
     if startup.send(Ok(())).is_err() {
         return;
     }
 
     loop {
         // Bounded receive; ends when the last command sender is dropped.
-        let command = match crate::platform::wait::recv_for(&commands, std::time::Duration::from_secs(1)) {
-            Ok(command) => command,
-            Err(crate::platform::wait::WaitError::TimedOut(_)) => continue,
-            Err(crate::platform::wait::WaitError::Disconnected) => break,
-        };
+        let command =
+            match crate::platform::wait::recv_for(&commands, std::time::Duration::from_secs(1)) {
+                Ok(command) => command,
+                Err(crate::platform::wait::WaitError::TimedOut(_)) => continue,
+                Err(crate::platform::wait::WaitError::Disconnected) => break,
+            };
         match command {
             IoCommand::Read {
                 len,
@@ -115,15 +117,19 @@ fn io_worker(
                 reply,
             } => {
                 let mut data = vec![0_u8; len];
-                let result = crate::platform::wait::block_on_for(&runtime, async {
-                    kernal_api::rt::tokio::time::timeout(timeout, stream.read(&mut data))
-                        .await
-                        .map_err(|_| control_timeout("read", timeout))?
-                        .map(|read| {
-                            data.truncate(read);
-                            data
-                        })
-                }, timeout + crate::platform::wait::PROBE)
+                let result = crate::platform::wait::block_on_for(
+                    &runtime,
+                    async {
+                        kernal_api::rt::tokio::time::timeout(timeout, stream.read(&mut data))
+                            .await
+                            .map_err(|_| control_timeout("read", timeout))?
+                            .map(|read| {
+                                data.truncate(read);
+                                data
+                            })
+                    },
+                    timeout + crate::platform::wait::PROBE,
+                )
                 .unwrap_or_else(|error| Err(error.into()));
                 let _ = reply.send(result);
             }
@@ -132,20 +138,28 @@ fn io_worker(
                 timeout,
                 reply,
             } => {
-                let result = crate::platform::wait::block_on_for(&runtime, async {
-                    kernal_api::rt::tokio::time::timeout(timeout, stream.write(&data))
-                        .await
-                        .map_err(|_| control_timeout("write", timeout))?
-                }, timeout + crate::platform::wait::PROBE)
+                let result = crate::platform::wait::block_on_for(
+                    &runtime,
+                    async {
+                        kernal_api::rt::tokio::time::timeout(timeout, stream.write(&data))
+                            .await
+                            .map_err(|_| control_timeout("write", timeout))?
+                    },
+                    timeout + crate::platform::wait::PROBE,
+                )
                 .unwrap_or_else(|error| Err(error.into()));
                 let _ = reply.send(result);
             }
             IoCommand::Flush { timeout, reply } => {
-                let result = crate::platform::wait::block_on_for(&runtime, async {
-                    kernal_api::rt::tokio::time::timeout(timeout, stream.flush())
-                        .await
-                        .map_err(|_| control_timeout("flush", timeout))?
-                }, timeout + crate::platform::wait::PROBE)
+                let result = crate::platform::wait::block_on_for(
+                    &runtime,
+                    async {
+                        kernal_api::rt::tokio::time::timeout(timeout, stream.flush())
+                            .await
+                            .map_err(|_| control_timeout("flush", timeout))?
+                    },
+                    timeout + crate::platform::wait::PROBE,
+                )
                 .unwrap_or_else(|error| Err(error.into()));
                 let _ = reply.send(result);
             }

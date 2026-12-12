@@ -30,6 +30,10 @@ repository = "https://github.com/zackees/soldr"
 homepage = "https://github.com/zackees/soldr"
 
 [workspace.metadata.soldr]
+# soldr#4777: members run on the pinned nightly but may enable no unstable
+# feature; the rustc wrapper passes `-Zallow-features=` to workspace member
+# units only (never dependencies or the nested Dylint workspace).
+allow_features = []
 # Compatibility mirror of the authoritative `ci/canonical-targets.json`,
 # consumed by `soldr prepare --target all` (RFC #914).
 # Cargo ignores `[workspace.metadata.*]` — this is the blessed way to

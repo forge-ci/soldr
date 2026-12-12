@@ -114,6 +114,23 @@ Failures to locate or probe a global executable leave the local invocation
 unchanged. Explicit `soldr --as <version>` / `SOLDR_AS` pins remain
 authoritative.
 
+### Forbid unstable features on a pinned nightly
+
+A workspace that builds on a dated nightly can still forbid `#![feature(...)]`
+in its own crates (soldr#4777):
+
+```toml
+[workspace.metadata.soldr]
+allow_features = []   # or the features members may enable, e.g. ["let_chains"]
+```
+
+The rustc wrapper passes `-Zallow-features=<list>` to units Cargo marks
+`CARGO_PRIMARY_PACKAGE` whose nearest `[workspace]` ancestor declares the key.
+Dependencies, and nested workspaces such as a Dylint library that needs
+`rustc_private`, never receive it, which is why the flag is not put in
+`RUSTFLAGS`. `--cfg` flags such as `tokio_unstable` are unaffected. The key is
+an opt-in to nightly-only syntax: a stable compiler rejects the flag.
+
 `[workspace.metadata.soldr]` (or `[package.metadata.soldr]`) also accepts a
 `linker` field, which selects the linker the same way `SOLDR_LINKER` does (see
 the `SOLDR_LINKER` entry in the environment variable table below for the
