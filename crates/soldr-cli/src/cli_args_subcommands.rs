@@ -454,6 +454,21 @@ pub(crate) enum GcSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Find private soldr roots (registered `SOLDR_CACHE_DIR` roots,
+    /// `~/.soldr/scopes/*`, roots left in temp/scratch dirs) and report which
+    /// are orphaned: idle, unlocked, and referenced by no live process
+    /// (soldr#4828). Report-only unless `--purge`.
+    Roots {
+        /// Delete every reclaimable root.
+        #[arg(long)]
+        purge: bool,
+        /// Idle hours before a root counts as orphaned (default 24).
+        #[arg(long, value_name = "N")]
+        idle_hours: Option<u64>,
+        /// Emit the stable machine-facing JSON form for this command.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run one full maintenance pass against an explicitly supplied orphaned
     /// soldr root. Refuses live daemons, relative paths, and directory links;
     /// never discovers sibling product roots.

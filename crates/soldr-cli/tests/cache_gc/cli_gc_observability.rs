@@ -227,7 +227,7 @@ fn gc_list_human_and_json_report_thresholds_and_skip_reasons_for_fixture() {
         stdout.contains("thresholds: purge_older_than=10d0h"),
         "{stdout}"
     );
-    assert!(stdout.contains("auto_gc_stale_target_days=14"), "{stdout}");
+    assert!(stdout.contains("auto_gc_stale_target_days=3"), "{stdout}");
     assert!(stdout.contains("auto_gc_min_age=1h0m"), "{stdout}");
     assert!(
         stdout.contains("1 eligible, 2 skipped (pinned=1, young=1)"),
@@ -273,7 +273,7 @@ fn gc_list_human_and_json_report_thresholds_and_skip_reasons_for_fixture() {
     assert_eq!(json["skip_reasons"]["young"], 1);
     assert_eq!(json["skip_reasons"]["pinned"], 1);
     assert_eq!(json["thresholds"]["purge_older_than_human"], "10d0h");
-    assert_eq!(json["thresholds"]["auto_gc_stale_target_days"], 14);
+    assert_eq!(json["thresholds"]["auto_gc_stale_target_days"], 3);
     assert_eq!(json["thresholds"]["auto_gc_min_age_secs"], 3600);
     let entries = json["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 3);
