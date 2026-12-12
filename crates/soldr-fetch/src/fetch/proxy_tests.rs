@@ -60,11 +60,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn part() -> Part {
+    part_at(ORIGIN_URL)
+}
+
+fn part_at(url: &str) -> Part {
     Part {
         number: 1,
         size_bytes: BODY.len() as u64,
         sha256: sha256_hex(BODY),
-        urls: vec![ORIGIN_URL.to_owned()],
+        urls: vec![url.to_owned()],
     }
 }
 
@@ -88,9 +92,13 @@ async fn start_proxy(
 
 /// One client download into a fresh client cache, returning the bytes.
 async fn client_download() -> Result<Vec<u8>, crate::core::SoldrError> {
+    client_download_part(part()).await
+}
+
+async fn client_download_part(part: Part) -> Result<Vec<u8>, crate::core::SoldrError> {
     let cache = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(cache.path().join("parts")).unwrap();
-    let asset = materialize_catalogue_part(cache.path(), &part()).await?;
+    let asset = materialize_catalogue_part(cache.path(), &part).await?;
     Ok(std::fs::read(asset.path()).unwrap())
 }
 
@@ -311,6 +319,38 @@ fn corrupt_upstream_is_rejected_and_not_stored() {
             count.load(Ordering::SeqCst) > fetches,
             "a rejected object is never served from the store"
         );
+    });
+}
+
+/// forge-ci/soldr#4808: the soldr-toolchain bundles live on
+/// `media.githubusercontent.com`; the proxy serves, verifies and stores them.
+const MEDIA_URL: &str = "https://media.githubusercontent.com/media/zackees/soldr-toolchain/assets/xwin-cache/1/bundle.tar.zst";
+
+#[test]
+fn media_githubusercontent_is_read_through_and_stored() {
+    runtime().block_on(async {
+        let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
+        let (mirror, _stats, store) = start_proxy(&upstream).await;
+        let _env = MirrorEnv::set(&mirror, true);
+        let first = client_download_part(part_at(MEDIA_URL)).await.expect("first");
+        let second = client_download_part(part_at(MEDIA_URL)).await.expect("second");
+        assert_eq!(first, BODY);
+        assert_eq!(first, second);
+        assert_eq!(count.load(Ordering::SeqCst), 1, "one upstream fetch");
+        assert_eq!(stored_blobs(store.path()), 1);
+    });
+}
+
+#[test]
+fn media_githubusercontent_bad_sha256_is_rejected() {
+    runtime().block_on(async {
+        let (upstream, _count) =
+            spawn_upstream(b"tampered bytes!\n".as_slice(), Duration::ZERO).await;
+        let (mirror, stats, store) = start_proxy(&upstream).await;
+        let _env = MirrorEnv::set(&mirror, true);
+        assert!(client_download_part(part_at(MEDIA_URL)).await.is_err());
+        assert!(stats.verify_failed.load(Ordering::SeqCst) >= 1);
+        assert_eq!(stored_blobs(store.path()), 0, "nothing stored");
     });
 }
 
