@@ -291,6 +291,14 @@ def checks(base: str | None = None) -> list[Check]:
         # is routed through a sanctioned module or allowlisted with a
         # justification. Complements the soldr-daemon dylint boundary.
         Check("Spawn-path guard", script("spawn_path_guard.py"), "guards"),
+        # soldr#4847 -- a toolchain install outside soldr in a workflow,
+        # Dockerfile or shell script fails here by name until it goes through
+        # soldr or is allowlisted with the reason it cannot.
+        Check(
+            "Toolchain-install guard",
+            script("toolchain_install_guard.py"),
+            "guards",
+        ),
         Check(
             "Nextest bare-Cargo guard", script("check_nextest_bare_cargo.py"), "guards"
         ),
@@ -859,9 +867,7 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
         status = (
             "n/a "
             if _not_applicable(result)
-            else "ok  "
-            if result.code == 0
-            else "FAIL"
+            else "ok  " if result.code == 0 else "FAIL"
         )
         print(f"{status} {result.seconds:6.1f}s  {check.name}", flush=True)
         if _not_applicable(result):
