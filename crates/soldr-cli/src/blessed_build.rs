@@ -1,11 +1,9 @@
 //! soldr#1012 PR 5 — blessed cross-compile sysroot preparation for
 //! `soldr build --target <T>`.
 //!
-//! When `Commands::Build` (soldr#1013) detects a canonical cross-
-//! compile target, this module materializes the per-target sysroot
-//! from the soldr-toolchain catalogue, sets the env vars cargo + cc-rs
-//! + linker tools need, and installs the clang shim ahead of the
-//! system clang on PATH.
+//! For a canonical cross-compile target (soldr#1013) this materializes the
+//! per-target sysroot, sets cargo/cc-rs/linker env, and puts the clang shim
+//! ahead of the system clang on PATH.
 //!
 //! ## Target coverage
 //!

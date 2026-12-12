@@ -115,7 +115,15 @@ def count_installs(text: str) -> int:
     )
 
 
-def install_counts(root: Path = REPO_ROOT) -> dict[str, int]:
+@dataclass(frozen=True)
+class InstallCount:
+    """One repo-relative file and its toolchain install line count."""
+
+    path: str
+    count: int
+
+
+def install_counts(root: Path = REPO_ROOT) -> tuple[InstallCount, ...]:
     """Repo-relative path -> matching line count, for files with any."""
     counts: dict[str, int] = {}
     for scan_root in SCAN_ROOTS:
@@ -131,7 +139,7 @@ def install_counts(root: Path = REPO_ROOT) -> dict[str, int]:
                 continue
             if found:
                 counts[path.relative_to(root).as_posix()] = found
-    return counts
+    return tuple(InstallCount(path, count) for path, count in counts.items())
 
 
 def violations(
@@ -161,7 +169,7 @@ def violations(
 
 
 def main() -> int:
-    problems = violations(install_counts())
+    problems = violations({e.path: e.count for e in install_counts()})
     if problems:
         print("toolchain-install guard (soldr#4847):", file=sys.stderr)
         for problem in problems:

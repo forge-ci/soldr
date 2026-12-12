@@ -137,13 +137,9 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long, value_name = "TARGET")]
         target: Option<String>,
     },
-    /// One-shot "make sure this host can build" verb (issue #407
-    /// Phase 2): auto-bootstraps `rustup` if missing, runs the same
-    /// install + component + target + plugin steps as `prepare`, then
-    /// smoke-verifies the resolved toolchain by spawning
-    /// `cargo --version` and `rustc --version`. Used by `setup-soldr`
-    /// (`setup-soldr#133`) to delegate its TS toolchain logic to the
-    /// soldr binary.
+    /// One-shot "make sure this host can build" verb (#407 Phase 2): bootstraps
+    /// rustup if missing, runs `prepare`'s steps, then smoke-runs `cargo
+    /// --version` and `rustc --version`. Used by setup-soldr (setup-soldr#133).
     Ensure {
         /// Emit the stable machine-facing JSON form
         /// (`schema_version: 1`) for consumption by setup-soldr and
@@ -185,10 +181,7 @@ pub(crate) enum ToolchainSubcommand {
     /// `rustdoc` from PATH gets routed back through `soldr <tool>`
     /// (issue #407 Phase 3, ports setup-soldr's `ensure-shims.ts`).
     ///
-    /// Idempotent by default: a shim file whose contents already match
-    /// the expected body is left alone. `--force` overwrites regardless.
-    /// `--json` emits the same `schema_version: 1` style payload
-    /// `setup-soldr#133` consumes from `ensure`.
+    /// Idempotent: a shim already matching is left alone; `--force` overwrites.
     Link {
         /// Destination directory for the shim files. Created if missing.
         #[arg(long, value_name = "PATH")]
@@ -204,16 +197,9 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long)]
         force: bool,
     },
-    /// Run env-detection probes (musl-cc availability, pre-populated
-    /// `target/` warning, host triple summary) and emit either a
-    /// human-readable summary or the stable `schema_version: 1` JSON
-    /// payload consumed by `setup-soldr#133` (issue #407 Phase 4,
-    /// ports the env-detection halves of setup-soldr's
-    /// `detect-musl-cc.ts`, `detect-shared-target-warning.ts`, and
-    /// `diagnostics.ts`).
-    ///
-    /// Namespaced under `toolchain` to avoid colliding with the
-    /// top-level `soldr doctor` system check.
+    /// Env-detection probes (musl-cc, pre-populated `target/`, host triple) as
+    /// text or `schema_version: 1` JSON for setup-soldr#133 (#407 Phase 4).
+    /// Under `toolchain` so it does not collide with top-level `soldr doctor`.
     Doctor {
         /// Emit the stable machine-facing JSON form
         /// (`schema_version: 1`) for consumption by setup-soldr and
@@ -237,10 +223,8 @@ pub(crate) enum ToolchainSubcommand {
     /// `SOLDR_TOOLCHAIN_ORIGIN` when set; otherwise from the redirect
     /// manifest (`https://forge-ci.github.io/soldr-redirect.v1.json`,
     /// `SOLDR_TOOLCHAIN_REDIRECT_URL`, `SOLDR_TOOLCHAIN_REDIRECT=0` to
-    /// skip) followed by the built-ins
-    /// `https://forge-ci.github.io/soldr-toolchain` and
-    /// `https://zackees.github.io/soldr-toolchain`, with failover on
-    /// network errors, 404 and 5xx.
+    /// skip) then the built-in forge-ci.github.io / zackees.github.io
+    /// `soldr-toolchain` origins, failing over on network errors, 404 and 5xx.
     Catalogue {
         /// Emit the stable machine-facing JSON form
         /// (`schema_version: 1`) for tooling. Same shape conventions

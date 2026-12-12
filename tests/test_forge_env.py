@@ -1211,9 +1211,9 @@ def test_auto_release_build_jobs_use_forge_env_caching_contract() -> None:
         assert "forge_env.py probe" in body, f"{name} missing forge_env.py probe"
         assert "forge_env.py select" in body, f"{name} missing forge_env.py select"
         assert "forge_env.py release" in body, f"{name} missing forge_env.py release"
-        assert (
-            "cache: ${{ env.FORGE_COOK == 'on' }}" in body
-        ), f"{name} must enable forge-ci node caching via FORGE_COOK"
+        assert "cache: ${{ env.FORGE_COOK == 'on' }}" in body, (
+            f"{name} must enable forge-ci node caching via FORGE_COOK"
+        )
         assert body.index("forge_env.py probe") < body.index("zackees/setup-soldr@")
         assert body.index("zackees/setup-soldr@") < body.index("forge_env.py select")
         assert body.index("forge_env.py select") < body.index("forge_env.py release")

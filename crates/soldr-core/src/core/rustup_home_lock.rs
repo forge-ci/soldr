@@ -17,12 +17,12 @@
 //! progressing install is never cut off, and there is no unlocked fallback.
 
 use super::SoldrError;
+use soldr_platform::sync::Mutex;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The lock file, directly inside the rustup home.
@@ -321,10 +321,7 @@ impl Held {
         );
         let _ = std::fs::write(&holder_path, record);
         HELD_ON_THREAD.with(|held| held.borrow_mut().push(home.clone()));
-        HELD_HOLDER_FILES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(holder_path.clone());
+        HELD_HOLDER_FILES.lock().push(holder_path.clone());
         Self {
             file,
             home,
@@ -338,7 +335,6 @@ impl Drop for Held {
         HELD_ON_THREAD.with(|held| held.borrow_mut().retain(|home| home != &self.home));
         HELD_HOLDER_FILES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|path| path != &self.holder_path);
         let _ = std::fs::remove_file(&self.holder_path);
         let _ = kernal_api::fs_unlock(&self.file);
@@ -354,10 +350,7 @@ pub fn beat_held_rustup_home_locks() {
         return;
     }
     LAST_BEAT_SECS.store(now, Ordering::Relaxed);
-    let held = HELD_HOLDER_FILES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let held = HELD_HOLDER_FILES.lock().clone();
     for path in held {
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
             let _ = file.set_modified(SystemTime::now());
