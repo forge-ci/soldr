@@ -667,6 +667,103 @@ fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
     );
 }
 
+/// soldr#4838: one pass before the lint fan-out installs the pinned toolchain
+/// once and adds every cross target in one call; a second pass spawns nothing.
+#[cfg(unix)]
+#[test]
+fn lint_provisions_the_pin_and_all_targets_once_before_fanout() {
+    let _lock = ENV_LOCK.lock();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(
+        project.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.1\"\n",
+    )
+    .expect("write toolchain");
+    let log = tmp.path().join("rustup.log");
+    let rustup_home = tmp.path().join("rustup-home");
+    let host = crate::pyo3_detect::host_triple();
+    let toolchain = rustup_home
+        .join("toolchains")
+        .join(format!("1.94.1-{host}"));
+    let rustlib = toolchain.join("lib/rustlib");
+    // A fake rustup that records its argv and leaves behind what the real one
+    // would: a complete host toolchain, and libcore for each added target.
+    let fake_rustup = tmp.path().join("rustup");
+    write_host_script(
+        &fake_rustup,
+        "",
+        &format!(
+            "#!/bin/sh\nprintf 'args=%s\\n' \"$*\" >> '{log}'\n\
+             case \"$1 $2\" in\n\
+             'toolchain install')\n\
+               mkdir -p '{toolchain}/bin' '{rustlib}/{host}/lib'\n\
+               : > '{rustlib}/multirust-channel-manifest.toml'\n\
+               : > '{rustlib}/{host}/lib/libcore-0.rlib'\n\
+               : > '{rustlib}/{host}/lib/libstd-0.rlib'\n\
+               : > '{toolchain}/bin/rustc' ;;\n\
+             'target add')\n\
+               shift 2\n\
+               for t in \"$@\"; do\n\
+                 case \"$t\" in --toolchain) break ;; esac\n\
+                 mkdir -p '{rustlib}'/\"$t\"/lib\n\
+                 : > '{rustlib}'/\"$t\"/lib/libcore-0.rlib\n\
+               done ;;\n\
+             esac\n",
+            log = log.display(),
+            toolchain = toolchain.display(),
+            rustlib = rustlib.display(),
+        ),
+    );
+
+    let _cwd_guard = CwdGuard::enter(&project);
+    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
+    let _root = EnvVarGuard::set(
+        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        tmp.path().join("soldr-root"),
+    );
+    let _offline = EnvVarGuard::remove("CARGO_NET_OFFLINE");
+
+    let step = |words: &[&str]| -> Vec<String> { words.iter().map(|w| (*w).to_string()).collect() };
+    let steps = [
+        step(&["clippy", "--target", "x86_64-pc-windows-gnu"]),
+        step(&["dylint", "--target", "x86_64-pc-windows-gnu"]),
+        step(&["clippy", "--target", "aarch64-apple-darwin"]),
+        step(&["clippy", "--target", host]),
+    ];
+    let provision = || crate::lint_steps::provision_before_fanout(steps.iter().map(Vec::as_slice));
+
+    provision().expect("first pass");
+    let body = std::fs::read_to_string(&log).expect("read fake rustup log");
+    let mutations: Vec<&str> = body
+        .lines()
+        .filter(|line| line.contains("toolchain install") || line.contains("target add"))
+        .collect();
+    assert_eq!(mutations.len(), 2, "{body}");
+    assert!(
+        mutations[0].starts_with("args=toolchain install 1.94.1"),
+        "{body}"
+    );
+    assert_eq!(
+        mutations[1],
+        "args=target add x86_64-pc-windows-gnu aarch64-apple-darwin --toolchain 1.94.1"
+    );
+
+    // Warm: everything is Ready, so nothing is spawned at all.
+    provision().expect("second pass");
+    assert_eq!(std::fs::read_to_string(&log).expect("log"), body);
+
+    // No cross target: no provisioning, even on an empty home.
+    std::fs::remove_dir_all(&rustup_home).expect("reset home");
+    std::fs::remove_file(&log).expect("reset log");
+    let host_only = [step(&["clippy"]), step(&["clippy", "--target", host])];
+    crate::lint_steps::provision_before_fanout(host_only.iter().map(Vec::as_slice))
+        .expect("host-only pass");
+    assert!(!log.exists());
+}
+
 #[test]
 fn rustup_target_add_timeout_is_an_explicit_safety_ceiling() {
     let _lock = ENV_LOCK.lock();
