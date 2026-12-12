@@ -22,6 +22,7 @@ pub mod dir_footprint;
 pub mod dylint_libraries_gc;
 pub mod gc;
 pub mod gc_policy;
+pub mod gc_skip;
 pub mod log_rotate;
 pub mod path_safety;
 pub mod pep517_gc;
