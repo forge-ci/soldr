@@ -819,68 +819,13 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
         return Ok(());
     }
 
-    let mut list = std::process::Command::new(rustup_binary());
-    list.args(["toolchain", "list"]);
-    apply_implicit_toolchain_homes(&mut list);
-    let installed_name = crate::core::command_output_with_timeout(&mut list, "toolchain list")
-        .ok()
-        .and_then(|output| installed_toolchain_name(&output.stdout, channel));
-    let installed_name = crate::toolchain_readiness::discard_partial_listed(installed_name)?;
-    if installed_name.is_none() {
-        crate::system_toolchain_pin::with_mismatch_note(channel, || {
-            match rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())? {
-                0 => Ok(()),
-                code => Err(SoldrError::Other(format!(
-                    "toolchain install {channel} exited with code {code}"
-                ))),
-            }
-        })?;
-    }
-    if let Some(components) = manifest.components.as_deref() {
-        for component in components {
-            let code = rustup_component_add(channel, component)?;
-            if code != 0 {
-                return Err(SoldrError::Other(format!(
-                    "component add {component} exited with code {code}"
-                )));
-            }
-        }
-    }
-    if let Some(targets) = manifest.targets.as_deref() {
-        if !targets.is_empty() {
-            let code = crate::toolchain_lower::rustup_targets_add(channel, targets)?;
-            if code != 0 {
-                return Err(SoldrError::Other(format!(
-                    "target add {} exited with code {code}",
-                    targets.join(" ")
-                )));
-            }
-        }
-    }
-    if let Some(key) = memo_key {
-        let toolchain_dirs = discover_toolchain_dirs(&key, None);
-        if toolchain_dirs.len() == 1 {
-            // soldr#3376: rustup's component list is a claim; check the files.
-            let mut repaired = false;
-            crate::toolchain_std_libs::repair_missing_std_libs(
-                channel,
-                &toolchain_dirs[0],
-                toolchain_host(&toolchain_dirs[0]).as_deref(),
-                &key.targets,
-                std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
-                    .is_some_and(|home| !home.is_empty()),
-                &mut |triple| {
-                    repaired = true;
-                    crate::toolchain_std_libs::reinstall_rust_std(channel, triple)
-                },
-            )?;
-            let link = should_link_toolchain(installed_name.is_none(), &manifest, repaired);
-            crate::toolchain_store::link_fresh(&store, link, &toolchain_dirs[0]);
-            write_cargo_prepare_memo(&paths, key, &toolchain_dirs[0]);
-        }
-    }
-    Ok(())
+    // soldr#4835: every mutation below runs under the per-home lock, and the
+    // memo is re-read under it so only the first of N processes installs.
+    provision::provision_locked(&paths, channel, &manifest, memo_key, &store)
 }
+
+#[path = "toolchain_provision.rs"]
+mod provision;
 
 pub(crate) use crate::toolchain_prepare::{run_prepare_inner, LinkerSummary, PrepareSummary};
 
