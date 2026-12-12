@@ -122,7 +122,11 @@ async fn run_cargo_front_door_ungated(
     cache_states::stop_tail(session.cache_state_tail.take());
     // soldr#1843: BuildSessionStart must land before any BuildSessionEnd below.
     if let Some(publish) = session.publish.take() {
-        let _ = crate::platform::wait::join_for(publish, crate::platform::wait::HELPER_JOIN);
+        if let Err((_, err)) =
+            crate::platform::wait::join_for(publish, crate::platform::wait::HELPER_JOIN)
+        {
+            eprintln!("soldr: build session publish thread join failed: {err}");
+        }
     }
     match cargo_run_result {
         Ok(outcome) => complete_cargo_run(outcome, &prepared, session, &setup, normalized),
