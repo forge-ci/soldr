@@ -105,13 +105,7 @@ where
     // Multiple targets missing: acquire the home-wide rustup lock once and
     // install all still-missing targets in a single `rustup target add` call
     // so rustup downloads and unpacks them concurrently (soldr#4519).
-    let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
-    crate::platform::wait::lock_exclusive_announced(
-        &rustup_lock,
-        crate::platform::wait::LONG_LOCK,
-        "another Dylint rustup target install",
-    )?;
-    let result = (|| -> Result<(), SoldrError> {
+    with_dylint_rustup_lock(home, "install Dylint rustup targets", || {
         let toolchain_dir = ready_toolchain_dir(home, channel, &missing[0])?;
         let to_install: Vec<String> = missing
             .iter()
@@ -143,9 +137,7 @@ where
             publish_complete_marker(&toolchain_dir, target)?;
         }
         Ok(())
-    })();
-    kernal_api::fs_unlock(&rustup_lock)?;
-    result
+    })
 }
 
 pub(crate) fn target_std_installed(toolchain_dir: &Path, target: &str) -> bool {
@@ -282,23 +274,11 @@ where
     result
 }
 
-/// The Dylint rustup-mutation lock. soldr#4308: with `SOLDR_SCOPE` set it
-/// lives under the scope root instead of beside the Rustup home.
-///
-/// Shared between toolchain/component installation (`dylint_toolchain`) and
-/// cross-target `rust-std` installation (`dylint_target`) so rustup never
-/// mutates a shared `RUSTUP_HOME` concurrently (soldr#4687).
-pub(crate) fn dylint_targets_lock_path(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
-    if crate::core::current_scope().is_none() {
-        return Ok(home.join(".soldr-dylint-targets.lock"));
-    }
-    let locks = crate::core::SoldrPaths::new()?.root.join("locks");
-    std::fs::create_dir_all(&locks)?;
-    Ok(locks.join("dylint-targets.lock"))
-}
-
-/// Run `operation` while holding the per-`RUSTUP_HOME` exclusive Dylint rustup
-/// lock (soldr#4687). Releases the lock before returning.
+/// Run `operation` while holding the rustup home lock on `home`
+/// (soldr#4687). Since soldr#4836 this is the same lock every other rustup
+/// mutation takes, so a Dylint install and a pinned-toolchain install in one
+/// home exclude each other. Lock order: a per-(channel, target) Dylint lock
+/// may be held when this is taken, never the reverse.
 pub(crate) fn with_dylint_rustup_lock<T, F>(
     home: &Path,
     description: &str,
@@ -307,19 +287,11 @@ pub(crate) fn with_dylint_rustup_lock<T, F>(
 where
     F: FnOnce() -> Result<T, SoldrError>,
 {
-    let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
-    crate::platform::wait::lock_exclusive_announced(
-        &rustup_lock,
-        crate::platform::wait::LONG_LOCK,
-        description,
-    )?;
-    let result = operation();
-    kernal_api::fs_unlock(&rustup_lock)?;
-    result
+    crate::toolchain_funnel::with_home_lock_at(home, description, |_guard| operation())
 }
 
-/// Directory of the per-(channel, target) install locks (soldr#4317). Like
-/// [`dylint_targets_lock_path`], it moves under the scope root with
+/// Directory of the per-(channel, target) install locks (soldr#4317). It
+/// moves under the scope root with
 /// `SOLDR_SCOPE` set (soldr#4308) so a read-only Rustup home still works.
 fn dylint_target_key_lock_dir(home: &Path) -> Result<std::path::PathBuf, SoldrError> {
     if crate::core::current_scope().is_none() {
@@ -351,15 +323,7 @@ where
         // rustup does not lock its home against concurrent mutation, so the
         // rustup call itself stays serialized per home. Only the call: the
         // probes above never wait on it.
-        let rustup_lock = open_lock(&dylint_targets_lock_path(home)?)?;
-        crate::platform::wait::lock_exclusive_announced(
-            &rustup_lock,
-            crate::platform::wait::LONG_LOCK,
-            "another Dylint rustup target install",
-        )?;
-        let code = install();
-        kernal_api::fs_unlock(&rustup_lock)?;
-        let code = code?;
+        let code = with_dylint_rustup_lock(home, "install a Dylint rustup target", install)?;
         if code != 0 {
             return Err(SoldrError::Other(format!(
                 "rustup failed to install rust-std for Dylint target {target} on {channel} (exit {code})"

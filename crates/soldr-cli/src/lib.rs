@@ -363,6 +363,7 @@ pub mod lint_cmd;
 pub mod lint_gate;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
 mod lint_python;
+mod lint_shell;
 pub(crate) mod lint_steps;
 pub(crate) mod lint_steps_parallel;
 pub(crate) mod llvm_fetch_wait;
@@ -424,6 +425,7 @@ pub(crate) mod toolchain_assets_cmd;
 pub(crate) mod toolchain_dir_name;
 pub mod toolchain_doctor;
 pub mod toolchain_ensure;
+mod toolchain_funnel;
 pub mod toolchain_link;
 pub(crate) mod toolchain_lower;
 mod toolchain_lower_cache;

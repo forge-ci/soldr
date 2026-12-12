@@ -117,6 +117,25 @@ pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = &[
         },
         enforcer: "daemon::unit_memory_history::prune_unit_memory_chunk_in",
     },
+    TableRetentionSpec {
+        table: "target_inventory",
+        kind: TableRetentionKind::BoundedByAgeAndBytes {
+            max_age_secs: 30 * DAY_SECS,
+            max_bytes: None,
+            max_rows: None,
+        },
+        enforcer: "gc::stale_targets / gc::pressure / target_inventory::remove_entry",
+    },
+    TableRetentionSpec {
+        table: "private_soldr_roots",
+        kind: TableRetentionKind::BoundedByAgeAndBytes {
+            max_age_secs: 30 * DAY_SECS,
+            max_bytes: None,
+            max_rows: None,
+        },
+        enforcer:
+            "gc::stale_targets::reclaim_idle_private_roots / target_inventory::remove_private_root",
+    },
 ];
 
 /// Inspect `sqlite_master` on `conn` and verify that every non-internal SQLite

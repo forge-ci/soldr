@@ -20,12 +20,19 @@ pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(),
         // does not turn --install into a request to update an installed channel.
         let mut installer = scoped_manager(command);
         installer.args(["run", "--install", channel, "rustc", "--version"]);
-        let output = run_installer_command_output(
-            &mut installer,
-            &description,
-            "manager-install",
-            InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
-        )?;
+        // soldr#4836: under the lock of the home this install writes to.
+        let home = crate::toolchain_funnel::command_home(&installer);
+        let output =
+            crate::toolchain_funnel::with_command_home_lock(home, &description, |_guard| {
+                run_installer_command_output(
+                    &mut installer,
+                    &description,
+                    "manager-install",
+                    InstallerWatchdogConfig::from_env(
+                        crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+                    ),
+                )
+            })?;
         if !output.status.success() {
             return Err(SoldrError::Other(format!(
                 "{description} failed ({}): {}",

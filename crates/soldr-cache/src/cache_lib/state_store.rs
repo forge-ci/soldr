@@ -298,7 +298,35 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
              key        TEXT PRIMARY KEY,
              value      BLOB NOT NULL,
              updated_ms INTEGER
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS target_inventory (
+             path               TEXT PRIMARY KEY,
+             volume_key         TEXT NOT NULL,
+             last_build_unix    INTEGER NOT NULL,
+             allocated_bytes    INTEGER NOT NULL,
+             is_linked_worktree INTEGER NOT NULL DEFAULT 0,
+             merge_verified     INTEGER NOT NULL DEFAULT 0,
+             source_commit      TEXT,
+             updated_at_unix    INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS target_inventory_by_volume_rank
+             ON target_inventory(
+                 volume_key,
+                 merge_verified DESC,
+                 is_linked_worktree DESC,
+                 last_build_unix ASC,
+                 allocated_bytes DESC
+             );
+         CREATE INDEX IF NOT EXISTS target_inventory_by_last_build
+             ON target_inventory(last_build_unix ASC);
+         CREATE TABLE IF NOT EXISTS private_soldr_roots (
+             root_path       TEXT PRIMARY KEY,
+             last_used_unix  INTEGER NOT NULL,
+             allocated_bytes INTEGER NOT NULL DEFAULT 0,
+             updated_at_unix INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS private_soldr_roots_by_last_used
+             ON private_soldr_roots(last_used_unix ASC);",
     )?;
     ensure_indexed_column(
         conn,
@@ -388,6 +416,9 @@ mod tests {
             "daemon_events",
             "daemon_meta",
             "cook_index_v2",
+            "unit_memory_history",
+            "target_inventory",
+            "private_soldr_roots",
         ] {
             let count: i64 = handle
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
