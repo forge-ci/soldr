@@ -308,8 +308,32 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
     apply_implicit_toolchain_homes(&mut command);
     crate::toolchain_run::prepare_path(&mut command, &final_args)?;
     suppress_windows_console_window(&mut command);
-    let status = run_toolchain_command(&mut command, "rustup passthrough")?;
+    // soldr#4836: a verb that changes the home runs under its lock; read-only
+    // verbs and `rustup run` never wait on it.
+    let status = if rustup_args_mutate_home(&final_args) {
+        crate::toolchain_funnel::run_mutation(&mut command, "rustup passthrough")?
+    } else {
+        run_toolchain_command(&mut command, "rustup passthrough")?
+    };
     Ok(status.code().unwrap_or(1))
+}
+
+/// Whether a `soldr rustup` passthrough changes the rustup home: everything
+/// [`rustup_args_would_download`] covers, plus the removing and
+/// settings-writing verbs. `run`, `which`, `show`, `list` and the like do not.
+pub(crate) fn rustup_args_mutate_home(args: &[String]) -> bool {
+    let mut positionals = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-') && !arg.starts_with('+'));
+    rustup_args_would_download(args)
+        || matches!(
+            (positionals.next(), positionals.next()),
+            (Some("toolchain"), Some("uninstall" | "remove" | "link"))
+                | (Some("component" | "target"), Some("remove"))
+                | (Some("override"), Some("set" | "unset" | "add" | "remove"))
+                | (Some("set" | "self" | "uninstall"), _)
+        )
 }
 
 /// Whether a `soldr rustup` passthrough could download a toolchain,

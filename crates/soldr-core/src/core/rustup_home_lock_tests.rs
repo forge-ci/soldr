@@ -183,3 +183,32 @@ fn lock_error_converts_to_soldr_error_with_recovery_text() {
     let text = error.to_string();
     assert!(text.contains("pid 1") && text.contains("retry"), "{text}");
 }
+
+#[test]
+fn try_lock_reports_busy_with_the_holder_and_does_not_run() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let (holder, holding) = hold_until(temp.path(), &release, false);
+    wait_until(&holding);
+
+    let ran = AtomicBool::new(false);
+    let error = try_with_rustup_home_lock(temp.path(), "purge", |_guard| {
+        ran.store(true, Ordering::SeqCst);
+        Ok::<(), RustupHomeLockError>(())
+    })
+    .unwrap_err();
+    release.store(true, Ordering::SeqCst);
+    holder.join().unwrap();
+
+    assert!(!ran.load(Ordering::SeqCst));
+    let RustupHomeLockError::Busy { holder, .. } = &error else {
+        panic!("expected Busy, got {error:?}");
+    };
+    assert!(holder.contains("run a test"), "{holder}");
+
+    // Free again: the same call now runs.
+    try_with_rustup_home_lock(temp.path(), "purge", |_guard| {
+        Ok::<(), RustupHomeLockError>(())
+    })
+    .unwrap();
+}

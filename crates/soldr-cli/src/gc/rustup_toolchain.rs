@@ -700,10 +700,22 @@ fn uninstall_toolchain(
     command.args(["toolchain", "uninstall", toolchain]);
     command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);
     crate::core::suppress_windows_console_window(&mut command);
-    let output = crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD)
-        .map_err(|err| {
-            format!("failed to spawn `rustup toolchain uninstall {toolchain}`: {err}")
-        })?;
+    // soldr#4836: never remove a toolchain while another process is
+    // installing into this home, and never queue behind it. A busy home is
+    // reported by name and left untouched.
+    let output = crate::core::rustup_home_lock::try_with_rustup_home_lock(
+        Path::new(rustup_home),
+        &format!("uninstall toolchain {toolchain}"),
+        |_guard| {
+            crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD)
+                .map_err(|err| {
+                    crate::core::SoldrError::Other(format!(
+                        "failed to spawn `rustup toolchain uninstall {toolchain}`: {err}"
+                    ))
+                })
+        },
+    )
+    .map_err(|error| error.to_string())?;
     // Always surface the child's streams — never swallow them. In JSON
     // mode rustup's stdout would land in the payload's stream, so it is
     // forwarded to stderr there instead.
