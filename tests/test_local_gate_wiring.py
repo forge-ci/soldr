@@ -867,3 +867,19 @@ def test_fleet_evidence_dumps_are_not_tracked(tmp_path: Path) -> None:
             check=True,
         )
     assert listing.read_text(encoding="utf-8").strip() == ""
+
+
+# soldr#4775: the `rust` lane (ci/push_rust_lint.py) lints every declared
+# target, including windows-msvc and darwin. A second lane re-running serial
+# Clippy/Dylint for those targets into the default target/ only duplicated
+# that work from a cold tree, so `--lane all` must lint each target once.
+def test_no_lane_duplicates_the_rust_lane_target_lints() -> None:
+    for check in GATE.checks():
+        if check.lane == "rust":
+            continue
+        lints = {"clippy", "dylint"} & set(check.argv)
+        assert not lints, check.name
+        assert not any(arg.endswith("cross_dylint.py") for arg in check.argv), (
+            check.name
+        )
+    assert "cross" not in GATE.LANES
