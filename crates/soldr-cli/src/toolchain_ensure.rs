@@ -88,8 +88,15 @@ pub(crate) struct SmokeVerify {
 pub(crate) async fn run_toolchain_ensure(
     json: bool,
     target: Option<String>,
+    overrides: EnsureOverrides,
 ) -> Result<i32, SoldrError> {
     let started = Instant::now();
+    // soldr#4845: an explicit channel governs the whole run. rustup and
+    // soldr's resolvers rank `RUSTUP_TOOLCHAIN` above `rust-toolchain.toml`,
+    // so the installs, the std checks and the smoke verify all follow it.
+    if let Some(channel) = overrides.channel.as_deref() {
+        std::env::set_var(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR, channel);
+    }
 
     // soldr#2892: in `--json` this process's stdout IS the payload, and the
     // installer children below inherit it. They did, and rustup's stdout
@@ -118,6 +125,7 @@ pub(crate) async fn run_toolchain_ensure(
             let workspace_root = std::env::current_dir().map_err(SoldrError::from)?;
             // soldr#3633: nearest pin in cwd or ancestors, like cargo/rustup.
             crate::core::read_rust_toolchain_manifest_from_ancestors(&workspace_root)
+                .map(|manifest| overrides.apply(manifest))
         },
         prepare: &run_prepare_inner,
         smoke: &run_smoke_verify,
@@ -130,6 +138,42 @@ pub(crate) async fn run_toolchain_ensure(
         },
     };
     run_ensure_pipeline(json, started, bootstrap, &steps, &mut std::io::stdout())
+}
+
+/// What the caller asked `ensure` for on the command line (soldr#4845), on
+/// top of whatever `rust-toolchain.toml` declares. setup-soldr passes these
+/// so it no longer runs rustup itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct EnsureOverrides {
+    pub channel: Option<String>,
+    pub profile: Option<String>,
+    pub components: Vec<String>,
+    pub rust_targets: Vec<String>,
+}
+
+impl EnsureOverrides {
+    /// `manifest` with the overrides applied: channel and profile replace,
+    /// components and targets are added (no duplicates, manifest order
+    /// first). With no overrides the manifest is returned unchanged.
+    pub(crate) fn apply(&self, mut manifest: RustToolchainManifest) -> RustToolchainManifest {
+        if self.channel.is_some() {
+            manifest.channel.clone_from(&self.channel);
+        }
+        if self.profile.is_some() {
+            manifest.profile.clone_from(&self.profile);
+        }
+        let extend = |declared: &mut Option<Vec<String>>, extra: &[String]| {
+            for value in extra {
+                let list = declared.get_or_insert_with(Vec::new);
+                if !list.contains(value) {
+                    list.push(value.clone());
+                }
+            }
+        };
+        extend(&mut manifest.components, &self.components);
+        extend(&mut manifest.targets, &self.rust_targets);
+        manifest
+    }
 }
 
 type PrepareFn<'a> =
@@ -410,6 +454,47 @@ fn emit_human(output: &ToolchainEnsureOutput) {
 
 #[cfg(test)]
 mod tests {
+    /// soldr#4845: command-line overrides on top of the manifest.
+    #[test]
+    fn overrides_replace_channel_and_profile_and_add_components_and_targets() {
+        use super::EnsureOverrides;
+        use crate::core::RustToolchainManifest;
+        let manifest = RustToolchainManifest {
+            channel: Some("1.90.0".to_string()),
+            components: Some(vec!["clippy".to_string()]),
+            ..RustToolchainManifest::default()
+        };
+        assert_eq!(
+            EnsureOverrides::default().apply(manifest.clone()).channel,
+            manifest.channel
+        );
+        let applied = EnsureOverrides {
+            channel: Some("nightly-2026-08-15".to_string()),
+            profile: Some("minimal".to_string()),
+            components: vec!["clippy".to_string(), "rustfmt".to_string()],
+            rust_targets: vec!["wasm32-unknown-unknown".to_string()],
+        }
+        .apply(manifest);
+        assert_eq!(applied.channel.as_deref(), Some("nightly-2026-08-15"));
+        assert_eq!(applied.profile.as_deref(), Some("minimal"));
+        assert_eq!(
+            applied.components,
+            Some(vec!["clippy".to_string(), "rustfmt".to_string()])
+        );
+        assert_eq!(
+            applied.targets,
+            Some(vec!["wasm32-unknown-unknown".to_string()])
+        );
+        // No manifest at all: the flags alone declare the toolchain.
+        let bare = EnsureOverrides {
+            channel: Some("1.94.1".to_string()),
+            ..EnsureOverrides::default()
+        }
+        .apply(RustToolchainManifest::default());
+        assert_eq!(bare.channel.as_deref(), Some("1.94.1"));
+        assert_eq!(bare.components, None);
+    }
+
     use super::*;
     use serde_json::Value;
 

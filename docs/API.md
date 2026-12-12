@@ -1795,6 +1795,8 @@ soldr toolchain install   # rustup toolchain install <channel> --profile minimal
 soldr toolchain prepare   # install + component add + target add + cargo install for [soldr.plugins]
 soldr toolchain ensure    # bootstrap rustup if missing, run `prepare`, smoke-verify (cargo/rustc --version)
 soldr toolchain ensure --json  # same, but emit a stable JSON payload (schema_version: 1)
+soldr toolchain ensure --channel <C> [--profile <P>] [--component <N>]... [--rust-target <TRIPLE>]...
+                          # same, for a toolchain named on the command line (soldr#4845)
 soldr toolchain link --shim-dir <path> [--json] [--force]  # write PATH shim files (issue #407 Phase 3)
 soldr toolchain doctor [--json]   # run env-detection probes (musl-cc, shared target/) (issue #407 Phase 4)
 soldr toolchain homes [--json]    # print the resolved rustup/cargo homes, their origins and config problems (soldr#4844)
@@ -1871,6 +1873,14 @@ build tools are still provisioned under `--allow-unpinned` /
 and reports it separately as `provision_ms`.
 
 #### `soldr toolchain ensure`
+
+Flags (soldr#4845) declare the toolchain on the command line, on top of
+`rust-toolchain.toml` or without one: `--channel <C>` replaces the manifest's
+channel and governs the whole run (it is exported as `RUSTUP_TOOLCHAIN`);
+`--profile <P>` replaces the profile used for a toolchain install;
+`--component <N>` and `--rust-target <TRIPLE>` are repeatable and are added to
+the manifest's lists. `--target <T>` keeps its meaning: the native cross
+toolchain for `soldr cc --target`. The JSON payload is unchanged.
 
 One-shot "make sure this host can build" verb (issue #407 Phase 2):
 

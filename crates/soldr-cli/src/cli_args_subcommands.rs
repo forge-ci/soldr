@@ -154,6 +154,23 @@ pub(crate) enum ToolchainSubcommand {
         /// it under the additive `build_tools.cross` key (soldr#3806).
         #[arg(long, value_name = "TARGET")]
         target: Option<String>,
+        /// Ensure this channel instead of the one `rust-toolchain.toml`
+        /// declares, or when there is no manifest (soldr#4845). The rest of
+        /// the run resolves tools from it.
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
+        /// rustup profile for a toolchain install (`minimal`, `default`,
+        /// `complete`); overrides the manifest's.
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
+        /// Component to ensure in addition to the manifest's. Repeatable.
+        #[arg(long = "component", value_name = "COMPONENT")]
+        components: Vec<String>,
+        /// Rust target triple whose standard library to ensure, in addition
+        /// to the manifest's. Repeatable. Distinct from `--target`, which
+        /// provisions the native cross toolchain.
+        #[arg(long = "rust-target", value_name = "TRIPLE")]
+        rust_targets: Vec<String>,
     },
     /// Write PATH shim files into `--shim-dir` so a child process that
     /// resolves `cargo` / `rustfmt` / `clippy-driver` / `rustc` /
