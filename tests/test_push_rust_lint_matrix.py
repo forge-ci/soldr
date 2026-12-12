@@ -1,0 +1,136 @@
+"""soldr#4779: the orthogonal ./push Clippy matrix keeps every target covered."""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+from conftest import load_script_module
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "x86_64-unknown-linux-gnu"
+WORKSPACE_ALL = ("--workspace", "--all-targets")
+WORKSPACE_LIB_BINS = ("--workspace", "--lib", "--bins")
+PLATFORM = ("-p", "soldr-platform", "--lib")
+
+
+def _runner(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    return load_script_module(ROOT / "ci" / "push_rust_lint.py")
+
+
+def _declared_targets() -> list[str]:
+    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["workspace"]["metadata"]["soldr"]["targets"]
+
+
+def _clippy_scope_by_target(checks) -> dict[str, tuple[str, ...]]:
+    scopes: dict[str, tuple[str, ...]] = {}
+    for check in checks:
+        if check.tool != "clippy":
+            continue
+        args = check.command[3 : check.command.index("--")]
+        scope = tuple(
+            arg
+            for index, arg in enumerate(args)
+            if arg != "--target" and (index == 0 or args[index - 1] != "--target")
+        )
+        for target in check.batch_targets or (check.target,):
+            assert target not in scopes, f"{target} linted twice"
+            scopes[target] = scope
+    return scopes
+
+
+def test_every_declared_target_keeps_clippy_coverage(monkeypatch):
+    runner = _runner(monkeypatch)
+    targets = _declared_targets()
+    checks = list(runner.rust_lint_commands(targets, HOST, full=False, changed=[]))
+    scopes = _clippy_scope_by_target(checks)
+    assert sorted(scopes) == sorted(targets)
+    assert scopes == {
+        "x86_64-unknown-linux-gnu": WORKSPACE_ALL,
+        "x86_64-pc-windows-msvc": WORKSPACE_ALL,
+        "aarch64-unknown-linux-musl": WORKSPACE_LIB_BINS,
+        "aarch64-apple-darwin": WORKSPACE_LIB_BINS,
+        "x86_64-pc-windows-gnu": WORKSPACE_LIB_BINS,
+        "aarch64-unknown-linux-gnu": PLATFORM,
+        "x86_64-unknown-linux-musl": PLATFORM,
+        "x86_64-apple-darwin": PLATFORM,
+        "aarch64-pc-windows-msvc": PLATFORM,
+    }
+    # Five full-workspace passes span the ABI axes: x86_64 and aarch64,
+    # glibc and musl (aarch64 musl also has c_char = u8), MSVC and GNU Windows,
+    # and Darwin.
+    full_workspace = {t for t, scope in scopes.items() if "--workspace" in scope}
+    assert full_workspace == {
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-gnu",
+    }
+
+
+def test_platform_only_linux_targets_share_one_batch(monkeypatch):
+    runner = _runner(monkeypatch)
+    checks = list(
+        runner.rust_lint_commands(_declared_targets(), HOST, full=False, changed=[])
+    )
+    batches = [c for c in checks if c.tool == "clippy" and c.batch_targets]
+    assert [(c.target, c.batch_targets) for c in batches] == [
+        (
+            "linux-batch-platform",
+            ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
+        )
+    ]
+
+
+def test_kernal_api_changes_widen_the_platform_only_passes(monkeypatch):
+    runner = _runner(monkeypatch)
+    targets = _declared_targets()
+    for changed in (["_vender/kernal-api/src/lib.rs"], None):
+        scopes = _clippy_scope_by_target(
+            runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
+        )
+        assert scopes["aarch64-pc-windows-msvc"] == (
+            *PLATFORM,
+            "-p",
+            "kernal-api",
+            "--lib",
+        )
+    narrow = _clippy_scope_by_target(
+        runner.rust_lint_commands(
+            targets, HOST, full=False, changed=["crates/soldr-cli/src/lib.rs"]
+        )
+    )
+    assert narrow["aarch64-pc-windows-msvc"] == PLATFORM
+
+
+def test_full_sweep_lints_the_whole_workspace_on_every_target(monkeypatch):
+    runner = _runner(monkeypatch)
+    targets = _declared_targets()
+    scopes = _clippy_scope_by_target(
+        runner.rust_lint_commands(targets, HOST, full=True, changed=[])
+    )
+    assert sorted(scopes) == sorted(targets)
+    assert set(scopes.values()) == {WORKSPACE_ALL}
+
+
+def test_select_checks_uses_the_matrix_unless_full_is_requested(monkeypatch):
+    runner = _runner(monkeypatch)
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_FULL", raising=False)
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
+    targets = _declared_targets()
+    matrix = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
+    assert _clippy_scope_by_target(matrix.checks)["x86_64-apple-darwin"] == PLATFORM
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_FULL", "1")
+    full = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
+    assert _clippy_scope_by_target(full.checks)["x86_64-apple-darwin"] == WORKSPACE_ALL
+
+
+def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):
+    runner = _runner(monkeypatch)
+    assert (
+        runner.clippy_scope("riscv64gc-unknown-linux-gnu", HOST, False, [])
+        == WORKSPACE_ALL
+    )

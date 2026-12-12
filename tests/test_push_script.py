@@ -275,6 +275,7 @@ def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
 def test_a_skipped_cross_dylint_also_skips_the_linux_dylint_batch(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
     monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_FULL", "1")
     runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
     host = "x86_64-unknown-linux-gnu"
     linux = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
