@@ -8,6 +8,7 @@ configuration, so the call only spawned ~35 Cargo processes per Dylint run.
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 LIB_RS = Path(__file__).parents[1] / "dylints" / "soldr_dylints" / "src" / "lib.rs"
@@ -34,3 +35,11 @@ def test_no_lint_reads_dylint_configuration() -> None:
         if pattern.search(_code(path.read_text(encoding="utf-8")))
     ]
     assert offenders == []
+
+
+def test_lint_library_is_optimized() -> None:
+    # The late passes walk every expression of every checked crate; an -O0
+    # build made them the slow part of a warm Dylint run (soldr#4776).
+    manifest = LIB_RS.parents[1] / "Cargo.toml"
+    profile = tomllib.loads(manifest.read_text(encoding="utf-8"))["profile"]["release"]
+    assert int(profile["opt-level"]) >= 2

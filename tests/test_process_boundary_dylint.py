@@ -58,7 +58,7 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         encoding="utf-8"
     )
     assert "[profile.release]" in dylint_manifest
-    assert "opt-level = 0" in dylint_manifest
+    assert "opt-level = 2" in dylint_manifest
     assert "lto = false" in dylint_manifest
 
     for manifest_path in (ROOT / "dylints").glob("*/Cargo.toml"):
