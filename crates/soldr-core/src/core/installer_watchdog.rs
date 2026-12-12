@@ -8,6 +8,7 @@
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -168,15 +169,59 @@ pub fn run_installer_command(
     phase: &str,
     config: InstallerWatchdogConfig,
 ) -> Result<ExitStatus, SoldrError> {
+    run_installer_command_with_stderr_tail(command, context, phase, config)
+        .map(|(status, _)| status)
+}
+
+/// How much of the installer's stderr [`run_installer_command_with_stderr_tail`] keeps.
+const STDERR_TAIL_BYTES: usize = 16 * 1024;
+
+/// [`run_installer_command`], also returning the end of the installer's
+/// stderr (soldr#4841). Output is still forwarded live; the tail lets a
+/// caller tell a transient failure (a download that could not be renamed, a
+/// dropped connection) from one that a retry cannot fix.
+pub fn run_installer_command_with_stderr_tail(
+    command: &mut Command,
+    context: &str,
+    phase: &str,
+    config: InstallerWatchdogConfig,
+) -> Result<(ExitStatus, String), SoldrError> {
+    let tail = Arc::new(Mutex::new(Vec::new()));
     match run_installer_command_inner(
         command,
         context,
         phase,
         config,
         InstallerCommandMode::Forward,
+        Some(&tail),
     )? {
-        InstallerCommandResult::Forward(status) => Ok(status),
+        InstallerCommandResult::Forward(status) => {
+            let bytes = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
+            Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+        }
         InstallerCommandResult::Captured(_) => unreachable!("forwarding mode must not capture"),
+    }
+}
+
+/// Forwards to `inner` and keeps the last [`STDERR_TAIL_BYTES`] written.
+struct TailWriter<W> {
+    inner: W,
+    tail: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<W: Write> Write for TailWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        if let Ok(mut tail) = self.tail.lock() {
+            tail.extend_from_slice(&bytes[..written]);
+            let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+            tail.drain(..excess);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -200,6 +245,7 @@ pub fn run_installer_command_output(
         phase,
         config,
         InstallerCommandMode::Capture,
+        None,
     )? {
         InstallerCommandResult::Captured(output) => Ok(output),
         InstallerCommandResult::Forward(_) => unreachable!("capture mode must not forward"),
@@ -234,6 +280,7 @@ fn run_installer_command_inner(
     phase: &str,
     config: InstallerWatchdogConfig,
     mode: InstallerCommandMode,
+    stderr_tail: Option<&Arc<Mutex<Vec<u8>>>>,
 ) -> Result<InstallerCommandResult, SoldrError> {
     configure_installer_process_tree(command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -246,7 +293,9 @@ fn run_installer_command_inner(
     };
     let (progress_tx, progress_rx) = mpsc::channel();
     let readers = match mode {
-        InstallerCommandMode::Forward => installer_forwarding_readers(&mut child, &progress_tx),
+        InstallerCommandMode::Forward => {
+            installer_forwarding_readers(&mut child, &progress_tx, stderr_tail)
+        }
         InstallerCommandMode::Capture => InstallerPipeReaders::Capture {
             stdout: child
                 .stdout
@@ -289,6 +338,7 @@ fn run_installer_command_inner(
 fn installer_forwarding_readers(
     child: &mut Child,
     progress_tx: &mpsc::Sender<()>,
+    stderr_tail: Option<&Arc<Mutex<Vec<u8>>>>,
 ) -> InstallerPipeReaders {
     // soldr#2304 x soldr#2554: machine-readable verbs (env --json) set the
     // internal quiet marker; child installer output must not corrupt their
@@ -317,10 +367,21 @@ fn installer_forwarding_readers(
         ChildStdoutRoute::Stdout => tee_pipe_async(pipe, std::io::stdout(), progress_tx.clone()),
     });
     let stderr_reader = child.stderr.take().map(|pipe| {
-        if suppress {
-            tee_pipe_async(pipe, std::io::sink(), progress_tx.clone())
+        let terminal: Box<dyn Write + Send> = if suppress {
+            Box::new(std::io::sink())
         } else {
-            tee_pipe_async(pipe, std::io::stderr(), progress_tx.clone())
+            Box::new(std::io::stderr())
+        };
+        match stderr_tail {
+            Some(tail) => tee_pipe_async(
+                pipe,
+                TailWriter {
+                    inner: terminal,
+                    tail: Arc::clone(tail),
+                },
+                progress_tx.clone(),
+            ),
+            None => tee_pipe_async(pipe, terminal, progress_tx.clone()),
         }
     });
     InstallerPipeReaders::Forward {

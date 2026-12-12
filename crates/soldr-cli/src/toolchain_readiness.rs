@@ -37,7 +37,9 @@
 //! and explicit recovery command.
 
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
-use crate::core::{run_installer_command, InstallerWatchdogConfig, SoldrError, SoldrPaths};
+use crate::core::{
+    run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
+};
 use std::path::{Path, PathBuf};
 
 pub(crate) const TOOLCHAIN_CHANNEL_MANIFEST: &str = "lib/rustlib/multirust-channel-manifest.toml";
@@ -285,24 +287,25 @@ fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Resu
             )
         }
         ToolchainReadiness::Partial(missing) => {
+            let directory = rustup_home
+                .join("toolchains")
+                .join(toolchain_dir_name(channel, host));
             if std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
                 .is_some_and(|home| !home.is_empty())
             {
-                let directory = rustup_home
-                    .join("toolchains")
-                    .join(toolchain_dir_name(channel, host));
                 return Err(shared_home_partial_toolchain_error(
                     channel, &directory, missing,
                 ));
             }
-            if !crate::core::quiet::diagnostics_suppressed() {
-                eprintln!(
-                    "soldr: pinned toolchain {channel} is partially installed \
-                     (no rustc — an earlier install was interrupted); \
-                     reinstalling it (soldr#2618); missing {}",
-                    missing.paths().join(", ")
-                );
-            }
+            refuse_unowned_toolchain(channel, &directory)?;
+            // Loud by design: Soldr is about to replace a toolchain
+            // (soldr#3815, soldr#4841).
+            eprintln!(
+                "soldr: pinned toolchain {channel} at {} is defective ({}); \
+                 reinstalling it under the rustup home lock",
+                directory.display(),
+                describe_defects(&directory, missing),
+            );
             // Best-effort cleanup: the partial directory is unusable, and
             // leaving it makes rustup skip the reinstall.
             let _ = run_pinned_rustup(
@@ -310,13 +313,105 @@ fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Resu
                 &["toolchain", "uninstall", channel],
                 "toolchain-repair",
             );
-            run_pinned_rustup(
-                rustup_home,
-                &["toolchain", "install", channel],
-                "toolchain-install",
-            )
+            let declared = declared_install_args();
+            let mut install = vec!["toolchain", "install", channel];
+            install.extend(declared.iter().map(String::as_str));
+            run_pinned_rustup(rustup_home, &install, "toolchain-install")?;
+            match probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep) {
+                ToolchainReadiness::Ready => Ok(()),
+                ToolchainReadiness::Missing => Err(SoldrError::Other(format!(
+                    "rustup reported success reinstalling {channel}, but {} does not exist",
+                    directory.display()
+                ))),
+                ToolchainReadiness::Partial(still) => Err(SoldrError::Other(format!(
+                    "toolchain {channel} at {} is still defective after a reinstall ({}). \
+                     Remove that directory and run `soldr toolchain install`.",
+                    directory.display(),
+                    describe_defects(&directory, still),
+                ))),
+            }
         }
     }
+}
+
+/// `--component` / `--target` flags for everything the project's
+/// `rust-toolchain.toml` declares, so a repair reinstall restores them.
+fn declared_install_args() -> Vec<String> {
+    let manifest = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::core::read_rust_toolchain_manifest_from_ancestors(&cwd).ok());
+    let Some(manifest) = manifest else {
+        return Vec::new();
+    };
+    let flagged = |flag: &str, values: Option<Vec<String>>| {
+        values
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(move |value| [flag.to_owned(), value])
+            .collect::<Vec<_>>()
+    };
+    let mut args = flagged("--component", manifest.components);
+    args.extend(flagged("--target", manifest.targets));
+    args
+}
+
+/// The named defects of `directory`, for messages: the verifier's list, or
+/// the evidence paths when the only problem is the host standard library.
+fn describe_defects(directory: &Path, missing: MissingToolchainEvidence) -> String {
+    let mut named: Vec<String> = verify_toolchain_dir(directory, VerifyDepth::Deep)
+        .iter()
+        .take(5)
+        .map(ToString::to_string)
+        .collect();
+    if missing.host_std {
+        named.push("missing host standard library".to_owned());
+    }
+    if named.is_empty() {
+        return format!("missing {}", missing.paths().join(", "));
+    }
+    named.join("; ")
+}
+
+/// A linked toolchain or a mounted read-only lower is not Soldr's to
+/// replace: fail closed, naming it (soldr#4841).
+fn refuse_unowned_toolchain(channel: &str, directory: &Path) -> Result<(), SoldrError> {
+    let linked =
+        std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.file_type().is_symlink());
+    let lower = directory
+        .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+        .is_file();
+    if !linked && !lower {
+        return Ok(());
+    }
+    let target = std::fs::read_link(directory).unwrap_or_else(|_| directory.to_path_buf());
+    Err(SoldrError::Other(format!(
+        "Rust toolchain {channel} at {} is a {} toolchain and is defective. Soldr never \
+         modifies it; repair or rebuild {} and retry.",
+        directory.display(),
+        if lower { "read-only lower" } else { "linked" },
+        target.display(),
+    )))
+}
+
+/// Whether a failed rustup run is worth one retry (soldr#4841): a download
+/// rustup could not move into place, or a network-class failure.
+pub(crate) fn is_transient_rustup_failure(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    [
+        "could not rename",
+        "could not download",
+        "failed to download",
+        "error sending request",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "timed out",
+        "temporary failure in name resolution",
+        "dns error",
+        "unexpected eof",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
 }
 
 /// Whether a toolchain `rustup toolchain list` reports as installed is really
@@ -407,12 +502,13 @@ fn shared_home_partial_toolchain_error(
 ) -> SoldrError {
     let manager = ["rust", "up"].concat();
     SoldrError::Other(format!(
-        "Rust toolchain {channel} is partial at {}: missing {}. This is caller-selected \
+        "Rust toolchain {channel} is partial at {}: missing {} ({}). This is caller-selected \
          RUSTUP_HOME state, so Soldr will not uninstall or reinstall it automatically. \
          Run `soldr {manager} toolchain uninstall {channel}` then `soldr toolchain install`, \
          or repair that exact directory with your toolchain manager before retrying.",
         directory.display(),
         missing.paths().join(", "),
+        describe_defects(directory, missing),
     ))
 }
 
@@ -441,16 +537,32 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
     command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);
     crate::core::suppress_windows_console_window(&mut command);
     let context = format!("rustup {}", full_args.join(" "));
-    let status = run_installer_command(
-        &mut command,
-        &context,
-        kind,
-        InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
-    )?;
-    if !status.success() {
+    let mut run = || {
+        run_installer_command_with_stderr_tail(
+            &mut command,
+            &context,
+            kind,
+            InstallerWatchdogConfig::from_env(crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR),
+        )
+    };
+    let (status, stderr) = run()?;
+    if status.success() {
+        return Ok(());
+    }
+    // One retry, still under the caller's home lock, and only for a failure
+    // a second attempt can plausibly fix (soldr#4841).
+    if !is_transient_rustup_failure(&stderr) {
         return Err(SoldrError::Other(format!("{context} exited with {status}")));
     }
-    Ok(())
+    eprintln!("soldr: {context} failed with a transient error ({status}); retrying once");
+    let (status, _) = run()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(SoldrError::Other(format!(
+            "{context} exited with {status} (after one retry)"
+        )))
+    }
 }
 
 #[cfg(test)]
