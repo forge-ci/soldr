@@ -5,6 +5,8 @@
 
 use super::zccache_embedded_process_tests::{bounded_output, CompilerProbeOutput};
 use super::*;
+use crate::test_support::EnvVarGuard;
+use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 fn shutdown_report(
     pending_writes_drained: bool,
@@ -608,4 +610,59 @@ fn embedded_checkpoint_sync_disables_barriers_only_for_durability_none() {
     assert!(!embedded_checkpoint_sync_for(DurabilityMode::None));
     assert!(embedded_checkpoint_sync_for(DurabilityMode::AsyncOnExit));
     assert!(embedded_checkpoint_sync_for(DurabilityMode::Strict));
+}
+
+#[test]
+fn soldr_zccache_service_wires_soldr_durability_to_checkpoint_sync() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _zccache_durability = EnvVarGuard::remove("ZCCACHE_DURABILITY");
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let daemon = test_daemon_identity();
+
+    let none_sync = {
+        let _soldr_durability = EnvVarGuard::set("SOLDR_DURABILITY", "none");
+        let none_paths = SoldrPaths::with_root(temp.path().join("durability-none"));
+        rt.block_on(async {
+            let none_svc = SoldrZccacheService::start(&none_paths, &daemon)
+                .await
+                .expect("start service with SOLDR_DURABILITY=none");
+            let sync = none_svc.checkpoint_sync();
+            none_svc
+                .shutdown(ShutdownMode::Graceful)
+                .await
+                .expect("shutdown none");
+            sync
+        })
+    };
+
+    let default_sync = {
+        let _soldr_durability = EnvVarGuard::remove("SOLDR_DURABILITY");
+        let default_paths = SoldrPaths::with_root(temp.path().join("durability-default"));
+        rt.block_on(async {
+            let default_svc = SoldrZccacheService::start(&default_paths, &daemon)
+                .await
+                .expect("start service with default durability");
+            let sync = default_svc.checkpoint_sync();
+            default_svc
+                .shutdown(ShutdownMode::Graceful)
+                .await
+                .expect("shutdown default");
+            sync
+        })
+    };
+
+    assert!(
+        !none_sync,
+        "SOLDR_DURABILITY=none must disable embedded zccache checkpoint_sync even when ZCCACHE_DURABILITY is unset"
+    );
+    assert!(
+        default_sync,
+        "default SOLDR_DURABILITY must keep embedded zccache checkpoint_sync enabled"
+    );
 }

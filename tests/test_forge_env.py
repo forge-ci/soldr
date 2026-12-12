@@ -114,7 +114,10 @@ def _assert_cache_gates(github_env: Path, *, restores: bool, saves: bool) -> Non
     for name in ACTIONS_CACHE_STEPS:
         body = _step_body(workflow, name)
         is_restore = name.startswith("Restore")
-        gate = "FORGE_SEED_FROM_ACTIONS" if is_restore else "FORGE_SAVE_TO_ACTIONS"
+        if is_restore:
+            gate = "FORGE_SEED_ZCCACHE" if "Tier-2" in name else "FORGE_SEED_DYLINT"
+        else:
+            gate = "FORGE_SAVE_TO_ACTIONS"
         if_line = next(
             line.strip() for line in body.splitlines() if line.strip().startswith("if:")
         )
@@ -209,6 +212,8 @@ def test_trusted_push_on_leased_dell_cold_and_warm(
         f"FORGE_CACHE_ROOT={expected_root}",
         "FORGE_CACHE_WARM=0",
         "FORGE_COOK=on",
+        "FORGE_SEED_ZCCACHE=1",
+        "FORGE_SEED_DYLINT=1",
         "FORGE_SEED_FROM_ACTIONS=1",
         "FORGE_SAVE_TO_ACTIONS=0",
         "FORGE_REASON=node-runner-slot-trusted",
@@ -217,9 +222,15 @@ def test_trusted_push_on_leased_dell_cold_and_warm(
     ]
     _assert_cache_gates(github_env, restores=True, saves=False)
 
-    # Populate both Dylint trees and release with success -> next run is warm.
+    # Populate both Dylint trees and Tier-2 zccache store, then release with success
+    # -> next run is warm for both layers.
     _populate_dylint_workspace(ws)
     assert mod.attach_dylint(rt, ws) is True
+    zccache_store = (
+        expected_root / "cache" / "zccache" / "daemon-state" / "embedded-v1" / "v1"
+    )
+    zccache_store.mkdir(parents=True)
+    (zccache_store / "index.entries").write_bytes(b"warm")
     mod.release(rt, success=True)
 
     github_env.write_text("", encoding="utf-8")
@@ -229,6 +240,8 @@ def test_trusted_push_on_leased_dell_cold_and_warm(
     assert warm_env["FORGE_CACHE_MODE"] == "node"
     assert warm_env["FORGE_CACHE_WARM"] == "1"
     assert warm_env["FORGE_COOK"] == "on"
+    assert warm_env["FORGE_SEED_ZCCACHE"] == "0"
+    assert warm_env["FORGE_SEED_DYLINT"] == "0"
     assert warm_env["FORGE_SEED_FROM_ACTIONS"] == "0"
     assert warm_env["FORGE_SAVE_TO_ACTIONS"] == "0"
     _assert_cache_gates(github_env, restores=False, saves=False)
@@ -532,6 +545,8 @@ def test_hosted_main_push_uses_actions_cache_with_cook_off(
         f"FORGE_CACHE_ROOT={expected_root}",
         "FORGE_CACHE_WARM=0",
         "FORGE_COOK=off",
+        "FORGE_SEED_ZCCACHE=1",
+        "FORGE_SEED_DYLINT=1",
         "FORGE_SEED_FROM_ACTIONS=1",
         "FORGE_SAVE_TO_ACTIONS=1",
         "FORGE_REASON=hosted-github",
@@ -1039,6 +1054,169 @@ def test_relative_actions_cache_stage_and_attach_roundtrip(tmp_path: Path) -> No
         mod.attach_restored(ws, link_cache, "tier-2")
 
 
+def test_cancelled_job_with_populated_zccache_store_does_not_reseed_zccache(
+    tmp_path: Path,
+) -> None:
+    """soldr#4741: Tier-2 zccache warmth is independent of Dylint .warm."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-1",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef"]',
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    rt1, ws1 = tmp_path / "rt1", tmp_path / "ws1"
+    contract1 = mod.probe(env, "x86_64-unknown-linux-gnu", rt1, ws1)
+    assert contract1.cache_mode == "node"
+    assert contract1.seed_zccache is True
+    assert contract1.seed_dylint is True
+
+    # Simulate zccache populating daemon-state during the job, then job cancelled
+    # without Dylint .warm ever being sealed.
+    store = Path(contract1.cache_root) / "cache" / "zccache" / "daemon-state"
+    (store / "embedded-v1" / "v1.15.29").mkdir(parents=True)
+    (store / "embedded-v1" / "v1.15.29" / "index.entries").write_bytes(b"warm-index")
+    mod.release(rt1, success=False, env={**env, "FORGE_JOB_STATUS": "cancelled"})
+
+    github_env.write_text("", encoding="utf-8")
+    rt2, ws2 = tmp_path / "rt2", tmp_path / "ws2"
+    contract2 = mod.probe(env, "x86_64-unknown-linux-gnu", rt2, ws2)
+    got = _read_kv(github_env)
+    assert contract2.cache_mode == "node"
+    assert contract2.seed_zccache is False
+    assert contract2.seed_dylint is True
+    assert contract2.seed_from_actions is True
+    assert got["FORGE_SEED_ZCCACHE"] == "0"
+    assert got["FORGE_SEED_DYLINT"] == "1"
+    assert got["FORGE_SEED_FROM_ACTIONS"] == "1"
+
+
+def test_cancelled_job_preserves_valid_dylint_warm_seal(tmp_path: Path) -> None:
+    """soldr#4741: a cancelled/timed-out job preserves .warm if Dylint trees are intact."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-2",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef"]',
+        "FORGE_REPO_CACHE": "1",
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    rt1, ws1 = tmp_path / "rt1", tmp_path / "ws1"
+    contract1 = mod.probe(env, "x86_64-unknown-linux-gnu", rt1, ws1)
+    _populate_dylint_workspace(ws1)
+    assert mod.attach_dylint(rt1, ws1) is True
+    store = (
+        Path(contract1.cache_root) / "cache" / "zccache" / "daemon-state" / "objects"
+    )
+    store.mkdir(parents=True)
+    (store / "blob.bin").write_bytes(b"ok")
+    mod.release(rt1, success=True)
+
+    # Job 2 starts warm, then times out / cancels without invalidating Dylint trees.
+    rt2, ws2 = tmp_path / "rt2", tmp_path / "ws2"
+    github_env.write_text("", encoding="utf-8")
+    contract2 = mod.probe(env, "x86_64-unknown-linux-gnu", rt2, ws2)
+    assert contract2.cache_warm is True
+    assert contract2.seed_dylint is False
+    assert contract2.seed_zccache is False
+    assert contract2.seed_from_actions is False
+    mod.release(rt2, success=False, env={**env, "FORGE_JOB_STATUS": "cancelled"})
+
+    # Job 3 must still see a warm slot instead of cascading into a cold-cache storm.
+    rt3, ws3 = tmp_path / "rt3", tmp_path / "ws3"
+    github_env.write_text("", encoding="utf-8")
+    contract3 = mod.probe(env, "x86_64-unknown-linux-gnu", rt3, ws3)
+    got3 = _read_kv(github_env)
+    assert contract3.cache_warm is True
+    assert contract3.seed_dylint is False
+    assert contract3.seed_zccache is False
+    assert contract3.seed_from_actions is False
+    assert got3["FORGE_CACHE_WARM"] == "1"
+    assert got3["FORGE_SEED_DYLINT"] == "0"
+    assert got3["FORGE_SEED_ZCCACHE"] == "0"
+    assert got3["FORGE_SEED_FROM_ACTIONS"] == "0"
+
+
+def test_attach_tier2_refuses_to_overwrite_populated_node_cache_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#4741: attach --layer tier-2 must never wipe a populated daemon-state."""
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_root = tmp_path / "node-slot" / "host-ci"
+    existing_store = (
+        cache_root / "cache" / "zccache" / "daemon-state" / "embedded-v1" / "v1"
+    )
+    existing_store.mkdir(parents=True)
+    existing_index = existing_store / "index.entries"
+    existing_index.write_text("warm-node-store", encoding="utf-8")
+
+    staged = (
+        ws
+        / mod.ACTIONS_CACHE_STAGE_ROOT
+        / "zccache-daemon-state"
+        / "embedded-v1"
+        / "v1"
+    )
+    staged.mkdir(parents=True)
+    (staged / "index.entries").write_text("stale-actions-fallback", encoding="utf-8")
+
+    def forbid_copytree(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError(
+            "shutil.copytree must not overwrite populated daemon-state"
+        )
+
+    monkeypatch.setattr(mod.shutil, "copytree", forbid_copytree)
+    assert mod.attach_restored(ws, cache_root, "tier-2") is False
+    out = capsys.readouterr().out
+    assert "skipping" in out.lower()
+    assert existing_index.read_text(encoding="utf-8") == "warm-node-store"
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+
+
+def test_zccache_store_populated_ignores_empty_and_runtime_files(
+    tmp_path: Path,
+) -> None:
+    """soldr#4741: empty dirs, staging, and locks/sockets are not a warm store."""
+    mod = _load_script()
+    store = tmp_path / "daemon-state"
+    assert mod._zccache_store_populated(store) is False
+
+    (store / "embedded-v1" / "staging").mkdir(parents=True)
+    (store / "embedded-v1" / "staging" / "index.entries").write_bytes(b"tmp")
+    (store / "embedded-v1" / "daemon.sock").write_bytes(b"")
+    (store / "embedded-v1" / ".active.lock").write_bytes(b"")
+    assert mod._zccache_store_populated(store) is False
+
+    (store / "embedded-v1" / "index.bin").write_bytes(b"populated")
+    assert mod._zccache_store_populated(store) is True
+
+
 def test_dell_main_freshness_probe_reports_missing_exact_entries(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1155,8 +1333,14 @@ def test_build_and_test_workflow_reads_only_forge_env_contract() -> None:
     assert workflow.index(probe_step) < workflow.index("Setup pinned soldr toolchain")
     assert workflow.index("Setup pinned soldr toolchain") < workflow.index(domain)
     assert (
-        "if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_FROM_ACTIONS == '1'"
-        in attach
+        "if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_DYLINT == '1'" in attach
+    )
+    assert "if: env.FORGE_SEED_ZCCACHE == '1'" in _step_body(
+        workflow, "Attach restored Tier-2 zccache object store (soldr#4442)"
+    )
+    assert "if: env.FORGE_SEED_DYLINT == '1'" in _step_body(
+        workflow,
+        "Attach restored Dylint driver and prepared-plan marker (soldr#4442)",
     )
     assert "forge_env.py attach --layer dylint-trees" in attach
     assert workflow.index(ACTIONS_CACHE_STEPS[2]) < workflow.index(attach)

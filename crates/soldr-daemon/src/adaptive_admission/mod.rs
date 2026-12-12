@@ -135,25 +135,76 @@ fn memory_headroom_reason(available: u64, is_cgroup: bool) -> Cow<'static, str> 
     ))
 }
 
-/// Pure policy. Limits are in codegen-equivalent slots.
-fn admission(target: Target, signals: Option<HostPressure>, history: History) -> Decision {
-    let keep = |slots, reason| Decision {
+fn keep_decision(slots: usize, reason: &'static str) -> Decision {
+    Decision {
         slots,
         reason: Cow::Borrowed(reason),
         report_constraint: false,
-    };
+    }
+}
+
+fn memory_constrained_decision(slots: usize, available: u64, is_cgroup: bool) -> Decision {
+    Decision {
+        slots,
+        reason: memory_headroom_reason(available, is_cgroup),
+        report_constraint: true,
+    }
+}
+
+/// Regime 1 (soldr#4740): recovery toward `startup_floor` when throttled below
+/// floor. Gated ONLY on memory headroom and memory PSI clearing — never blocked
+/// by host I/O PSI or `cpu_busy` — so a transient memory blip cannot latch at 1.
+fn recover_toward_floor(
+    slots: usize,
+    startup_floor: usize,
+    slots_max: usize,
+    available: u64,
+    growth_min: u64,
+    signals: HostPressure,
+) -> Decision {
+    let cgroup_memory_pressure = signals
+        .cgroup_memory
+        .is_some_and(|psi| psi.at_least(4.0, 1.0));
+    if cgroup_memory_pressure || signals.memory.at_least(4.0, 1.0) {
+        let reason = if cgroup_memory_pressure {
+            "cgroup memory PSI"
+        } else {
+            "host memory PSI"
+        };
+        let mut decision = keep_decision(slots.saturating_sub((slots / 4).max(1)).max(1), reason);
+        decision.report_constraint = true;
+        return decision;
+    }
+    let cgroup_memory_busy = signals
+        .cgroup_memory
+        .is_some_and(|psi| psi.at_least(1.0, 0.25));
+    if !cgroup_memory_busy && !signals.memory.at_least(1.0, 0.25) {
+        if available < growth_min {
+            return memory_constrained_decision(slots, available, signals.available_is_cgroup);
+        }
+        let next = (slots + (slots / 4).max(1)).min(startup_floor);
+        if next > slots_max {
+            return memory_constrained_decision(slots_max, available, signals.available_is_cgroup);
+        }
+        return keep_decision(next, "memory headroom recovered toward floor");
+    }
+    keep_decision(slots, "within hysteresis band")
+}
+
+/// Pure policy. Limits are in codegen-equivalent slots.
+fn admission(target: Target, signals: Option<HostPressure>, history: History) -> Decision {
     if !target.adaptive() {
-        return keep(target.startup_floor(), "fixed compile budget");
+        return keep_decision(target.startup_floor(), "fixed compile budget");
     }
     let slots = history.slots.clamp(1, target.ceiling);
     let Some(signals) = signals else {
-        return keep(
+        return keep_decision(
             slots.min(target.startup_floor()),
             "host telemetry unavailable",
         );
     };
     let Some(available) = signals.available_bytes else {
-        return keep(
+        return keep_decision(
             slots.min(target.startup_floor()),
             "memory headroom unavailable",
         );
@@ -162,11 +213,8 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     let critical = GIB.max(memory_limit / 20);
     let growth_min = (2 * GIB).max(memory_limit.saturating_mul(15) / 100);
     let slots_max = memory_slots_max(target, available, memory_limit);
-    let memory_constrained = |slots| Decision {
-        slots,
-        reason: memory_headroom_reason(available, signals.available_is_cgroup),
-        report_constraint: true,
-    };
+    let memory_constrained =
+        |slots| memory_constrained_decision(slots, available, signals.available_is_cgroup);
 
     if available < critical {
         return memory_constrained(1);
@@ -175,13 +223,30 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         return memory_constrained(slots_max);
     }
     if history.dwell < Duration::from_secs(5) {
-        return keep(slots, "minimum dwell");
+        return keep_decision(slots, "minimum dwell");
     }
 
+    let startup_floor = target.startup_floor();
+    if slots < startup_floor {
+        return recover_toward_floor(
+            slots,
+            startup_floor,
+            slots_max,
+            available,
+            growth_min,
+            signals,
+        );
+    }
+
+    // Regime 2: at or above startup_floor — burst toward ceiling with full
+    // CPU + I/O + memory PSI hysteresis.
     let cgroup_memory_pressure = signals
         .cgroup_memory
         .is_some_and(|psi| psi.at_least(4.0, 1.0));
     let memory_pressure = cgroup_memory_pressure || signals.memory.at_least(4.0, 1.0);
+    let cgroup_memory_busy = signals
+        .cgroup_memory
+        .is_some_and(|psi| psi.at_least(1.0, 0.25));
     let saturation = if cgroup_memory_pressure {
         Some("cgroup memory PSI")
     } else if signals.memory.at_least(4.0, 1.0) {
@@ -194,21 +259,20 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        // Memory pressure can throttle below the CPU topology floor down to 1
-        // slot; CPU/I/O saturation floors at the topology default (or keeps the
-        // current memory-throttled slot count if already below floor).
         let floor = if memory_pressure {
             1
         } else {
             target.floor.min(slots)
         };
-        let mut decision = keep(slots.saturating_sub((slots / 4).max(1)).max(floor), reason);
+        let mut decision =
+            keep_decision(slots.saturating_sub((slots / 4).max(1)).max(floor), reason);
         decision.report_constraint = memory_pressure;
         return decision;
     }
 
     if signals.cpu_busy < 72.0
         && !signals.cpu.at_least(15.0, 1.0)
+        && !cgroup_memory_busy
         && !signals.memory.at_least(1.0, 0.25)
         && !signals.io.at_least(5.0, 1.0)
     {
@@ -219,9 +283,9 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         if next > slots_max {
             return memory_constrained(slots_max);
         }
-        return keep(next, "CPU and memory headroom and low PSI");
+        return keep_decision(next, "CPU and memory headroom and low PSI");
     }
-    keep(slots, "within hysteresis band")
+    keep_decision(slots, "within hysteresis band")
 }
 
 pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool {

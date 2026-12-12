@@ -226,11 +226,11 @@ impl HostResourceSnapshot {
             let Some((ceiling, current)) = ceiling.zip(memory.current) else {
                 continue;
             };
-            let inactive = read_text(ancestor.join("memory.stat"))
+            let reclaimable = read_text(ancestor.join("memory.stat"))
                 .as_deref()
-                .and_then(inactive_file)
+                .and_then(reclaimable_file_cache)
                 .unwrap_or(0);
-            let headroom = ceiling.saturating_sub(current.saturating_sub(inactive));
+            let headroom = ceiling.saturating_sub(current.saturating_sub(reclaimable));
             tightest = Some(tightest.map_or(headroom, |prev| prev.min(headroom)));
         }
         tightest
@@ -266,7 +266,7 @@ impl CgroupMemory {
             current: read_u64(dir.join("memory.current")),
             inactive_file: read_text(dir.join("memory.stat"))
                 .as_deref()
-                .and_then(inactive_file),
+                .and_then(reclaimable_file_cache),
             limit,
             unbounded,
         }
@@ -313,6 +313,37 @@ fn inactive_file(raw: &str) -> Option<u64> {
         (fields.next()? == "inactive_file").then_some(())?;
         fields.next()?.parse().ok()
     })
+}
+
+/// Clean reclaimable page cache from cgroup v2 `memory.stat` (soldr#4740).
+///
+/// Uses `file - file_dirty - file_writeback` when `file` is present so clean
+/// reclaimable `active_file` counts as headroom while `anon`, `file_dirty`,
+/// and `file_writeback` remain charged as used. Falls back to `inactive_file`
+/// when `file` is absent.
+fn reclaimable_file_cache(raw: &str) -> Option<u64> {
+    let mut file = None;
+    let mut file_dirty = 0u64;
+    let mut file_writeback = 0u64;
+    let mut inactive = None;
+    for line in raw.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(name), Some(value)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let Ok(bytes) = value.parse::<u64>() else {
+            continue;
+        };
+        match name {
+            "file" => file = Some(bytes),
+            "file_dirty" => file_dirty = bytes,
+            "file_writeback" => file_writeback = bytes,
+            "inactive_file" => inactive = Some(bytes),
+            _ => {}
+        }
+    }
+    file.map(|bytes| bytes.saturating_sub(file_dirty.saturating_add(file_writeback)))
+        .or(inactive)
 }
 
 fn total_oom_kills(raw: &str) -> Option<u64> {
@@ -414,5 +445,62 @@ mod snapshot_tests {
         let headroom = HostResourceSnapshot::ancestor_headroom_at(&leaf, root.path());
         // 12 GiB - (9 GiB - 1 GiB) = 4 GiB.
         assert_eq!(headroom, Some(4 * 1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn admission_memory_counts_clean_active_file_as_headroom_and_charges_dirty_and_anon() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("cgroup root");
+        let slice = root.path().join("gh.slice");
+        let leaf = slice.join("job.scope");
+        std::fs::create_dir_all(&leaf).unwrap();
+
+        // 16 GiB limit, 14 GiB charged: 3 GiB anon + 11 GiB file
+        // (9 GiB active_file + 2 GiB inactive_file), with 1 GiB dirty + 512 MiB writeback.
+        // Clean reclaimable file = 11 GiB - 1.5 GiB = 9.5 GiB -> used = 4.5 GiB -> headroom = 11.5 GiB.
+        std::fs::write(slice.join("memory.max"), format!("{}\n", 16 * GIB)).unwrap();
+        std::fs::write(slice.join("memory.current"), format!("{}\n", 14 * GIB)).unwrap();
+        std::fs::write(
+            slice.join("memory.stat"),
+            format!(
+                "anon {}\nfile {}\nactive_file {}\ninactive_file {}\nfile_dirty {}\nfile_writeback {}\n",
+                3 * GIB,
+                11 * GIB,
+                9 * GIB,
+                2 * GIB,
+                GIB,
+                512 * MIB,
+            ),
+        )
+        .unwrap();
+        std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        std::fs::write(leaf.join("memory.current"), format!("{}\n", GIB)).unwrap();
+
+        let snap = HostResourceSnapshot::read_admission_memory_at(
+            Some(&leaf),
+            root.path(),
+            Some("MemAvailable: 67108864 kB\n"),
+        );
+        let expected_headroom = 16 * GIB - (14 * GIB - (11 * GIB - GIB - 512 * MIB));
+        assert_eq!(snap.cgroup_headroom(), Some(expected_headroom));
+        assert_eq!(
+            snap.effective_available_memory_bytes(),
+            Some(expected_headroom)
+        );
+
+        // When `file` is absent from memory.stat, fall back to `inactive_file`.
+        std::fs::write(
+            slice.join("memory.stat"),
+            format!("anon {}\ninactive_file {}\n", 3 * GIB, 2 * GIB),
+        )
+        .unwrap();
+        let fallback = HostResourceSnapshot::read_admission_memory_at(
+            Some(&leaf),
+            root.path(),
+            Some("MemAvailable: 67108864 kB\n"),
+        );
+        assert_eq!(fallback.cgroup_headroom(), Some(4 * GIB));
     }
 }

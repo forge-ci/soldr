@@ -18,7 +18,11 @@ Contract (``FORGE_ENV_VERSION=1``):
   FORGE_CACHE_WARM         ``1`` when the node slot's Dylint inventory matches
                            ``.warm``, ``0`` otherwise
   FORGE_COOK               ``on`` iff ``FORGE_CACHE_MODE == "node"``, else ``off``
-  FORGE_SEED_FROM_ACTIONS  ``1`` when Actions cache restore should run, else ``0``
+  FORGE_SEED_ZCCACHE       ``1`` when Tier-2 zccache Actions restore should run,
+                           else ``0``
+  FORGE_SEED_DYLINT        ``1`` when Dylint Actions restore should run, else ``0``
+  FORGE_SEED_FROM_ACTIONS  ``1`` when either ``FORGE_SEED_ZCCACHE`` or
+                           ``FORGE_SEED_DYLINT`` is ``1``, else ``0``
   FORGE_SAVE_TO_ACTIONS    ``1`` when Actions cache save should run, else ``0``
   FORGE_REASON             Machine-readable reason for the chosen contract
 
@@ -70,6 +74,8 @@ CONTRACT_ENV_KEYS: tuple[str, ...] = (
     "FORGE_CACHE_ROOT",
     "FORGE_CACHE_WARM",
     "FORGE_COOK",
+    "FORGE_SEED_ZCCACHE",
+    "FORGE_SEED_DYLINT",
     "FORGE_SEED_FROM_ACTIONS",
     "FORGE_SAVE_TO_ACTIONS",
     "FORGE_REASON",
@@ -83,6 +89,8 @@ CONTRACT_OUTPUT_KEYS: tuple[str, ...] = (
     "FORGE_CACHE_MODE",
     "FORGE_CACHE_WARM",
     "FORGE_COOK",
+    "FORGE_SEED_ZCCACHE",
+    "FORGE_SEED_DYLINT",
     "FORGE_SEED_FROM_ACTIONS",
     "FORGE_SAVE_TO_ACTIONS",
     "FORGE_REASON",
@@ -147,6 +155,8 @@ class ForgeContract:
     cache_root: str
     cache_warm: bool
     cook: CookMode
+    seed_zccache: bool
+    seed_dylint: bool
     seed_from_actions: bool
     save_to_actions: bool
     reason: str
@@ -161,6 +171,8 @@ class ForgeContract:
             EnvEntry("FORGE_CACHE_ROOT", self.cache_root),
             EnvEntry("FORGE_CACHE_WARM", "1" if self.cache_warm else "0"),
             EnvEntry("FORGE_COOK", self.cook),
+            EnvEntry("FORGE_SEED_ZCCACHE", "1" if self.seed_zccache else "0"),
+            EnvEntry("FORGE_SEED_DYLINT", "1" if self.seed_dylint else "0"),
             EnvEntry("FORGE_SEED_FROM_ACTIONS", "1" if self.seed_from_actions else "0"),
             EnvEntry("FORGE_SAVE_TO_ACTIONS", "1" if self.save_to_actions else "0"),
             EnvEntry("FORGE_REASON", self.reason),
@@ -390,6 +402,38 @@ def _discard_tree(path: Path) -> None:
         print(f"::warning::forge_env: could not remove {path}: {exc}")
 
 
+ZCCACHE_INDEX_FILES = frozenset({"index.entries", "index.bin"})
+ZCCACHE_DATA_DIRS = frozenset({"objects", "blobs"})
+ZCCACHE_RUNTIME_FILES = frozenset({"lock", "pid"})
+ZCCACHE_RUNTIME_SUFFIXES = (".lock", ".sock", ".socket", ".pid")
+
+
+def _is_zccache_runtime_file(name: str) -> bool:
+    return name in ZCCACHE_RUNTIME_FILES or name.endswith(ZCCACHE_RUNTIME_SUFFIXES)
+
+
+def _zccache_store_populated(path: Path) -> bool:
+    """Return True iff ``daemon-state`` holds persisted zccache index/object data."""
+    if path.is_symlink() or not path.is_dir():
+        return False
+    try:
+        for root_str, dirs, files in os.walk(path):
+            dirs[:] = [name for name in dirs if name != "staging"]
+            rel_parts = Path(root_str).relative_to(path).parts
+            in_data_tree = any(
+                part in ZCCACHE_DATA_DIRS or part.startswith("embedded-")
+                for part in rel_parts
+            )
+            for filename in files:
+                if _is_zccache_runtime_file(filename):
+                    continue
+                if filename in ZCCACHE_INDEX_FILES or in_data_tree:
+                    return True
+        return False
+    except OSError:
+        return False
+
+
 def _dir_is_populated(path: Path) -> bool:
     """Return True iff ``path`` is a real directory containing at least one file."""
     if path.is_symlink() or not path.is_dir():
@@ -482,6 +526,8 @@ def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) ->
         slot = Path(state.read_text(encoding="utf-8").strip())
         restored_root = workspace / "target" / "dylint"
         if not reuse:
+            # Replacing Dylint trees invalidates any prior seal until release(success=True).
+            (slot / WARM).unlink(missing_ok=True)
             # soldr#4661: if either restored tree is missing/empty, drop both
             # rather than persisting an asymmetric libraries+empty-target pair.
             both_populated = all(
@@ -511,10 +557,11 @@ def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) ->
 
 def _reuse_dylint(slot: Path, runner_temp: Path, workspace: Path) -> bool:
     warm = _dylint_cache_hit(slot)
-    # A build can modify the trees. Only successful jobs may seal them again.
-    (slot / WARM).unlink(missing_ok=True)
     if warm and attach_dylint(runner_temp, workspace, reuse=True):
         return True
+    # Only drop .warm when the inventory check failed or attach failed; intact
+    # trees remain sealed across cancelled/timed-out jobs (soldr#4741).
+    (slot / WARM).unlink(missing_ok=True)
     for tree in DYLINT_TREES:
         path = workspace / "target" / "dylint" / tree
         if path.is_symlink():
@@ -688,6 +735,7 @@ def _safe_error_contract(
     print(
         f"::warning::forge_env: probe failed ({exc}); using hosted-safe contract ({reason})"
     )
+    seed = cache_mode == "actions"
     return ForgeContract(
         version=CONTRACT_VERSION,
         forge_ci=False,
@@ -697,10 +745,31 @@ def _safe_error_contract(
         cache_root=cache_root,
         cache_warm=False,
         cook="off",
-        seed_from_actions=(cache_mode == "actions"),
+        seed_zccache=seed,
+        seed_dylint=seed,
+        seed_from_actions=seed,
         save_to_actions=False,
         reason=reason,
     )
+
+
+@dataclass(frozen=True)
+class SeedFlags:
+    zccache: bool
+    dylint: bool
+
+
+def _resolve_seed_flags(
+    cache_mode: CacheMode, domain: Path, *, dylint_warm: bool
+) -> SeedFlags:
+    if cache_mode == "node":
+        zccache_warm = _zccache_store_populated(
+            domain / "cache" / "zccache" / "daemon-state"
+        )
+        return SeedFlags(zccache=not zccache_warm, dylint=not dylint_warm)
+    if cache_mode == "actions":
+        return SeedFlags(zccache=True, dylint=True)
+    return SeedFlags(zccache=False, dylint=False)
 
 
 def _probe_impl(
@@ -774,9 +843,8 @@ def _probe_impl(
             base_reason = f"fallback-{slot_acq.reason}"
 
     cook: CookMode = "on" if cache_mode == "node" else "off"
-    seed_from_actions = (cache_mode == "actions") or (
-        cache_mode == "node" and not cache_warm
-    )
+    seed = _resolve_seed_flags(cache_mode, domain, dylint_warm=cache_warm)
+    seed_from_actions = seed.zccache or seed.dylint
     is_pr = env.get("GITHUB_EVENT_NAME", "").strip() == "pull_request"
     save_to_actions = (cache_mode == "actions") and (trust != "fork") and (not is_pr)
 
@@ -789,6 +857,8 @@ def _probe_impl(
         cache_root=str(domain),
         cache_warm=cache_warm,
         cook=cook,
+        seed_zccache=seed.zccache,
+        seed_dylint=seed.dylint,
         seed_from_actions=seed_from_actions,
         save_to_actions=save_to_actions,
         reason=base_reason,
@@ -1043,6 +1113,11 @@ def attach_restored(
         src = stage_root / mapping.stage_rel
         dst = cache_root / mapping.cache_rel
         if src.is_dir() and not src.is_symlink():
+            if layer == "tier-2" and _zccache_store_populated(dst):
+                print(
+                    f"forge_env: skipping tier-2 attach; {dst} is already populated (soldr#4741)"
+                )
+                continue
             if layer == "tier-2" and zccache_versions:
                 _prune_report(src, zccache_versions, "before adopt")
             if _adopt_directory(src, dst):
@@ -1166,6 +1241,10 @@ def release(
                         pending.replace(slot / WARM)
                     finally:
                         pending.unlink(missing_ok=True)
+        elif not success and (slot / WARM).is_file() and not _dylint_cache_hit(slot):
+            # Preserve .warm when Dylint trees remained intact across a
+            # cancelled/timed-out job, but drop it if the run mutated/cleared them.
+            (slot / WARM).unlink(missing_ok=True)
     finally:
         shutil.rmtree(slot / LEASE, ignore_errors=True)
         attached.unlink(missing_ok=True)
