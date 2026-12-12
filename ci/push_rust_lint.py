@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -350,6 +350,13 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     return first_failure
 
 
+def isolated_cache_root(env: Mapping[str, str], base_target_dir: Path) -> Path | None:
+    """Private SOLDR_CACHE_DIR for a source-built soldr, or None if caller set one."""
+    if env.get("SOLDR_CACHE_DIR", "").strip():
+        return None
+    return base_target_dir / "lint-targets" / "soldr-root"
+
+
 def _source_soldr(host: str, target_dir: Path) -> Path:
     # A published Soldr may predate target-scoped preparation for batches.
     subprocess.run(
@@ -424,11 +431,15 @@ def run_rust_lint() -> int:
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
         soldr_bin = str(source)
         _PREPARE_SOLDR_BIN = soldr_bin
-        # Shut down the bootstrap daemon and retire its broker before switching
-        # to the source-built soldr so the new daemon can acquire exclusive
-        # state.sqlite3 ownership without broker or daemon skew.
-        subprocess.run(["soldr", "cache", "shutdown"], check=False)
-        subprocess.run([soldr_bin, "broker", "remove"], check=False)
+        # soldr#4757: the source-built soldr must never claim the user's
+        # ~/.soldr (one daemon owns a root at a time; a 0.9.67 build there
+        # locks out every installed 0.9.66 build on the host mid-build). Give
+        # it a private root under the target dir unless the caller chose one,
+        # and never shut down or remove the ambient daemon/broker.
+        isolated = isolated_cache_root(os.environ, base_target_dir)
+        if isolated is not None:
+            isolated.mkdir(parents=True, exist_ok=True)
+            os.environ["SOLDR_CACHE_DIR"] = str(isolated)
         checks = tuple(
             replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
         )
