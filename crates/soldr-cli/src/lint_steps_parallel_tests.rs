@@ -258,7 +258,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
     let started = Instant::now();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
-        safety.lock().unwrap().take();
+        safety.lock().unwrap_or_else(|e| e.into_inner()).take();
     });
     let mut children = [0, 1].map(|_| AttestationChild {
         command: Command::new(&executable),
@@ -287,10 +287,10 @@ fn attestation_runs_cross_target_steps_concurrently() {
             let mut child = spawn_guarded(&mut command).unwrap();
             let stdin = child.stdin.take();
             if index == 0 {
-                *blocker.lock().unwrap() = stdin;
+                *blocker.lock().unwrap_or_else(|e| e.into_inner()) = stdin;
             } else {
                 second_launch = Some(started.elapsed());
-                blocker.lock().unwrap().take();
+                blocker.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
             Ok(RunningStep {
                 index,
