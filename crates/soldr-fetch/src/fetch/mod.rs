@@ -983,19 +983,6 @@ async fn try_embedded_manifest_v6(
     }))
 }
 
-// Attempt to resolve `(repo, tag)` for the current target via soldr's
-// published asset index on the `manifest` branch.
-//
-// Returns:
-//   * `Ok(Some(FetchResult))` — manifest hit, sha256 verified,
-//     download + extract succeeded. The caller short-circuits.
-//   * `Ok(None)` — manifest miss (no matching entry, manifest empty,
-//     manifest disabled, parse failure, network failure). The caller
-//     falls through to the live GitHub Releases API.
-//   * `Err(_)` — manifest hit but sha256 verification or download
-//     failed. This is a hard error — falling back to the live API
-//     would mask a tampered manifest entry. Same trust posture as
-//     `apple_sdk` / `zig`.
 include!("manifest_resolution.rs");
 #[cfg(test)]
 #[path = "mod_tests.rs"]
