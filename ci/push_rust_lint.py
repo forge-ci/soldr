@@ -167,6 +167,30 @@ def rust_lint_commands(
             yield RustLintCheck("dylint", target, (*dylint, "--target", target))
 
 
+def check_cost_rank(check: RustLintCheck, host: str) -> int:
+    """Lower runs earlier: the longest checks must not start last (soldr#4779).
+
+    Before, every Clippy check queued ahead of every Dylint check, so the
+    host Dylint (one of the two longest passes) began only after the cheap
+    `-p soldr-platform` Clippy passes had taken the workers.
+    """
+    if check.target == host:
+        return 0  # host --all-targets Clippy and the host Dylint
+    if check.tool == "clippy" and "--all-targets" in check.command:
+        return 1  # e.g. x86_64-pc-windows-msvc, full workspace + tests
+    if check.tool == "dylint":
+        return 2
+    if "--workspace" in check.command:
+        return 3  # --lib --bins full-workspace passes
+    return 4  # -p soldr-platform passes
+
+
+def longest_first(
+    checks: tuple[RustLintCheck, ...], host: str
+) -> tuple[RustLintCheck, ...]:
+    return tuple(sorted(checks, key=lambda check: check_cost_rank(check, host)))
+
+
 def select_checks(
     targets: list[str],
     host: str,
@@ -180,6 +204,7 @@ def select_checks(
     checks = tuple(
         rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
     )
+    checks = longest_first(checks, host)
     if os.environ.get("SOLDR_PUSH_RUST_LINT_NO_SKIP", "").strip() in {
         "1",
         "true",

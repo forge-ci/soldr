@@ -134,3 +134,36 @@ def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):
         runner.clippy_scope("riscv64gc-unknown-linux-gnu", HOST, False, [])
         == WORKSPACE_ALL
     )
+
+
+def test_longest_checks_queue_first(monkeypatch):
+    runner = _runner(monkeypatch)
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_FULL", raising=False)
+    monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
+    plan = runner.select_checks(
+        _declared_targets(), HOST, ROOT, ["crates/soldr-platform/src/lib.rs"]
+    )
+    order = [(check.tool, check.target) for check in plan.checks]
+    # The host Clippy and host Dylint start before any cross-target check,
+    # then the Windows MSVC --all-targets Clippy, then every Dylint, and the
+    # cheap -p soldr-platform passes last.
+    assert order[:3] == [
+        ("clippy", HOST),
+        ("dylint", HOST),
+        ("clippy", "x86_64-pc-windows-msvc"),
+    ]
+    ranks = [runner.check_cost_rank(check, HOST) for check in plan.checks]
+    assert ranks == sorted(ranks)
+    first_platform = next(
+        index
+        for index, check in enumerate(plan.checks)
+        if "soldr-platform" in check.command
+    )
+    assert all(
+        check.tool == "clippy" and "soldr-platform" in check.command
+        for check in plan.checks[first_platform:]
+    )
+    assert (
+        max(index for index, check in enumerate(plan.checks) if check.tool == "dylint")
+        < first_platform
+    )

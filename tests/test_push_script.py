@@ -156,11 +156,12 @@ def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
     )
     assert plan.skip_reason is not None
     assert plan.skipped_count == 2
+    # Longest first (soldr#4779): both host passes, then the matrix passes.
     assert [(c.tool, c.target) for c in plan.checks] == [
         ("clippy", host),
-        ("clippy", windows),
-        ("clippy", mac),
         ("dylint", host),
+        ("clippy", mac),
+        ("clippy", windows),
     ]
 
     full = runner.select_checks(
@@ -285,8 +286,8 @@ def test_a_skipped_cross_dylint_also_skips_the_linux_dylint_batch(monkeypatch):
     )
     assert [(c.tool, c.target) for c in plan.checks] == [
         ("clippy", host),
-        ("clippy", "linux-batch"),
         ("dylint", host),
+        ("clippy", "linux-batch"),
     ]
     assert plan.skipped_count == 1
 
