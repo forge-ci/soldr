@@ -9,8 +9,10 @@ Cargo's own fingerprints. Sessions of the two binaries are interleaved
 
 Scenarios, in order, sharing one cache root per session:
 
-``daemon-cold-start``
-    ``soldr daemon start`` against the empty root, then stop.
+``first-compile``
+    ``soldr cargo check`` of a one-file fixture crate against the empty root.
+    The first cacheable compile is what brings the broker and daemon up
+    (soldr#2424), so its wall time is the cold-start cost a real build pays.
 ``clippy-cold``
     ``soldr cargo clippy -p <package>`` with an empty cache.
 ``clippy-warm``
@@ -58,7 +60,7 @@ from typing import Callable, Iterable, Sequence
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SCENARIOS: tuple[str, ...] = (
-    "daemon-cold-start",
+    "first-compile",
     "clippy-cold",
     "clippy-warm",
     "dylint-after-clippy",
@@ -169,10 +171,28 @@ class ScenarioResult:  # pylint: disable=too-many-instance-attributes
     load_1m: float
 
 
-def scenario_argv(soldr: str, scenario: str, package: str) -> list[list[str]]:
+def write_first_compile_fixture(directory: Path) -> Path:
+    """A one-file library crate; returns its manifest path."""
+    (directory / "src").mkdir(parents=True, exist_ok=True)
+    manifest = directory / "Cargo.toml"
+    manifest.write_text(
+        '[package]\nname = "fleet-bench-first-compile"\nversion = "0.0.0"\n'
+        'edition = "2021"\n\n[workspace]\n',
+        encoding="utf-8",
+    )
+    (directory / "src" / "lib.rs").write_text(
+        "pub fn answer() -> u32 {\n    42\n}\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def scenario_argv(
+    soldr: str, scenario: str, package: str, fixture: Path | None = None
+) -> list[list[str]]:
     """The command lines one scenario runs, in order."""
-    if scenario == "daemon-cold-start":
-        return [[soldr, "daemon", "start"]]
+    if scenario == "first-compile":
+        manifest = fixture or Path("first-compile-fixture") / "Cargo.toml"
+        return [[soldr, "cargo", "check", "--manifest-path", str(manifest)]]
     if scenario in ("clippy-cold", "clippy-warm"):
         return [[soldr, "cargo", "clippy", "-p", package]]
     if scenario == "dylint-after-clippy":
@@ -236,6 +256,7 @@ def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
     package: str,
     env: dict[str, str],
     log_dir: Path,
+    fixture: Path | None = None,
 ) -> ScenarioResult:
     """Run one scenario, capturing its output to a log file."""
     load = os.getloadavg()[0]
@@ -244,7 +265,7 @@ def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
     user = system = peak = 0.0
     log_path = log_dir / f"{label}-run{run}-{scenario}.log"
     with log_path.open("w", encoding="utf-8") as log:
-        for argv in scenario_argv(soldr, scenario, package):
+        for argv in scenario_argv(soldr, scenario, package, fixture):
             log.write(f"$ {' '.join(argv)}\n")
             log.flush()
             code, cmd_user, cmd_sys, cmd_peak = _run_measured(argv, env, log)
@@ -282,6 +303,7 @@ def run_session(  # pylint: disable=too-many-arguments
     """All scenarios for one binary, sharing one private cache root."""
     session_dir = Path(tempfile.mkdtemp(prefix=f"{label}-run{run}-", dir=work_dir))
     cache_dir = session_dir / "soldr-cache"
+    fixture = write_first_compile_fixture(session_dir / "first-compile-fixture")
     results: list[ScenarioResult] = []
     try:
         for index, scenario in enumerate(SCENARIOS):
@@ -296,17 +318,9 @@ def run_session(  # pylint: disable=too-many-arguments
                     package=package,
                     env=env,
                     log_dir=log_dir,
+                    fixture=fixture,
                 )
             )
-            if scenario == "daemon-cold-start":
-                subprocess.run(  # pylint: disable=subprocess-run-check
-                    [soldr, "daemon", "stop"],
-                    cwd=REPO_ROOT,
-                    env=env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=120,
-                )
     finally:
         subprocess.run(  # pylint: disable=subprocess-run-check
             [soldr, "daemon", "stop"],

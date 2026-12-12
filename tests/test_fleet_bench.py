@@ -168,3 +168,22 @@ def test_measured_run_reports_the_childs_own_cpu_and_exit(tmp_path: Path) -> Non
     assert code == 3
     assert user + system > 0
     assert peak > 0
+
+
+def test_no_scenario_pre_starts_the_daemon_or_broker() -> None:
+    # soldr#2424: the first cacheable compile starts the daemon; a benchmark
+    # that runs `soldr daemon start` measures a path real builds never take.
+    for scenario in fleet_bench.SCENARIOS:
+        for argv in fleet_bench.scenario_argv("/x/soldr", scenario, "soldr-core"):
+            assert argv[1:3] not in (["daemon", "start"], ["broker", "start"])
+
+
+def test_first_compile_checks_the_fixture_crate(tmp_path: Path) -> None:
+    manifest = fleet_bench.write_first_compile_fixture(tmp_path / "fx")
+    assert manifest.is_file()
+    assert (tmp_path / "fx" / "src" / "lib.rs").is_file()
+    assert "[workspace]" in manifest.read_text(encoding="utf-8")
+    argv = fleet_bench.scenario_argv(
+        "/x/soldr", "first-compile", "soldr-core", manifest
+    )
+    assert argv == [["/x/soldr", "cargo", "check", "--manifest-path", str(manifest)]]
