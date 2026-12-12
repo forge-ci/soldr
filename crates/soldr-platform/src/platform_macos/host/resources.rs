@@ -20,11 +20,10 @@ pub fn physical_cores() -> Option<usize> {
 /// restricted CPU affinity.
 fn detect_cores() -> Option<usize> {
     let output = crate::platform::wait::output_for(
-        std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "hw.physicalcpu"]),
+        std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.physicalcpu"]),
         crate::platform::wait::PROBE,
     )
-        .ok()?;
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -151,11 +150,10 @@ fn available_bytes(page_counts: [u64; 4], page_size: u64) -> Option<u64> {
 /// subprocess could not be run.
 pub fn process_rss_bytes(pid: u32) -> Option<u64> {
     let output = crate::platform::wait::output_for(
-        std::process::Command::new("/bin/ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()]),
+        std::process::Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]),
         crate::platform::wait::PROBE,
     )
-        .ok()?;
+    .ok()?;
     if !output.status.success() {
         return None;
     }

@@ -27,12 +27,20 @@ use crate::dylint_toolchain_readiness::{
 use crate::toolchain_readiness::TOOLCHAIN_CHANNEL_MANIFEST;
 use crate::{apply_implicit_toolchain_homes, resolve_toolchain_binary_for_channel};
 
+#[path = "dylint_toolchain_compiler.rs"]
+mod compiler;
+
+use compiler::{
+    observe_compiler, observe_compiler_binary, observe_compiler_host,
+    observe_compiler_verbose_output, parse_compiler_host, parse_compiler_verbose,
+};
+
 #[path = "dylint_toolchain_marker.rs"]
 mod marker;
 
-use marker::write_prepared_marker;
+use marker::{prepared_marker_path, write_prepared_marker};
 #[cfg(test)]
-use marker::write_prepared_marker_at;
+use marker::{sanitize_marker_key, write_prepared_marker_at};
 
 pub(crate) const TOOLCHAIN_ENV_VAR: &str = "SOLDR_DYLINT_TOOLCHAIN";
 pub(crate) const COMPILER_RELEASE_ENV_VAR: &str = "SOLDR_DYLINT_RUSTC_RELEASE";
@@ -189,7 +197,7 @@ pub(crate) const DYLINT_LINK_COPY_LIBRARY_ENV_VAR: &str = "DYLINT_LINK_ENABLE_CO
 pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
         .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
     else {
         return Ok(());
     };
@@ -203,7 +211,7 @@ pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), Sol
 pub(crate) fn clear_success_marker() -> Result<(), SoldrError> {
     let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
         .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
     else {
         return Ok(());
     };
@@ -292,35 +300,66 @@ async fn resolve_plan_inner(
         return Ok(plan.with_provenance(requested.provenance));
     }
     let paths = crate::core::SoldrPaths::new()?;
-    let bytes = crate::fetch::fetch_verified_catalogue_asset(
-        &paths,
-        "zackees",
-        "soldr-toolchain",
-        "assets",
-        MAP_ASSET,
-    )
-    .await?;
     let plan = if let Some(channel) = requested.channel.as_deref().filter(|c| is_dated_nightly(c)) {
-        let plan = match select_explicit_from_map(&bytes, channel) {
-            Ok(plan) => plan,
-            Err(map_error) => {
-                if let Some(plan) = plan_from_installed_explicit_nightly(channel)? {
-                    plan
-                } else if install_explicit_if_unmapped {
-                    install_and_observe_explicit_nightly(channel)?
-                } else {
-                    return Err(map_error);
-                }
-            }
-        };
-        plan.with_provenance(requested.provenance)
+        // The channel is already named, so the version map is only an
+        // identity shortcut: a catalogue that lacks the map (or is
+        // unreachable) must not block a lint library that declares its own
+        // nightly (soldr#2945).
+        let map = crate::fetch::fetch_verified_catalogue_asset(
+            &paths,
+            "zackees",
+            "soldr-toolchain",
+            "assets",
+            MAP_ASSET,
+        )
+        .await;
+        plan_for_declared_nightly(
+            channel,
+            map,
+            plan_from_installed_explicit_nightly,
+            install_explicit_if_unmapped.then_some(install_and_observe_explicit_nightly),
+        )?
+        .with_provenance(requested.provenance)
     } else {
+        let bytes = crate::fetch::fetch_verified_catalogue_asset(
+            &paths,
+            "zackees",
+            "soldr-toolchain",
+            "assets",
+            MAP_ASSET,
+        )
+        .await?;
         // No tier named a nightly outright, so the channel that comes back is
         // the map's own choice, whatever the Rust version was derived from.
         let version = requested_rust_version(requested.channel.as_deref())?;
         select_from_map(&bytes, &version)?.with_provenance(ChannelProvenance::VersionMap)
     };
     Ok(plan)
+}
+
+/// Resolve the identity of a nightly the precedence chain already named.
+///
+/// The map is consulted first because it avoids a rustc probe, but a missing
+/// or unreachable map is tolerated: the installed toolchain (or, when allowed,
+/// a fresh install) answers instead. The map error is surfaced only when
+/// neither fallback can.
+fn plan_for_declared_nightly(
+    channel: &str,
+    map: Result<Vec<u8>, SoldrError>,
+    installed: impl FnOnce(&str) -> Result<Option<DylintToolchainPlan>, SoldrError>,
+    install: Option<impl FnOnce(&str) -> Result<DylintToolchainPlan, SoldrError>>,
+) -> Result<DylintToolchainPlan, SoldrError> {
+    let map_error = match map.and_then(|bytes| select_explicit_from_map(&bytes, channel)) {
+        Ok(plan) => return Ok(plan),
+        Err(error) => error,
+    };
+    if let Some(plan) = installed(channel)? {
+        return Ok(plan);
+    }
+    match install {
+        Some(install) => install(channel),
+        None => Err(map_error),
+    }
 }
 
 /// Reuse the compiler identity the environment already carries, but only when
@@ -483,33 +522,6 @@ pub(crate) fn is_fully_qualified_nightly(channel: &str) -> bool {
         .strip_prefix("nightly-")
         .and_then(|value| value.get(10..))
         .is_some_and(|suffix| suffix.starts_with('-') && suffix.len() > 1)
-}
-
-/// `<soldr_root>/dylint/prepared/<PREPARE_MARKER_SCHEMA>/<sanitized version>.identity`
-fn prepared_marker_path(base_dir: &Path, version: &str) -> PathBuf {
-    base_dir
-        .join("dylint")
-        .join("prepared")
-        .join(PREPARE_MARKER_SCHEMA)
-        .join(format!("{}.identity", sanitize_marker_key(version)))
-}
-
-/// Replace any character that is not filesystem-safe across every
-/// soldr-supported host with `_`. `version` is normally a plain
-/// `major.minor` string, but this also tolerates an explicit channel
-/// string being threaded through in the future without risking path
-/// traversal or reserved-character issues on Windows.
-fn sanitize_marker_key(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn prepare_ttl() -> Duration {
@@ -896,64 +908,6 @@ fn verify_installed_identity_and_host(plan: &DylintToolchainPlan) -> Result<Stri
         )));
     }
     parse_compiler_host(&verbose)
-}
-
-fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
-    let binary = resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(channel))?;
-    observe_compiler_binary(&binary, channel)
-}
-
-fn observe_compiler_verbose_output(binary: &Path, description: &str) -> Result<String, SoldrError> {
-    let mut command = std::process::Command::new(binary);
-    command.arg("-vV");
-    apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
-    let output = command_output_with_timeout(&mut command, "Dylint compiler identity")?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "{description} identity probe failed with {}",
-            output.status
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn observe_compiler_binary(
-    binary: &Path,
-    description: &str,
-) -> Result<(String, String), SoldrError> {
-    parse_compiler_verbose(&observe_compiler_verbose_output(binary, description)?)
-}
-
-fn observe_compiler_host(binary: &Path, description: &str) -> Result<String, SoldrError> {
-    parse_compiler_host(&observe_compiler_verbose_output(binary, description)?)
-}
-
-fn parse_compiler_verbose(output: &str) -> Result<(String, String), SoldrError> {
-    let mut release = None;
-    let mut commit = None;
-    for line in output.lines() {
-        if let Some(value) = line.strip_prefix("release:") {
-            release = Some(value.trim().to_string());
-        } else if let Some(value) = line.strip_prefix("commit-hash:") {
-            commit = Some(value.trim().to_string());
-        }
-    }
-    match (release, commit) {
-        (Some(release), Some(commit)) if commit.len() == 40 => Ok((release, commit)),
-        _ => Err(SoldrError::Other(
-            "compiler identity lacks a release or full commit hash".into(),
-        )),
-    }
-}
-
-fn parse_compiler_host(output: &str) -> Result<String, SoldrError> {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix("host:").map(str::trim))
-        .filter(|host| !host.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| SoldrError::Other("compiler identity lacks a host triple".into()))
 }
 
 fn major_minor(value: &str) -> Option<String> {

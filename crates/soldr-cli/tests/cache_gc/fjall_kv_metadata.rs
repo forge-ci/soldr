@@ -14,7 +14,7 @@ use std::io::Write;
 use zccache::artifact::{ArtifactIndex, ArtifactStore};
 use zccache::core::kv_store::{
     bounded_keyspace_options, FjallMetadataStore, FjallStoreConfig, SingletonMetaKind,
-    PORTABLE_DEPS_NAMESPACE,
+    FJALL_KV_DIR_NAME, PORTABLE_DEPS_NAMESPACE,
 };
 
 #[test]
@@ -176,20 +176,26 @@ fn torn_journal_crash_recovery_and_zero_loose_rust_lib_meta_files() {
 
     assert!(!loose_dir.exists(), "must create 0 loose .ls files");
 
-    // Append torn-write garbage to the journal to simulate SIGKILL mid-write.
-    let journals_dir = kv_dir.join("journals");
-    if journals_dir.is_dir() {
-        for entry in fs::read_dir(&journals_dir).expect("journals").flatten() {
-            if entry.path().is_file() {
-                let mut f = fs::OpenOptions::new()
-                    .append(true)
-                    .open(entry.path())
-                    .expect("open journal");
-                f.write_all(&[0xFA, 0xCE, 0xB0, 0x0C, 0x99])
-                    .expect("torn bytes");
-            }
+    // Append torn-write garbage to the active Fjall v3 `*.jnl` file directly
+    // inside `kv_dir` to simulate SIGKILL mid-write.
+    let mut corrupted = false;
+    for entry in fs::read_dir(&kv_dir).expect("kv dir").flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jnl"))
+        {
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open journal");
+            f.write_all(&[0xFA, 0xCE, 0xB0, 0x0C, 0x99])
+                .expect("torn bytes");
+            corrupted = true;
         }
     }
+    assert!(corrupted, "must locate and corrupt an actual *.jnl file");
 
     let reopened = FjallMetadataStore::open_default(&kv_dir).expect("recover cleanly");
     assert!(reopened
@@ -202,8 +208,41 @@ fn torn_journal_crash_recovery_and_zero_loose_rust_lib_meta_files() {
         .is_some());
     assert_eq!(
         reopened
+            .get_singleton_meta(SingletonMetaKind::SystemIncludes, b"m")
+            .expect("get m"),
+        None
+    );
+    assert_eq!(
+        reopened
             .get_singleton_meta(SingletonMetaKind::FscacheMetadata, b"m")
             .expect("get m"),
         Some(b"ok".to_vec())
+    );
+}
+
+#[test]
+fn corrupt_fjall_kv_returns_error_without_panicking_and_avoids_exec_kv_collision() {
+    assert_ne!(
+        FJALL_KV_DIR_NAME, "kv",
+        "Fjall metadata store must stay separate from zccache_artifact::kv::KvStore's kv/ directory"
+    );
+
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let fjall_dir = dir.path().join(FJALL_KV_DIR_NAME);
+    drop(FjallMetadataStore::open_default(&fjall_dir).expect("init fjall"));
+
+    // Non-file *.jnl entry (soldr#4763).
+    fs::create_dir_all(fjall_dir.join("99.jnl")).expect("inject jnl dir");
+    assert!(
+        FjallMetadataStore::open_default(&fjall_dir).is_err(),
+        "non-file *.jnl must return Err instead of panicking"
+    );
+    fs::remove_dir_all(fjall_dir.join("99.jnl")).expect("remove jnl dir");
+
+    // Non-numeric keyspace subdir (double-panic abort guard, soldr#4763).
+    fs::create_dir_all(fjall_dir.join("keyspaces").join("stray")).expect("inject stray keyspace");
+    assert!(
+        FjallMetadataStore::open_default(&fjall_dir).is_err(),
+        "non-numeric keyspace dir must return Err instead of aborting"
     );
 }

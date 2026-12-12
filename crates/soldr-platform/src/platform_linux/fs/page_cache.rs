@@ -10,7 +10,8 @@ pub(crate) fn drop_page_cache_range(file: &File, offset: u64, len: u64) -> io::R
     // SAFETY: `file.as_raw_fd()` is a live open file descriptor owned by `file`,
     // and `posix_fadvise` only advises kernel page-cache eviction with no
     // pointer dereferences.
-    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), off, length, libc::POSIX_FADV_DONTNEED) };
+    let rc =
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), off, length, libc::POSIX_FADV_DONTNEED) };
     if rc == 0 {
         Ok(())
     } else {

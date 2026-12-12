@@ -8,4 +8,5 @@ driving_issue = "https://github.com/forge-ci/soldr/issues/4519"
 deltas = [
     {soldr_commit = "af6b17bafc5046fa1f42d8bd9dedb01a50da3eee", summary = "Add HostAdmissionClassifier::decide_exclusive and release exclusive gate at compiler exit (soldr#4452)"},
     {soldr_commit = "2b4a8d6d", summary = "Migrate zccache metadata to per-repo fjall keyspaces (soldr#4705)"},
+    {soldr_commit = "pending", summary = "Isolate Fjall metadata store to fjall-kv/, pre-validate and catch_unwind recovery, move library_metadata open onto blocking pool with clean shutdown flush (soldr#4763)"},
 ]
