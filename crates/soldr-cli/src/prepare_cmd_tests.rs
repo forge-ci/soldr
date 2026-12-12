@@ -675,9 +675,11 @@ fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
 
 /// soldr#4838: one pass before the lint fan-out installs the pinned toolchain
 /// once and adds every cross target in one call; a second pass spawns nothing.
-#[cfg(unix)]
 #[test]
 fn lint_provisions_the_pin_and_all_targets_once_before_fanout() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     let _lock = ENV_LOCK.lock();
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let project = tmp.path().join("project");

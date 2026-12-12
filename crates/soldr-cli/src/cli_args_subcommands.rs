@@ -137,13 +137,9 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long, value_name = "TARGET")]
         target: Option<String>,
     },
-    /// One-shot "make sure this host can build" verb (issue #407
-    /// Phase 2): auto-bootstraps `rustup` if missing, runs the same
-    /// install + component + target + plugin steps as `prepare`, then
-    /// smoke-verifies the resolved toolchain by spawning
-    /// `cargo --version` and `rustc --version`. Used by `setup-soldr`
-    /// (`setup-soldr#133`) to delegate its TS toolchain logic to the
-    /// soldr binary.
+    /// One-shot "make sure this host can build" verb (#407 Phase 2): bootstraps
+    /// rustup if missing, runs `prepare`'s steps, then smoke-runs `cargo
+    /// --version` and `rustc --version`. Used by setup-soldr (setup-soldr#133).
     Ensure {
         /// Emit the stable machine-facing JSON form
         /// (`schema_version: 1`) for consumption by setup-soldr and
@@ -177,10 +173,7 @@ pub(crate) enum ToolchainSubcommand {
     /// `rustdoc` from PATH gets routed back through `soldr <tool>`
     /// (issue #407 Phase 3, ports setup-soldr's `ensure-shims.ts`).
     ///
-    /// Idempotent by default: a shim file whose contents already match
-    /// the expected body is left alone. `--force` overwrites regardless.
-    /// `--json` emits the same `schema_version: 1` style payload
-    /// `setup-soldr#133` consumes from `ensure`.
+    /// Idempotent: a shim already matching is left alone; `--force` overwrites.
     Link {
         /// Destination directory for the shim files. Created if missing.
         #[arg(long, value_name = "PATH")]

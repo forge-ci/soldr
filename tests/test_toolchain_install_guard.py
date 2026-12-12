@@ -12,7 +12,7 @@ GUARD = load_script_module(SCRIPT_PATH, "toolchain_install_guard")
 
 
 def test_current_tree_passes_the_guard() -> None:
-    assert GUARD.violations(GUARD.install_counts()) == []
+    assert GUARD.violations({e.path: e.count for e in GUARD.install_counts()}) == []
 
 
 def test_every_allowlist_entry_carries_a_reason() -> None:
@@ -47,7 +47,7 @@ def test_soldr_routed_and_read_only_lines_are_not_counted() -> None:
 
 
 def test_a_new_file_a_changed_count_and_a_stale_entry_are_violations() -> None:
-    counts = GUARD.install_counts()
+    counts = {e.path: e.count for e in GUARD.install_counts()}
     known = next(iter(GUARD.ALLOWLIST))
 
     planted = dict(counts)
