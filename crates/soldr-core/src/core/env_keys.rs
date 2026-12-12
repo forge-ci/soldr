@@ -200,6 +200,7 @@ env_keys! {
     SoldrOfficialBuild = "SOLDR_OFFICIAL_BUILD": String, owned, internal, "Soldr configuration variable `SOLDR_OFFICIAL_BUILD`.";
     SoldrOptimizeHelperOutput = "SOLDR_OPTIMIZE_HELPER_OUTPUT": String, owned, public, "Soldr configuration variable `SOLDR_OPTIMIZE_HELPER_OUTPUT`.";
     SoldrOriginalExe = "SOLDR_ORIGINAL_EXE": Path, owned, internal, "Soldr configuration variable `SOLDR_ORIGINAL_EXE`.";
+    SoldrOrphanRootGcHours = "SOLDR_ORPHAN_ROOT_GC_HOURS": Int = "24", owned, public, "Idle hours before auto-GC reclaims an orphaned private soldr root (scopes, temp/scratch roots); 0 disables (soldr#4828).";
     SoldrPathRemap = "SOLDR_PATH_REMAP": String, owned, public, "Soldr configuration variable `SOLDR_PATH_REMAP`.";
     SoldrPep517Linker = "SOLDR_PEP517_LINKER": String, owned, public, "Soldr configuration variable `SOLDR_PEP517_LINKER`.";
     SoldrPep517Profile = "SOLDR_PEP517_PROFILE": String, owned, public, "Soldr configuration variable `SOLDR_PEP517_PROFILE`.";

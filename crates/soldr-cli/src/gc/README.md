@@ -17,6 +17,8 @@ automatic sweeper that runs alongside builds.
 | `discovery.rs` | Bridges the `target_walker` into registry-shaped rows so auto-GC sees targets the registry never recorded |
 | `stale_targets.rs` | `auto_gc.stale_target_days` pass (default 3 days): evicts idle `target/` dirs (measured from soldr's last-build record, not mtime) and idle private `SOLDR_CACHE_DIR` roots regardless of disk pressure, once a day, then runs the dedupe pass (soldr#4031, soldr#4489 §2) |
 | `target_dedupe.rs` | Content-addressed dedupe of immutable `deps/` and build-script `out/` artifacts across worktrees, `soldr gc dedupe`, shared/unique byte accounting (soldr#4033) |
+| `root_registry.rs` | Host registry of private `SOLDR_CACHE_DIR` roots under `~/.soldr/roots/` (one JSON record per root, hourly `last_used` refresh) (soldr#4828) |
+| `orphan_roots.rs` | `soldr gc roots [--purge]` and the hourly auto pass: finds registered roots, `~/.soldr/scopes/*` and roots left in temp/scratch dirs, and reclaims the idle (single-name files only; hardlinked toolchain-store files are ignored), unlocked, unreferenced ones. The auto pass deletes only scopes and temp/scratch roots; `SOLDR_ORPHAN_ROOT_GC_HOURS` (default 24, `0` = off) (soldr#4828) |
 | `tests.rs` | Shared unit tests for the module |
 
 ## Auto-GC ordering

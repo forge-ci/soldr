@@ -2820,6 +2820,27 @@ roots. Deferred or partially failed manual passes print their structured status
 but exit nonzero, so emergency cleanup scripts cannot mistake a no-op for
 success.
 
+Whole orphaned roots are found and deleted by a separate pass (soldr#4828):
+
+```text
+soldr gc roots [--purge] [--idle-hours N] [--json]
+```
+
+Candidates are the private `SOLDR_CACHE_DIR` roots recorded in
+`~/.soldr/roots/` (each cargo front-door build in a non-default, unscoped root
+refreshes its record at most hourly), every `~/.soldr/scopes/<id>`, and roots
+discovered under the temp dir (`soldr-*`) and `~/.clud/tmp` (bounded walk). A
+root is reclaimable only when it is not the invoking root (or an ancestor of it
+or of the cwd), no live process has its cwd, executable, `SOLDR_CACHE_DIR` or
+`SOLDR_SCOPE` inside it, no daemon or build lease holds it, and it has been
+idle for N hours (default 24). Idleness counts only single-name files: the
+toolchain files every root hardlinks from `~/.soldr/toolchain-store/objects`
+are skipped, because an in-place write through one name renews them in every
+root. Report-only without `--purge`. The auto-GC sweeper runs the same pass at
+most hourly but deletes only scopes and temp/scratch roots; a registered root
+elsewhere is deleted only by `--purge`. `SOLDR_ORPHAN_ROOT_GC_HOURS=0` turns
+the automatic pass off.
+
 ### Invocation fallback and Cargo-volume GC (issue #323)
 
 The daemon is primary for Soldr-owned state. The cargo front door retains its
