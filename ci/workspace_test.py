@@ -45,6 +45,16 @@ from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     workspace_crates,
 )
 
+# pylint: disable-next=wrong-import-position
+from local_gate_gc import (  # noqa: E402 -- script-relative import precedes this
+    SandboxLock,
+    acquire_sandbox_lock,
+    default_cache_root,
+    format_prune_summary,
+    policy_from_env,
+    prune_local_gate_cache,
+)
+
 
 @dataclass(frozen=True)
 class EnvVar:
@@ -462,6 +472,7 @@ def pinned_ancestor(path: Path) -> Path | None:
 class HostRun:
     target: Path
     bootstrap: Path
+    lock: SandboxLock | None = None
 
 
 def load_aware_test_threads(cpus: int, load1: float) -> int:
@@ -607,6 +618,15 @@ def prepare_host(repo: Path) -> HostRun:
         path.mkdir(parents=True, exist_ok=True)
     layout.runtime.mkdir(mode=0o700, exist_ok=True)
     os.chmod(layout.runtime, 0o700)
+    sandbox_root = layout.home.parent
+    lock = acquire_sandbox_lock(sandbox_root)
+    summary = prune_local_gate_cache(
+        sandbox_root.parent,
+        current_sandbox=sandbox_root,
+        policy=policy_from_env(caller),
+    )
+    if summary_line := format_prune_summary(summary):
+        print(summary_line, flush=True)
     os.environ.clear()
     os.environ.update(env)
     print(
@@ -619,7 +639,32 @@ def prepare_host(repo: Path) -> HostRun:
         f"tests lane: cargo home: {env['CARGO_HOME']} (source: {cargo_home_source})",
         flush=True,
     )
-    return HostRun(layout.target, Path(bootstrap).resolve())
+    return HostRun(layout.target, Path(bootstrap).resolve(), lock=lock)
+
+
+def _prune_cache_cli() -> int:
+    summary = prune_local_gate_cache(
+        default_cache_root(os.environ),
+        policy=policy_from_env(os.environ),
+    )
+    if line := format_prune_summary(summary, always=True):
+        print(line, flush=True)
+    return 0
+
+
+def _run_workspace_plan(
+    plan: WorkspaceTestPlan, *, repo: Path, fail_fast: bool
+) -> None:
+    resolved_repo = repo.resolve()
+    for step in plan.setup:
+        run_step(step, repo=resolved_repo)
+    try:
+        run_step(plan.source_start, repo=resolved_repo)
+        run_validation(plan, repo=resolved_repo, fail_fast=fail_fast)
+    except BaseException:
+        cleanup(list(plan.teardown), repo=resolved_repo, preserve_primary=True)
+        raise
+    cleanup(list(plan.teardown), repo=resolved_repo, preserve_primary=False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -635,43 +680,53 @@ def main(argv: list[str] | None = None) -> int:
         help="run on this host from the current checkout, in a private soldr root",
     )
     parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="prune idle/old local-gate sandboxes under ~/.cache/soldr-local-gate and exit",
+    )
+    parser.add_argument(
         "--fail-fast",
         action="store_true",
         default=os.environ.get("SOLDR_LOCAL_TEST_FAIL_FAST") == "1",
         help="stop scheduling tests after the first failure (SOLDR_LOCAL_TEST_FAIL_FAST=1)",
     )
     args = parser.parse_args(argv)
+    if args.prune:
+        return _prune_cache_cli()
+    host_lock: SandboxLock | None = None
     if args.host:
         args.repo = Path.cwd()
         try:
             run = prepare_host(args.repo)
-            args.target, args.bootstrap = run.target, run.bootstrap
+            args.target, args.bootstrap, host_lock = (
+                run.target,
+                run.bootstrap,
+                run.lock,
+            )
         except IsolationError as error:
             print(f"tests lane: REFUSED -- {error}", file=sys.stderr, flush=True)
             return 2
-    # zackees/ci.yml#196: echo the gate's nonce from the tree this run tests,
-    # so the gate can prove it tested the worktree that invoked it.
-    nonce = args.repo / ".gate-nonce"
-    seen = nonce.read_text(encoding="utf-8").strip() if nonce.is_file() else "(none)"
-    print(f"gate-nonce: {seen}", flush=True)
-
-    selection = select_packages(args.repo, changed_paths(args.repo))
-    print(selection.reason, flush=True)
-    plan = workspace_test_plan(
-        target=args.target,
-        bootstrap=args.bootstrap,
-        packages=selection.packages,
-        fail_fast=args.fail_fast,
-    )
-    for step in plan.setup:
-        run_step(step, repo=args.repo.resolve())
     try:
-        run_step(plan.source_start, repo=args.repo.resolve())
-        run_validation(plan, repo=args.repo.resolve(), fail_fast=args.fail_fast)
-    except BaseException:
-        cleanup(list(plan.teardown), repo=args.repo.resolve(), preserve_primary=True)
-        raise
-    cleanup(list(plan.teardown), repo=args.repo.resolve(), preserve_primary=False)
+        # zackees/ci.yml#196: echo the gate's nonce from the tree this run tests,
+        # so the gate can prove it tested the worktree that invoked it.
+        nonce = args.repo / ".gate-nonce"
+        seen = (
+            nonce.read_text(encoding="utf-8").strip() if nonce.is_file() else "(none)"
+        )
+        print(f"gate-nonce: {seen}", flush=True)
+
+        selection = select_packages(args.repo, changed_paths(args.repo))
+        print(selection.reason, flush=True)
+        plan = workspace_test_plan(
+            target=args.target,
+            bootstrap=args.bootstrap,
+            packages=selection.packages,
+            fail_fast=args.fail_fast,
+        )
+        _run_workspace_plan(plan, repo=args.repo, fail_fast=args.fail_fast)
+    finally:
+        if host_lock is not None:
+            host_lock.close()
     return 0
 
 

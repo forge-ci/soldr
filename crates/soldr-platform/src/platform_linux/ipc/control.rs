@@ -18,7 +18,11 @@ pub fn connect(endpoint: String, timeout: Duration) -> io::Result<ControlStream>
     Ok(stream)
 }
 
-pub fn configure_timeouts(stream: &mut ControlStream, recv: Duration, send: Duration) -> io::Result<()> {
+pub fn configure_timeouts(
+    stream: &mut ControlStream,
+    recv: Duration,
+    send: Duration,
+) -> io::Result<()> {
     stream.set_recv_timeout(Some(recv))?;
     stream.set_send_timeout(Some(send))
 }

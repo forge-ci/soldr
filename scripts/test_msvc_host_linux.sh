@@ -23,17 +23,19 @@ img="soldr-msvc-host-test:1.95"
 docker build -t "$img" - <<'DOCKER_EOF'
 FROM rust:1.95
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    cmake perl pkg-config build-essential clang lld llvm \
+    cmake perl pkg-config build-essential clang lld llvm python3-venv \
  && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/tools && /opt/tools/bin/pip install soldr
+ENV PATH="/opt/tools/bin:${PATH}"
 WORKDIR /work
 DOCKER_EOF
 
 case "${1:-test}" in
     test)
-        cmd='cargo test -p soldr-cli --lib msvc_host:: -- --nocapture 2>&1 | tail -200'
+        cmd='soldr cargo nextest run -p soldr-cli-build --lib msvc_host::'
         ;;
     clippy)
-        cmd='cargo clippy -p soldr-cli --lib -- -D warnings 2>&1 | tail -100'
+        cmd='soldr cargo clippy -p soldr-cli-build --lib -- -D warnings'
         ;;
     shell)
         cmd='bash'

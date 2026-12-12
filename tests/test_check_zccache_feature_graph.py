@@ -38,6 +38,7 @@ def test_manifest_feature_set_is_exactly_as_settled(guard) -> None:
         "mimalloc-allocator",
     ]
     assert guard.MANIFEST_FEATURES["crates/soldr-cache/Cargo.toml"] == []
+    assert guard.MANIFEST_FEATURES["crates/soldr-cli-remote/Cargo.toml"] == []
     assert guard.MANIFEST_FEATURES["crates/soldr-daemon/Cargo.toml"] == [
         "mimalloc-allocator"
     ]

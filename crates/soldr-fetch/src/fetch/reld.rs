@@ -219,6 +219,25 @@ fn managed_binary_path(paths: &SoldrPaths, asset: &ReleaseAsset) -> PathBuf {
         .join(format!("reld{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// The install directory name under `bin/`, the pinned URL and the pinned
+/// sha256 for the running host (toolchain asset enumeration).
+pub(super) fn managed_host_install() -> Result<(String, String, &'static str), SoldrError> {
+    let asset = release_asset_for(
+        crate::platform::host::facts::os(),
+        crate::platform::host::facts::arch(),
+        crate::platform::host::facts::glibc_version().as_deref(),
+    )?;
+    let name = format!(
+        "reld-v{MANAGED_RELD_VERSION}-{}.{}",
+        asset.triple, asset.extension
+    );
+    Ok((
+        format!("{}-{MANAGED_RELD_VERSION}", asset.cache_name),
+        format!("https://github.com/zackees/reld/releases/download/v{MANAGED_RELD_VERSION}/{name}"),
+        asset.sha256,
+    ))
+}
+
 fn release_asset_for(
     os: HostOs,
     arch: HostArch,

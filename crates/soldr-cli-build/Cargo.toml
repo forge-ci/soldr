@@ -1,0 +1,24 @@
+[package]
+name = "soldr-cli-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native compiler discovery and Cargo workspace preparation"
+publish = false
+
+[dependencies]
+semver = { workspace = true }
+serde = { workspace = true }
+soldr-core = { path = "../soldr-core" }
+soldr-fetch = { path = "../soldr-fetch" }
+soldr-platform = { path = "../soldr-platform" }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+kernal-api = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

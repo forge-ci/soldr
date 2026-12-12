@@ -213,6 +213,51 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the catalogued toolchain assets a host fetches, from the
+    /// compiled-in pins: asset, version, target, install path relative to
+    /// the soldr root, completion stamp, and url/sha256 where known. Feeds
+    /// the read-only `SOLDR_TOOLCHAIN_LOWER` image builder
+    /// (forge-ci/gh-runner#972). Offline; apple-sdk and swift are not listed.
+    Assets {
+        /// Emit JSON (`{"schema_version":1,"assets":[...]}`).
+        #[arg(long)]
+        json: bool,
+        /// Host to list for. Only `linux-x86_64` is supported.
+        #[arg(long, default_value = crate::fetch::toolchain_assets::HOST_LINUX_X86_64)]
+        host: String,
+        /// Target triple for target-shaped assets (repeatable). Defaults to
+        /// the linux-x86_64 host and x86_64-pc-windows-msvc.
+        #[arg(long = "target", value_name = "TRIPLE")]
+        targets: Vec<String>,
+        /// List target-shaped assets for every known target.
+        #[arg(long)]
+        all_targets: bool,
+    },
+    /// Install the assets of `toolchain assets` into `--root`, through the
+    /// normal installers, in the layout `SOLDR_TOOLCHAIN_LOWER` expects
+    /// (`<root>/bin/...`, `<root>/sdk/...`). Needs network. Refuses to run
+    /// with `SOLDR_TOOLCHAIN_LOWER` set.
+    Materialize {
+        /// Staging directory to install into (created if missing).
+        #[arg(long, value_name = "DIR")]
+        root: std::path::PathBuf,
+        /// JSON file (array, or the `assets --json` output) narrowing the
+        /// install to listed assets. It can only select from soldr's list.
+        #[arg(long, value_name = "FILE")]
+        assets: Option<std::path::PathBuf>,
+        /// Emit JSON (`{"schema_version":1,"root":...,"installed":[...]}`).
+        #[arg(long)]
+        json: bool,
+        /// Host to install for. Only `linux-x86_64` is supported.
+        #[arg(long, default_value = crate::fetch::toolchain_assets::HOST_LINUX_X86_64)]
+        host: String,
+        /// Target triple for target-shaped assets (repeatable).
+        #[arg(long = "target", value_name = "TRIPLE")]
+        targets: Vec<String>,
+        /// Install target-shaped assets for every known target.
+        #[arg(long)]
+        all_targets: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -347,7 +392,8 @@ pub(crate) enum GcSubcommand {
         subcommand_caches: bool,
     },
     /// List every `target/` directory currently tracked in the soldr
-    /// registry, without applying any age or size thresholds.
+    /// registry, showing active thresholds and per-directory eligibility or
+    /// skip reason without deleting anything.
     List {
         /// Emit the stable machine-facing JSON form for this command.
         #[arg(long)]
@@ -355,6 +401,22 @@ pub(crate) enum GcSubcommand {
         /// Narrow the listing to a single taxonomy kind.
         #[arg(long, value_enum)]
         kind: Option<GcListKind>,
+        /// Minimum age threshold used to classify each `target/` as eligible
+        /// or skipped (e.g. `10d`, `4w`).
+        #[arg(long, default_value = "10d", value_name = "DURATION")]
+        older_than: String,
+        /// Minimum on-disk size threshold used to classify each `target/` as
+        /// eligible or skipped (e.g. `256M`, `1GB`).
+        #[arg(long, default_value = "256M", value_name = "SIZE")]
+        larger_than: String,
+    },
+    /// Report GC health: last maintenance/auto-gc pass, bytes reclaimed in the
+    /// last 24h, top registered target candidates, grouped skip reasons, and
+    /// zero-reclamation warnings (soldr#3978, soldr#4489 Spec §5).
+    Status {
+        /// Emit the stable machine-facing JSON form for this command.
+        #[arg(long)]
+        json: bool,
     },
     /// Run cargo's native `clean gc` against `$CARGO_HOME`. Requires
     /// a nightly toolchain because the command lives behind the
