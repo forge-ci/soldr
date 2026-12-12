@@ -198,31 +198,46 @@ pub(super) fn root_relative_out_dir_value(
     if !out_dir.is_absolute() {
         return None;
     }
+    // zccache#2269: Cargo names a build-script `OUT_DIR`
+    // `<target>/[<triple>/]<profile>/build/<pkg>-<hash>/out`, where `<hash>`
+    // already covers the profile, target and build-script unit.
+    // soldr#4774: it keys by that target-relative
+    // suffix even inside the root, so in-worktree target dirs
+    // (`target/lint-targets/<lane>`) do not embed the lane into the key and
+    // `rebase_into_current_out_dir` can serve another lane's entry.
+    if let Some(suffix) = target_relative_out_dir_suffix(out_dir) {
+        return Some(format!("{TARGET_RELATIVE_OUT_DIR_PREFIX}{suffix}"));
+    }
     if let Some(relative) = key_root.and_then(|root| out_dir.strip_prefix(root).ok()) {
         let relative = crate::core::path::normalize_for_key(relative);
         return (!relative.is_empty()).then(|| format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}{relative}"));
     }
-    // zccache#2269: a registry/git dependency's root is its own source
-    // directory, while its `OUT_DIR` lives in each checkout's target dir.
-    // Cargo names it `<target>/[<triple>/]<profile>/build/<pkg>-<hash>/out`,
-    // where `<hash>` already covers the profile, target and build-script
-    // unit. The same output-text proof as the root-relative rule applies.
-    target_relative_out_dir_suffix(out_dir)
-        .map(|suffix| format!("{TARGET_RELATIVE_OUT_DIR_PREFIX}{suffix}"))
+    None
 }
 
-/// `build/<pkg>-<hash>/out` for a Cargo build-script `OUT_DIR`.
+/// The target-relative suffix of a Cargo build-script `OUT_DIR`, in either
+/// build-dir layout:
+///
+/// * `build/<pkg>-<hash>/out` (the classic layout);
+/// * `build/<pkg>/<hash>/out` (the new build-dir layout nightly Cargo uses,
+///   soldr#4777). Without this spelling every nightly `OUT_DIR` fell back to
+///   its physical path, so a second target dir (Clippy vs. Dylint, or a
+///   lint lane) missed on every build-script consumer.
 fn target_relative_out_dir_suffix(out_dir: &Path) -> Option<String> {
-    let out = out_dir.file_name()?;
-    let unit = out_dir.parent()?;
-    let build = unit.parent()?;
-    if out != "out" || build.file_name()? != "build" {
+    let is_unit_hash = |hash: &str| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if out_dir.file_name()? != "out" {
         return None;
     }
-    let unit = unit.file_name()?.to_str()?;
-    let (_, hash) = unit.rsplit_once('-')?;
-    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("build/{unit}/out"))
+    let unit_dir = out_dir.parent()?;
+    let unit = unit_dir.file_name()?.to_str()?;
+    let parent = unit_dir.parent()?;
+    if parent.file_name()? == "build" {
+        let (_, hash) = unit.rsplit_once('-')?;
+        return is_unit_hash(hash).then(|| format!("build/{unit}/out"));
+    }
+    let package = parent.file_name()?.to_str()?;
+    (is_unit_hash(unit) && parent.parent()?.file_name()? == "build")
+        .then(|| format!("build/{package}/{unit}/out"))
 }
 
 /// Map a recorded dependency path beneath another checkout's `OUT_DIR` for
@@ -941,6 +956,67 @@ mod tests {
         assert_eq!(
             rebase_into_current_out_dir(&current.join("x.rs"), Some(&remap_env(&current))),
             None
+        );
+    }
+
+    /// soldr#4777: nightly Cargo's new build-dir layout
+    /// (`build/<pkg>/<hash>/out`) is target-relative too, so a Clippy target
+    /// dir and a Dylint target dir outside the worktree key one `OUT_DIR`.
+    #[test]
+    fn new_build_dir_layout_out_dir_is_target_relative() {
+        let value = |out_dir: &str| {
+            let env = vec![
+                ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+                ("OUT_DIR".to_string(), out_dir.to_string()),
+            ];
+            root_relative_out_dir_value(Some(&env), Some(Path::new("/repo")))
+        };
+        let unit = "debug/build/serde/b6e1bbf8efddbbcb/out";
+        let clippy = value(&format!("/scratch/target/{unit}"));
+        let dylint = value(&format!(
+            "/scratch/target/dylint/target/nightly-x86_64-unknown-linux-gnu/{unit}"
+        ));
+        assert_eq!(
+            clippy.as_deref(),
+            Some("zccache:target-relative-out-dir:v1:build/serde/b6e1bbf8efddbbcb/out")
+        );
+        assert_eq!(clippy, dylint);
+        // A hash that is not a 16-hex unit hash is not a Cargo unit dir.
+        assert_eq!(value("/scratch/target/debug/build/serde/not-a-hash/out"), None);
+        // Recorded generated files rebase onto this request's new-layout OUT_DIR.
+        let current = format!("/b/target/{unit}");
+        let env = vec![("OUT_DIR".to_string(), current.clone())];
+        assert_eq!(
+            rebase_into_current_out_dir(
+                Path::new(&format!("/a/target/{unit}/gen.rs")),
+                Some(&env)
+            ),
+            Some(NormalizedPath::new(Path::new(&current).join("gen.rs")))
+        );
+    }
+
+    /// soldr#4774: disjoint lint target dirs inside the worktree
+    /// (`<repo>/target/lint-targets/<lane>`) must key a build-script
+    /// `OUT_DIR` identically, so the lane name cannot split the cache.
+    #[test]
+    fn in_worktree_lane_target_dirs_share_out_dir_key() {
+        let root = Path::new("/repo");
+        let value = |out_dir: &str| {
+            let env = vec![
+                ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+                ("OUT_DIR".to_string(), out_dir.to_string()),
+            ];
+            root_relative_out_dir_value(Some(&env), Some(root))
+        };
+        let unit = "debug/build/prost-0123456789abcdef/out";
+        let a = value(&format!("/repo/target/lint-targets/clippy-a/{unit}"));
+        let b = value(&format!("/repo/target/lint-targets/dylint-b/{unit}"));
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        // A non-Cargo OUT_DIR under the root keeps its root-relative identity.
+        assert_eq!(
+            value("/repo/gen/out"),
+            Some(format!("{ROOT_RELATIVE_OUT_DIR_PREFIX}gen/out"))
         );
     }
 }
