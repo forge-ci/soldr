@@ -500,43 +500,55 @@ fn record_missing_tail(
     }
 }
 
-/// Batch-provision every unique non-Dylint `--target` in `steps` upfront in a
-/// single locked `rustup target add` call (soldr#4519). Already-installed
-/// targets hit the lock-free `libcore` fast path without spawning `rustup`.
-pub(crate) fn prepare_plan_targets(steps: &[PlannedStep]) -> Result<(), SoldrError> {
+/// Provision once, before any lint child starts (soldr#4838): the pinned
+/// toolchain, then every unique non-Dylint `--target` in one locked
+/// `rustup target add` (soldr#4519). Children then find both on the lock-free
+/// fast path instead of each provisioning the same home. Does nothing for
+/// steps that name no cross target, and nothing offline. Already-installed
+/// toolchains and targets spawn no rustup.
+pub(crate) fn provision_before_fanout<'a>(
+    steps: impl IntoIterator<Item = &'a [String]>,
+) -> Result<(), SoldrError> {
     if crate::core::flag("CARGO_NET_OFFLINE") {
         return Ok(());
     }
+    let host = crate::pyo3_detect::host_triple();
+    let mut cross = false;
     let mut targets = Vec::new();
-    for step in steps {
-        if let PlannedStep::Cargo { args, .. } = step {
-            if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
-                if let Some(target) = target_arg_value(args) {
-                    if !targets.iter().any(|existing| existing == &target) {
-                        targets.push(target);
-                    }
-                }
-            }
+    for args in steps {
+        let Some(target) = target_arg_value(args).filter(|target| target != host) else {
+            continue;
+        };
+        cross = true;
+        // Dylint targets belong to the lint library's toolchain, not the pin.
+        if cargo_front_door::first_cargo_subcommand(args) != Some("dylint")
+            && !targets.contains(&target)
+        {
+            targets.push(target);
         }
     }
+    if !cross {
+        return Ok(());
+    }
+    crate::toolchain_readiness::ensure_pinned_toolchain_installed()?;
     crate::prepare_cmd::rustup_add_targets(&targets)
 }
 
+/// The Cargo argv of a planned step, if it is one.
+pub(crate) fn cargo_step_args(step: &PlannedStep) -> Option<&[String]> {
+    match step {
+        PlannedStep::Cargo { args, .. } => Some(args),
+        PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+    }
+}
+
+/// [`provision_before_fanout`] for planned steps (the attestation pre-pass).
+pub(crate) fn prepare_plan_targets(steps: &[PlannedStep]) -> Result<(), SoldrError> {
+    provision_before_fanout(steps.iter().filter_map(cargo_step_args))
+}
+
 fn prepare_arg_targets(steps: &[Vec<String>]) -> Result<(), SoldrError> {
-    if crate::core::flag("CARGO_NET_OFFLINE") {
-        return Ok(());
-    }
-    let mut targets = Vec::new();
-    for args in steps {
-        if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
-            if let Some(target) = target_arg_value(args) {
-                if !targets.iter().any(|existing| existing == &target) {
-                    targets.push(target);
-                }
-            }
-        }
-    }
-    crate::prepare_cmd::rustup_add_targets(&targets)
+    provision_before_fanout(steps.iter().map(Vec::as_slice))
 }
 
 /// Per-step preparation shared by every runner: a cross-target Clippy only

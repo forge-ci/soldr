@@ -2820,6 +2820,27 @@ roots. Deferred or partially failed manual passes print their structured status
 but exit nonzero, so emergency cleanup scripts cannot mistake a no-op for
 success.
 
+Whole orphaned roots are found and deleted by a separate pass (soldr#4828):
+
+```text
+soldr gc roots [--purge] [--idle-hours N] [--json]
+```
+
+Candidates are the private `SOLDR_CACHE_DIR` roots recorded in
+`~/.soldr/roots/` (each cargo front-door build in a non-default, unscoped root
+refreshes its record at most hourly), every `~/.soldr/scopes/<id>`, and roots
+discovered under the temp dir (`soldr-*`) and `~/.clud/tmp` (bounded walk). A
+root is reclaimable only when it is not the invoking root (or an ancestor of it
+or of the cwd), no live process has its cwd, executable, `SOLDR_CACHE_DIR` or
+`SOLDR_SCOPE` inside it, no daemon or build lease holds it, and it has been
+idle for N hours (default 24). Idleness counts only single-name files: the
+toolchain files every root hardlinks from `~/.soldr/toolchain-store/objects`
+are skipped, because an in-place write through one name renews them in every
+root. Report-only without `--purge`. The auto-GC sweeper runs the same pass at
+most hourly but deletes only scopes and temp/scratch roots; a registered root
+elsewhere is deleted only by `--purge`. `SOLDR_ORPHAN_ROOT_GC_HOURS=0` turns
+the automatic pass off.
+
 ### Invocation fallback and Cargo-volume GC (issue #323)
 
 The daemon is primary for Soldr-owned state. The cargo front door retains its
@@ -3107,6 +3128,7 @@ Commands:
 | `SOLDR_SCOPE` (soldr#4308) | Scope id, sanitized to `[A-Za-z0-9._-]` (other characters become `_`). When set, every writable path moves under `<root>/scopes/<id>/`: the state root, `pinned_bin`, the broker directory and socket (so each scope has its own broker and daemon), the Dylint target lock (`<scope root>/locks/dylint-targets.lock`) and the zccache dir. The daemon receives `SOLDR_SCOPE`, `ZCCACHE_SCOPE=<id>` and `ZCCACHE_CACHE_DIR=<scope root>/cache/zccache`; the Cargo child receives `SOLDR_SCOPE` and `ZCCACHE_SCOPE`. Unset or empty keeps today's layout byte for byte. | unset |
 | `SOLDR_TOOLCHAIN_LOWER` (soldr#4308) | Read-only toolchain source. A toolchain at `<lower>/toolchains/<channel>[-<host>]/` with a `.soldr-toolchain-complete` stamp (the layout setup-soldr#715 writes) counts as installed: `soldr toolchain install`/`prepare` skip rustup for it, a component or target already in it is a no-op, and a missing one fails with the typed `read-only toolchain lower` error before rustup runs. A fully stamped managed LLVM bundle at `<lower>/<llvm leaf>/` is used in place. soldr never writes into the lower. Cargo registry and git checkouts stay on the writable root. | unset |
 | `SOLDR_TOOLCHAIN_STORE` (soldr#4516) | Override for the host-shared content-addressed toolchain store used for hardlink deduplication across `SOLDR_CACHE_DIR` roots. | `~/.soldr/toolchain-store` |
+| `SOLDR_SHARED_TOOLS_DIR` (soldr#4744) | Override for the host-shared root used to reuse stamped `bin/` and `sdk/` bundles and share verified extracted trees via hardlinks across distinct unscoped `SOLDR_CACHE_DIR` roots. Set to `off` or `0` to disable host-level sharing and keep tools isolated per root. Scoped runs (`SOLDR_SCOPE`) always stay isolated. | `~/.soldr` |
 | `ZCCACHE_CACHE_SIZE_BYTES` | Exact embedded artifact budget in bytes. Mutually exclusive with `ZCCACHE_CACHE_SIZE_PERCENT`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
 | `ZCCACHE_CACHE_SIZE_PERCENT` | Embedded artifact budget as an integer percentage from 1 through 100. Mutually exclusive with `ZCCACHE_CACHE_SIZE_BYTES`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
 | `SOLDR_CACHE_LIFECYCLE` | Embedded-cache durability policy for `soldr cargo ...`. `job` leaves normal background persistence to the long-lived Soldr daemon. `command` requests an embedded cache flush before the command exits; it does not stop the root-owning daemon. | `job` |

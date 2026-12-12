@@ -218,6 +218,20 @@ fn darwin_lld_policy_uses_host_lld_on_linux_fallback() {
     }
 }
 
+/// Test-only helper (moved from `blessed_build.rs` for the 1,000-line ceiling).
+fn add_mingw_w64_gcc_env(
+    prep: &mut BlessedPrep,
+    target_triple: &str,
+    mingw_root: &std::path::Path,
+) {
+    prep.path_dirs
+        .insert(0, crate::fetch::mingw_w64_gcc::bin_dir(mingw_root));
+    prep.env.extend(crate::fetch::mingw_w64_gcc::env_for_target(
+        mingw_root,
+        target_triple,
+    ));
+}
+
 #[test]
 fn mingw_w64_gcc_env_injects_target_scoped_tools() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");

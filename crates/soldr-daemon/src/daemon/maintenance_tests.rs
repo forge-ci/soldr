@@ -603,6 +603,7 @@ fn status_attempted_at(attempted_at_ms: i64) -> MaintenanceStatus {
         dylint_libraries: ComponentOutcome::default(),
         cargo_targets: ComponentOutcome::default(),
         retired_versions: ComponentOutcome::default(),
+        eager_prune: ComponentOutcome::default(),
         retired_store_bytes: None,
         retired_store_count: None,
         consecutive_full_deferrals: 0,
