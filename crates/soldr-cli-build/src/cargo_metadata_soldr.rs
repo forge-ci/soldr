@@ -106,6 +106,8 @@ pub struct LintMetadata {
     pub dylint_targets: Option<Vec<String>>,
     #[serde(default)]
     pub python: PythonLintSetting,
+    #[serde(default)]
+    pub shell: ShellLintSetting,
 }
 
 /// A Cargo target-selection flag for the Dylint lint step (soldr#4537).
@@ -170,6 +172,38 @@ impl Default for PythonLintSetting {
     }
 }
 
+/// Shell lint (shellcheck) runs when the repo has shell scripts, unless opted out.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ShellLintSetting {
+    Enabled(bool),
+    Overrides(ShellLintConfig),
+}
+
+impl Default for ShellLintSetting {
+    fn default() -> Self {
+        Self::Enabled(true)
+    }
+}
+
+/// `shellcheck-py` pin and minimum severity. The default severity `info`
+/// catches what nixpkgs `writeShellApplication` rejects in practice (SC2015).
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShellLintConfig {
+    pub version: String,
+    pub severity: String,
+}
+
+impl Default for ShellLintConfig {
+    fn default() -> Self {
+        Self {
+            version: "0.11.0.1".into(),
+            severity: "info".into(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PythonLintConfig {
@@ -231,11 +265,18 @@ pub enum LintStep {
     Clippy,
     Dylint,
     Python,
+    Shell,
 }
 
 impl LintStep {
     /// Every built-in step, in today's order.
-    pub const ALL: [LintStep; 4] = [Self::Fmt, Self::Clippy, Self::Dylint, Self::Python];
+    pub const ALL: [LintStep; 5] = [
+        Self::Fmt,
+        Self::Clippy,
+        Self::Dylint,
+        Self::Python,
+        Self::Shell,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -243,6 +284,7 @@ impl LintStep {
             LintStep::Clippy => "clippy",
             LintStep::Dylint => "dylint",
             LintStep::Python => "python",
+            LintStep::Shell => "shell",
         }
     }
 
@@ -258,6 +300,7 @@ pub struct LintConfig {
     pub extra: Vec<Vec<String>>,
     pub dylint_targets: Option<Vec<DylintTarget>>,
     pub python: PythonLintSetting,
+    pub shell: ShellLintSetting,
 }
 
 impl Default for LintConfig {
@@ -268,6 +311,7 @@ impl Default for LintConfig {
             extra: Vec::new(),
             dylint_targets: None,
             python: PythonLintSetting::default(),
+            shell: ShellLintSetting::default(),
         }
     }
 }
@@ -289,7 +333,7 @@ impl std::fmt::Display for LintConfigError {
             Self::UnknownStep { name } => write!(
                 f,
                 "lint: unknown step {name:?} in [workspace.metadata.soldr.lint].steps; \
-                 expected fmt, clippy, dylint, or python (repo commands belong in `extra`)"
+                 expected fmt, clippy, dylint, python, or shell (repo commands belong in `extra`)"
             ),
             Self::DuplicateStep { name } => write!(
                 f,
@@ -378,6 +422,7 @@ impl LintMetadata {
             extra: self.extra.clone(),
             dylint_targets,
             python: self.python.clone(),
+            shell: self.shell.clone(),
         })
     }
 }
