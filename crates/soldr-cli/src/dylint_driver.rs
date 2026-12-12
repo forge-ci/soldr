@@ -355,7 +355,11 @@ fn run_version_probe(
         match crate::platform::wait::try_wait_for(&mut child, attempt_deadline) {
             Err(error) => {
                 let _ = child.kill();
-                let _ = crate::platform::wait::wait_for(&mut child, crate::platform::wait::PROBE);
+                if let Err(reap_err) =
+                    crate::platform::wait::wait_for(&mut child, crate::platform::wait::PROBE)
+                {
+                    eprintln!("soldr: dylint driver probe reap failed: {reap_err}");
+                }
                 return Err((
                     DriverProbeVerdict::ProbeTimedOut,
                     unavailable_driver_error(
@@ -368,7 +372,11 @@ fn run_version_probe(
             Ok(Some(status)) => return Ok((child, status)),
             Ok(None) => {
                 let _ = child.kill();
-                let _ = crate::platform::wait::wait_for(&mut child, crate::platform::wait::PROBE);
+                if let Err(reap_err) =
+                    crate::platform::wait::wait_for(&mut child, crate::platform::wait::PROBE)
+                {
+                    eprintln!("soldr: dylint driver probe reap failed: {reap_err}");
+                }
                 if attempt < PROBE_ATTEMPTS {
                     eprintln!(
                         "soldr: Dylint driver version probe exceeded {}s (cold page cache?); \

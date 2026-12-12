@@ -461,7 +461,11 @@ impl ReplayTask {
 impl Drop for ReplayTask {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
-            let _ = crate::platform::wait::join_for(handle, REPLAY_WORKER_RECV_TIMEOUT);
+            if let Err((_, err)) =
+                crate::platform::wait::join_for(handle, REPLAY_WORKER_RECV_TIMEOUT)
+            {
+                eprintln!("soldr load: replay worker join on drop failed: {err}");
+            }
         }
     }
 }
@@ -558,10 +562,13 @@ impl ExtractDispatch {
                     // Join any workers already spawned before propagating the error.
                     drop(tx);
                     for handle in workers {
-                        let _ = crate::platform::wait::join_for(
-                            handle,
-                            EXTRACT_WORKER_JOIN_TIMEOUT,
-                        );
+                        if let Err((_, join_err)) =
+                            crate::platform::wait::join_for(handle, EXTRACT_WORKER_JOIN_TIMEOUT)
+                        {
+                            eprintln!(
+                                "soldr load: extract worker join after spawn failure failed: {join_err}"
+                            );
+                        }
                     }
                     return Err(SaveLoadError::BareIo(err));
                 }
