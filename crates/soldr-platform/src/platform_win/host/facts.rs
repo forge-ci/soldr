@@ -107,8 +107,7 @@ pub fn os_version() -> Option<String> {
 
 fn registry_os_version() -> Option<String> {
     let output = crate::platform::wait::output_for(
-        std::process::Command::new("reg")
-        .args([
+        std::process::Command::new("reg").args([
             "query",
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
             "/v",
@@ -116,7 +115,7 @@ fn registry_os_version() -> Option<String> {
         ]),
         crate::platform::wait::PROBE,
     )
-        .ok()?;
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -158,7 +157,10 @@ fn parse_powershell_version_json(stdout: &str) -> Option<String> {
     }
     let trimmed = stdout.trim();
     let parsed: Version = serde_json::from_str(trimmed).ok()?;
-    Some(format!("{}.{}.{}", parsed.major, parsed.minor, parsed.build))
+    Some(format!(
+        "{}.{}.{}",
+        parsed.major, parsed.minor, parsed.build
+    ))
 }
 
 /// All host facts in one probe (the Linux probe also performs the
@@ -184,7 +186,10 @@ mod tests {
     #[test]
     fn powershell_version_json_parses_the_dotted_triple() {
         let json = r#"{"Major":10,"Minor":0,"Build":19045}"#;
-        assert_eq!(parse_powershell_version_json(json), Some("10.0.19045".into()));
+        assert_eq!(
+            parse_powershell_version_json(json),
+            Some("10.0.19045".into())
+        );
         assert_eq!(parse_powershell_version_json("{}"), None);
     }
 }

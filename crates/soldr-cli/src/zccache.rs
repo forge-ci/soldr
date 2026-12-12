@@ -240,7 +240,34 @@ pub(crate) struct ZccacheChildEnv {
     /// An explicit user `LINK`/`COPY`/`REFLINK`/`REFLINK_OR_LINK_OR_COPY`
     /// still reaches the embedded service unaided and is never rewritten.
     pub(crate) materialization_mode: Option<&'static str>,
+    /// `ZCCACHE_FRONTEND_JOBS` soldr seeds on the child (soldr#4778): the
+    /// parallel rustc frontend width the embedded service may add to nightly
+    /// compiles at spawn time. `None` when the caller already chose a value
+    /// or the host has fewer than two physical cores.
+    pub(crate) frontend_jobs: Option<usize>,
 }
+
+/// Decide the `ZCCACHE_FRONTEND_JOBS` value soldr seeds (soldr#4778).
+///
+/// A caller-supplied value (any non-empty string, including `1` to pin
+/// golden diagnostic tests) is never overwritten. Otherwise the width is
+/// `min(physical cores, 8)`: SMT siblings add contention, not frontend speed.
+pub(crate) fn resolve_frontend_jobs_env(
+    user_value: Option<&str>,
+    physical_cores: Option<usize>,
+) -> Option<usize> {
+    if user_value.is_some_and(|value| !value.trim().is_empty()) {
+        return None;
+    }
+    let jobs = physical_cores?.min(MAX_SEEDED_FRONTEND_JOBS);
+    (jobs >= 2).then_some(jobs)
+}
+
+/// Highest frontend width soldr seeds; matches the embedded service's clamp.
+pub(crate) const MAX_SEEDED_FRONTEND_JOBS: usize = 8;
+
+/// Child-cargo variable carrying the parallel frontend width (soldr#4778).
+pub(crate) const ZCCACHE_FRONTEND_JOBS_ENV_VAR: &str = "ZCCACHE_FRONTEND_JOBS";
 
 /// The target dir the delivery probe measures (soldr#4382): the canonical
 /// cargo resolver (#3205), falling back to `cwd/target` outside a workspace.
@@ -283,7 +310,8 @@ impl ZccacheChildEnv {
         let target_probe_dir = probe_target_dir(
             &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, cargo_args),
         );
-        Ok(Self::from_inputs(
+        let user_frontend_jobs = std::env::var(ZCCACHE_FRONTEND_JOBS_ENV_VAR).ok();
+        let mut env = Self::from_inputs(
             user_zccache.as_deref(),
             soldr_override.as_deref(),
             user_worktree_root.as_deref(),
@@ -297,7 +325,12 @@ impl ZccacheChildEnv {
                     ),
                 )
             },
-        ))
+        );
+        env.frontend_jobs = resolve_frontend_jobs_env(
+            user_frontend_jobs.as_deref(),
+            crate::core::cpu_topology::physical_cores(),
+        );
+        Ok(env)
     }
 
     pub(crate) fn from_inputs(
@@ -320,6 +353,7 @@ impl ZccacheChildEnv {
             materialization_mode: crate::core::materialization_mode::child_env_value_for(
                 mode, probe,
             ),
+            frontend_jobs: None,
         }
     }
 
@@ -335,6 +369,9 @@ impl ZccacheChildEnv {
                 crate::core::materialization_mode::ZCCACHE_MODE_ENV_VAR,
                 mode,
             );
+        }
+        if let Some(jobs) = self.frontend_jobs {
+            cargo.env(ZCCACHE_FRONTEND_JOBS_ENV_VAR, jobs.to_string());
         }
         // soldr#4308: the scope id (no-op unscoped). The session cache dir is
         // already per scope, because it derives from the scoped root.
