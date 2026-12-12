@@ -228,6 +228,7 @@ mod maintenance_schedule;
 mod manifest_env;
 mod multi_publication;
 mod orphan_reconcile;
+mod frontend_jobs;
 mod out_dir;
 mod pch;
 mod pending_writes;

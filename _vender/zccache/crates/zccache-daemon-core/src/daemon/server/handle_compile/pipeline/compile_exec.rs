@@ -175,6 +175,37 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
         }
     }
 
+    // soldr#4778: the parallel rustc frontend, added after the cache key was
+    // computed so the requested width never reaches a key or a fingerprint.
+    if is_rustc {
+        use crate::daemon::server::frontend_jobs;
+        let requested = frontend_jobs::requested_frontend_jobs(
+            crate::daemon::server::keys::client_env_value(
+                client_env.as_deref(),
+                frontend_jobs::FRONTEND_JOBS_ENV,
+            ),
+        );
+        if requested.is_some() {
+            let probe_compiler = compiler.as_path().to_path_buf();
+            let probe_env = client_env.clone();
+            let is_dylint = crate::compiler::is_dylint_driver(&compiler.to_string_lossy());
+            let accepts = tokio::task::spawn_blocking(move || {
+                frontend_jobs::compiler_accepts_unstable_flags(
+                    &probe_compiler,
+                    probe_env.as_deref(),
+                    is_dylint,
+                )
+            })
+            .await
+            .unwrap_or(false);
+            extra_args.extend(frontend_jobs::frontend_jobs_args(
+                effective_args,
+                requested,
+                accepts,
+            ));
+        }
+    }
+
     let expected_outputs = if let Some(rustc_args) = rustc_args_opt {
         rustc_expected_output_paths(rustc_args, output_path, cwd_path, client_env.as_deref())
     } else {
