@@ -28,6 +28,59 @@ use http_body_util::BodyExt;
 use tower_service::Service;
 use url::Target;
 
+/// Environment opt-in for platform trust roots: `1`, `true`, `yes` or `on`
+/// (any case) adds the operating system's trust store to every new client's
+/// bundled roots. Read only when the `http-client-platform-roots` feature is
+/// compiled in; otherwise ignored, so the default graph is unchanged.
+/// `SSL_CERT_FILE` / `SSL_CERT_DIR`, when set, replace the OS store as the
+/// platform source (rustls-native-certs); the webpki roots always remain.
+pub const PLATFORM_ROOTS_ENV: &str = "KERNAL_API_TLS_PLATFORM_ROOTS";
+
+static DEFAULT_PLATFORM_ROOTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Process-wide opt-in, equivalent to setting [`PLATFORM_ROOTS_ENV`]: clients
+/// built afterwards also trust the platform roots. For applications mapping
+/// their own setting onto it. No effect without `http-client-platform-roots`.
+pub fn set_default_platform_roots(enabled: bool) {
+    DEFAULT_PLATFORM_ROOTS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether an environment value opts in to platform roots.
+pub fn env_requests_platform_roots(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::trim)
+        .is_some_and(|value| {
+            ["1", "true", "yes", "on"]
+                .iter()
+                .any(|accepted| value.eq_ignore_ascii_case(accepted))
+        })
+}
+
+/// Whether new clients load platform roots: the feature is compiled in and
+/// the process or environment opted in.
+pub fn platform_roots_enabled() -> bool {
+    cfg!(feature = "http-client-platform-roots")
+        && (DEFAULT_PLATFORM_ROOTS.load(std::sync::atomic::Ordering::Relaxed)
+            || env_requests_platform_roots(std::env::var_os(PLATFORM_ROOTS_ENV).as_deref()))
+}
+
+/// Additive: platform certificates that fail to load or parse are skipped,
+/// and the bundled roots always remain.
+#[cfg(all(feature = "http-client-platform-roots", not(feature = "http-client")))]
+fn add_platform_roots(roots: &mut rustls::RootCertStore) {
+    let loaded = rustls_native_certs::load_native_certs();
+    roots.add_parsable_certificates(loaded.certs);
+}
+
+#[cfg(all(
+    feature = "http-client-rustls",
+    not(feature = "http-client-platform-roots"),
+    not(feature = "http-client")
+))]
+fn add_platform_roots(_: &mut rustls::RootCertStore) {}
+
 type RequestBody = http_body_util::Full<bytes::Bytes>;
 type Transport = hyper_util::client::legacy::Client<TimedConnector, RequestBody>;
 
@@ -123,8 +176,9 @@ fn connector(extra_root: Option<&[u8]>, protocol: Protocol, dns: Dns) -> io::Res
     )))
 }
 
-/// rustls with the ring provider and only the bundled webpki roots: no
-/// OpenSSL, no platform verifier, no system trust store (#427).
+/// rustls with the ring provider and the bundled webpki roots: no OpenSSL,
+/// no platform verifier. The OS trust store is added only when
+/// [`platform_roots_enabled`] (#427, kernal-api#670).
 /// `extra_root` is a test-only PEM root added to one client.
 #[cfg(all(feature = "http-client-rustls", not(feature = "http-client")))]
 fn connector(extra_root: Option<&[u8]>, protocol: Protocol, dns: Dns) -> io::Result<Connector> {
@@ -132,6 +186,9 @@ fn connector(extra_root: Option<&[u8]>, protocol: Protocol, dns: Dns) -> io::Res
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
+    if platform_roots_enabled() {
+        add_platform_roots(&mut roots);
+    }
     if let Some(pem) = extra_root {
         for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(pem) {
             roots
