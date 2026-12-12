@@ -318,7 +318,9 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
         lambda *_a: runner.SelectedChecks((batch,), None, 0),
     )
     monkeypatch.setattr(
-        runner, "_run_checks", lambda *_a: seen.update(SOLDR=os.environ["SOLDR_CACHE_DIR"]) or 0
+        runner,
+        "_run_checks",
+        lambda *_a: seen.update(SOLDR=os.environ["SOLDR_CACHE_DIR"]) or 0,
     )
     try:
         assert runner.run_rust_lint() == 0

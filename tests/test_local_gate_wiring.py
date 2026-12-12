@@ -406,10 +406,11 @@ def test_an_explicit_native_wrapper_is_execed_with_the_test_argv(
 
 @pytest.mark.skipif(os.name == "nt", reason="the nextest run-wrapper is Unix-only")
 @pytest.mark.parametrize("runner", [[], ["/usr/bin/env"]])
+@pytest.mark.parametrize("layout", ["deps", "build/suite/0123/out"])
 def test_the_wrapper_is_found_beside_the_test_binary_profile_dir(
-    tmp_path: Path, runner: list[str]
+    tmp_path: Path, runner: list[str], layout: str
 ) -> None:
-    """Step 2: `<profile>/deps/<test>` -> `<profile>/soldr-nextest-wrapper`.
+    """Step 2 finds the profile wrapper under both Cargo test layouts.
 
     The same relative layout holds for a workspace build, a `--target` build
     (`<target>/<triple>/<profile>`) and an extracted Nextest archive, and the
@@ -417,7 +418,7 @@ def test_the_wrapper_is_found_beside_the_test_binary_profile_dir(
     """
     profile = tmp_path / "extract" / "target" / "x86_64-apple-darwin" / "ci-nextest"
     _echo_script(profile / "soldr-nextest-wrapper", "derived")
-    test_binary = _echo_script(profile / "deps" / "suite-0123", "test")
+    test_binary = _echo_script(profile / layout / "suite-0123", "test")
     argv = [*runner, str(test_binary), "--exact", "a::b"]
     run = _shim(argv, None, SOLDR_TEST_ISOLATED="1")
     assert run.returncode == 0, run.stderr

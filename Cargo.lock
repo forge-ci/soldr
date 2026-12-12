@@ -4315,6 +4315,9 @@ dependencies = [
  "serde_json",
  "soldr-agent",
  "soldr-cache",
+ "soldr-cli-build",
+ "soldr-cli-diagnostics",
+ "soldr-cli-remote",
  "soldr-core",
  "soldr-daemon",
  "soldr-fetch",
@@ -4322,6 +4325,52 @@ dependencies = [
  "thiserror 2.0.20",
  "toml",
  "toml_edit",
+ "zccache",
+]
+
+[[package]]
+name = "soldr-cli-build"
+version = "0.9.67"
+dependencies = [
+ "kernal-api",
+ "semver",
+ "serde",
+ "soldr-core",
+ "soldr-fetch",
+ "soldr-platform",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
+name = "soldr-cli-diagnostics"
+version = "0.9.67"
+dependencies = [
+ "kernal-api",
+ "serde",
+ "serde_json",
+ "soldr-cache",
+ "soldr-core",
+ "soldr-daemon",
+ "soldr-platform",
+ "toml",
+]
+
+[[package]]
+name = "soldr-cli-remote"
+version = "0.9.67"
+dependencies = [
+ "clap",
+ "kernal-api",
+ "prost",
+ "running-process",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "soldr-cache",
+ "soldr-core",
+ "soldr-fetch",
+ "soldr-platform",
  "zccache",
 ]
 

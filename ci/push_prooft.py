@@ -9,8 +9,10 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 
 def emitted_gates(bundle: object) -> set[str]:
@@ -105,6 +107,38 @@ def check_emitted(root: Path, sha: str, required: set[str], *, strict: bool) -> 
     return False
 
 
+def read_back(root: Path, sha: str, required: set[str], *, strict: bool) -> bool | None:
+    """Check emitted gates; `None` means a required attestation is missing.
+
+    Lanes this run executed must leave a complete attestation: a lane that
+    exits 0 yet stamps nothing is a failure, not a warning.
+    """
+    strict = strict or os.environ.get("PUSH_REQUIRE_ATTESTATION") == "1"
+    try:
+        return check_emitted(root, sha, required, strict=strict)
+    except ValueError as exc:
+        print(f"prooft: {exc}; nothing was pushed", file=sys.stderr)
+        return None
+
+
+def run_lanes(steps: Iterable[Any], root: Path) -> int:
+    """Run each lane through `prooft run`; return the first failing exit code."""
+    for step in steps:
+        code = subprocess.run(
+            ["prooft", "run", step.lane, "--", *step.argv],
+            cwd=root,
+            check=False,
+        ).returncode
+        if code != 0:
+            print(
+                f"prooft: lane {step.lane!r} failed (exit {code}); "
+                "not pushing an unattested commit",
+                file=sys.stderr,
+            )
+            return code
+    return 0
+
+
 def main(argv: list[str]) -> int:
     from push_lint import fetch_base
 
@@ -143,15 +177,13 @@ def main(argv: list[str]) -> int:
     )
     required = {gate.path for gate in policy.lane_gates("rust")}
     required.update(gate.path for gate in python_gates)
-    if required - emitted_gates(repo.emit(before.sha)):
-        for step in runner.plan(
-            policy, replace(opts, push=False), branch=branch, base=args.base
-        ):
-            subprocess.run(
-                ["prooft", "run", step.lane, "--", *step.argv],
-                cwd=repo.root,
-                check=True,
-            )
+    ran_lanes = bool(required - emitted_gates(repo.emit(before.sha)))
+    lanes = runner.plan(
+        policy, replace(opts, push=False), branch=branch, base=args.base
+    )
+    code = run_lanes(lanes if ran_lanes else [], repo.root)
+    if code:
+        return code
     head = repo.commit()
     if (
         not repo.git.is_clean()
@@ -159,8 +191,12 @@ def main(argv: list[str]) -> int:
         or not repo_api.same_content(before, head)
     ):
         raise runner.Refused("repository changed during attestation")
-    strict = args.prove_only or os.environ.get("PUSH_REQUIRE_ATTESTATION") == "1"
-    if check_emitted(repo.root, head.sha, required, strict=bool(strict)):
+    complete = read_back(
+        repo.root, head.sha, required, strict=ran_lanes or args.prove_only
+    )
+    if complete is None:
+        return 1
+    if complete:
         runner.record_lint(repo, head.tree)
     for step in steps:
         if step.stage == "push":
