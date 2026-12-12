@@ -9,6 +9,9 @@ description = "CLI for soldr — instant tools, instant builds"
 publish = false
 
 [dependencies]
+soldr-cli-remote = { path = "../soldr-cli-remote" }
+soldr-cli-diagnostics = { path = "../soldr-cli-diagnostics" }
+soldr-cli-build = { path = "../soldr-cli-build" }
 # Global allocator (soldr#3038): the canonical daemon on this host reached
 # 11.7 GiB of private anonymous memory with no way to tell whether that was
 # live data or allocator retention, because soldr shipped no
