@@ -48,6 +48,8 @@ fn resolve_owner_pid(flag: Option<u32>, env_value: Option<&str>) -> Option<u32> 
 /// Run the daemon surface selected by the `soldr-daemon` argv[0] alias.
 pub fn run() -> i32 {
     let cli = Cli::parse();
+    // soldr#4810: the daemon fetches too; same opt-in as the CLI.
+    soldr_fetch::fetch::tls_roots::apply_platform_roots_env();
     // The broker launches this entrypoint only after it has placed the image
     // in the route's stable runtime tree.  Never relocate or spawn from here:
     // doing so would replace the broker-owned child PID with an untracked
