@@ -256,12 +256,6 @@ pub fn bootstrap_rustup_blocking(paths: &SoldrPaths) -> Result<BootstrapReport, 
     run_blocking(async move { bootstrap_rustup(&paths_clone).await })
 }
 
-/// How long a losing bootstrapper waits for the winner before installing
-/// anyway. Generous because the thing being waited on is a real download plus
-/// a toolchain install; abandoning early would just recreate the collision
-/// this lock exists to prevent.
-const BOOTSTRAP_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
-
 /// Serialize concurrent bootstraps of the same soldr home (soldr#2728).
 ///
 /// `discover_rustup` returning `None` is not a promise that no one else is
@@ -305,69 +299,23 @@ where
     D: Fn(&SoldrPaths) -> Option<PathBuf>,
     F: FnOnce() -> Result<BootstrapReport, SoldrError>,
 {
-    let _ = std::fs::create_dir_all(&paths.bin);
-    let lock_path = paths.bin.join(".rustup-bootstrap.lock");
-    let lock = match std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-    {
-        Ok(file) => file,
-        // A home we cannot create a lock file in is a home we cannot
-        // serialize on. Installing unlocked is what happened before this
-        // existed, so degrade to it rather than failing the build outright.
-        Err(_) => return install(),
-    };
-
-    let started = std::time::Instant::now();
-    let deadline = started + BOOTSTRAP_LOCK_BUDGET;
-    let mut waited = false;
-    let guard = loop {
-        match kernal_api::platform::fs::try_lock_exclusive(&lock) {
-            Ok(guard) => break guard,
-            Err(_) => {
-                if !waited {
-                    waited = true;
-                    // Never wait silently: an unexplained multi-minute pause
-                    // is indistinguishable from a hang.
-                    eprintln!(
-                        "soldr: another process is bootstrapping rustup into {}; waiting",
-                        paths.bin.display()
-                    );
-                }
-                if std::time::Instant::now() >= deadline {
-                    eprintln!(
-                        "soldr: rustup bootstrap lock still held after {}s; installing directly",
-                        started.elapsed().as_secs()
-                    );
-                    return install();
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
+    // soldr#4837: the bootstrap writes the managed rustup home, so it takes
+    // that home's lock like every other mutation. There is no unlocked
+    // fallback: a lock that cannot be taken, or a holder that shows no
+    // progress past the stall limit, is a loud error (soldr#3815).
+    let home = managed_rustup_home(paths);
+    crate::core::rustup_home_lock::with_rustup_home_lock(&home, "bootstrap rustup", |_guard| {
+        // The winner may already have finished while we queued. Re-check
+        // before spending a second download on a rustup that is now present.
+        if let Some(path) = discover(paths) {
+            return Ok(BootstrapReport {
+                rustup_path: path,
+                already_installed: true,
+                source_url: None,
+            });
         }
-    };
-
-    // The winner may already have finished while we queued. Re-check before
-    // spending a second download on a rustup that is now present.
-    if let Some(path) = discover(paths) {
-        if waited {
-            eprintln!(
-                "soldr: rustup bootstrapped by another process after {}ms",
-                started.elapsed().as_millis()
-            );
-        }
-        drop(guard);
-        return Ok(BootstrapReport {
-            rustup_path: path,
-            already_installed: true,
-            source_url: None,
-        });
-    }
-
-    let result = install();
-    drop(guard);
-    result
+        install()
+    })
 }
 
 /// Path the bootstrap routine copies `rustup` to (under the soldr-managed `bin/`).
@@ -854,25 +802,65 @@ mod bootstrap_lock_tests {
         assert_eq!(report.rustup_path, installed);
     }
 
-    /// A home the lock file cannot be created in must still bootstrap --
-    /// unlocked is what happened before this existed, and is strictly better
-    /// than refusing to build.
+    /// soldr#4837: a home that cannot be locked is an error, never an
+    /// unlocked install (it used to degrade to installing unlocked).
     #[test]
-    fn an_unlockable_home_degrades_to_an_unlocked_install() {
+    fn an_unlockable_home_is_an_error_and_does_not_install() {
         let (_dir, paths) = temp_paths("unlockable");
-        // Occupy `bin` with a file so `create_dir_all` and the lock open both
-        // fail, without permissions games that differ per platform.
-        std::fs::write(&paths.bin, b"not a directory").expect("block bin");
+        // Occupy the managed rustup home with a file so it can be neither
+        // created nor locked, without per-platform permission games.
+        std::fs::write(managed_rustup_home(&paths), b"not a directory").expect("block home");
 
-        let report = with_bootstrap_lock_using(&paths, absent, || {
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        let error = with_bootstrap_lock_using(&paths, absent, || {
+            ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(BootstrapReport {
                 rustup_path: paths.bin.join("rustup"),
                 already_installed: false,
                 source_url: None,
             })
         })
-        .expect("degraded bootstrap still runs");
+        .expect_err("an unlockable home must not bootstrap");
 
-        assert!(!report.already_installed);
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            error.to_string().contains("cannot lock the rustup home"),
+            "{error}"
+        );
+    }
+
+    /// Two concurrent bootstraps of one home run the installer once: the
+    /// loser waits on the home lock and then finds rustup present.
+    #[test]
+    fn concurrent_bootstraps_install_once() {
+        let (_dir, paths) = temp_paths("concurrent");
+        let marker = paths.root.join("installed-rustup");
+        let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (paths, marker, runs) = (paths.clone(), marker.clone(), runs.clone());
+                std::thread::spawn(move || {
+                    let probe = marker.clone();
+                    with_bootstrap_lock_using(
+                        &paths,
+                        move |_paths| probe.is_file().then(|| probe.clone()),
+                        || {
+                            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            std::fs::write(&marker, b"rustup").expect("install");
+                            Ok(BootstrapReport {
+                                rustup_path: marker.clone(),
+                                already_installed: false,
+                                source_url: None,
+                            })
+                        },
+                    )
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("join").expect("bootstrap");
+        }
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
