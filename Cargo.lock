@@ -4306,7 +4306,6 @@ version = "0.9.67"
 dependencies = [
  "clap",
  "kernal-api",
- "libc",
  "prost",
  "rayon",
  "running-process",
@@ -4323,7 +4322,6 @@ dependencies = [
  "thiserror 2.0.20",
  "toml",
  "toml_edit",
- "windows-sys 0.61.2",
  "zccache",
 ]
 
@@ -4332,7 +4330,6 @@ name = "soldr-core"
 version = "0.9.67"
 dependencies = [
  "kernal-api",
- "libc",
  "prost",
  "serde",
  "serde_json",
@@ -4340,7 +4337,6 @@ dependencies = [
  "thiserror 2.0.20",
  "toml",
  "url",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4348,7 +4344,6 @@ name = "soldr-daemon"
 version = "0.9.67"
 dependencies = [
  "kernal-api",
- "libc",
  "prost",
  "running-process",
  "rusqlite",
@@ -4358,7 +4353,6 @@ dependencies = [
  "soldr-core",
  "soldr-platform",
  "thiserror 2.0.20",
- "windows-sys 0.61.2",
  "zccache",
 ]
 

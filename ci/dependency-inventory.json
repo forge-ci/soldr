@@ -25,7 +25,6 @@
     "soldr-cli": [
       "clap",
       "kernal-api",
-      "libc",
       "prost",
       "rayon",
       "running-process",
@@ -36,30 +35,25 @@
       "thiserror",
       "toml",
       "toml_edit",
-      "windows-sys",
       "zccache"
     ],
     "soldr-core": [
       "kernal-api",
-      "libc",
       "prost",
       "serde",
       "serde_json",
       "thiserror",
       "toml",
-      "url",
-      "windows-sys"
+      "url"
     ],
     "soldr-daemon": [
       "kernal-api",
-      "libc",
       "prost",
       "running-process",
       "rusqlite",
       "serde",
       "serde_json",
       "thiserror",
-      "windows-sys",
       "zccache"
     ],
     "soldr-fetch": [
