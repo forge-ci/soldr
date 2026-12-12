@@ -507,7 +507,8 @@ fn cargo_config_paths(start_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 fn cargo_home_dir_for_config() -> Option<std::path::PathBuf> {
-    std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
+    crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .cargo_home
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {

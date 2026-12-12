@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
+use super::SoldrError;
 use super::{home_dir, non_empty_env_path, soldr_root_from_env_var};
-use super::{SoldrError, CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR};
 
 pub const SOLDR_CACHE_DIR_ENV_VAR: &str = "SOLDR_CACHE_DIR";
 /// Optional override for the host-shared content-addressed toolchain store
@@ -895,7 +895,11 @@ pub enum SoldrConfigLoadError {
 /// Resolve `$CARGO_HOME` if set and non-empty, otherwise `~/.cargo`.
 /// Returns `None` when neither resolves cleanly.
 pub fn resolve_cargo_home() -> Option<PathBuf> {
-    if let Some(path) = non_empty_env_path(std::env::var_os(CARGO_HOME_ENV_VAR).as_deref()) {
+    if let Some(path) = non_empty_env_path(
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .cargo_home
+            .as_deref(),
+    ) {
         return Some(path);
     }
     home_dir().ok().map(|home| home.join(".cargo"))
@@ -904,7 +908,11 @@ pub fn resolve_cargo_home() -> Option<PathBuf> {
 /// Resolve `$RUSTUP_HOME` if set and non-empty, otherwise `~/.rustup`.
 /// Returns `None` when neither resolves cleanly.
 pub fn resolve_rustup_home() -> Option<PathBuf> {
-    if let Some(path) = non_empty_env_path(std::env::var_os(RUSTUP_HOME_ENV_VAR).as_deref()) {
+    if let Some(path) = non_empty_env_path(
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .rustup_home
+            .as_deref(),
+    ) {
         return Some(path);
     }
     home_dir().ok().map(|home| home.join(".rustup"))

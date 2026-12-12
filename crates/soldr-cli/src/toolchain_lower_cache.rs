@@ -74,8 +74,10 @@ fn pinned_release(channel: &str) -> bool {
 }
 
 fn public_dist_origin() -> Option<String> {
-    let origin = std::env::var(crate::core::toolchain_homes::RUSTUP_DIST_SERVER_ENV_VAR)
-        .unwrap_or_else(|_| PUBLIC_DIST.into());
+    let origin = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .dist_server
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_else(|| PUBLIC_DIST.into());
     let origin = origin.trim_end_matches('/');
     if origin == PUBLIC_DIST {
         return Some(origin.to_owned());

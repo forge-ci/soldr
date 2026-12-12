@@ -15,7 +15,11 @@ use std::process::Command;
 pub(crate) fn absolute_toolchain_path(explicit: Option<&str>) -> Option<PathBuf> {
     explicit
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR).map(PathBuf::from))
+        .or_else(|| {
+            crate::core::toolchain_homes::ToolchainEnv::from_process()
+                .rustup_toolchain
+                .map(PathBuf::from)
+        })
         .filter(|path| path.is_absolute())
 }
 
@@ -85,7 +89,7 @@ pub(crate) fn carry_toolchain_into_probe(command: &mut Command, workspace_root: 
     carry_toolchain_into_probe_with(
         command,
         workspace_root,
-        std::env::var_os("RUSTUP_TOOLCHAIN"),
+        crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain,
     );
 }
 

@@ -241,7 +241,10 @@ fn resolve_sibling_paths(from_sibling: &Path) -> Result<(PathBuf, PathBuf), Sold
 }
 
 fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
-    if let Some(raw) = std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).filter(|v| !v.is_empty()) {
+    if let Some(raw) = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .cargo_home
+        .filter(|v| !v.is_empty())
+    {
         return Ok(PathBuf::from(raw));
     }
     std::env::var_os("HOME")

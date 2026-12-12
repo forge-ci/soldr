@@ -129,7 +129,8 @@ fn shared_protected_channels() -> Result<Vec<String>, SoldrError> {
         ))
     };
     let mut channels = Vec::new();
-    if let Some(value) = std::env::var_os(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR) {
+    if let Some(value) = crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain
+    {
         let trimmed = value.to_string_lossy().trim().to_string();
         if !trimmed.is_empty() {
             channels.push(trimmed);

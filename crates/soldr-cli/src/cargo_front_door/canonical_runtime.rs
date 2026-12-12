@@ -121,7 +121,10 @@ pub(crate) fn build_channel(
     if let Some(channel) = explicit {
         return Ok(Some(channel.to_owned()));
     }
-    if let Ok(channel) = std::env::var("RUSTUP_TOOLCHAIN") {
+    if let Some(channel) = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_toolchain
+        .and_then(|value| value.into_string().ok())
+    {
         if !channel.is_empty() {
             return Ok(Some(channel));
         }
