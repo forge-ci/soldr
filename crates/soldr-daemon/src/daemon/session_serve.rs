@@ -113,6 +113,39 @@ async fn test_pause_after_session_start(start: &SessionStart) {
     kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(milliseconds)).await;
 }
 
+/// Catch unwinding panics inside an `Unpin` compile future so a daemon-side
+/// panic never silently drops the SESSION relay before emitting a diagnostic
+/// `Stderr` + terminal infra `Exit` frame (soldr#4763).
+struct CatchUnwindFuture<F>(F);
+
+impl<F: std::future::Future + Unpin> std::future::Future for CatchUnwindFuture<F> {
+    type Output = Result<F::Output, String>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let inner = &mut self.get_mut().0;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::pin::Pin::new(inner).poll(cx)
+        })) {
+            Ok(std::task::Poll::Ready(out)) => std::task::Poll::Ready(Ok(out)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(payload) => std::task::Poll::Ready(Err(panic_payload_message(payload))),
+        }
+    }
+}
+
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
 /// Run `req` through the embedded zccache service and stream its output as
 /// `SessionFrame`s, via `SoldrZccacheService::compile` + `stream_compile_output`.
 ///
@@ -135,35 +168,81 @@ async fn dispatch_compile_session<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
-    let compile_id = next_compile_id();
-    let total = std::time::Instant::now();
     let lifecycle = req.lifecycle.clone();
-    let inner_started = std::time::Instant::now();
-
     // Box the compile future before it enters the disconnect `select!`, for the
     // same reason the retired direct-IPC path did: the
     // staged-output future is large and carrying it inline through the generic
     // race helper can exhaust Tokio's worker stack under a parallel cold build.
     let compile_fut = Box::pin(compile_service.compile(req));
+    dispatch_compile_future(compile_fut, paths, lifecycle, io, event_batcher).await
+}
+
+async fn dispatch_compile_future<IO, F>(
+    compile_fut: F,
+    paths: &SoldrPaths,
+    lifecycle: Option<crate::daemon::protocol::CompileLifecycle>,
+    io: &mut IO,
+    event_batcher: Option<&EventBatcher>,
+) -> std::io::Result<()>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    F: std::future::Future<
+            Output = Result<
+                crate::daemon::protocol::CompileResponseBody,
+                crate::zccache_embedded::EmbeddedServiceError,
+            >,
+        > + Unpin,
+{
+    let compile_id = next_compile_id();
+    let total = std::time::Instant::now();
+    let inner_started = std::time::Instant::now();
+
+    let guarded_fut = CatchUnwindFuture(compile_fut);
     // soldr#3224: record CompileStart/CompileEnd for build history. This is
     // the route every cacheable compile takes; the legacy control-wire path was
     // the only one recording them, so every `soldr daemon builds` row read
     // `crates=0 slowest=(none)`.
     let outcome = match event_batcher {
         Some(batcher) => {
-            race_compile_with_lifecycle(io, compile_fut, lifecycle.as_ref(), batcher).await
+            race_compile_with_lifecycle(io, guarded_fut, lifecycle.as_ref(), batcher).await
         }
-        None => race_against_disconnect(io, compile_fut).await,
+        None => race_against_disconnect(io, guarded_fut).await,
     };
     let body = match outcome {
-        DispatchOutcome::Completed(Ok(body)) => body,
-        DispatchOutcome::Completed(Err(err)) => {
+        DispatchOutcome::Completed(Ok(Ok(body))) => body,
+        DispatchOutcome::Completed(Ok(Err(err))) => {
             // Infra failure — report it to the client, never a silent close and
             // never a compiler verdict (fable5 no-silent-fallback / infra≠verdict).
             let mut sink = SessionCompileSink::new(io);
             let msg = format!(
                 "soldr: SESSION compile could not run (infrastructure error, not a \
                  compiler error): {err}\n"
+            );
+            sink.emit_stderr_chunk(msg.as_bytes()).await?;
+            sink.emit_done(
+                SESSION_INFRA_EXIT_CODE,
+                false,
+                SESSION_INFRA_CACHE_OUTCOME,
+                &compile_id,
+            )
+            .await?;
+            return Ok(());
+        }
+        DispatchOutcome::Completed(Err(panic_msg)) => {
+            // soldr#4763: an unwinding panic inside a compile task previously
+            // dropped the socket with zero frames written, surfacing as an
+            // opaque `SESSION relay closed before Exit`. Emit an explicit
+            // infra diagnostic + terminal Exit instead.
+            tracing::error!(
+                target: "soldr::daemon::compile_stream",
+                compile_id = compile_id.as_str(),
+                panic = panic_msg.as_str(),
+                "SESSION compile task panicked",
+            );
+            let mut sink = SessionCompileSink::new(io);
+            let msg = format!(
+                "soldr: SESSION compile panicked inside soldr-daemon (infrastructure error, \
+                 not a compiler error): {panic_msg}\n"
             );
             sink.emit_stderr_chunk(msg.as_bytes()).await?;
             sink.emit_done(

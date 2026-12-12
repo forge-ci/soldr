@@ -213,6 +213,51 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the catalogued toolchain assets a host fetches, from the
+    /// compiled-in pins: asset, version, target, install path relative to
+    /// the soldr root, completion stamp, and url/sha256 where known. Feeds
+    /// the read-only `SOLDR_TOOLCHAIN_LOWER` image builder
+    /// (forge-ci/gh-runner#972). Offline; apple-sdk and swift are not listed.
+    Assets {
+        /// Emit JSON (`{"schema_version":1,"assets":[...]}`).
+        #[arg(long)]
+        json: bool,
+        /// Host to list for. Only `linux-x86_64` is supported.
+        #[arg(long, default_value = crate::fetch::toolchain_assets::HOST_LINUX_X86_64)]
+        host: String,
+        /// Target triple for target-shaped assets (repeatable). Defaults to
+        /// the linux-x86_64 host and x86_64-pc-windows-msvc.
+        #[arg(long = "target", value_name = "TRIPLE")]
+        targets: Vec<String>,
+        /// List target-shaped assets for every known target.
+        #[arg(long)]
+        all_targets: bool,
+    },
+    /// Install the assets of `toolchain assets` into `--root`, through the
+    /// normal installers, in the layout `SOLDR_TOOLCHAIN_LOWER` expects
+    /// (`<root>/bin/...`, `<root>/sdk/...`). Needs network. Refuses to run
+    /// with `SOLDR_TOOLCHAIN_LOWER` set.
+    Materialize {
+        /// Staging directory to install into (created if missing).
+        #[arg(long, value_name = "DIR")]
+        root: std::path::PathBuf,
+        /// JSON file (array, or the `assets --json` output) narrowing the
+        /// install to listed assets. It can only select from soldr's list.
+        #[arg(long, value_name = "FILE")]
+        assets: Option<std::path::PathBuf>,
+        /// Emit JSON (`{"schema_version":1,"root":...,"installed":[...]}`).
+        #[arg(long)]
+        json: bool,
+        /// Host to install for. Only `linux-x86_64` is supported.
+        #[arg(long, default_value = crate::fetch::toolchain_assets::HOST_LINUX_X86_64)]
+        host: String,
+        /// Target triple for target-shaped assets (repeatable).
+        #[arg(long = "target", value_name = "TRIPLE")]
+        targets: Vec<String>,
+        /// Install target-shaped assets for every known target.
+        #[arg(long)]
+        all_targets: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
