@@ -12,6 +12,7 @@ use crate::current_soldr_binary;
 use crate::lint_ci;
 use crate::lint_ci::model::OutputFormat;
 use crate::lint_python::{self, PythonLintFlags};
+use crate::lint_shell;
 use crate::lint_steps::{self, PlannedStep};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -399,22 +400,32 @@ impl LintPlan {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
         let python_root = lint_python::root_from(start, root.as_deref())?;
         let python_only = self.mode == LintMode::Python;
-        let built_ins =
-            if python_only || (root.is_none() && python_root.join("pyproject.toml").is_file()) {
-                Vec::new()
-            } else {
-                let profile = crate::cargo_metadata_canonical::profile_from(start)?;
-                self.rust_step_args(
-                    all_features,
-                    cross_targets,
-                    profile.as_ref().map(|(profile, _)| profile),
-                    config.dylint_targets.as_deref(),
-                )?
-            };
+        // A repo with no Cargo manifest at all but shell scripts has no Rust steps
+        // to plan; a manifest without a lint table keeps its Rust built-ins.
+        let shell_only = root.is_none()
+            && !start.is_file()
+            && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none()
+            && !lint_shell::shell_files(&python_root).is_empty();
+        let non_cargo_repo =
+            shell_only || (root.is_none() && python_root.join("pyproject.toml").is_file());
+        let built_ins = if python_only || non_cargo_repo {
+            Vec::new()
+        } else {
+            let profile = crate::cargo_metadata_canonical::profile_from(start)?;
+            self.rust_step_args(
+                all_features,
+                cross_targets,
+                profile.as_ref().map(|(profile, _)| profile),
+                config.dylint_targets.as_deref(),
+            )?
+        };
         let mut plan = Vec::new();
         for kind in &config.steps {
             if *kind == LintStep::Python {
                 plan.extend(lint_python::plan(&python_root, &config, self.python)?);
+            }
+            if *kind == LintStep::Shell && !python_only {
+                plan.extend(lint_shell::plan(&python_root, &config)?);
             }
             plan.extend(built_ins.iter().filter(|(step, _, _)| step == kind).map(
                 |(_, label, args)| PlannedStep::Cargo {

@@ -133,7 +133,7 @@ pub(super) async fn catalogue(
         // the destination when the tree is absent or busy.
         None
     } else {
-        root(paths.unscoped_root().join("proxy/trees"))
+        root(paths.default_extract_cache_dir())
     };
     catalogue_at(
         cache_root.as_deref(),
@@ -145,6 +145,27 @@ pub(super) async fn catalogue(
         extract,
     )
     .await
+}
+
+/// Materialize a pinned, verified archive through the host-shared extracted-tree
+/// store when `sha256` is a valid 64-hex digest and read-through mode is off.
+pub(super) async fn pinned(
+    paths: &SoldrPaths,
+    sha256: &str,
+    extractor: &str,
+    options: &str,
+    dest: &Path,
+    extract: impl AsyncFnOnce(&Path) -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
+    let profile = Profile::new(sha256.trim(), extractor, options);
+    let cache_root = if !is_digest(&profile.archive_sha256) || read_through_root().is_some() {
+        None
+    } else {
+        root(paths.default_extract_cache_dir())
+    };
+    materialize(cache_root.as_deref(), profile, dest, extract)
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn catalogue_at(
@@ -959,3 +980,5 @@ mod tests {
 
 #[cfg(test)]
 mod process_tests;
+#[cfg(test)]
+mod shared_store_tests;

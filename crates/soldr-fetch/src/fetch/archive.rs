@@ -239,22 +239,32 @@ async fn download_and_extract_with_pin_inner(
             return Ok(tool_dir.join(main_binary));
         }
     }
-    let client = asset_http_client("release asset download")?;
-    let resp = send_asset_request(
-        get_request(&client, source_name),
-        source_name,
-        ASSET_HEADER_TIMEOUT,
-    )
-    .await?;
-    // A missing asset is permanent, unlike a transient 5xx or timeout.
-    if resp.status() == 404 {
-        return Err(SoldrError::ReleaseNotFound(format!(
-            "asset download {} failed: HTTP {}",
-            super::stream_download::safe_asset_url(source_name),
-            resp.status()
-        )));
+    let main_binary_name = desired_binaries
+        .first()
+        .cloned()
+        .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
+
+    // soldr#4744: pinned release assets without custom format/verifier hooks
+    // (e.g. reld, manifest-pinned tools) share verified extracted trees across
+    // distinct unscoped SOLDR_CACHE_DIR roots via hardlinks.
+    if asset_as.is_none() {
+        if let Some((pinned_asset, expected_sha)) = manifest_pin {
+            return extract_pinned_release_asset(
+                paths,
+                cache_name,
+                version,
+                source_name,
+                &desired_binaries,
+                &tool_dir,
+                &main_binary_name,
+                pinned_asset,
+                expected_sha,
+            )
+            .await;
+        }
     }
-    let downloaded = stream_response_to_temp_file(resp, source_name, ASSET_IDLE_TIMEOUT).await?;
+
+    let downloaded = download_release_asset(source_name).await?;
 
     // Integrity + trust enforcement (issue #42). Compute sha256 and consult
     // the pinned-checksum store before writing anything to disk.
@@ -269,16 +279,14 @@ async fn download_and_extract_with_pin_inner(
     }
 
     if let Some((pinned_asset, expected_sha)) = manifest_pin {
-        let expected = expected_sha.trim().to_ascii_lowercase();
-        let actual = digest.to_ascii_lowercase();
-        if expected != actual {
-            return Err(SoldrError::Other(format!(
-                "manifest-first: pinned sha256 mismatch for {cache_name} v{version} asset {pinned_asset}\n  expected: {expected}\n  actual:   {actual}\n  source:   {source_name}",
-            )));
-        }
-        eprintln!(
-            "soldr: trust: manifest-verified {cache_name} v{version} {pinned_asset} sha256={actual}"
-        );
+        verify_manifest_pin(
+            cache_name,
+            version,
+            pinned_asset,
+            expected_sha,
+            digest,
+            source_name,
+        )?;
     } else {
         let env_store;
         let (store, mode) = match policy {
@@ -311,10 +319,6 @@ async fn download_and_extract_with_pin_inner(
     )?;
     let staging_dir = staging.path();
 
-    let main_binary_name = desired_binaries
-        .first()
-        .cloned()
-        .ok_or_else(|| SoldrError::Other(format!("no binary names configured for {cache_name}")))?;
     let dispatch_name = asset_as.map_or(source_name, |opts| opts.format_hint);
     extract_tool_asset(
         downloaded.path(),
@@ -325,6 +329,101 @@ async fn download_and_extract_with_pin_inner(
     )?;
     promote_staged_tool_dir(staging_dir, &tool_dir)?;
     Ok(tool_dir.join(main_binary_name))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors download_and_extract_with_pin_inner for pinned release assets"
+)]
+async fn extract_pinned_release_asset(
+    paths: &SoldrPaths,
+    cache_name: &str,
+    version: &str,
+    source_name: &str,
+    desired_binaries: &[String],
+    tool_dir: &Path,
+    main_binary_name: &str,
+    pinned_asset: &str,
+    expected_sha: &str,
+) -> Result<PathBuf, SoldrError> {
+    std::fs::create_dir_all(&paths.bin)?;
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
+        &paths.bin,
+        &format!(".{cache_name}-{version}.staging-"),
+    )?;
+    let format = ArchiveFormat::detect(source_name);
+    let options =
+        serde_json::to_string(&(format.name(), desired_binaries)).map_err(std::io::Error::from)?;
+    super::extract_cache::pinned(
+        paths,
+        expected_sha,
+        "pinned-tool/1",
+        &options,
+        staging.path(),
+        async |tree| {
+            let downloaded = download_release_asset(source_name).await?;
+            verify_manifest_pin(
+                cache_name,
+                version,
+                pinned_asset,
+                expected_sha,
+                downloaded.sha256(),
+                source_name,
+            )?;
+            extract_tool_asset(
+                downloaded.path(),
+                tree,
+                format,
+                cache_name,
+                desired_binaries,
+            )
+        },
+    )
+    .await?;
+    promote_staged_tool_dir(staging.path(), tool_dir)?;
+    Ok(tool_dir.join(main_binary_name))
+}
+
+async fn download_release_asset(
+    source_name: &str,
+) -> Result<super::stream_download::DownloadedAsset, SoldrError> {
+    let client = asset_http_client("release asset download")?;
+    let resp = send_asset_request(
+        get_request(&client, source_name),
+        source_name,
+        ASSET_HEADER_TIMEOUT,
+    )
+    .await?;
+    // A missing asset is permanent, unlike a transient 5xx or timeout.
+    if resp.status() == 404 {
+        return Err(SoldrError::ReleaseNotFound(format!(
+            "asset download {} failed: HTTP {}",
+            super::stream_download::safe_asset_url(source_name),
+            resp.status()
+        )));
+    }
+    stream_response_to_temp_file(resp, source_name, ASSET_IDLE_TIMEOUT).await
+}
+
+fn verify_manifest_pin(
+    cache_name: &str,
+    version: &str,
+    pinned_asset: &str,
+    expected_sha: &str,
+    digest: &str,
+    source_name: &str,
+) -> Result<(), SoldrError> {
+    let expected = expected_sha.trim().to_ascii_lowercase();
+    let actual = digest.to_ascii_lowercase();
+    if expected != actual {
+        return Err(SoldrError::Other(format!(
+            "manifest-first: pinned sha256 mismatch for {cache_name} v{version} asset {pinned_asset}\n  expected: {expected}\n  actual:   {actual}\n  source:   {source_name}",
+        )));
+    }
+    eprintln!(
+        "soldr: trust: manifest-verified {cache_name} v{version} {pinned_asset} sha256={actual}"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
