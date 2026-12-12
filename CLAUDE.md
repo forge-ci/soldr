@@ -112,9 +112,10 @@ uv run maturin build --release         # Build wheel
   - Resolution chain: local cache → registry-or-crates.io repo lookup → GitHub Releases asset download → crate `[package.metadata.binstall]` pkg-url (exact versions, strict template vars, https only, trust-unverified unless pinned, `binstall` token; #3726) → QuickInstall (exact versions, trust-unverified unless pinned, `quickinstall` token of `SOLDR_RESOLVER_ORDER`; #3700) → extract.
 - **`crates/soldr-cache`** — `RUSTC_WRAPPER` logic (re-exported as `soldr_cli::cache_lib`): hash inputs (blake3), check `~/.soldr/cache/`, daemon IPC (Unix socket / Windows named pipe), LRU eviction, plus the `soldr save` / `soldr load` archive transport and the auto-GC orchestrator. The `[cook]` eviction pass lives in `cache_lib::cook_gc` (issue #589) and is kicked from `gc/auto.rs` on the same throttle as the disk-pressure tiers.
 - **`crates/soldr-daemon`** — daemon runtime (re-exported as `soldr_cli::daemon` / `soldr_cli::zccache_embedded`): lifecycle (spawn/displacement/relocation), IPC server, wire codec, running-process v2 broker adoption, and the embedded zccache service the daemon hosts. Depends on soldr-core + soldr-cache.
+- **`soldr-cli-build`**, **`soldr-cli-diagnostics`**, and **`soldr-cli-remote`** are independent internal libraries (#4821). They own native build preparation and Cargo metadata, build logs and process diagnostics, and remote build data and attestations respectively. Keep command orchestration in the facade so Cargo can build these libraries concurrently. Shared Cargo argument parsing lives in `soldr_core::cargo_args`.
 - **`crates/soldr-cli/src/soldr_main.rs` + sibling CLI modules** — Mode detection in `run()` (`crates/soldr-cli/src/main.rs` is a 3-line binary shim calling `soldr_cli::run()` since #1490 Phase 1), clap for built-ins, exec for tool fetch. The cargo front door (`soldr cargo ...`) inspects the first positional arg; if it matches a `known_tools` `cargo_subcommand`, the corresponding `cargo-<sub>` binary is fetched and prepended to `PATH` before cargo runs.
 
-`crates/soldr-cli/src/lib.rs` declares every module exactly once (#1490 Phase 1 removed the historical lib/bin double-declaration, which compiled ~40K LOC twice per build). The CLI entry logic lives in `crates/soldr-cli/src/soldr_main.rs`, glob-re-exported at the crate root so `crate::<item>` paths inside the tree resolve unchanged; integration tests keep their `use soldr_cli::core::*`-style imports.
+`crates/soldr-cli/src/lib.rs` declares CLI modules and re-exports the extracted libraries (#1490 Phase 1 removed the historical lib/bin double-declaration, which compiled ~40K LOC twice per build). The CLI entry logic lives in `crates/soldr-cli/src/soldr_main.rs`, glob-re-exported at the crate root so `crate::<item>` paths inside the tree resolve unchanged; integration tests keep their `use soldr_cli::core::*`-style imports.
 
 Dependency flow: every module reaches into `crate::core::*` for shared types (resolved through the soldr-core re-export); `fetch` and `cache_lib` each consume `core`; `daemon` consumes `core` + `cache_lib`; the cli-side modules consume all four.
 
@@ -209,7 +210,7 @@ Anything not registered falls through the generic External subcommand, which res
   compatibility names and do not replace the embedded service on the normal
   path. To deliberately test an external compiler wrapper, set
   `SOLDR_RUSTC_WRAPPER=/path/to/zccache` (or another wrapper) explicitly.
-- **The Dylint nightly is declared by the lint library, never derived** (soldr#2945): `dylints/soldr_dylints/rust-toolchain.toml` names the channel, which is the only one for which a `dylint-driver` is published. Do not infer it from the project's stable pin — lint libraries link `rustc-dev` and track the compiler API, so the right nightly is routinely several minor versions ahead of stable (today: stable `1.98.1`, lints `nightly-2026-08-15`). soldr used to derive it from stable and then demand a driver for the derived value, which made `soldr dylint` fail on **every** host while CI stayed green — because CI runs `soldr ci-test`, which read the manifests, and nothing in CI ran `soldr dylint`. **A green CI lane only proves the verb CI runs.** When a tool has more than one entry point, check that they resolve their inputs through one implementation, or expect them to drift.
+- **The Dylint nightly is declared by the lint library, never derived** (soldr#2945): `dylints/soldr_dylints/rust-toolchain.toml` names the channel, which is the only one for which a `dylint-driver` is published. Do not infer it from the project's stable pin — lint libraries link `rustc-dev` and track the compiler API, so the right nightly is routinely several minor versions ahead of stable (before soldr#4777: stable `1.98.1`, lints `nightly-2026-08-15`; the root pin now writes the same nightly literal). soldr used to derive it from stable and then demand a driver for the derived value, which made `soldr dylint` fail on **every** host while CI stayed green — because CI runs `soldr ci-test`, which read the manifests, and nothing in CI ran `soldr dylint`. **A green CI lane only proves the verb CI runs.** When a tool has more than one entry point, check that they resolve their inputs through one implementation, or expect them to drift.
 - **Rustup follows the toolchain, Cargo storage follows the host** (soldr#1799/#1768/#4402): `binaries::apply_resolved_toolchain_homes` activates Soldr's managed `RUSTUP_HOME` only for binaries inside the managed toolchain homes. Normal builds share `~/.cargo` across host and managed toolchains. An explicit `CARGO_HOME` or a project-local `.cargo/bin` takes precedence. Cargo reads project `.cargo/config.toml` through its standard config search. Build logs record the toolchain's `home_origin` beside the resolved binary. `.github/scripts/check_toolchain_homes.py` verifies managed origin claims.
 - **All Rust toolchain commands go through soldr**: `cargo`, `rustup`, `rustc`, `rustfmt`, `clippy-driver`, `cargo-clippy`, `cargo-fmt`, `rustdoc`, `rust-gdb`, `rust-lldb`, and `rust-analyzer` must be invoked as `soldr <tool> ...` (or `uv run soldr <tool> ...`). This includes invocations with leading env-var assignments — `RUSTUP_TOOLCHAIN=... cargo build` is the same policy violation as `cargo build`. clud enforces this in agent shell tools (see Dogfooding below — the in-repo hook is no longer the enforcement point); the helper script `bench/build_local_zccache.sh` and any documented workflow must follow the same rule. Env-vars prefixed before `soldr` are fine — the policy is about routing the tool, not forbidding env overrides.
 
@@ -506,22 +507,30 @@ comparison. That is too fragile a mechanism for finding this class.
 
 ## Toolchain
 
-- Rust 1.98.1 (rust-toolchain.toml), edition 2021, MSRV 1.98
-  (`[workspace.package].rust-version`). The MSRV and the pinned toolchain are
+- Rust `nightly-2026-08-15` (rust-toolchain.toml; `rustc 1.99.0-nightly`),
+  edition 2021, MSRV 1.98 (`[workspace.package].rust-version`). **One pinned
+  dated nightly runs every daily lane** -- build, Clippy, Dylint, `ci-test` and
+  release (soldr#4777, owner policy soldr#4772: soldr is an `app`, so it runs
+  no stable-rustc check). The root pin and
+  `dylints/soldr_dylints/rust-toolchain.toml` are two literal declarations of
+  the same channel, never derived from each other;
+  `tests/test_single_daily_toolchain.py` checks they agree and that every
+  hard-coded copy (workflow `toolchain:` inputs, release/wheel scripts,
+  `pyproject.toml`) matches. The MSRV and the pinned toolchain are
   the same compiler train — soldr does not support building on an older
   compiler, so "will this still build on the MSRV?" is never a reason to avoid
   a newer std API. Guarded by
   `crates/soldr-cli/tests/guards/msrv_doc_matches_manifest.rs`.
-- **The MSRV names a train, never a patch release** (soldr#3305). `soldr
-  ci-test` compiles this workspace with *two* compilers: the stable pin, and
-  the dated nightly that `dylints/soldr_dylints/rust-toolchain.toml` declares. A dated
+- **The MSRV names a train, never a patch release** (soldr#3305). Before
+  soldr#4777, `soldr ci-test` compiled this workspace with *two* compilers: a
+  stable pin and the dated nightly that `dylints/soldr_dylints/rust-toolchain.toml`
+  declares; now both are the same dated nightly. A dated
   nightly reports the `.0` release of its train (`nightly-2026-05-28` is
   `1.98.0-nightly`), so `rust-version = "1.98.1"` makes Cargo refuse to build
   under it — `error: rustc 1.98.0-nightly is not supported`. Two components
   (`"1.98"`) mean `>=1.98.0`, which both compilers satisfy. Nothing local
-  catches a patch-level MSRV: the nightly's rustc version is recorded nowhere
-  in-tree, and `cargo build`, clippy and the whole test suite all run under the
-  stable pin, so it fails only in the Linux `ci-test` lane.
+  catches a patch-level MSRV directly, so `tests/test_single_daily_toolchain.py`
+  asserts `rust-version` keeps two components.
 - Python >=3.10 (for PyPI distribution via Maturin)
 - uv for Python dependency management
 - Workspace dependencies shared in root `Cargo.toml`
@@ -623,7 +632,7 @@ The repo builds itself through soldr so every contributor populates and hits the
 
 ## Serialization (issues #580 + #603)
 
-- **Binary transports and persisted-state metadata MUST use Protocol Buffers** (via `prost`), not `bincode` / `rmp-serde` / other schema-less formats. Each schema is paired with the module carrying its hand-written prost types, and the pairs are exactly `PAIRS` in `.github/scripts/check_proto_drift.py`: the daemon wire schema `crates/soldr-core/src/core/wire.proto` with `crates/soldr-core/src/core/wire_proto.rs` (conversions in `crates/soldr-daemon/src/daemon/wire.rs`), and the `soldr save` / `soldr load` archive manifest `crates/soldr-cache/src/cache_lib/manifest.proto` with `crates/soldr-cache/src/cache_lib/save.rs`. (The former rust-plan schema was removed with the target cache in soldr#2996.) The remote-build HTTP protocol pairs `crates/soldr-cli/src/remote_build/wire.proto` with `crates/soldr-cli/src/remote_build/wire.rs`. The agent host snapshot pairs `crates/soldr-agent/src/status.proto` with `crates/soldr-agent/src/status.rs`. The schema file is the source of truth; `.github/scripts/check_proto_drift.py` enforces that by comparing every (message, field, tag) triple in each `.proto` against the `#[prost(…)]` attributes on its Rust type, and runs in the `Lint` job.
+- **Binary transports and persisted-state metadata MUST use Protocol Buffers** (via `prost`), not `bincode` / `rmp-serde` / other schema-less formats. Each schema is paired with the module carrying its hand-written prost types, and the pairs are exactly `PAIRS` in `.github/scripts/check_proto_drift.py`: the daemon wire schema `crates/soldr-core/src/core/wire.proto` with `crates/soldr-core/src/core/wire_proto.rs` (conversions in `crates/soldr-daemon/src/daemon/wire.rs`), and the `soldr save` / `soldr load` archive manifest `crates/soldr-cache/src/cache_lib/manifest.proto` with `crates/soldr-cache/src/cache_lib/save.rs`. (The former rust-plan schema was removed with the target cache in soldr#2996.) The remote-build HTTP protocol pairs `crates/soldr-cli-remote/src/wire.proto` with `crates/soldr-cli-remote/src/wire.rs`. The agent host snapshot pairs `crates/soldr-agent/src/status.proto` with `crates/soldr-agent/src/status.rs`. The schema file is the source of truth; `.github/scripts/check_proto_drift.py` enforces that by comparing every (message, field, tag) triple in each `.proto` against the `#[prost(…)]` attributes on its Rust type, and runs in the `Lint` job.
 
   soldr runs no `prost-build`, so the Rust types are hand-written rather than generated. Until soldr#2753 nothing read the `.proto` files at all — the round-trip tests encode a Rust type and decode it back into the *same* Rust type, which catches prost attribute self-consistency but cannot detect divergence from a schema it never parses. Three drifts had accumulated, including `wire.proto` referencing a message it never defined (i.e. `protoc` would have rejected it). If a schema and its Rust type disagree, fix whichever is wrong; the checker's `CROSS_REPO_MESSAGES` allowlist is only for types implemented in a vendored repo, and each entry must name the file where the type actually lives.
 - **Daemon IPC** (`crates/soldr-daemon/src/daemon/{protocol,ipc,wire}.rs`) carries prost-encoded `WireRequest` / `WireResponse` in the frame body. The header is unchanged from prior versions; `PROTOCOL_VERSION` is bumped on every body-format change so peers at different versions error cleanly rather than silently mis-decoding.

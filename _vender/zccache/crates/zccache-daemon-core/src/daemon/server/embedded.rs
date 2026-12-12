@@ -473,6 +473,18 @@ impl EmbeddedDaemon {
         )
         .await;
         report.steps.insert(0, maintenance_step);
+        let kv_cache_dir = self.state.cache_dir.clone();
+        let kv_sync = self.state.checkpoint_sync.load(Ordering::Acquire);
+        if let Err(error) = kernal_api::async_engine::launch_blocking(move || {
+            super::rustc::flush_and_close_rust_library_metadata(kv_cache_dir.as_path(), kv_sync);
+        })
+        .await
+        {
+            tracing::warn!(
+                %error,
+                "embedded shutdown: failed to join fjall rust_lib_meta_v1 close task"
+            );
+        }
         let _ = std::fs::remove_dir_all(&self.state.depfile_tmpdir);
         // #1162: the final flush is done, so this service has stopped writing
         // and the root is free for the next writer. Only on `shutdown` — a
@@ -712,6 +724,7 @@ fn drop_time_checkpoint(state: &SharedState) {
     }) {
         tracing::warn!(%error, "embedded drop checkpoint flush failed");
     }
+    super::rustc::flush_and_close_rust_library_metadata(state.cache_dir.as_path(), false);
 
     // Loud, per the "no silent degradation" rule: reaching here at all means a
     // host dropped the service without shutting it down, which is a bug in the

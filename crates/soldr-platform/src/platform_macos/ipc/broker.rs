@@ -13,7 +13,9 @@ pub fn bind_listener(
     .map_err(map_bind_singleton_error)
 }
 
-fn create_listener(endpoint: &str) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
+fn create_listener(
+    endpoint: &str,
+) -> io::Result<kernal_api::ipc::raw::local_socket::tokio::Listener> {
     use kernal_api::ipc::raw::local_socket::ListenerOptions;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -21,7 +23,8 @@ fn create_listener(endpoint: &str) -> io::Result<kernal_api::ipc::raw::local_soc
         .map_err(io::Error::other)?;
     let listener = ListenerOptions::new()
         .name(name)
-        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>()?;
+        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>(
+    )?;
     std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener.into())
 }
