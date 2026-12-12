@@ -14,7 +14,10 @@ fn main() {
     if official {
         println!("cargo:rustc-env=SOLDR_OFFICIAL_BUILD=1");
     }
-    println!("cargo:rustc-env=SOLDR_DISPLAY_VERSION={}", display_version(official));
+    println!(
+        "cargo:rustc-env=SOLDR_DISPLAY_VERSION={}",
+        display_version(official)
+    );
 }
 
 /// The version soldr reports (`soldr --version`, `soldr version --json`).

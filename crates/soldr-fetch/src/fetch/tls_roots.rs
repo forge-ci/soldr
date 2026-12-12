@@ -32,10 +32,8 @@ mod tests {
     // One test: the setter is process-global and one-way.
     #[test]
     fn opt_in_enables_platform_roots_only_when_set() {
-        let inherited =
-            std::env::var_os(kernal_api::http::PLATFORM_ROOTS_ENV).is_some_and(|value| {
-                kernal_api::http::env_requests_platform_roots(Some(&value))
-            });
+        let inherited = std::env::var_os(kernal_api::http::PLATFORM_ROOTS_ENV)
+            .is_some_and(|value| kernal_api::http::env_requests_platform_roots(Some(&value)));
         if !inherited {
             assert!(!apply_platform_roots(None));
             assert!(!apply_platform_roots(Some(OsStr::new("0"))));
