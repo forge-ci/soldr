@@ -185,7 +185,11 @@ mod tests {
 
     #[test]
     fn an_explicit_thread_count_is_never_overridden() {
-        for flag in [&["-Zthreads=4"][..], &["--jobs-frontend", "2"], &["-Z", "threads=2"]] {
+        for flag in [
+            &["-Zthreads=4"][..],
+            &["--jobs-frontend", "2"],
+            &["-Z", "threads=2"],
+        ] {
             let mut args = crate_compile();
             args.extend(flag.iter().map(|arg| (*arg).to_string()));
             assert!(
