@@ -2,7 +2,7 @@
 //! `resolve_cargo_home` / `resolve_rustup_home` helpers.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -129,7 +129,10 @@ impl SoldrPaths {
         toolchain_store_override: Option<PathBuf>,
     ) -> Result<Self, SoldrError> {
         let root = match (&env_root, &home_root) {
-            (Some(env), _) => env.clone(),
+            (Some(env), _) => {
+                reject_nested_cache_dir(env, home_root.as_deref().ok())?;
+                env.clone()
+            }
             (None, Ok(home)) => home.clone(),
             (None, Err(_)) => return Err(SoldrError::NoHomeDir),
         };
@@ -232,6 +235,147 @@ impl SoldrPaths {
     pub fn load_config(&self) -> Result<SoldrConfig, SoldrConfigLoadError> {
         SoldrConfig::load(&self.config_file)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Nested SOLDR_CACHE_DIR guard (soldr#4745)
+// ---------------------------------------------------------------------------
+
+/// Reject `SOLDR_CACHE_DIR` when it points to the `cache/` subdirectory of the
+/// default `~/.soldr` root or of another existing soldr root (soldr#4745).
+///
+/// Confusing the env var name `SOLDR_CACHE_DIR` with the `cache/` subdir inside
+/// a soldr root silently materializes a complete duplicate root
+/// (`bin/`, `rustup/`, `cache/`, `state.sqlite3`, ...) inside `cache/`.
+fn reject_nested_cache_dir(env_root: &Path, home_root: Option<&Path>) -> Result<(), SoldrError> {
+    let normalized_env = absolutize_and_normalize(env_root);
+    let canon_env = best_effort_canonicalize(&normalized_env);
+
+    if let Some(home_root) = home_root {
+        let home_cache = absolutize_and_normalize(&home_root.join("cache"));
+        if normalized_env == home_cache || canon_env == best_effort_canonicalize(&home_cache) {
+            return Err(nested_cache_dir_error(env_root, home_root));
+        }
+    }
+
+    if is_cache_leaf(&normalized_env) {
+        if let Some(parent) = normalized_env.parent() {
+            if looks_like_soldr_root(parent) {
+                return Err(nested_cache_dir_error(env_root, parent));
+            }
+        }
+    }
+
+    if is_cache_leaf(&canon_env) {
+        if let Some(parent) = canon_env.parent() {
+            if normalized_env.parent() != Some(parent) && looks_like_soldr_root(parent) {
+                return Err(nested_cache_dir_error(env_root, parent));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn nested_cache_dir_error(env_root: &Path, parent_root: &Path) -> SoldrError {
+    SoldrError::Other(format!(
+        "{SOLDR_CACHE_DIR_ENV_VAR} points to '{}', which is the cache/ subdirectory of the \
+         soldr root '{}'; set {SOLDR_CACHE_DIR_ENV_VAR} to '{}' (or unset it) instead to avoid \
+         nesting a duplicate soldr root",
+        env_root.display(),
+        parent_root.display(),
+        parent_root.display(),
+    ))
+}
+
+fn is_cache_leaf(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("cache"))
+}
+
+fn absolutize_and_normalize(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        normalize_lexical(path)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        normalize_lexical(&cwd.join(path))
+    } else {
+        normalize_lexical(path)
+    }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn best_effort_canonicalize(normalized: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(normalized) {
+        return canon;
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = normalized;
+    while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
+        suffix.push(name);
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut result = canon_parent;
+            for part in suffix.into_iter().rev() {
+                result.push(part);
+            }
+            return result;
+        }
+        cursor = parent;
+    }
+    normalized.to_path_buf()
+}
+
+fn looks_like_soldr_root(dir: &Path) -> bool {
+    if dir.join("state.sqlite3").is_file()
+        || dir.join("config.toml").is_file()
+        || dir.join("root-owner.lock").is_file()
+        || dir.join("build-leases").is_dir()
+    {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        is_versioned_soldr_dir(&entry.file_name()) && entry.file_type().is_ok_and(|ft| ft.is_dir())
+    })
+}
+
+fn is_versioned_soldr_dir(name: &OsStr) -> bool {
+    let Some(rest) = name.to_str().and_then(|s| s.strip_prefix('v')) else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let patch_digits = patch.split('-').next().unwrap_or("");
+    !major.is_empty()
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && !minor.is_empty()
+        && minor.bytes().all(|b| b.is_ascii_digit())
+        && !patch_digits.is_empty()
+        && patch_digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 // ---------------------------------------------------------------------------
