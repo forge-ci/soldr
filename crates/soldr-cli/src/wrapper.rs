@@ -300,7 +300,9 @@ pub(crate) fn run_rustc_wrapper(
         .then(crate::allow_features::flag_for_current_unit)
         .flatten();
     let compile_args: std::borrow::Cow<[String]> = match allow_features {
-        Some(flag) => std::borrow::Cow::Owned(crate::allow_features::inject(&compile_args, Some(flag))),
+        Some(flag) => {
+            std::borrow::Cow::Owned(crate::allow_features::inject(&compile_args, Some(flag)))
+        }
         None => compile_args,
     };
 

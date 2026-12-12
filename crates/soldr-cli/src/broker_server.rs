@@ -314,6 +314,9 @@ fn serve_on_runtime_thread(
     endpoint
         .create_owner_only_directories()
         .map_err(io::Error::other)?;
+    // soldr#4763: even when invoked manually (or from an older starter),
+    // detach the long-lived broker from the caller's working directory.
+    crate::platform::process::spawn::release_process_cwd(endpoint.executable_path.parent());
     if let Some(diagnostic) = endpoint.fallback_diagnostic() {
         eprintln!("soldr broker: {diagnostic}");
     }

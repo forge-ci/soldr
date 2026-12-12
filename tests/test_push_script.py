@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import tomllib
@@ -339,3 +340,56 @@ def test_failed_dylint_batch_reports_every_member_unproven(monkeypatch, capsys):
     )
     assert result.returncode == 101
     assert f"Dylint unproven: {', '.join(targets)}" in capsys.readouterr().out
+
+
+def test_source_built_lint_soldr_gets_private_cache_root_not_home_root(
+    monkeypatch, tmp_path
+) -> None:
+    """soldr#4757: a source-built soldr must not claim the user's ~/.soldr."""
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    root = runner.isolated_cache_root({}, tmp_path / "target")
+    assert root == tmp_path / "target" / "lint-targets" / "soldr-root"
+    assert runner.isolated_cache_root({"SOLDR_CACHE_DIR": " "}, tmp_path) is not None
+    # An explicit caller root always wins.
+    assert runner.isolated_cache_root({"SOLDR_CACHE_DIR": "/x"}, tmp_path) is None
+
+
+def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
+    monkeypatch.delenv("SOLDR_CACHE_DIR", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    calls: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+        output = f"host: {host}\n"
+
+    batch = runner.RustLintCheck(
+        "clippy", host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
+    )
+    seen: dict[str, str] = {}
+    monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
+    monkeypatch.setattr(
+        runner.subprocess, "run", lambda cmd, **_k: calls.append(list(cmd)) or Done()
+    )
+    monkeypatch.setattr(runner, "_source_soldr", lambda *_a: tmp_path / "soldr")
+    monkeypatch.setattr(runner, "changed_paths", lambda _r: None)
+    monkeypatch.setattr(
+        runner,
+        "select_checks",
+        lambda *_a: runner.SelectedChecks((batch,), None, 0),
+    )
+    monkeypatch.setattr(
+        runner, "_run_checks", lambda *_a: seen.update(SOLDR=os.environ["SOLDR_CACHE_DIR"]) or 0
+    )
+    try:
+        assert runner.run_rust_lint() == 0
+    finally:
+        os.environ.pop("SOLDR_CACHE_DIR", None)
+    assert not any("shutdown" in c or "remove" in c for c in calls), calls
+    assert seen["SOLDR"] == str(tmp_path / "target" / "lint-targets" / "soldr-root")

@@ -982,15 +982,15 @@ mod tests {
         );
         assert_eq!(clippy, dylint);
         // A hash that is not a 16-hex unit hash is not a Cargo unit dir.
-        assert_eq!(value("/scratch/target/debug/build/serde/not-a-hash/out"), None);
+        assert_eq!(
+            value("/scratch/target/debug/build/serde/not-a-hash/out"),
+            None
+        );
         // Recorded generated files rebase onto this request's new-layout OUT_DIR.
         let current = format!("/b/target/{unit}");
         let env = vec![("OUT_DIR".to_string(), current.clone())];
         assert_eq!(
-            rebase_into_current_out_dir(
-                Path::new(&format!("/a/target/{unit}/gen.rs")),
-                Some(&env)
-            ),
+            rebase_into_current_out_dir(Path::new(&format!("/a/target/{unit}/gen.rs")), Some(&env)),
             Some(NormalizedPath::new(Path::new(&current).join("gen.rs")))
         );
     }

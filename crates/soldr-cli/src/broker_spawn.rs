@@ -463,16 +463,18 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         })?;
         crate::startup_trace::phase(crate::startup_trace::phase::BROKER_STAGE_IMAGE);
 
-        let log_file = open_append(
-            &endpoint
-                .executable_path
-                .parent()
-                .expect("broker executable has a parent")
-                .join("broker-spawn.log"),
-        )
-        .ok_or_else(|| "could not open stable broker spawn log".to_string())?;
+        let broker_dir = endpoint
+            .executable_path
+            .parent()
+            .expect("broker executable has a parent");
+        let log_file = open_append(&broker_dir.join("broker-spawn.log"))
+            .ok_or_else(|| "could not open stable broker spawn log".to_string())?;
         let mut command = std::process::Command::new(&endpoint.executable_path);
         command.args(["broker", "serve"]);
+        // soldr#4763: detach the long-lived broker from the caller's ephemeral
+        // workspace directory before exec so removing that workspace cannot
+        // leave the broker with an ENOENT cwd (or block deletion on Windows).
+        command.current_dir(broker_dir);
         command.envs(broker_spawn_env());
         command.env(
             crate::broker_server::BROKER_INSTANCE_ID_ENV,

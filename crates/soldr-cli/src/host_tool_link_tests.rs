@@ -131,7 +131,10 @@ fn a_default_linker_host_unit_matches_the_managed_shim_rewrite() {
     let mut final_bin = base(None);
     final_bin[4] = "bin".to_string();
     final_bin[2] = "app".to_string();
-    assert_eq!(rewrite_host_tool_link(&final_bin, cc().as_deref(), X86_LINUX), None);
+    assert_eq!(
+        rewrite_host_tool_link(&final_bin, cc().as_deref(), X86_LINUX),
+        None
+    );
     // No system cc: nothing to rewrite to.
     assert_eq!(rewrite_host_tool_link(&base(None), None, X86_LINUX), None);
 }
