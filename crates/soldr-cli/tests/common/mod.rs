@@ -522,7 +522,12 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // it after this helper.
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CACHE_HOME");
+        .env_remove("XDG_CACHE_HOME")
+        // soldr#4729: forge-ci runners export a job-scoped Cargo mirror
+        // config, and the front door forwards it as `--config <path>`. Fixtures
+        // assert exact cargo argv, so the host's mirror must not leak in; a
+        // test that covers the mirror sets it after this helper.
+        .env_remove("FORGE_CARGO_MIRROR_CONFIG");
     for name in OUTER_ROUTE_ENV_VARS {
         command.env_remove(name);
     }

@@ -70,9 +70,7 @@ pub mod msvc_resources;
 pub mod nodelib;
 /// soldr#3246 — managed static, source-built OpenSSL sysroot.
 pub mod openssl_sysroot;
-/// Target Python compatibility assets for older PyO3, embedding, and other
-/// explicitly selected build shapes. Ordinary ABI3 extension cross-builds do
-/// not fetch this bundle (soldr#1610).
+/// Target Python assets for opt-in build shapes; ABI3 cross-builds skip it (soldr#1610).
 pub mod python_sysroot;
 pub mod toolchain_assets;
 mod toolchain_lower;

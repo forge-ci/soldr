@@ -291,3 +291,57 @@ fn canonical_uncached_invocations_keep_the_profile_unification_mode() {
         );
     }
 }
+
+#[test]
+fn runner_mirror_config_precedes_explicit_cargo_config() {
+    let mut fixture = Fixture::new("warn", "off", "1.98.1");
+    let runner_config = fixture.root.join("runner mirror.toml");
+    fixture
+        .command
+        .env("FORGE_CARGO_MIRROR_CONFIG", &runner_config);
+
+    let output = fixture.run(&["cargo", "--config", "net.retry=0", "build", "--workspace"]);
+    assert!(output.status.success(), "{output:?}");
+    let log = fixture.log();
+    let runner = log.find(runner_config.to_str().unwrap()).unwrap();
+    let explicit = log.find("net.retry=0").unwrap();
+    assert!(runner < explicit, "{log}");
+}
+
+#[test]
+fn runner_mirror_config_reaches_nextest_build_command() {
+    let mut fixture = Fixture::new("warn", "off", "1.98.1");
+    let tools = fixture.root.join("tools");
+    let nextest = fake_script_path(&tools, "cargo-nextest");
+    let windows = matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    );
+    write_fake_script(
+        &nextest,
+        if windows {
+            "@echo off\nexit /b 0\n"
+        } else {
+            "#!/bin/sh\nexit 0\n"
+        },
+    );
+    let runner_config = fixture.root.join("runner mirror.toml");
+    fixture
+        .command
+        .env("FORGE_CARGO_MIRROR_CONFIG", &runner_config);
+
+    let output = fixture.run(&[
+        "cargo",
+        "nextest",
+        "run",
+        "--workspace",
+        "--config",
+        "net.retry=0",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let log = fixture.log();
+    let nextest = log.find("nextest run --config").unwrap();
+    let runner = log.find(runner_config.to_str().unwrap()).unwrap();
+    let explicit = log.find("net.retry=0").unwrap();
+    assert!(nextest < runner && runner < explicit, "{log}");
+}
