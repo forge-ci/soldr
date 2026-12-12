@@ -187,8 +187,33 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
     let Some(channel) = pinned_channel()? else {
         return Ok(());
     };
-    let rustup_home = effective_rustup_home()?;
-    match probe_toolchain_state(&rustup_home, &channel, crate::pyo3_detect::host_triple()) {
+    ensure_toolchain_installed_at(
+        &effective_rustup_home()?,
+        &channel,
+        crate::pyo3_detect::host_triple(),
+    )
+}
+
+/// Lock-free fast path; a mutation re-probes under the home lock so only the
+/// first of N processes installs, and none heals a toolchain a sibling is
+/// still installing (soldr#4829, soldr#4835).
+fn ensure_toolchain_installed_at(
+    rustup_home: &Path,
+    channel: &str,
+    host: &str,
+) -> Result<(), SoldrError> {
+    if probe_toolchain_state(rustup_home, channel, host) == ToolchainReadiness::Ready {
+        return Ok(());
+    }
+    crate::toolchain_funnel::with_home_lock_at(
+        rustup_home,
+        &format!("install the pinned toolchain {channel}"),
+        |_guard| install_or_heal_pinned(rustup_home, channel, host),
+    )
+}
+
+fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Result<(), SoldrError> {
+    match probe_toolchain_state(rustup_home, channel, host) {
         ToolchainReadiness::Ready => Ok(()),
         ToolchainReadiness::Missing => {
             if !crate::core::quiet::diagnostics_suppressed() {
@@ -197,18 +222,21 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
                      installing it before continuing (soldr#2618)"
                 );
             }
-            run_pinned_rustup(&["toolchain", "install", &channel], "toolchain-install")
+            run_pinned_rustup(
+                rustup_home,
+                &["toolchain", "install", channel],
+                "toolchain-install",
+            )
         }
         ToolchainReadiness::Partial(missing) => {
             if std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
                 .is_some_and(|home| !home.is_empty())
             {
-                let directory = rustup_home.join("toolchains").join(toolchain_dir_name(
-                    &channel,
-                    crate::pyo3_detect::host_triple(),
-                ));
+                let directory = rustup_home
+                    .join("toolchains")
+                    .join(toolchain_dir_name(channel, host));
                 return Err(shared_home_partial_toolchain_error(
-                    &channel, &directory, missing,
+                    channel, &directory, missing,
                 ));
             }
             if !crate::core::quiet::diagnostics_suppressed() {
@@ -221,8 +249,16 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
             }
             // Best-effort cleanup: the partial directory is unusable, and
             // leaving it makes rustup skip the reinstall.
-            let _ = run_pinned_rustup(&["toolchain", "uninstall", &channel], "toolchain-repair");
-            run_pinned_rustup(&["toolchain", "install", &channel], "toolchain-install")
+            let _ = run_pinned_rustup(
+                rustup_home,
+                &["toolchain", "uninstall", channel],
+                "toolchain-repair",
+            );
+            run_pinned_rustup(
+                rustup_home,
+                &["toolchain", "install", channel],
+                "toolchain-install",
+            )
         }
     }
 }
@@ -295,7 +331,7 @@ pub(crate) fn discard_partial_listed(
     command.args(["toolchain", "uninstall", &name]);
     crate::apply_implicit_toolchain_homes(&mut command);
     crate::core::suppress_windows_console_window(&mut command);
-    crate::toolchain::run_toolchain_command(
+    crate::toolchain_funnel::run_mutation(
         &mut command,
         &format!("rustup toolchain uninstall {name}"),
     )?;
@@ -321,7 +357,7 @@ fn shared_home_partial_toolchain_error(
 /// Run a rustup subcommand under the same forced homes as
 /// [`crate::prepare_cmd::rustup_add_target`], so probe, install, and
 /// target add all act on one toolchain store.
-fn run_pinned_rustup(args: &[&str], kind: &str) -> Result<(), SoldrError> {
+fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<(), SoldrError> {
     if args.first() == Some(&"toolchain") && args.get(1) == Some(&"install") {
         // soldr#3195: an install under test would download a toolchain.
         crate::core::forbid_toolchain_install_tripwire(&format!("rustup {}", args.join(" ")))?;
@@ -339,11 +375,8 @@ fn run_pinned_rustup(args: &[&str], kind: &str) -> Result<(), SoldrError> {
         std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
             .unwrap_or_else(|| crate::fetch::managed_cargo_home(&paths).into_os_string()),
     );
-    command.env(
-        crate::core::RUSTUP_HOME_ENV_VAR,
-        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
-            .unwrap_or_else(|| crate::fetch::managed_rustup_home(&paths).into_os_string()),
-    );
+    // The probed and locked home, never a second derivation (soldr#4835).
+    command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);
     crate::core::suppress_windows_console_window(&mut command);
     let context = format!("rustup {}", full_args.join(" "));
     let status = run_installer_command(

@@ -38,6 +38,7 @@ pub mod jobs;
 pub mod materialization_mode;
 mod paths;
 pub mod quiet;
+pub mod rustup_home_lock;
 /// soldr#4308 -- `SOLDR_SCOPE` and the read-only `SOLDR_TOOLCHAIN_LOWER`.
 pub mod scope;
 /// soldr#3098 -- staged-write / child-spawn exclusion (re-export of the
@@ -77,9 +78,10 @@ pub use installer_watchdog::{
     INSTALLER_STALL_TIMEOUT_ENV_VAR,
 };
 pub use paths::{
-    resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig, InstallConfig,
-    PinsConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths, MANAGED_SHIM_VERSION,
-    SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
+    default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
+    InstallConfig, PinsConfig, PruneConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths,
+    MANAGED_SHIM_VERSION, SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR,
+    SOLDR_SHARED_TOOLS_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
 };
 pub use scope::{
     current_scope, toolchain_lower, ReadOnlyLowerError, ScopeId, SOLDR_SCOPE_ENV_VAR,

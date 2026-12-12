@@ -566,9 +566,64 @@ pub(crate) fn unique_temp_dir(label: &str) -> PathBuf {
         .as_nanos();
     let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
     let process_id = std::process::id();
+    static SWEEP_LEAKED: std::sync::Once = std::sync::Once::new();
+    SWEEP_LEAKED.call_once(|| {
+        sweep_leaked_temp_dirs(&std::env::temp_dir(), process_id, SystemTime::now());
+    });
     let dir = std::env::temp_dir().join(format!("soldr-{label}-{process_id}-{counter}-{nanos}"));
     fs::create_dir_all(&dir).expect("failed to create temp dir");
     dir
+}
+
+/// soldr#4828: `unique_temp_dir` roots are never removed by the tests that
+/// create them (a panic or a kill skips any cleanup), and outside the nextest
+/// wrapper's private `TMPDIR` they piled up in `/tmp` (152 of them, ~270 MB
+/// each, on one host). The first call in each test process therefore removes
+/// earlier processes' leftovers: entries named
+/// `soldr-<label>-<pid>-<counter>-<nanos>` whose creating process is gone and
+/// that have not been touched for ten minutes.
+pub(crate) fn sweep_leaked_temp_dirs(temp: &Path, own_pid: u32, now: SystemTime) -> usize {
+    const MIN_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    let Ok(entries) = fs::read_dir(temp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = leaked_fixture_pid(&name.to_string_lossy()) else {
+            continue;
+        };
+        if pid == own_pid || kernal_api::platform::process::is_alive(pid) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= MIN_AGE);
+        if meta.is_dir() && old_enough && fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The creating pid of a `soldr-<label>-<pid>-<counter>-<nanos>` fixture
+/// directory name, or `None` for any other name.
+pub(crate) fn leaked_fixture_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("soldr-")?;
+    let mut tail = rest.rsplitn(4, '-');
+    let nanos = tail.next()?;
+    let counter = tail.next()?;
+    let pid = tail.next()?;
+    let label = tail.next()?;
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (!label.is_empty() && numeric(nanos) && nanos.len() >= 9 && numeric(counter))
+        .then(|| pid.parse().ok())
+        .flatten()
 }
 
 mod gc_fixtures;
