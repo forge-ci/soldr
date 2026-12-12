@@ -572,7 +572,8 @@ def test_runtime_coordination_state_is_scrubbed_before_the_cache_save() -> None:
     save = _step_body(workflow, ZCCACHE_SAVE)
     assert (
         "if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' "
-        "&& steps.host_ci_cache_stop.outcome == 'success' }}" in save
+        "&& steps.host_ci_cache_stop.outcome == 'success' "
+        "&& steps.zccache_unit_stage.outputs.staged == 'true' }}" in save
     )
     assert "actions/cache/save@" in save
     assert "steps.zccache_unit_store.outputs.cache-primary-key" in save
