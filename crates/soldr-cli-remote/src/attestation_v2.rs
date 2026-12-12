@@ -23,15 +23,15 @@ use serde::{Deserialize, Serialize};
 use super::snapshot::relative_path;
 use super::wire::Source;
 
-pub(crate) const ATTESTATION_V2_SCHEMA: u32 = 2;
-pub(crate) const ATTESTATION_V2_DOMAIN: &str = "soldr-remote-attestation-v2";
-pub(crate) const ATTESTATION_KEY_ENV: &str = "SOLDR_REMOTE_ATTESTATION_KEY_FILE";
-pub(crate) const STEP_REPORT_ENV: &str = "SOLDR_LINT_STEP_REPORT_PATH";
+pub const ATTESTATION_V2_SCHEMA: u32 = 2;
+pub const ATTESTATION_V2_DOMAIN: &str = "soldr-remote-attestation-v2";
+pub const ATTESTATION_KEY_ENV: &str = "SOLDR_REMOTE_ATTESTATION_KEY_FILE";
+pub const STEP_REPORT_ENV: &str = "SOLDR_LINT_STEP_REPORT_PATH";
 
 /// Canonical status of one planned or executed step in an attestation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StepStatus {
+pub enum StepStatus {
     Passed,
     Failed,
     Skipped,
@@ -40,71 +40,71 @@ pub(crate) enum StepStatus {
 
 /// Evidence for one command step executed (or skipped) during a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct StepEvidence {
+pub struct StepEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) gate: Option<String>,
-    pub(crate) label: String,
-    pub(crate) tool: String,
-    pub(crate) target: String,
-    pub(crate) args: Vec<String>,
-    pub(crate) status: StepStatus,
+    pub gate: Option<String>,
+    pub label: String,
+    pub tool: String,
+    pub target: String,
+    pub args: Vec<String>,
+    pub status: StepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) exit_code: Option<i32>,
-    pub(crate) duration_ms: u64,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// Public identity of the worker key that signed an attestation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SignerIdentity {
-    pub(crate) algorithm: String,
-    pub(crate) key_id: String,
-    pub(crate) public_key_hex: String,
+pub struct SignerIdentity {
+    pub algorithm: String,
+    pub key_id: String,
+    pub public_key_hex: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) worker: Option<String>,
+    pub worker: Option<String>,
 }
 
 /// Signed statement describing the exact inputs and per-step results executed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct AttestationV2Statement {
-    pub(crate) schema_version: u32,
-    pub(crate) session: String,
+pub struct AttestationV2Statement {
+    pub schema_version: u32,
+    pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) repository: Option<String>,
+    pub repository: Option<String>,
     /// Git SHA-1 tree object ID derived by the worker from the exact inputs it executed.
-    pub(crate) tree_id: String,
+    pub tree_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) commit: Option<String>,
+    pub commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) base_commit: Option<String>,
-    pub(crate) action: String,
-    pub(crate) args: Vec<String>,
+    pub base_commit: Option<String>,
+    pub action: String,
+    pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) work_dir: Option<String>,
-    pub(crate) exit_code: i32,
-    pub(crate) command_exit_code: i32,
-    pub(crate) steps: Vec<StepEvidence>,
-    pub(crate) signer: SignerIdentity,
-    pub(crate) os: String,
-    pub(crate) arch: String,
-    pub(crate) issued_at_unix_ms: u64,
-    pub(crate) source: BTreeMap<String, String>,
+    pub work_dir: Option<String>,
+    pub exit_code: i32,
+    pub command_exit_code: i32,
+    pub steps: Vec<StepEvidence>,
+    pub signer: SignerIdentity,
+    pub os: String,
+    pub arch: String,
+    pub issued_at_unix_ms: u64,
+    pub source: BTreeMap<String, String>,
 }
 
 /// Signed attestation v2 envelope written to `attestation-v2.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SignedAttestationV2 {
-    pub(crate) schema_version: u32,
-    pub(crate) domain: String,
-    pub(crate) payload_canonical_json: String,
-    pub(crate) payload_sha256: String,
-    pub(crate) signature_hex: String,
-    pub(crate) statement: AttestationV2Statement,
+pub struct SignedAttestationV2 {
+    pub schema_version: u32,
+    pub domain: String,
+    pub payload_canonical_json: String,
+    pub payload_sha256: String,
+    pub signature_hex: String,
+    pub statement: AttestationV2Statement,
 }
 
 /// Worker-side Ed25519 signing handle kept outside build workloads.
-pub(crate) struct AttestationSigner {
+pub struct AttestationSigner {
     seed: [u8; 32],
     worker: Option<String>,
 }
@@ -119,13 +119,13 @@ impl Clone for AttestationSigner {
 }
 
 impl AttestationSigner {
-    pub(crate) fn from_seed(seed: [u8; 32], worker: Option<String>) -> Self {
+    pub fn from_seed(seed: [u8; 32], worker: Option<String>) -> Self {
         Self { seed, worker }
     }
 
     /// Load a persistent 32-byte Ed25519 seed (raw 32 bytes or 64-char hex),
     /// creating one with mode `0600` when absent.
-    pub(crate) fn load_or_create(path: &Path, worker: Option<String>) -> io::Result<Self> {
+    pub fn load_or_create(path: &Path, worker: Option<String>) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => return Ok(Self::from_seed(decode_seed(&bytes)?, worker)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -151,20 +151,20 @@ impl AttestationSigner {
         }
     }
 
-    pub(crate) fn public_key_bytes(&self) -> [u8; 32] {
+    pub fn public_key_bytes(&self) -> [u8; 32] {
         SigningKey::from_seed(&self.seed).public_key()
     }
 
-    pub(crate) fn public_key_hex(&self) -> String {
+    pub fn public_key_hex(&self) -> String {
         crate::core::hex_lower(&self.public_key_bytes())
     }
 
-    pub(crate) fn key_id(&self) -> String {
+    pub fn key_id(&self) -> String {
         let digest = Sha256Hasher::digest(self.public_key_bytes()).to_hex();
         digest[..16].to_owned()
     }
 
-    pub(crate) fn identity(&self) -> SignerIdentity {
+    pub fn identity(&self) -> SignerIdentity {
         SignerIdentity {
             algorithm: "ed25519".to_owned(),
             key_id: self.key_id(),
@@ -173,7 +173,7 @@ impl AttestationSigner {
         }
     }
 
-    pub(crate) fn sign_statement(
+    pub fn sign_statement(
         &self,
         mut statement: AttestationV2Statement,
     ) -> io::Result<SignedAttestationV2> {
@@ -198,7 +198,7 @@ impl AttestationSigner {
 }
 
 /// Remove attestation signing credential env vars from build child processes.
-pub(crate) fn scrub_signing_env(command: &mut std::process::Command) {
+pub fn scrub_signing_env(command: &mut std::process::Command) {
     command.env_remove(ATTESTATION_KEY_ENV);
 }
 
@@ -236,7 +236,7 @@ fn decode_seed(bytes: &[u8]) -> io::Result<[u8; 32]> {
     ))
 }
 
-pub(crate) fn decode_hex_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
+pub fn decode_hex_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
     if hex.len() != N * 2 {
         return None;
     }
@@ -252,14 +252,14 @@ pub(crate) fn decode_hex_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
 
 /// Policy pinned by the verifier (e.g. `prooft` reading base policy).
 #[derive(Debug, Clone)]
-pub(crate) struct VerificationPolicy {
-    pub(crate) pinned_public_key_hex: String,
-    pub(crate) expected_tree_id: String,
-    pub(crate) expected_repository: Option<String>,
+pub struct VerificationPolicy {
+    pub pinned_public_key_hex: String,
+    pub expected_tree_id: String,
+    pub expected_repository: Option<String>,
 }
 
 /// Verify signature, payload integrity, pinned signer key, tree binding, and repo identity.
-pub(crate) fn verify_envelope(
+pub fn verify_envelope(
     envelope: &SignedAttestationV2,
     policy: &VerificationPolicy,
 ) -> Result<(), String> {
@@ -336,16 +336,16 @@ pub(crate) fn verify_envelope(
 
 /// Gate-level evaluation result for the declared nine-target Rust lint matrix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MatrixEvaluation {
-    pub(crate) passed: Vec<String>,
-    pub(crate) failed: Vec<String>,
-    pub(crate) skipped: Vec<String>,
-    pub(crate) missing: Vec<String>,
-    pub(crate) scope_mismatched: Vec<String>,
+pub struct MatrixEvaluation {
+    pub passed: Vec<String>,
+    pub failed: Vec<String>,
+    pub skipped: Vec<String>,
+    pub missing: Vec<String>,
+    pub scope_mismatched: Vec<String>,
 }
 
 impl MatrixEvaluation {
-    pub(crate) fn is_complete_pass(&self) -> bool {
+    pub fn is_complete_pass(&self) -> bool {
         self.failed.is_empty()
             && self.skipped.is_empty()
             && self.missing.is_empty()
@@ -356,7 +356,7 @@ impl MatrixEvaluation {
 
 /// Evaluate per-step evidence against the required Clippy + Dylint matrix for
 /// every declared target triple (exact parity with `ci/push_lint.py`).
-pub(crate) fn evaluate_rust_matrix(
+pub fn evaluate_rust_matrix(
     statement: &AttestationV2Statement,
     declared_targets: &[String],
     host_triple: &str,
@@ -410,7 +410,7 @@ pub(crate) fn evaluate_rust_matrix(
 
 /// Verify that a recorded step's arguments match the exact `ci/push_lint.py`
 /// Clippy/Dylint scope contract.
-pub(crate) fn step_matches_push_scope(
+pub fn step_matches_push_scope(
     step: &StepEvidence,
     tool: &str,
     target: &str,
@@ -457,7 +457,7 @@ pub(crate) fn step_matches_push_scope(
 }
 
 /// Build a `StepEvidence` row from a planned/executed Cargo lint step.
-pub(crate) fn step_evidence_from_cargo(
+pub fn step_evidence_from_cargo(
     label: &str,
     args: &[String],
     host_triple: &str,
@@ -466,11 +466,11 @@ pub(crate) fn step_evidence_from_cargo(
     duration_ms: u64,
     reason: Option<String>,
 ) -> StepEvidence {
-    let tool = crate::cargo_front_door::first_cargo_subcommand(args)
+    let tool = soldr_core::cargo_args::first_cargo_subcommand(args)
         .unwrap_or("cargo")
         .to_owned();
     let target =
-        crate::lint_steps::target_arg_value(args).unwrap_or_else(|| host_triple.to_owned());
+        soldr_core::cargo_args::target_arg_value(args).unwrap_or_else(|| host_triple.to_owned());
     let gate = match tool.as_str() {
         "clippy" | "dylint" => Some(format!("rust/{target}/{tool}")),
         _ => None,
@@ -489,7 +489,7 @@ pub(crate) fn step_evidence_from_cargo(
 }
 
 /// Persist per-step lint evidence when `SOLDR_LINT_STEP_REPORT_PATH` is set.
-pub(crate) fn write_step_report_if_requested(steps: &[StepEvidence]) -> io::Result<()> {
+pub fn write_step_report_if_requested(steps: &[StepEvidence]) -> io::Result<()> {
     let Some(path) = std::env::var_os(STEP_REPORT_ENV).filter(|v| !v.is_empty()) else {
         return Ok(());
     };
@@ -509,7 +509,7 @@ pub(crate) fn write_step_report_if_requested(steps: &[StepEvidence]) -> io::Resu
 }
 
 /// Read per-step lint evidence produced by a worker child invocation.
-pub(crate) fn read_step_report(path: &Path) -> io::Result<Vec<StepEvidence>> {
+pub fn read_step_report(path: &Path) -> io::Result<Vec<StepEvidence>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -518,30 +518,30 @@ pub(crate) fn read_step_report(path: &Path) -> io::Result<Vec<StepEvidence>> {
 }
 
 /// Inputs for signing and atomically publishing `output/attestation-v2.json`.
-pub(super) struct PublishV2Input<'a> {
-    pub(super) id: &'a str,
-    pub(super) blobs_dir: &'a Path,
-    pub(super) output_dir: &'a Path,
-    pub(super) step_report_path: &'a Path,
-    pub(super) request: &'a super::wire::Start,
-    pub(super) repository: Option<String>,
-    pub(super) action: &'a str,
-    pub(super) result_code: i32,
-    pub(super) command_exit_code: i32,
-    pub(super) command_ms: u64,
+pub struct PublishV2Input<'a> {
+    pub id: &'a str,
+    pub blobs_dir: &'a Path,
+    pub output_dir: &'a Path,
+    pub step_report_path: &'a Path,
+    pub request: &'a super::wire::Start,
+    pub repository: Option<String>,
+    pub action: &'a str,
+    pub result_code: i32,
+    pub command_exit_code: i32,
+    pub command_ms: u64,
 }
 
 /// Compute worker-derived Git tree ID, assemble per-step evidence, sign with
 /// `signer`, and atomically publish `attestation-v2.json` under `output_dir`.
 /// Returns the derived 40-char Git tree ID.
-pub(super) fn publish_signed_v2(
+pub fn publish_signed_v2(
     signer: &AttestationSigner,
     input: &PublishV2Input<'_>,
 ) -> io::Result<String> {
     let tree_id = compute_git_tree_id_from_store(input.blobs_dir, &input.request.files)?;
     let mut steps = read_step_report(input.step_report_path)?;
     if steps.is_empty() {
-        let host = crate::pyo3_detect::host_triple().to_owned();
+        let host = crate::platform::host::facts::triple().to_owned();
         steps.push(StepEvidence {
             gate: None,
             label: input.action.to_owned(),
@@ -595,10 +595,7 @@ pub(super) fn publish_signed_v2(
 
 /// Compute the exact Git SHA-1 tree ID (`HEAD^{tree}`) from the worker's
 /// content-addressed blob directory and the session's `Source` list.
-pub(super) fn compute_git_tree_id_from_store(
-    blobs_dir: &Path,
-    files: &[Source],
-) -> io::Result<String> {
+pub fn compute_git_tree_id_from_store(blobs_dir: &Path, files: &[Source]) -> io::Result<String> {
     let mut root = TreeNode::default();
     for file in files {
         let rel = relative_path(&file.path)?;
@@ -626,7 +623,7 @@ pub(super) fn compute_git_tree_id_from_store(
 
 /// Compute the exact Git SHA-1 tree ID from an in-memory map of `(path, mode, bytes)`.
 #[cfg(test)]
-pub(crate) fn compute_git_tree_id_in_memory(files: &[(&str, &str, &[u8])]) -> io::Result<String> {
+pub fn compute_git_tree_id_in_memory(files: &[(&str, &str, &[u8])]) -> io::Result<String> {
     let mut root = TreeNode::default();
     for (path, mode, data) in files {
         let rel = relative_path(path)?;
@@ -737,7 +734,7 @@ fn git_blob_oid(content: &[u8]) -> [u8; 20] {
 /// Pure-Rust FIPS 180-4 / RFC 3174 SHA-1 used exclusively for Git tree/blob OID
 /// derivation (`HEAD^{tree}` compatibility). Signature security relies on
 /// Ed25519 + SHA-256.
-pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
+pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xEFCD_AB89,
@@ -797,7 +794,7 @@ pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
 }
 
 /// CLI verification entrypoint for `soldr remote verify-attestation`.
-pub(crate) fn verify_attestation_cli(
+pub fn verify_attestation_cli(
     file: &Path,
     public_key: &str,
     tree: &str,

@@ -37,7 +37,7 @@
     {
       "id": "rust-native-cache-unit",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --lib native_cc::tests"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli-build --lib native_cc::tests"
     },
     {
       "id": "rust-native-cache-integration",
@@ -282,7 +282,7 @@
       ],
       "test_files": [
         "crates/soldr-cli/tests/cargo_front_door/cli_cargo_native_cc.rs",
-        "crates/soldr-cli/src/native_cc_tests.rs",
+        "crates/soldr-cli-build/src/native_cc_tests.rs",
         "crates/soldr-cli/src/cargo_front_door/cache_plan.rs"
       ],
       "validation_command_ids": [

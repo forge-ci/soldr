@@ -15,13 +15,13 @@ use super::{
 
 /// CLI subcommands exposed under `soldr attestation snapshot`.
 #[derive(Args)]
-pub(crate) struct SnapshotArgs {
+pub struct SnapshotArgs {
     #[command(subcommand)]
-    pub(crate) command: SnapshotCommand,
+    pub command: SnapshotCommand,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum SnapshotCommand {
+pub enum SnapshotCommand {
     /// Freeze a passing gate `target/` directory into an immutable base snapshot.
     Freeze {
         #[arg(long)]
@@ -136,7 +136,7 @@ fn parse_codegen_env(pairs: &[String]) -> io::Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-pub(crate) fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
+pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
     match args.command {
         SnapshotCommand::Freeze {
             store,
@@ -366,7 +366,7 @@ fn emit_value(value: &impl Serialize, json: bool, summary: &str) -> io::Result<(
 
 /// When a worker configures `SOLDR_ATTEST_SNAPSHOT_STORE`, freeze the passing
 /// gate's `target/` directory keyed by the worker-derived `tree_id`.
-pub(in crate::remote_build) fn maybe_freeze_worker_target(
+pub fn maybe_freeze_worker_target(
     source_dir: &Path,
     target_dir: &Path,
     repo: &str,
@@ -383,7 +383,7 @@ pub(in crate::remote_build) fn maybe_freeze_worker_target(
     let toolchain_hash = fs::read(source_dir.join("rust-toolchain.toml"))
         .map(|bytes| Sha256Hasher::digest(&bytes).to_hex())
         .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-    let host = crate::pyo3_detect::host_triple().to_owned();
+    let host = crate::platform::host::facts::triple().to_owned();
     let mut codegen_env = BTreeMap::new();
     codegen_env.insert(
         "CARGO_INCREMENTAL".to_owned(),

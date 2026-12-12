@@ -16,7 +16,7 @@ const PREFIX: &str = "remote-output-";
 const LEASE_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Default)]
-pub(super) struct Connection(Arc<ConnectionOutputs>);
+pub struct Connection(Arc<ConnectionOutputs>);
 
 struct ConnectionOutputs {
     entries: Mutex<HashMap<String, Arc<OutputDirectory>>>,
@@ -41,7 +41,7 @@ impl Drop for ConnectionOutputs {
     }
 }
 
-pub(super) struct OutputDirectory {
+pub struct OutputDirectory {
     _lock: fs::File,
     directory: kernal_api::fs::TemporaryDirectory,
     owner: Weak<ConnectionOutputs>,
@@ -49,17 +49,17 @@ pub(super) struct OutputDirectory {
 }
 
 impl OutputDirectory {
-    pub(super) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         self.directory.path()
     }
 
-    pub(super) fn discard(&self) {
+    pub fn discard(&self) {
         if let Some(owner) = self.owner.upgrade() {
             owner.entries.lock().remove(&self.id);
         }
     }
 
-    pub(super) fn mark_ready(&self) {
+    pub fn mark_ready(&self) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -83,7 +83,7 @@ impl OutputDirectory {
 }
 
 impl Connection {
-    pub(super) fn allocate(&self, root: &Path, id: &str) -> io::Result<Arc<OutputDirectory>> {
+    pub fn allocate(&self, root: &Path, id: &str) -> io::Result<Arc<OutputDirectory>> {
         let mut outputs = self.0.entries.lock();
         if outputs.contains_key(id) {
             return Err(io::Error::other(
@@ -103,7 +103,7 @@ impl Connection {
         Ok(directory)
     }
 
-    pub(super) fn output(&self, id: &str) -> Option<Arc<OutputDirectory>> {
+    pub fn output(&self, id: &str) -> Option<Arc<OutputDirectory>> {
         self.0.entries.lock().get(id).cloned()
     }
 }
@@ -112,7 +112,7 @@ fn temp_root(root: &Path) -> PathBuf {
     root.join("artifact-tmp")
 }
 
-pub(super) fn prepare(root: &Path) -> io::Result<()> {
+pub fn prepare(root: &Path) -> io::Result<()> {
     let scratch = temp_root(root);
     fs::create_dir_all(&scratch)?;
     for entry in fs::read_dir(&scratch)? {
@@ -160,7 +160,7 @@ fn collect(path: &Path) -> io::Result<()> {
     fs::remove_dir_all(path)
 }
 
-pub(super) fn maintain(root: PathBuf) {
+pub fn maintain(root: PathBuf) {
     kernal_api::rt::tokio::spawn(async move {
         let mut interval = kernal_api::rt::tokio::time::interval(Duration::from_secs(60));
         interval.tick().await;

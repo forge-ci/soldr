@@ -2,10 +2,10 @@ use std::io::{self, Read};
 
 use prost::Message;
 
-pub(super) const MAX_FRAME: usize = 256 * 1024 * 1024;
+pub const MAX_FRAME: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Start {
+pub struct Start {
     #[prost(string, tag = "1")]
     pub commit: String,
     #[prost(message, repeated, tag = "2")]
@@ -25,7 +25,7 @@ pub(super) struct Start {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Source {
+pub struct Source {
     #[prost(string, tag = "1")]
     pub path: String,
     #[prost(string, tag = "2")]
@@ -38,7 +38,7 @@ pub(super) struct Source {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
-pub(super) enum Action {
+pub enum Action {
     Build = 0,
     Test = 1,
     Dylint = 2,
@@ -51,7 +51,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    pub(super) fn stats_name(self) -> &'static str {
+    pub fn stats_name(self) -> &'static str {
         match self {
             Self::Build => "build",
             Self::Test => "test",
@@ -65,7 +65,7 @@ impl Action {
         }
     }
 
-    pub(super) fn worker_command(self, args: &mut Vec<String>) -> &'static str {
+    pub fn worker_command(self, args: &mut Vec<String>) -> &'static str {
         let cargo_verb = match self {
             Self::Build => return "build",
             Self::Test => return "test",
@@ -86,7 +86,7 @@ impl Action {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Session {
+pub struct Session {
     #[prost(string, tag = "1")]
     pub id: String,
     #[prost(string, repeated, tag = "2")]
@@ -98,7 +98,7 @@ pub(super) struct Session {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct TestRuntimeResult {
+pub struct TestRuntimeResult {
     #[prost(int32, tag = "1")]
     pub code: i32,
     #[prost(bytes = "vec", tag = "2")]
@@ -108,7 +108,7 @@ pub(super) struct TestRuntimeResult {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Capabilities {
+pub struct Capabilities {
     #[prost(string, tag = "1")]
     pub host: String,
     #[prost(bool, tag = "2")]
@@ -126,7 +126,7 @@ pub(super) struct Capabilities {
 }
 
 impl Capabilities {
-    pub(super) fn worker() -> io::Result<Self> {
+    pub fn worker() -> io::Result<Self> {
         Ok(Self {
             host: crate::core::TargetTriple::host()
                 .map_err(io::Error::other)?
@@ -149,13 +149,13 @@ impl Capabilities {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Blob {
+pub struct Blob {
     #[prost(bytes = "vec", tag = "1")]
     pub data: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct WorkspaceBatch {
+pub struct WorkspaceBatch {
     #[prost(message, repeated, tag = "1")]
     pub blobs: Vec<WorkspaceBlob>,
     #[prost(message, optional, tag = "2")]
@@ -163,7 +163,7 @@ pub(super) struct WorkspaceBatch {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct TestRuntimeReply {
+pub struct TestRuntimeReply {
     #[prost(string, tag = "1")]
     pub invocation: String,
     #[prost(message, optional, tag = "2")]
@@ -171,7 +171,7 @@ pub(super) struct TestRuntimeReply {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct WorkspaceBlob {
+pub struct WorkspaceBlob {
     #[prost(string, tag = "1")]
     pub digest: String,
     #[prost(bytes = "vec", tag = "2")]
@@ -179,7 +179,7 @@ pub(super) struct WorkspaceBlob {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct ResultFrame {
+pub struct ResultFrame {
     #[prost(int32, tag = "1")]
     pub exit_code: i32,
     #[prost(bytes = "vec", tag = "2")]
@@ -191,13 +191,13 @@ pub(super) struct ResultFrame {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Fetch {
+pub struct Fetch {
     #[prost(string, repeated, tag = "1")]
     pub globs: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Artifact {
+pub struct Artifact {
     #[prost(string, tag = "1")]
     pub path: String,
     #[prost(bytes = "vec", tag = "2")]
@@ -207,28 +207,28 @@ pub(super) struct Artifact {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Artifacts {
+pub struct Artifacts {
     #[prost(message, repeated, tag = "1")]
     pub files: Vec<Artifact>,
 }
 
-pub(super) fn encode(message: &impl Message) -> io::Result<Vec<u8>> {
+pub fn encode(message: &impl Message) -> io::Result<Vec<u8>> {
     encode_at_level(message, 3)
 }
 
-pub(super) fn encode_at_level(message: &impl Message, level: i32) -> io::Result<Vec<u8>> {
+pub fn encode_at_level(message: &impl Message, level: i32) -> io::Result<Vec<u8>> {
     if message.encoded_len() > MAX_FRAME {
         return Err(io::Error::other("remote build message exceeds 256 MiB"));
     }
     kernal_api::archive::zstd_encode(message.encode_to_vec().as_slice(), level)
 }
 
-pub(super) fn decode<M: Message + Default>(compressed: &[u8]) -> io::Result<M> {
+pub fn decode<M: Message + Default>(compressed: &[u8]) -> io::Result<M> {
     let data = decompress(compressed)?;
     M::decode(data.as_slice()).map_err(io::Error::other)
 }
 
-pub(super) fn decompress(compressed: &[u8]) -> io::Result<Vec<u8>> {
+pub fn decompress(compressed: &[u8]) -> io::Result<Vec<u8>> {
     let decoder = kernal_api::archive::streaming::ZstdDecoder::new(compressed)?;
     let mut data = Vec::new();
     decoder.take(MAX_FRAME as u64 + 1).read_to_end(&mut data)?;

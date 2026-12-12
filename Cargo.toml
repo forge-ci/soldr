@@ -8,6 +8,9 @@ resolver = "2"
 members = [
     "crates/soldr-agent",
     "crates/soldr-cli",
+    "crates/soldr-cli-remote",
+    "crates/soldr-cli-diagnostics",
+    "crates/soldr-cli-build",
     "crates/soldr-daemon",
     "crates/soldr-cache",
     "crates/soldr-core",

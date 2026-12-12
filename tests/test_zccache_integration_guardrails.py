@@ -161,7 +161,8 @@ def test_rust_validation_command_targets_exist() -> None:
             checked_targets += 1
 
         if "--lib" in tokens:
-            lib_path = REPO_ROOT / "crates" / "soldr-cli" / "src" / "lib.rs"
+            package = tokens[tokens.index("-p") + 1]
+            lib_path = REPO_ROOT / "crates" / package / "src" / "lib.rs"
             assert lib_path.is_file(), (
                 f"{validation['id']} requires missing cargo lib target: "
                 f"{lib_path.relative_to(REPO_ROOT)}"

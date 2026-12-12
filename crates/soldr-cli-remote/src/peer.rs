@@ -19,7 +19,7 @@ use super::oauth::{Signal, SIGNAL};
 const CONNECT_DEADLINE: Duration = Duration::from_secs(15);
 const ACCEPTED: &[u8] = b"\x01";
 
-pub(super) fn identity(path: &Path) -> io::Result<SecretKey> {
+pub fn identity(path: &Path) -> io::Result<SecretKey> {
     match std::fs::read(path) {
         Ok(bytes) => return decode_key(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -49,7 +49,7 @@ fn decode_key(bytes: Vec<u8>) -> io::Result<SecretKey> {
     Ok(SecretKey::from_bytes(&seed))
 }
 
-pub(super) async fn loopback_listener(address: SocketAddr) -> io::Result<TcpListener> {
+pub async fn loopback_listener(address: SocketAddr) -> io::Result<TcpListener> {
     if !address.ip().is_loopback() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -70,7 +70,7 @@ async fn endpoint(key: &Path, relay_only: bool) -> io::Result<Endpoint> {
     Ok(endpoint)
 }
 
-pub(super) async fn serve(key: &Path, target: SocketAddr) -> io::Result<()> {
+pub async fn serve(key: &Path, target: SocketAddr) -> io::Result<()> {
     let endpoint = endpoint(key, false).await?;
     let runner = endpoint.id();
     let signal = Signal::new()?;
@@ -154,7 +154,7 @@ async fn dial(connect: impl Future<Output = io::Result<Connection>>) -> io::Resu
     })?
 }
 
-pub(super) async fn connect(
+pub async fn connect(
     key: &Path,
     runner: PeerId,
     listen: SocketAddr,

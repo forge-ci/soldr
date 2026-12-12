@@ -3,10 +3,9 @@
 //! Resolution chain (Phase 1 MVP):
 //! 1. Local cache (`~/.soldr/bin/<tool>-<version>/`)
 //! 2. GitHub Releases (repository URL from crates.io, or override from `known_tools`)
-//! 3. QuickInstall prebuilt index (exact versions only; trust-unverified
-//!    unless pinned) -- see [`quickinstall`] (soldr#3700); before it, the
-//!    crate's own `[package.metadata.binstall]` pkg-url -- see [`binstall`]
-//!    (soldr#3726)
+//! 3. The crate's `[package.metadata.binstall]` pkg-url ([`binstall`], soldr#3726)
+//! 4. [`quickinstall`] prebuilt index (exact versions only, trust-unverified
+//!    unless pinned, soldr#3700)
 
 pub mod binstall;
 pub(crate) mod binstall_signing;

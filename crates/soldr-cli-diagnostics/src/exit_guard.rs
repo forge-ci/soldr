@@ -41,12 +41,12 @@ static SPOKE: AtomicBool = AtomicBool::new(false);
 /// for a failure, and wherever it spawns a child that inherits stdio.
 /// Over-calling costs only a missed warning; under-calling costs a spurious
 /// one, so when in doubt, call it.
-pub(crate) fn mark_spoke() {
+pub fn mark_spoke() {
     SPOKE.store(true, Ordering::Relaxed);
 }
 
 /// Has anything spoken for this invocation?
-pub(crate) fn spoke() -> bool {
+pub fn spoke() -> bool {
     SPOKE.load(Ordering::Relaxed)
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn spoke() -> bool {
 /// a missed one, so a child that dies before writing anything should still
 /// suppress the annotation — soldr did hand off, and the exit code is the
 /// child's.
-pub(crate) fn run_child_command(
+pub fn run_child_command(
     command: &mut std::process::Command,
     context: &str,
     phase: &str,
@@ -90,13 +90,13 @@ pub(crate) fn run_child_command(
 ///
 /// Split out as a pure function so the policy is unit-testable without
 /// terminating the test process.
-pub(crate) fn needs_annotation(code: i32, spoke: bool) -> bool {
+pub fn needs_annotation(code: i32, spoke: bool) -> bool {
     code != 0 && !spoke
 }
 
 /// The annotation itself. States only what is actually known — see the
 /// module docs on why it does not claim "no output was produced".
-pub(crate) fn annotation(code: i32) -> String {
+pub fn annotation(code: i32) -> String {
     format!(
         "soldr: exiting {code} — soldr emitted no diagnostic and ran no child process, \
          so nothing has explained this failure.\n\
@@ -109,7 +109,7 @@ pub(crate) fn annotation(code: i32) -> String {
 ///
 /// Replaces bare `std::process::exit` at soldr's CLI exit sites. Returns
 /// `!` for the same reason `std::process::exit` does — it never comes back.
-pub(crate) fn guarded_exit(code: i32) -> ! {
+pub fn guarded_exit(code: i32) -> ! {
     if needs_annotation(code, spoke()) {
         eprintln!("{}", annotation(code));
     }

@@ -10,7 +10,7 @@ use crate::platform::wait;
 
 use super::wire::Source;
 
-pub(super) struct Snapshot {
+pub struct Snapshot {
     pub commit: String,
     pub files: Vec<Source>,
     pub blobs: BTreeMap<String, Vec<u8>>,
@@ -40,11 +40,7 @@ fn utf8(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(io::Error::other)
 }
 
-pub(super) fn verify_parent(
-    directory: &Path,
-    commit: &str,
-    expected: Option<&str>,
-) -> io::Result<()> {
+pub fn verify_parent(directory: &Path, commit: &str, expected: Option<&str>) -> io::Result<()> {
     // Read the object itself so a shallow boundary cannot hide its parent.
     let object = git(directory, &["cat-file", "commit", commit])?;
     let parent = object
@@ -61,11 +57,11 @@ pub(super) fn verify_parent(
     Ok(())
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub fn digest(bytes: &[u8]) -> String {
     Sha256Hasher::digest(bytes).to_hex()
 }
 
-pub(super) fn relative_path(path: &str) -> io::Result<&Path> {
+pub fn relative_path(path: &str) -> io::Result<&Path> {
     let parsed = Path::new(path);
     if path.is_empty()
         || path.contains(['\\', ':', '\0'])
@@ -79,7 +75,7 @@ pub(super) fn relative_path(path: &str) -> io::Result<&Path> {
     Ok(parsed)
 }
 
-pub(super) fn capture(directory: &Path) -> io::Result<Snapshot> {
+pub fn capture(directory: &Path) -> io::Result<Snapshot> {
     let commit = git(directory, &["rev-parse", "--verify", "HEAD^{commit}"])
         .map_err(|_| io::Error::other("Remote build requires a commit. Create a commit and tidy up your repository before retrying."))?;
     let commit = utf8(&commit)?.trim().to_owned();
@@ -130,12 +126,12 @@ pub(super) fn capture(directory: &Path) -> io::Result<Snapshot> {
     Ok(snapshot)
 }
 
-pub(super) fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
+pub fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
     let root = git(directory, &["rev-parse", "--show-toplevel"])?;
     Ok(PathBuf::from(utf8(&root)?.trim_end_matches(['\r', '\n'])))
 }
 
-pub(super) fn worktree_commit(root: &Path) -> io::Result<String> {
+pub fn worktree_commit(root: &Path) -> io::Result<String> {
     match git(root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
         Ok(commit) => Ok(utf8(&commit)?.trim().to_owned()),
         Err(error) => {
@@ -155,7 +151,7 @@ pub(super) fn worktree_commit(root: &Path) -> io::Result<String> {
 }
 
 /// Snapshot the actual files Cargo sees without modifying the Git index.
-pub(super) fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
+pub fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     let root = worktree_root(directory)?;
     let commit = worktree_commit(&root)?;
     let staged = git(&root, &["ls-files", "-z", "--stage"])?;

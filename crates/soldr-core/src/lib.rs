@@ -19,6 +19,7 @@ pub(crate) use soldr_platform as platform;
 
 pub mod build_log_meta;
 pub mod build_provenance;
+pub mod cargo_args;
 pub mod cargo_path_check;
 pub mod core;
 pub mod defender;
