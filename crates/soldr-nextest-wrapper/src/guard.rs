@@ -303,7 +303,11 @@ impl TreeMonitor {
 
     fn stop(self) -> MonitorState {
         let _ = self.stop.send(());
-        let _ = soldr_platform::wait::join_for(self.handle, soldr_platform::wait::HELPER_JOIN);
+        if let Err((_, err)) =
+            soldr_platform::wait::join_for(self.handle, soldr_platform::wait::HELPER_JOIN)
+        {
+            eprintln!("soldr-nextest-wrapper: monitor thread join failed: {err}");
+        }
         std::mem::take(&mut *self.state.lock())
     }
 }
