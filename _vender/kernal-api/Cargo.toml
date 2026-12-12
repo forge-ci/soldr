@@ -287,6 +287,12 @@ archive-auth-test-support = ["archive", "dep:openssl", "dep:tempfile"]
 # and HTTP/2 client on Hyper. Enabling both selects native TLS.
 http-client = ["dep:bytes", "dep:hyper", "hyper/client", "hyper/http1", "hyper/http2", "dep:hyper-util", "hyper-util/client-legacy", "hyper-util/http1", "hyper-util/http2", "dep:http-body-util", "dep:tower-service", "dep:hyper-tls", "dep:native-tls"]
 http-client-rustls = ["dep:bytes", "dep:hyper", "hyper/client", "hyper/http1", "hyper/http2", "dep:hyper-util", "hyper-util/client-legacy", "hyper-util/http1", "hyper-util/http2", "dep:http-body-util", "dep:tower-service", "dep:hyper-rustls", "dep:rustls", "dep:webpki-roots"]
+# Soldr port of kernal-api#670 + the env opt-in (kernal-api PR, see
+# docs/http-client.md): with this feature, `KERNAL_API_TLS_PLATFORM_ROOTS=1`
+# or `http::set_default_platform_roots(true)` adds the OS trust store (or
+# `SSL_CERT_FILE` / `SSL_CERT_DIR`) to the bundled webpki roots. Off by
+# default, so the plain rustls graph is unchanged.
+http-client-platform-roots = ["http-client-rustls", "dep:rustls-native-certs"]
 conpty-sidecar = [
   "pty",
   "hash-sha256",
@@ -393,6 +399,7 @@ hyper-rustls = { version = "=0.27.10", default-features = false, features = ["ht
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # Soldr: retain the workspace's patched roots for RUSTSEC-2026-0381.
 webpki-roots = { version = "=1.0.10", optional = true }
+rustls-native-certs = { version = "=0.8.5", optional = true }
 tower-service = { version = "=0.3.3", optional = true }
 hyper-util = { version = "=0.1.20", default-features = false, features = ["tokio"], optional = true }
 http-body-util = { version = "=0.1.5", optional = true }

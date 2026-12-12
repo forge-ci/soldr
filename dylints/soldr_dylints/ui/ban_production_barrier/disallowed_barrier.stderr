@@ -1,0 +1,10 @@
+error: production rendezvous `Barrier` is forbidden; use monotonic thread join (`wait::join_for`) or channel completion (soldr#4768, RUST-037)
+  --> $DIR/disallowed_barrier.rs:4:20
+   |
+LL |     let _barrier = Barrier::new(2);
+   |                    ^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_production_barrier)]` on by default
+
+error: aborting due to 1 previous error
+
