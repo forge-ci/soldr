@@ -14,7 +14,10 @@ pub fn open_for_retire(file: File) -> io::Result<File> {
 /// Retire `file`: drop the handle and run the caller's remove. Linux
 /// unlinks a mapped image immediately, so the plain remove is the whole
 /// contract.
-pub fn retire_open_file(file: File, plain_remove: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+pub fn retire_open_file(
+    file: File,
+    plain_remove: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     drop(file);
     plain_remove()
 }

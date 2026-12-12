@@ -28,7 +28,8 @@ fn create_listener(
     let listener = ListenerOptions::new()
         .name(name)
         .mode(0o600)
-        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>()?;
+        .create_tokio_as::<kernal_api::ipc::raw::os::unix::uds_local_socket::tokio::Listener>(
+    )?;
     if unsafe { libc::listen(listener.as_fd().as_raw_fd(), backlog) } != 0 {
         return Err(io::Error::last_os_error());
     }

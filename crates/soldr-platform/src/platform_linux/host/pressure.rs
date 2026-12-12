@@ -35,11 +35,7 @@ fn memory_headroom_at(proc: &Path, cgroup_root: &Path) -> MemoryHeadroom {
     memory_headroom_for(cgroup.as_deref(), proc, cgroup_root)
 }
 
-fn memory_headroom_for(
-    cgroup: Option<&Path>,
-    proc: &Path,
-    cgroup_root: &Path,
-) -> MemoryHeadroom {
+fn memory_headroom_for(cgroup: Option<&Path>, proc: &Path, cgroup_root: &Path) -> MemoryHeadroom {
     let meminfo = fs::read_to_string(proc.join("meminfo")).ok();
     let resources =
         HostResourceSnapshot::read_admission_memory_at(cgroup, cgroup_root, meminfo.as_deref());
@@ -190,7 +186,11 @@ mod tests {
 mod cgroup_tests {
     use super::*;
 
-    fn setup_fixture() -> (kernal_api::fs::TemporaryDirectory, std::path::PathBuf, std::path::PathBuf) {
+    fn setup_fixture() -> (
+        kernal_api::fs::TemporaryDirectory,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
         let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let proc = fixture.path().join("proc");
         let root = fixture.path().join("cgroup");

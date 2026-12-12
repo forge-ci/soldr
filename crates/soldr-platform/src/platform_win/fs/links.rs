@@ -128,7 +128,9 @@ where
             let target = entry
                 .link_name()
                 .map_err(archive_err)?
-                .ok_or_else(|| archive_err(format!("symlink entry {} has no target", rel.display())))?
+                .ok_or_else(|| {
+                    archive_err(format!("symlink entry {} has no target", rel.display()))
+                })?
                 .into_owned();
             deferred.push(DeferredLink { rel, target });
         } else {

@@ -85,12 +85,8 @@ mod tests {
     #[test]
     fn memory_headroom_picks_tighter_of_physical_and_commit() {
         let gib = 1024 * 1024 * 1024;
-        let headroom = super::super::resources::headroom_from_status(
-            8 * gib,
-            16 * gib,
-            2 * gib,
-            20 * gib,
-        );
+        let headroom =
+            super::super::resources::headroom_from_status(8 * gib, 16 * gib, 2 * gib, 20 * gib);
         assert_eq!(headroom.available_bytes, Some(2 * gib));
         assert_eq!(headroom.effective_memory_limit_bytes, Some(16 * gib));
     }

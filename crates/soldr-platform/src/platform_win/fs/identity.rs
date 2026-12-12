@@ -74,9 +74,7 @@ pub fn file_identity(path: &Path) -> Option<FileIdentity> {
         ctime: None,
         ctime_nsec: None,
         volume_serial_number: Some(u64::from(info.dwVolumeSerialNumber)),
-        file_index: Some(
-            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-        ),
+        file_index: Some((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)),
         creation_time: Some(
             (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
                 | u64::from(info.ftCreationTime.dwLowDateTime),

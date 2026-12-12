@@ -18,7 +18,8 @@ fn captured_command_dies_when_spawning_thread_exits() {
 #[test]
 fn captured_command_deadline_closes_descendant_pipes() {
     for leader in ["wait", "exit 0"] {
-        let directory = kernal_api::fs::TemporaryDirectory::new().expect("create readiness directory");
+        let directory =
+            kernal_api::fs::TemporaryDirectory::new().expect("create readiness directory");
         let pid_file = directory.path().join("pid");
         let script = format!("sleep 120 & printf '%s' \"$!\" > \"$1\"; {leader}");
         let error = output_for(

@@ -9,8 +9,7 @@ use std::io;
 /// `ERROR_LOCK_VIOLATION` (33) and nonblocking sharing collisions surface
 /// as `ERROR_SHARING_VIOLATION` (32).
 pub fn is_lock_contention(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock
-        || matches!(error.raw_os_error(), Some(32) | Some(33))
+    error.kind() == io::ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32) | Some(33))
 }
 
 #[cfg(test)]
