@@ -467,7 +467,11 @@ impl CacheStateTail {
     pub(crate) fn stop_and_join(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN);
+            if let Err((_, err)) =
+                crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
+            {
+                eprintln!("soldr: cache state tail join failed: {err}");
+            }
         }
     }
 }

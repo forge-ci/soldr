@@ -590,3 +590,26 @@ fn changing_the_linked_library_changes_the_context_key() {
             "changing the native lib NAME must change the key — the              soldr#2313 stale-link-hit bug"
         );
 }
+
+/// soldr#4774: thread-count flags do not reach the context-key inputs.
+#[test]
+fn thread_count_flags_do_not_enter_unknown_flags() {
+    let cwd = std::path::Path::new("/w");
+    let to = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let plain = parse_rustc_args(
+        &to(&["--crate-name", "a", "-Zshare-generics=y", "lib.rs"]),
+        cwd,
+    );
+    for extra in [
+        &["-Zthreads=8"][..],
+        &["-Z", "threads=1"],
+        &["--jobs-frontend", "8"],
+        &["--jobs-frontend=4"],
+    ] {
+        let mut argv = to(&["--crate-name", "a", "-Zshare-generics=y", "lib.rs"]);
+        argv.splice(2..2, extra.iter().map(|s| (*s).to_string()));
+        let got = parse_rustc_args(&argv, cwd);
+        assert_eq!(got.unknown_flags, plain.unknown_flags, "{extra:?}");
+        assert_eq!(got.source_file, plain.source_file, "{extra:?}");
+    }
+}

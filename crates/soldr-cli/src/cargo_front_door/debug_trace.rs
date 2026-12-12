@@ -569,7 +569,11 @@ impl DescendantObservation {
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = crate::platform::wait::join_for(self.pump, crate::platform::wait::HELPER_JOIN);
+        if let Err((_, err)) =
+            crate::platform::wait::join_for(self.pump, crate::platform::wait::HELPER_JOIN)
+        {
+            eprintln!("soldr: debug trace pump join failed: {err}");
+        }
         emit_descendant_summary(&self.context, &self.started, &self.exited);
     }
 }

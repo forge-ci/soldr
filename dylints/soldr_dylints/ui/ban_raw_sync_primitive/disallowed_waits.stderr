@@ -12,7 +12,7 @@ error: raw `std::..::JoinHandle::join` blocks without a bound; use `wait::join_f
 LL |     let _ = handle.join();
    |             ^^^^^^^^^^^^^
 
-error: raw `std::..::Barrier::wait` blocks without a bound; use `wait::Barrier::wait_for`, which takes a mandatory timeout (soldr#3836)
+error: raw `std::..::Barrier::wait` blocks without a bound; use `monotonic thread join (`wait::join_for`) or channel completion instead of cyclic Barrier`, which takes a mandatory timeout (soldr#3836)
   --> $DIR/disallowed_waits.rs:11:13
    |
 LL |     let _ = barrier.wait();

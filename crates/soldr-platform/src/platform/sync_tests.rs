@@ -8,6 +8,7 @@ fn entry(id: u64, phase: Phase, age: Duration, now: Instant) -> Entry {
         site: Location::caller(),
         thread: "t".to_string(),
         since: now - age,
+        bound: None,
     }
 }
 
@@ -53,6 +54,23 @@ fn an_overdue_wait_is_reported_once_and_does_not_abort() {
     assert_eq!(ids, vec![1]);
     assert!(report.contains("lock wait exceeded"), "{report}");
     assert!(overdue_report(&entries, now, limit, &ids).is_none());
+}
+
+/// soldr#4769: a `wait::*` helper registers its own caller bound, so a
+/// legitimately long bounded wait (a 60 s child pipe drain) stays quiet until
+/// it outlives that bound.
+#[test]
+fn a_bounded_wait_is_quiet_until_its_own_bound() {
+    let now = Instant::now();
+    let limit = Duration::from_secs(15);
+    let mut wait = entry(1, Phase::Waiting, Duration::from_secs(30), now);
+    wait.bound = Some(Duration::from_secs(60));
+    assert!(overdue_report(std::slice::from_ref(&wait), now, limit, &[]).is_none());
+    wait.since = now - Duration::from_secs(61);
+    let Some(Overdue::Report(ids, _)) = overdue_report(&[wait], now, limit, &[]) else {
+        panic!("a wait past its own bound must be reported");
+    };
+    assert_eq!(ids, vec![1]);
 }
 
 #[test]
