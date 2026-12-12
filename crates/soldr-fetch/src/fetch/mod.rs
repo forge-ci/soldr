@@ -82,12 +82,10 @@ pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
 pub mod xwin_cache;
 pub mod xwin_case_overlay;
 mod xwin_header_names;
-// soldr#1064 Phase B — *-sys C library catalogue distribution.
-// Each module is a stub-until-ingested consumer modeled on
-// openssl_sysroot.rs. Once the soldr-toolchain forge dispatches
-// land the assets, blessed_build::prepare wires the corresponding
-// _SYSTEM / _OVERRIDE env vars onto the child cargo invocation so
-// the *-sys crate's build.rs skips its vendored compile.
+// soldr#1064 Phase B — *-sys C library catalogue distribution. Each module is a
+// stub-until-ingested consumer modeled on openssl_sysroot.rs. Once the soldr-toolchain
+// forge dispatches land the assets, blessed_build::prepare wires the corresponding
+// _SYSTEM / _OVERRIDE env vars so the *-sys crate's build.rs skips its vendored compile.
 pub mod bzip2_sysroot;
 /// Managed CMake + Ninja host-tool bundles — blessed builds export
 /// `CMAKE` / `CMAKE_GENERATOR=Ninja` from these instead of trusting
