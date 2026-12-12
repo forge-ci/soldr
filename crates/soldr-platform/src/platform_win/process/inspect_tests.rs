@@ -75,7 +75,10 @@ fn a_running_child_still_reads_as_alive() {
 #[test]
 fn windows_start_token_is_stable_and_present_for_this_process() {
     let first = process_start_token(std::process::id());
-    assert!(first.is_some(), "a live process must have a readable creation time");
+    assert!(
+        first.is_some(),
+        "a live process must have a readable creation time"
+    );
     assert_eq!(
         first,
         process_start_token(std::process::id()),

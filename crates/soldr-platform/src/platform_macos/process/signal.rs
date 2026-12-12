@@ -14,7 +14,9 @@
 /// signal 15 instead of taking the fast-exit path (main run 42359197307).
 /// Must be called inside a Tokio runtime.
 pub fn wait_for_terminate_signal() -> impl std::future::Future<Output = bool> + Send {
-    let term = kernal_api::rt::tokio::signal::unix::signal(kernal_api::rt::tokio::signal::unix::SignalKind::terminate());
+    let term = kernal_api::rt::tokio::signal::unix::signal(
+        kernal_api::rt::tokio::signal::unix::SignalKind::terminate(),
+    );
     async move {
         let Ok(mut term) = term else {
             return false;
@@ -35,7 +37,10 @@ mod tests {
         // SAFETY: querying (not changing) the disposition with a null new action.
         unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
-            assert_eq!(libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut old), 0);
+            assert_eq!(
+                libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut old),
+                0
+            );
             old.sa_sigaction == libc::SIG_DFL
         }
     }

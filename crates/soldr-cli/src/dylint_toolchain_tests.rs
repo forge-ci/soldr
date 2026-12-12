@@ -1261,3 +1261,75 @@ fn ensure_dylint_components_repairs_poisoned_manifest_and_fails_fast_on_readonly
         "{err}"
     );
 }
+
+type InstallFn = fn(&str) -> Result<DylintToolchainPlan, SoldrError>;
+
+fn missing_map() -> Result<Vec<u8>, SoldrError> {
+    Err(SoldrError::Other(
+        "catalogue has no asset row for zackees/soldr-toolchain assets/rust-nightly-versions.v1.json"
+            .into(),
+    ))
+}
+
+#[test]
+fn declared_nightly_tolerates_missing_version_map_when_installed() {
+    let plan = plan_for_declared_nightly(
+        "nightly-2026-08-15",
+        missing_map(),
+        |channel| {
+            Ok(Some(DylintToolchainPlan::identity(
+                channel.into(),
+                "1.99.0-nightly".into(),
+                "abc".into(),
+            )))
+        },
+        None::<InstallFn>,
+    )
+    .expect("an installed declared nightly must not need the version map");
+    assert_eq!(plan.channel, "nightly-2026-08-15");
+}
+
+#[test]
+fn declared_nightly_installs_when_map_missing_and_not_installed() {
+    let plan = plan_for_declared_nightly(
+        "nightly-2026-08-15",
+        missing_map(),
+        |_| Ok(None),
+        Some(|channel: &str| {
+            Ok(DylintToolchainPlan::identity(
+                channel.into(),
+                "1.99.0-nightly".into(),
+                "def".into(),
+            ))
+        }),
+    )
+    .expect("install fallback");
+    assert_eq!(plan.channel, "nightly-2026-08-15");
+}
+
+#[test]
+fn declared_nightly_reports_map_error_when_no_fallback_applies() {
+    let error = plan_for_declared_nightly(
+        "nightly-2026-08-15",
+        missing_map(),
+        |_| Ok(None),
+        None::<InstallFn>,
+    )
+    .expect_err("no map, not installed, install disallowed");
+    assert!(
+        error.to_string().contains("rust-nightly-versions"),
+        "{error}"
+    );
+}
+
+#[test]
+fn declared_nightly_prefers_map_identity() {
+    let plan = plan_for_declared_nightly(
+        "nightly-2026-01-18",
+        Ok(sample_map("nightly-2026-01-18")),
+        |_| panic!("map hit must not probe the installed toolchain"),
+        None::<InstallFn>,
+    )
+    .expect("map hit");
+    assert_eq!(plan.channel, "nightly-2026-01-18");
+}

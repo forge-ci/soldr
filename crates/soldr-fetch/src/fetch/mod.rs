@@ -74,6 +74,7 @@ pub mod openssl_sysroot;
 /// explicitly selected build shapes. Ordinary ABI3 extension cross-builds do
 /// not fetch this bundle (soldr#1610).
 pub mod python_sysroot;
+pub mod toolchain_assets;
 mod toolchain_lower;
 mod toolchain_packaged;
 pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};

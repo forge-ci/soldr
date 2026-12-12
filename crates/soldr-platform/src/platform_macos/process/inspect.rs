@@ -138,8 +138,8 @@ pub fn executable_path_matches(pid: u32, expected_path: &Path) -> bool {
         return false;
     };
     let actual = std::fs::canonicalize(&actual).unwrap_or(actual);
-    let expected = std::fs::canonicalize(expected_path)
-        .unwrap_or_else(|_| expected_path.to_path_buf());
+    let expected =
+        std::fs::canonicalize(expected_path).unwrap_or_else(|_| expected_path.to_path_buf());
     actual == expected
 }
 

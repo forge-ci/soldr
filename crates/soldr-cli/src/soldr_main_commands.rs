@@ -163,6 +163,35 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
         ToolchainSubcommand::Catalogue { json } => {
             exit_with(crate::fetch::manifest_lookup::run_toolchain_catalogue(json).await)
         }
+        ToolchainSubcommand::Assets {
+            json,
+            host,
+            targets,
+            all_targets,
+        } => exit_with(crate::toolchain_assets_cmd::run_assets(
+            json,
+            &host,
+            &targets,
+            all_targets,
+        )),
+        ToolchainSubcommand::Materialize {
+            root,
+            assets,
+            json,
+            host,
+            targets,
+            all_targets,
+        } => exit_with(
+            crate::toolchain_assets_cmd::run_materialize(
+                &root,
+                assets.as_deref(),
+                json,
+                &host,
+                &targets,
+                all_targets,
+            )
+            .await,
+        ),
     }
 }
 

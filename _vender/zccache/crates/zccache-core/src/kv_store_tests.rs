@@ -211,30 +211,30 @@ fn crash_crc_tail_truncation_recovers_cleanly_and_folds_rust_lib_meta_with_zero_
         "rust-library-metadata-v1 must not create loose .ls files on disk"
     );
 
-    // Append partial/corrupt torn-write tail to journal file to simulate mid-write SIGKILL.
-    let journals_dir = kv_dir.join("journals");
-    if journals_dir.is_dir() {
-        let mut newest: Option<std::path::PathBuf> = None;
-        for entry in std::fs::read_dir(&journals_dir)
-            .expect("read journals")
-            .flatten()
+    // Append partial/corrupt torn-write tail to the active `*.jnl` journal file
+    // directly inside `kv_dir` (Fjall v3 layout) to simulate mid-write SIGKILL.
+    let mut corrupted = false;
+    for entry in std::fs::read_dir(&kv_dir).expect("read kv dir").flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jnl"))
         {
-            let p = entry.path();
-            if p.is_file() {
-                newest = Some(p);
-            }
-        }
-        if let Some(jpath) = newest {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
-                .open(&jpath)
+                .open(&p)
                 .expect("open journal");
             // Half-written torn record bytes (invalid CRC tail).
             f.write_all(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03])
                 .expect("append torn tail");
+            corrupted = true;
         }
     }
+    assert!(
+        corrupted,
+        "must locate and corrupt an actual Fjall v3 *.jnl file"
+    );
 
     // Reopen must recover cleanly via CRC tail truncation without OOM or error!
     let recovered = FjallMetadataStore::open_default(&kv_dir).expect("recover after torn tail");
@@ -267,4 +267,57 @@ fn crash_crc_tail_truncation_recovers_cleanly_and_folds_rust_lib_meta_with_zero_
             .expect("get system includes"),
         Some(b"inc-v1".to_vec())
     );
+}
+
+#[test]
+fn corrupt_fjall_dir_returns_error_instead_of_panicking_or_aborting() {
+    assert_ne!(
+        FJALL_KV_DIR_NAME, "kv",
+        "Fjall metadata store must not collide with zccache_artifact::kv::KvStore's kv/ directory"
+    );
+
+    // 1. Non-file `*.jnl` directory previously panicked at fjall journal/recovery.rs:50.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kv_dir = dir.path().join(FJALL_KV_DIR_NAME);
+        drop(FjallMetadataStore::open_default(&kv_dir).expect("init"));
+        std::fs::create_dir_all(kv_dir.join("99.jnl")).expect("inject jnl dir");
+        assert!(
+            FjallMetadataStore::open_default(&kv_dir).is_err(),
+            "non-file *.jnl entry must return Err instead of panicking"
+        );
+    }
+
+    // 2. Non-numeric subdirectory under `keyspaces/` previously double-panicked
+    //    and aborted the process in fjall recovery.rs:136 + DatabaseInner::drop.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kv_dir = dir.path().join(FJALL_KV_DIR_NAME);
+        drop(FjallMetadataStore::open_default(&kv_dir).expect("init"));
+        std::fs::create_dir_all(kv_dir.join("keyspaces").join("not-a-number"))
+            .expect("inject stray keyspace dir");
+        assert!(
+            FjallMetadataStore::open_default(&kv_dir).is_err(),
+            "non-numeric keyspace dir must return Err instead of aborting"
+        );
+    }
+
+    // 3. Corrupted meta-keyspace manifest file previously panicked in
+    //    lsm-tree Manifest::decode_from.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kv_dir = dir.path().join(FJALL_KV_DIR_NAME);
+        drop(FjallMetadataStore::open_default(&kv_dir).expect("init"));
+        let meta_dir = kv_dir.join("keyspaces").join("0");
+        for entry in std::fs::read_dir(&meta_dir).expect("meta dir").flatten() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|s| s.starts_with('v')) {
+                std::fs::write(entry.path(), b"corrupt-manifest").expect("corrupt manifest");
+            }
+        }
+        assert!(
+            FjallMetadataStore::open_default(&kv_dir).is_err(),
+            "corrupted meta manifest must return Err instead of panicking"
+        );
+    }
 }
