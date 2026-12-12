@@ -120,11 +120,11 @@ fn fetch_on_thread(crate_name: &str, version: &VersionSpec) -> Result<FetchResul
         crate::platform::wait::block_on_for(
             &runtime,
             crate::fetch::fetch_tool_for_host_with_paths(&crate_name, &version, &paths),
-            crate::platform::wait::LONG_CHILD,
+            crate::platform::wait::OPERATION_JOIN,
         )
         .unwrap_or_else(|error| Err(SoldrError::Other(format!("plugin fetch: {error}"))))
     });
-    crate::platform::wait::join_for(handle, crate::platform::wait::LONG_CHILD)
+    crate::platform::wait::join_for(handle, crate::platform::wait::OPERATION_JOIN)
         .map_err(|_| SoldrError::Other("plugin fetch thread panicked or overran".to_string()))?
 }
 

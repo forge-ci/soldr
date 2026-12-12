@@ -574,20 +574,20 @@ fn frontend_jobs_seed_is_skipped_on_single_core_or_unknown_hosts() {
 #[test]
 fn frontend_jobs_caller_value_is_never_overwritten() {
     for value in ["1", "4", "off"] {
-        assert_eq!(resolve_frontend_jobs_env(Some(value), Some(16)), None, "{value}");
+        assert_eq!(
+            resolve_frontend_jobs_env(Some(value), Some(16)),
+            None,
+            "{value}"
+        );
     }
 }
 
 #[test]
 fn frontend_jobs_seed_reaches_the_child_cargo_environment() {
-    let mut env = ZccacheChildEnv::from_inputs(
-        None,
-        None,
-        None,
-        std::path::Path::new("/tmp"),
-        None,
-        || crate::core::materialization_mode::ZccacheMode::Copy,
-    );
+    let mut env =
+        ZccacheChildEnv::from_inputs(None, None, None, std::path::Path::new("/tmp"), None, || {
+            crate::core::materialization_mode::ZccacheMode::Copy
+        });
     env.frontend_jobs = Some(6);
     let mut cargo = std::process::Command::new("cargo");
     env.apply_to_command(&mut cargo);
