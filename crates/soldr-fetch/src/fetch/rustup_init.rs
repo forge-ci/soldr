@@ -327,7 +327,7 @@ pub fn managed_rustup_path(paths: &SoldrPaths) -> PathBuf {
 /// these to child rustup invocations via `CARGO_HOME` / `RUSTUP_HOME` so the
 /// soldr-managed state doesn't bleed into the user's `~/.cargo` / `~/.rustup`.
 pub fn managed_cargo_home(paths: &SoldrPaths) -> PathBuf {
-    paths.root.join("cargo")
+    paths.managed_cargo_home()
 }
 
 pub fn managed_rustup_home(paths: &SoldrPaths) -> PathBuf {

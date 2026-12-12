@@ -462,8 +462,14 @@ fn offline_child(command: &mut Command) {
         .env("CARGO_NET_OFFLINE", "true")
         .env("SOLDR_ATTEST_OFFLINE", "1")
         .env("SOLDR_NO_AUTO_COMPONENT", "1")
-        .env("RUSTUP_DIST_SERVER", "file:///soldr-offline")
-        .env("RUSTUP_UPDATE_ROOT", "file:///soldr-offline")
+        .env(
+            crate::core::toolchain_homes::RUSTUP_DIST_SERVER_ENV_VAR,
+            "file:///soldr-offline",
+        )
+        .env(
+            crate::core::toolchain_homes::RUSTUP_UPDATE_ROOT_ENV_VAR,
+            "file:///soldr-offline",
+        )
         .env_remove("SOLDR_ATTEST_KEY_FILE");
 }
 

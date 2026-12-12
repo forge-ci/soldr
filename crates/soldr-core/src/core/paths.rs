@@ -172,6 +172,11 @@ impl SoldrPaths {
         self.root.join("rustup")
     }
 
+    /// The soldr-managed cargo home of this root (soldr#4842).
+    pub fn managed_cargo_home(&self) -> PathBuf {
+        self.root.join("cargo")
+    }
+
     /// Root for public caches shared by scopes.
     pub fn unscoped_root(&self) -> &Path {
         &self.unscoped_root

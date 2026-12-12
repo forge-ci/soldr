@@ -36,6 +36,7 @@
 //! destructively repaired automatically: the error names the exact directory
 //! and explicit recovery command.
 
+use crate::core::toolchain_homes::{ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
 use crate::core::{
     run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
@@ -218,13 +219,12 @@ fn probe_toolchain_state_at(
 /// on its child: the caller's env value when set, the soldr-managed home
 /// otherwise.
 fn effective_rustup_home() -> Result<PathBuf, SoldrError> {
-    if let Some(home) = std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR) {
-        if !home.is_empty() {
-            return Ok(PathBuf::from(home));
-        }
-    }
     let paths = SoldrPaths::new()?;
-    Ok(crate::fetch::managed_rustup_home(&paths))
+    Ok(
+        ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
+            .rustup_home
+            .value,
+    )
 }
 
 fn pinned_channel() -> Result<Option<String>, SoldrError> {
@@ -290,9 +290,7 @@ fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Resu
             let directory = rustup_home
                 .join("toolchains")
                 .join(toolchain_dir_name(channel, host));
-            if std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
-                .is_some_and(|home| !home.is_empty())
-            {
+            if ToolchainEnv::from_process().rustup_home_is_caller_selected() {
                 return Err(shared_home_partial_toolchain_error(
                     channel, &directory, missing,
                 ));
@@ -475,8 +473,7 @@ pub(crate) fn discard_partial_listed(
     let Some(rustup_home) = crate::toolchain::effective_rustup_home() else {
         return Ok(Some(name));
     };
-    let caller_selected =
-        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).is_some_and(|home| !home.is_empty());
+    let caller_selected = ToolchainEnv::from_process().rustup_home_is_caller_selected();
     if !listed_toolchain_needs_reinstall(&rustup_home, &name, caller_selected)? {
         return Ok(Some(name));
     }
@@ -530,8 +527,9 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
     command.args(&full_args);
     command.env(
         crate::core::CARGO_HOME_ENV_VAR,
-        std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
-            .unwrap_or_else(|| crate::fetch::managed_cargo_home(&paths).into_os_string()),
+        ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
+            .cargo_home
+            .value,
     );
     // The probed and locked home, never a second derivation (soldr#4835).
     command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);

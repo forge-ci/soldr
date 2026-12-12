@@ -11,8 +11,10 @@ env_keys! {
     RustcBootstrap = "RUSTC_BOOTSTRAP": Bool, foreign, public, "Allow unstable rustc features on stable toolchains.";
     RustcWorkspaceWrapper = "RUSTC_WORKSPACE_WRAPPER": Path, foreign, public, "Cargo workspace compiler wrapper override.";
     RustcWrapper = "RUSTC_WRAPPER": Path, foreign, public, "Cargo compiler wrapper path.";
+    RustupDistServer = "RUSTUP_DIST_SERVER": String, foreign, public, "Server rustup downloads toolchains from.";
     RustupHome = "RUSTUP_HOME": Path, foreign, public, "Rustup home directory containing installed toolchains.";
     RustupToolchain = "RUSTUP_TOOLCHAIN": String, foreign, public, "Active rustup toolchain override.";
+    RustupUpdateRoot = "RUSTUP_UPDATE_ROOT": String, foreign, public, "Server rustup downloads its own updates from.";
     SoldrAdaptiveAdmission = "SOLDR_ADAPTIVE_ADMISSION": Bool = "1", owned, public, "Enable load-adaptive daemon compile admission.";
     SoldrAdaptiveMemoryPerSlotBytes = "SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES": Int = "1073741824", owned, public, "Available memory bytes required per adaptive compile slot.";
     SoldrAdaptiveMemoryReserveBytes = "SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES": Int = "2147483648", owned, public, "Memory reserve bytes kept free before assigning adaptive slots.";
