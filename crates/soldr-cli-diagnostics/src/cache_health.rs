@@ -31,7 +31,7 @@ const DAEMON_CHURN_PIDS: usize = 4;
 const DAEMON_CHURN_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
-pub(crate) struct CacheHealth {
+pub struct CacheHealth {
     /// True when the newest sessions show the context-loss signature.
     pub zero_hit_storm: bool,
     /// How many consecutive newest sessions were zero-hit at scale.
@@ -44,10 +44,10 @@ pub(crate) struct CacheHealth {
 }
 
 /// One session's relevant stats: (compilations, hit_rate).
-pub(crate) type SessionStats = (u64, f64);
+pub type SessionStats = (u64, f64);
 
 /// Pure storm detector. `sessions` is ordered newest first.
-pub(crate) fn zero_hit_storm_run(sessions: &[SessionStats]) -> usize {
+pub fn zero_hit_storm_run(sessions: &[SessionStats]) -> usize {
     sessions
         .iter()
         .take_while(|(compilations, hit_rate)| {
@@ -58,7 +58,7 @@ pub(crate) fn zero_hit_storm_run(sessions: &[SessionStats]) -> usize {
 
 /// Pure churn detector over `(ts_ms, pid)` spawn events (any order).
 /// Returns the max distinct-PID count in any sliding 60-minute window.
-pub(crate) fn max_distinct_spawn_pids_per_hour(spawns: &[(i64, u32)]) -> usize {
+pub fn max_distinct_spawn_pids_per_hour(spawns: &[(i64, u32)]) -> usize {
     let mut sorted: Vec<(i64, u32)> = spawns.to_vec();
     sorted.sort_unstable();
     let mut best = 0;
@@ -73,7 +73,7 @@ pub(crate) fn max_distinct_spawn_pids_per_hour(spawns: &[(i64, u32)]) -> usize {
     best
 }
 
-pub(crate) fn assess(paths: &SoldrPaths) -> CacheHealth {
+pub fn assess(paths: &SoldrPaths) -> CacheHealth {
     let run = zero_hit_storm_run_from_history(paths);
     let spawns = read_spawn_events(paths);
     let churn = max_distinct_spawn_pids_per_hour(&spawns);
@@ -85,7 +85,7 @@ pub(crate) fn assess(paths: &SoldrPaths) -> CacheHealth {
     }
 }
 
-pub(crate) fn print_human(health: &CacheHealth) {
+pub fn print_human(health: &CacheHealth) {
     println!("\ncache health:");
     if health.zero_hit_storm {
         println!(

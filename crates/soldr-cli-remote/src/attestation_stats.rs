@@ -7,14 +7,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-pub(crate) mod live;
-pub(crate) mod outbox;
+pub mod live;
+pub mod outbox;
 mod server;
-pub(crate) use server::{run, AttestationCommand};
+pub use server::{run, AttestationCommand};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Timing {
+pub struct Timing {
     pub version: u8,
     pub started_unix_ms: u64,
     pub lock_ms: u64,
@@ -26,14 +26,14 @@ pub(crate) struct Timing {
     pub publication_ms: Option<u64>,
 }
 
-pub(crate) struct WorkerTimer {
+pub struct WorkerTimer {
     started: Instant,
     phase: Instant,
     timing: Timing,
 }
 
 impl WorkerTimer {
-    pub(crate) fn start() -> Self {
+    pub fn start() -> Self {
         let started = Instant::now();
         Self {
             started,
@@ -58,25 +58,25 @@ impl WorkerTimer {
         elapsed
     }
 
-    pub(crate) fn locked(&mut self) -> u64 {
+    pub fn locked(&mut self) -> u64 {
         let ms = self.next_phase();
         self.timing.lock_ms = ms;
         ms
     }
 
-    pub(crate) fn command_started(&mut self) -> u64 {
+    pub fn command_started(&mut self) -> u64 {
         let ms = self.next_phase();
         self.timing.preparation_ms = ms;
         ms
     }
 
-    pub(crate) fn command_finished(&mut self) -> u64 {
+    pub fn command_finished(&mut self) -> u64 {
         let ms = self.next_phase();
         self.timing.command_ms = ms;
         ms
     }
 
-    pub(crate) fn finish(mut self) -> Timing {
+    pub fn finish(mut self) -> Timing {
         self.timing.postprocessing_ms = self.next_phase();
         self.timing.worker_ms = self.phase.duration_since(self.started).as_millis() as u64;
         self.timing
@@ -88,14 +88,14 @@ impl WorkerTimer {
 /// forge-ci/forge-ci.com#66).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum OutcomeKind {
+pub enum OutcomeKind {
     Ok,
     CommandFailed,
     WorkerFault,
 }
 
 impl OutcomeKind {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::CommandFailed => "command_failed",
@@ -103,7 +103,7 @@ impl OutcomeKind {
         }
     }
 
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "ok" => Some(Self::Ok),
             "command_failed" => Some(Self::CommandFailed),
@@ -121,7 +121,7 @@ impl OutcomeKind {
     /// * `worker_fault_detected`: `true` if output matched a worker
     ///   infrastructure fault marker (e.g. build-lease timeout or missing
     ///   host system dependency).
-    pub(crate) fn classify_command_run(
+    pub fn classify_command_run(
         command_status_code: Option<i32>,
         postprocess_failed: bool,
         worker_fault_detected: bool,
@@ -139,7 +139,7 @@ impl OutcomeKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Completion {
+pub struct Completion {
     pub version: u8,
     pub worker: String,
     pub session: String,
@@ -216,14 +216,14 @@ const DAY_MS: u64 = 86_400_000;
 const RETENTION_MS: u64 = 30 * DAY_MS;
 const ACK_HEADER: &str = "x-soldr-attestation-ingest";
 
-pub(crate) fn unix_ms() -> u64 {
+pub fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-pub(crate) fn client_receipt(
+pub fn client_receipt(
     session: &str,
     attestation_ms: u64,
     total_ms: u64,
@@ -238,7 +238,7 @@ pub(crate) fn client_receipt(
     }))
 }
 
-pub(crate) fn write_explicit_client_receipt(
+pub fn write_explicit_client_receipt(
     attestation: &Path,
     session: &str,
     started: Instant,

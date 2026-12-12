@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{unix_ms, OutcomeKind, Timing};
 
-pub(crate) const LIVE_SNAPSHOT_ENV: &str = "SOLDR_ATTESTATION_LIVE_SNAPSHOT";
+pub const LIVE_SNAPSHOT_ENV: &str = "SOLDR_ATTESTATION_LIVE_SNAPSHOT";
 const MAX_OUTPUT_LINES: usize = 60;
 const MAX_LINE_CHARS: usize = 240;
 const MAX_RECENT: usize = 10;
@@ -26,7 +26,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Stage {
+pub enum Stage {
     Lock,
     Prepare,
     Command,
@@ -35,14 +35,14 @@ pub(crate) enum Stage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OutputSnapshotLine {
+pub struct OutputSnapshotLine {
     pub t_ms: u64,
     pub stream: String,
     pub text: String,
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SessionContext<'a> {
+pub struct SessionContext<'a> {
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub commit: Option<String>,
@@ -50,7 +50,7 @@ pub(crate) struct SessionContext<'a> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ActiveSession {
+pub struct ActiveSession {
     pub session: String,
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,7 +76,7 @@ pub(crate) struct ActiveSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct RecentSession {
+pub struct RecentSession {
     pub session: String,
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +101,7 @@ pub(crate) struct RecentSession {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct PipelineHealth {
+pub struct PipelineHealth {
     pub stats_configured: bool,
     pub stats_origin: Option<String>,
     pub outbox_pending: usize,
@@ -110,7 +110,7 @@ pub(crate) struct PipelineHealth {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct LiveSnapshot {
+pub struct LiveSnapshot {
     pub version: u8,
     pub worker: String,
     pub worker_version: String,
@@ -130,7 +130,7 @@ struct TrackerState {
     last_flush: Option<Instant>,
 }
 
-pub(crate) struct LiveTracker {
+pub struct LiveTracker {
     path: PathBuf,
     world_readable: bool,
     worker: String,
@@ -140,7 +140,7 @@ pub(crate) struct LiveTracker {
 }
 
 impl LiveTracker {
-    pub(crate) fn new(root: &Path, slot_limit: Option<u32>) -> Arc<Self> {
+    pub fn new(root: &Path, slot_limit: Option<u32>) -> Arc<Self> {
         let env_path = std::env::var_os(LIVE_SNAPSHOT_ENV)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
@@ -166,7 +166,7 @@ impl LiveTracker {
     }
 
     #[cfg(test)]
-    pub(crate) fn at_path(path: PathBuf, worker: &str, slot_limit: Option<u32>) -> Arc<Self> {
+    pub fn at_path(path: PathBuf, worker: &str, slot_limit: Option<u32>) -> Arc<Self> {
         Arc::new(Self {
             path,
             world_readable: false,
@@ -182,7 +182,7 @@ impl LiveTracker {
         })
     }
 
-    pub(crate) fn begin_session(
+    pub fn begin_session(
         self: &Arc<Self>,
         session: &str,
         action: &str,
@@ -190,7 +190,7 @@ impl LiveTracker {
     ) -> ActiveSessionGuard {
         let now = unix_ms();
         let crate_name = extract_crate_name(context.args);
-        let candidate = crate::cargo_front_door::cargo_target_triple(context.args, "");
+        let candidate = soldr_core::cargo_args::cargo_target_triple(context.args, "");
         let target = crate::core::TargetTriple::from_triple(&candidate)
             .ok()
             .map(|triple| triple.triple());
@@ -228,7 +228,7 @@ impl LiveTracker {
         }
     }
 
-    pub(crate) fn set_slot(&self, session: &str, slot: i64) {
+    pub fn set_slot(&self, session: &str, slot: i64) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -242,7 +242,7 @@ impl LiveTracker {
         self.write_snapshot(&snapshot);
     }
 
-    pub(crate) fn set_stage(&self, session: &str, stage: Stage, previous_stage_ms: Option<u64>) {
+    pub fn set_stage(&self, session: &str, stage: Stage, previous_stage_ms: Option<u64>) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -266,13 +266,7 @@ impl LiveTracker {
         self.write_snapshot(&snapshot);
     }
 
-    pub(crate) fn push_output(
-        &self,
-        session: &str,
-        is_stderr: bool,
-        elapsed_ms: u64,
-        raw_line: &[u8],
-    ) {
+    pub fn push_output(&self, session: &str, is_stderr: bool, elapsed_ms: u64, raw_line: &[u8]) {
         let text = sanitize_output_line(raw_line);
         if text.is_empty() {
             return;
@@ -309,7 +303,7 @@ impl LiveTracker {
         }
     }
 
-    pub(crate) fn finish_session(
+    pub fn finish_session(
         &self,
         session: &str,
         exit_code: i32,
@@ -351,7 +345,7 @@ impl LiveTracker {
         self.write_snapshot(&snapshot);
     }
 
-    pub(crate) fn abort_session(&self, session: &str, reason: Option<&str>) {
+    pub fn abort_session(&self, session: &str, reason: Option<&str>) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -412,7 +406,7 @@ impl LiveTracker {
         self.write_snapshot(&snapshot);
     }
 
-    pub(crate) fn update_pipeline(&self, update: impl FnOnce(&mut PipelineHealth)) {
+    pub fn update_pipeline(&self, update: impl FnOnce(&mut PipelineHealth)) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -424,7 +418,7 @@ impl LiveTracker {
     }
 
     /// Rewrite the snapshot on a fixed interval so an idle worker's file stays current.
-    pub(crate) fn start_heartbeat(self: &Arc<Self>) {
+    pub fn start_heartbeat(self: &Arc<Self>) {
         let tracker = Arc::clone(self);
         kernal_api::rt::tokio::spawn(async move {
             let mut interval = kernal_api::rt::tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -437,7 +431,7 @@ impl LiveTracker {
         });
     }
 
-    pub(crate) fn flush_now(&self) {
+    pub fn flush_now(&self) {
         let now = unix_ms();
         let snapshot = {
             let mut state = self.state.lock();
@@ -467,20 +461,20 @@ impl LiveTracker {
     }
 }
 
-pub(crate) struct ActiveSessionGuard {
+pub struct ActiveSessionGuard {
     tracker: Arc<LiveTracker>,
     session: String,
     completed: bool,
 }
 
 impl ActiveSessionGuard {
-    pub(crate) fn finish(mut self, exit_code: i32, outcome_kind: OutcomeKind, timing: &Timing) {
+    pub fn finish(mut self, exit_code: i32, outcome_kind: OutcomeKind, timing: &Timing) {
         self.completed = true;
         self.tracker
             .finish_session(&self.session, exit_code, outcome_kind, timing);
     }
 
-    pub(crate) fn fail(mut self, reason: &str) {
+    pub fn fail(mut self, reason: &str) {
         self.completed = true;
         self.tracker.abort_session(&self.session, Some(reason));
     }
@@ -514,7 +508,7 @@ fn write_snapshot_atomic(
     Ok(())
 }
 
-pub(crate) fn extract_crate_name(args: &[String]) -> Option<String> {
+pub fn extract_crate_name(args: &[String]) -> Option<String> {
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -546,7 +540,7 @@ fn valid_crate_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-pub(crate) fn sanitize_output_line(raw: &[u8]) -> String {
+pub fn sanitize_output_line(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let stripped = strip_ansi_and_controls(&text);
     let trimmed = stripped.trim_end();
@@ -671,7 +665,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-pub(crate) fn sanitize_origin(origin: &str) -> Option<String> {
+pub fn sanitize_origin(origin: &str) -> Option<String> {
     let (scheme, rest) = origin.split_once("://")?;
     if !matches!(scheme, "http" | "https") {
         return None;

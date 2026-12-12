@@ -22,7 +22,7 @@ use std::io::Write;
 /// `soldr --no-cache` is clean. Detecting "failed **and** said nothing" is
 /// what separates that fault from an ordinary compile error, so it is
 /// worth the one counter.
-pub(crate) struct SilenceDetectingWriter<W> {
+pub struct SilenceDetectingWriter<W> {
     inner: W,
     bytes_written: u64,
     /// soldr#1969: did the failure output name a path inside soldr's own
@@ -82,7 +82,7 @@ const STAGED_ARTIFACT_NAME_BUDGET: usize = 60;
 ///
 /// Returns the message rather than printing it, so the caller decides the
 /// channel and tests do not have to capture stderr.
-pub(crate) fn maxpath_headroom_warning(cache_root: &std::path::Path) -> Option<String> {
+pub fn maxpath_headroom_warning(cache_root: &std::path::Path) -> Option<String> {
     // The MAX_PATH ceiling is a Windows fact; hosts without one skip the
     // projection entirely.
     let limit = crate::platform::host::facts::max_path()?;
@@ -125,7 +125,7 @@ fn cache_path_token_len(window: &[u8], offset: usize) -> usize {
 }
 
 impl<W: Write> SilenceDetectingWriter<W> {
-    pub(crate) fn new(inner: W) -> Self {
+    pub fn new(inner: W) -> Self {
         Self {
             inner,
             bytes_written: 0,
@@ -168,7 +168,7 @@ impl<W: Write> SilenceDetectingWriter<W> {
     /// Deliberately hedged: a non-zero exit with no output is *usually*
     /// the #1857 fault, but claiming it always is would be wrong, so the
     /// message states the observation first and the likely cause second.
-    pub(crate) fn report_if_silently_failed(&mut self, exit_code: i32) {
+    pub fn report_if_silently_failed(&mut self, exit_code: i32) {
         if exit_code == 0 {
             return;
         }

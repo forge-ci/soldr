@@ -9,7 +9,7 @@ const GITHUB_PREFIX: &str = "https://github.com/";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
+pub struct Manifest {
     github: Github,
     user_id: u64,
     #[serde(rename = "parent-commit-hash")]
@@ -31,21 +31,21 @@ struct Github {
 }
 
 impl Manifest {
-    pub(super) fn repository(&self) -> String {
+    pub fn repository(&self) -> String {
         let url = self.github.url.to_ascii_lowercase();
         url.strip_suffix(".git").unwrap_or(&url).to_owned()
     }
 
-    pub(super) fn user(&self) -> String {
+    pub fn user(&self) -> String {
         self.user_id.to_string()
     }
 
-    pub(super) fn repository_slug(&self) -> String {
+    pub fn repository_slug(&self) -> String {
         let repository = self.repository();
         repository[GITHUB_PREFIX.len()..].to_owned()
     }
 
-    pub(super) fn branch_component(&self) -> String {
+    pub fn branch_component(&self) -> String {
         self.parent_branch
             .as_deref()
             .unwrap_or("unknown")
@@ -60,20 +60,20 @@ impl Manifest {
             .collect()
     }
 
-    pub(super) fn branch(&self) -> Option<&str> {
+    pub fn branch(&self) -> Option<&str> {
         self.parent_branch.as_deref()
     }
 
-    pub(super) fn commit(&self) -> &str {
+    pub fn commit(&self) -> &str {
         &self.last_commit
     }
 
-    pub(super) fn parent(&self) -> Option<&str> {
+    pub fn parent(&self) -> Option<&str> {
         self.parent_commit.as_deref()
     }
 }
 
-pub(super) fn read(path: Option<&Path>, commit: &str) -> io::Result<Option<Manifest>> {
+pub fn read(path: Option<&Path>, commit: &str) -> io::Result<Option<Manifest>> {
     let Some(path) = path else {
         return Ok(None);
     };
@@ -84,7 +84,7 @@ pub(super) fn read(path: Option<&Path>, commit: &str) -> io::Result<Option<Manif
     decode(Some(&bytes), commit)
 }
 
-pub(super) fn decode(bytes: Option<&[u8]>, commit: &str) -> io::Result<Option<Manifest>> {
+pub fn decode(bytes: Option<&[u8]>, commit: &str) -> io::Result<Option<Manifest>> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };

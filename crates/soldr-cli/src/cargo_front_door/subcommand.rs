@@ -21,58 +21,9 @@ pub(super) fn is_cargo_run_invocation(args: &[String]) -> bool {
     matches!(first_cargo_subcommand(args), Some("run" | "r"))
 }
 
-/// Return the first positional argument (skipping flags) of the cargo
-/// front-door args, which is conventionally the cargo subcommand.
-pub(crate) fn first_cargo_subcommand(args: &[String]) -> Option<&str> {
-    first_cargo_subcommand_index(args).map(|idx| args[idx].as_str())
-}
-
-pub(crate) fn first_cargo_subcommand_index(args: &[String]) -> Option<usize> {
-    let mut skip_next = false;
-    for (idx, arg) in args.iter().enumerate() {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if arg == "--" {
-            break;
-        }
-        if arg.starts_with('+') && arg.len() > 1 {
-            continue;
-        }
-        if cargo_global_arg_takes_value(arg) {
-            skip_next = !arg.contains('=');
-            continue;
-        }
-        if arg.starts_with('-') {
-            continue;
-        }
-        return Some(idx);
-    }
-    None
-}
-
-pub(super) fn cargo_global_arg_takes_value(arg: &str) -> bool {
-    matches!(
-        arg,
-        "-C" | "-Z"
-            | "-j"
-            | "--color"
-            | "--config"
-            | "--jobs"
-            | "--manifest-path"
-            | "--message-format"
-            | "--target-dir"
-    ) || arg.starts_with("-C=")
-        || arg.starts_with("-Z=")
-        || arg.starts_with("-j=")
-        || arg.starts_with("--color=")
-        || arg.starts_with("--config=")
-        || arg.starts_with("--jobs=")
-        || arg.starts_with("--manifest-path=")
-        || arg.starts_with("--message-format=")
-        || arg.starts_with("--target-dir=")
-}
+pub(crate) use soldr_core::cargo_args::{
+    cargo_global_arg_takes_value, first_cargo_subcommand, first_cargo_subcommand_index,
+};
 
 pub(crate) fn cargo_args_use_reserved_no_cache(args: &[String]) -> bool {
     for arg in args {
@@ -418,9 +369,7 @@ pub(crate) fn cargo_args_specify_target(args: &[String]) -> bool {
     false
 }
 
-pub(super) fn cargo_args_targets(args: &[String]) -> impl Iterator<Item = &str> {
-    crate::cli_dispatch::cargo_target_options(args).map(|(_, target)| target)
-}
+pub(crate) use soldr_core::cargo_args::cargo_args_targets;
 
 /// Resolve a target only for consumers that require a single target.
 pub(super) fn cargo_args_target(args: &[String]) -> Option<&str> {
