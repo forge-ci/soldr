@@ -179,12 +179,11 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
     // computed so the requested width never reaches a key or a fingerprint.
     if is_rustc {
         use crate::daemon::server::frontend_jobs;
-        let requested = frontend_jobs::requested_frontend_jobs(
-            crate::daemon::server::keys::client_env_value(
+        let requested =
+            frontend_jobs::requested_frontend_jobs(crate::daemon::server::keys::client_env_value(
                 client_env.as_deref(),
                 frontend_jobs::FRONTEND_JOBS_ENV,
-            ),
-        );
+            ));
         if requested.is_some() {
             let probe_compiler = compiler.as_path().to_path_buf();
             let probe_env = client_env.clone();
