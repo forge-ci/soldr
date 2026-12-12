@@ -347,38 +347,16 @@ async fn run_once_with_lease_state(
     .await;
     let maintenance_lease = match acquire {
         Ok(None) => {
-            // Builds defer destructive collectors, but the store coordinates
-            // with builds independently (soldr#3251).
-            status.deferred_reason = Some("build_active".to_string());
-            let mut escape = false;
-            if kind == MaintenanceKind::Full {
-                status.consecutive_full_deferrals = previous_deferrals.saturating_add(1);
-                // Run the build-safe store and retired-store sweeps once per
-                // threshold on continuously building hosts (soldr#3329).
-                if status.consecutive_full_deferrals >= FULL_STARVATION_DEFERRALS {
-                    escape = true;
-                    status.consecutive_full_deferrals = 0;
-                    status.deferred_reason = Some("build_active_starvation_escape".to_string());
-                }
-            }
-            let store_due = escape || store_pass_due(previous.as_ref(), now);
-            let build_safe_due =
-                escape || force_toolchain_backfill || build_safe_gc::is_due(&context.paths, now);
-            if store_due || build_safe_due {
-                build_safe_gc::run_deferred_build_safe_pass(
-                    context,
-                    kind,
-                    now,
-                    store_due,
-                    force_toolchain_backfill,
-                    &mut status,
-                )
-                .await;
-            }
-            // soldr#3809 / #4489: eager prune locks per target dir and never
-            // waits on host-wide `build_active`, so idle targets still prune
-            // while another checkout is actively building.
-            run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
+            let previous = previous.as_ref();
+            run_build_deferred_pass(
+                context,
+                kind,
+                now,
+                previous,
+                force_toolchain_backfill,
+                &mut status,
+            )
+            .await;
             return RunOnceOutcome {
                 status,
                 lease_acquired: false,
@@ -439,6 +417,52 @@ async fn run_once_with_lease_state(
         status,
         lease_acquired: true,
     }
+}
+
+/// The `build_active` branch of [`run_once_with_lease_state`]: destructive
+/// collectors are deferred, but the build-safe passes and the per-target eager
+/// prune still run. `status.consecutive_full_deferrals` must already hold the
+/// previous pass's count.
+async fn run_build_deferred_pass(
+    context: &MaintenanceContext,
+    kind: MaintenanceKind,
+    now: SystemTime,
+    previous: Option<&MaintenanceStatus>,
+    force_toolchain_backfill: bool,
+    status: &mut MaintenanceStatus,
+) {
+    // Builds defer destructive collectors, but the store coordinates
+    // with builds independently (soldr#3251).
+    status.deferred_reason = Some("build_active".to_string());
+    let mut escape = false;
+    if kind == MaintenanceKind::Full {
+        status.consecutive_full_deferrals = status.consecutive_full_deferrals.saturating_add(1);
+        // Run the build-safe store and retired-store sweeps once per
+        // threshold on continuously building hosts (soldr#3329).
+        if status.consecutive_full_deferrals >= FULL_STARVATION_DEFERRALS {
+            escape = true;
+            status.consecutive_full_deferrals = 0;
+            status.deferred_reason = Some("build_active_starvation_escape".to_string());
+        }
+    }
+    let store_due = escape || store_pass_due(previous, now);
+    let build_safe_due =
+        escape || force_toolchain_backfill || build_safe_gc::is_due(&context.paths, now);
+    if store_due || build_safe_due {
+        build_safe_gc::run_deferred_build_safe_pass(
+            context,
+            kind,
+            now,
+            store_due,
+            force_toolchain_backfill,
+            status,
+        )
+        .await;
+    }
+    // soldr#3809 / #4489: eager prune locks per target dir and never
+    // waits on host-wide `build_active`, so idle targets still prune
+    // while another checkout is actively building.
+    run_eager_prune_pass(context, now, force_toolchain_backfill, status).await;
 }
 
 fn apply_local_outcomes(
