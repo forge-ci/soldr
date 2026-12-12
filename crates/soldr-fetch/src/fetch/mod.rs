@@ -3,10 +3,8 @@
 //! Resolution chain (Phase 1 MVP):
 //! 1. Local cache (`~/.soldr/bin/<tool>-<version>/`)
 //! 2. GitHub Releases (repository URL from crates.io, or override from `known_tools`)
-//! 3. QuickInstall prebuilt index (exact versions only; trust-unverified
-//!    unless pinned) -- see [`quickinstall`] (soldr#3700); before it, the
-//!    crate's own `[package.metadata.binstall]` pkg-url -- see [`binstall`]
-//!    (soldr#3726)
+//! 3. The crate's `[package.metadata.binstall]` pkg-url ([`binstall`], soldr#3726)
+//! 4. [`quickinstall`] (exact versions, unverified unless pinned, soldr#3700)
 
 pub mod binstall;
 pub(crate) mod binstall_signing;
@@ -74,6 +72,7 @@ pub mod openssl_sysroot;
 /// explicitly selected build shapes. Ordinary ABI3 extension cross-builds do
 /// not fetch this bundle (soldr#1610).
 pub mod python_sysroot;
+pub mod toolchain_assets;
 mod toolchain_lower;
 mod toolchain_packaged;
 pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
@@ -982,19 +981,6 @@ async fn try_embedded_manifest_v6(
     }))
 }
 
-// Attempt to resolve `(repo, tag)` for the current target via soldr's
-// published asset index on the `manifest` branch.
-//
-// Returns:
-//   * `Ok(Some(FetchResult))` — manifest hit, sha256 verified,
-//     download + extract succeeded. The caller short-circuits.
-//   * `Ok(None)` — manifest miss (no matching entry, manifest empty,
-//     manifest disabled, parse failure, network failure). The caller
-//     falls through to the live GitHub Releases API.
-//   * `Err(_)` — manifest hit but sha256 verification or download
-//     failed. This is a hard error — falling back to the live API
-//     would mask a tampered manifest entry. Same trust posture as
-//     `apple_sdk` / `zig`.
 include!("manifest_resolution.rs");
 #[cfg(test)]
 #[path = "mod_tests.rs"]

@@ -52,7 +52,7 @@ def test_source_build_environment_uses_real_rustc_and_soldr_cargo() -> None:
         ),
         "CARGO": str(resolved_cargo),
         "RUSTC": str(resolved_rustc),
-        "RUSTUP_TOOLCHAIN": "1.98.1",
+        "RUSTUP_TOOLCHAIN": "nightly-2026-08-15",
     }
 
 

@@ -206,6 +206,7 @@ pub use disk_maintenance_progress::DiskMaintenanceProgress;
 mod embedded;
 mod embedded_bringup;
 mod exec_publication;
+mod frontend_jobs;
 mod handle_clear;
 mod handle_compile;
 mod handle_compile_ephemeral;

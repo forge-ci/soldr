@@ -1,7 +1,7 @@
 //! Single-repo Fjall KV shard export/import for `soldr cache snapshot`
 //! (Track 1B / soldr#4705 / soldr#4708).
 //!
-//! When `<embedded_version_root>/kv/` exists, `soldr cache snapshot capture`
+//! When `<embedded_version_root>/fjall-kv/` exists, `soldr cache snapshot capture`
 //! exports ONLY the target repository's Fjall keyspace + caller-referenced
 //! `portable_deps` keys via [`FjallMetadataStore::export_repo_snapshot`] into
 //! `repo-kv.json` inside the sealed base and PAX `.tar.zst` archive (never
@@ -12,7 +12,9 @@
 use std::io;
 use std::path::Path;
 
-use zccache::core::kv_store::{FjallMetadataStore, RepoKvImportReceipt, RepoKvSnapshot};
+use zccache::core::kv_store::{
+    FjallMetadataStore, RepoKvImportReceipt, RepoKvSnapshot, FJALL_KV_DIR_NAME,
+};
 
 use crate::core::{SoldrError, SoldrPaths};
 
@@ -33,14 +35,14 @@ pub struct RepoKvExportSummary {
 /// Export ONLY `repo`'s Fjall shard + referenced `portable_deps` keys from the
 /// active embedded zccache store into `dest_dir/repo-kv.json`.
 ///
-/// Returns `Ok(None)` when the embedded store has no `<version_root>/kv/`
+/// Returns `Ok(None)` when the embedded store has no `<version_root>/fjall-kv/`
 /// directory yet (legacy `.bin`-only stores stay backward compatible).
 pub fn export_repo_kv_shard_to_dir(
     paths: &SoldrPaths,
     repo: &str,
     dest_dir: &Path,
 ) -> Result<Option<RepoKvExportSummary>, SoldrError> {
-    let kv_dir = crate::zccache_embedded::embedded_version_root(paths).join("kv");
+    let kv_dir = crate::zccache_embedded::embedded_version_root(paths).join(FJALL_KV_DIR_NAME);
     if !kv_dir.is_dir() {
         return Ok(None);
     }
@@ -85,7 +87,7 @@ pub fn export_repo_shard_from_store(
 }
 
 /// Import `base_dir/repo-kv.json` (if present) into the target embedded store's
-/// `<version_root>/kv/` Fjall database.
+/// `<version_root>/fjall-kv/` Fjall database.
 pub fn import_repo_kv_shard_from_base(
     paths: &SoldrPaths,
     base_dir: &Path,
@@ -94,7 +96,7 @@ pub fn import_repo_kv_shard_from_base(
     if !kv_file.is_file() {
         return Ok(None);
     }
-    let kv_dir = crate::zccache_embedded::embedded_version_root(paths).join("kv");
+    let kv_dir = crate::zccache_embedded::embedded_version_root(paths).join(FJALL_KV_DIR_NAME);
     let store = FjallMetadataStore::open_default(&kv_dir)
         .map_err(|err| SoldrError::Other(format!("open target Fjall KV store: {err}")))?;
     let receipt = import_repo_shard_into_store(&store, &kv_file)?;

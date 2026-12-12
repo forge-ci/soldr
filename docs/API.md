@@ -114,6 +114,23 @@ Failures to locate or probe a global executable leave the local invocation
 unchanged. Explicit `soldr --as <version>` / `SOLDR_AS` pins remain
 authoritative.
 
+### Forbid unstable features on a pinned nightly
+
+A workspace that builds on a dated nightly can still forbid `#![feature(...)]`
+in its own crates (soldr#4777):
+
+```toml
+[workspace.metadata.soldr]
+allow_features = []   # or the features members may enable, e.g. ["let_chains"]
+```
+
+The rustc wrapper passes `-Zallow-features=<list>` to units Cargo marks
+`CARGO_PRIMARY_PACKAGE` whose nearest `[workspace]` ancestor declares the key.
+Dependencies, and nested workspaces such as a Dylint library that needs
+`rustc_private`, never receive it, which is why the flag is not put in
+`RUSTFLAGS`. `--cfg` flags such as `tokio_unstable` are unaffected. The key is
+an opt-in to nightly-only syntax: a stable compiler rejects the flag.
+
 `[workspace.metadata.soldr]` (or `[package.metadata.soldr]`) also accepts a
 `linker` field, which selects the linker the same way `SOLDR_LINKER` does (see
 the `SOLDR_LINKER` entry in the environment variable table below for the
@@ -1780,6 +1797,8 @@ soldr toolchain ensure    # bootstrap rustup if missing, run `prepare`, smoke-ve
 soldr toolchain ensure --json  # same, but emit a stable JSON payload (schema_version: 1)
 soldr toolchain link --shim-dir <path> [--json] [--force]  # write PATH shim files (issue #407 Phase 3)
 soldr toolchain doctor [--json]   # run env-detection probes (musl-cc, shared target/) (issue #407 Phase 4)
+soldr toolchain assets [--json] [--host linux-x86_64] [--target T]... [--all-targets]   # list catalogued assets (gh-runner#972)
+soldr toolchain materialize --root DIR [--assets FILE] [--json] [--target T]... [--all-targets]   # install them into DIR
 ```
 
 `prepare` runs, in order:
@@ -2000,6 +2019,29 @@ Notes on the schema:
 - `link` never adds the shim directory to the caller's `PATH` — that
   is the caller's responsibility (e.g. setup-soldr emits a GitHub
   Actions `addPath` call after consuming the JSON).
+
+#### `soldr toolchain assets` / `soldr toolchain materialize`
+
+Build a read-only `SOLDR_TOOLCHAIN_LOWER` image (forge-ci/gh-runner#972).
+
+`assets` lists, offline and from the compiled-in pins, the catalogued assets a
+`linux-x86_64` host fetches: `asset`, `version`, `target` (null for host
+tools), `install_rel_path` (relative to the soldr root: `bin/...` or
+`sdk/...`), `stamp` (the completion marker inside it), and `url` / `sha256`
+where the pin is compiled in (LLVM, xwin, reld; catalogue bundles carry the
+URL only, their sha256 comes from the catalogue). `--json` prints
+`{"schema_version":1,"host":...,"assets":[...]}`. Default targets are
+`x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`; `--target` replaces
+them and `--all-targets` adds every known target. apple-sdk, swift and the
+Darwin toolchain are not listed.
+
+`materialize --root DIR` installs those assets through the normal installers
+(`ensure_*`), so stamps, case aliases and layout match what a job writes under
+its own root: `<DIR>/bin/...`, `<DIR>/sdk/...`, exactly what the lower lookup
+accepts. It needs network, and refuses to run with `SOLDR_TOOLCHAIN_LOWER`,
+`SOLDR_LLVM_DIR` or `SOLDR_RELD_BIN` set. `--assets FILE` (an array, or the
+`assets --json` output) narrows the install; it can only select entries that
+are in soldr's own list, never name a new URL.
 
 #### `soldr toolchain doctor`
 
@@ -3085,6 +3127,7 @@ Commands:
 | `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` | Overrides the compile-dispatch reply timeout. Default is 30 min so a legitimate slow release compile is never cut off; set a small value (e.g. `30`) to fail fast instead of waiting out the backstop if the daemon stops responding. `0`/empty/unparseable falls back to the default. | 1800 |
 | `SOLDR_COOK_INDEX` | `0`/`false`/`off`/`no` skips `soldr cook`'s cross-repo cook-index pack, like `--no-index` (soldr#3499). For ephemeral CI runners, where the index is never reused. | on |
 | `SOLDR_COOK_NO_PROGRESS_SECS` | No-progress watchdog for `soldr cook`'s cargo-chef `prepare`/`cook`/exact phases (CI-silence follow-up to soldr#3043). Every 30s soldr samples the cook target directory for new build artifacts and resets the deadline on any change; a heartbeat line is logged every 5 minutes regardless. On expiry soldr writes a best-effort forensic dump (cook descendant process tree + any discoverable daemon/broker processes, plus native thread backtraces via `gdb`/`eu-stack` when present) under `<cache>/logs/cook-stall-<timestamp>/`, terminates the cook process tree, and fails with a message naming the dump path. `0` disables the watchdog entirely; unset/unparseable falls back to the default. | 900 |
+| `ZCCACHE_FRONTEND_JOBS` | Parallel rustc frontend width (soldr#4778). The embedded service adds `-Zunstable-options --jobs-frontend=<N>` at spawn time, after the cache key is computed, to real crate compiles on a nightly or dev rustc that were not already given a thread count. Probes, build scripts and stable compilers never receive it. soldr seeds `min(physical cores, 8)` on the child cargo; a caller-supplied value is preserved, and `1` or `0` disables it. Pin `1` for golden diagnostic tests: diagnostic order is non-deterministic for `N > 1`. | unset (soldr injects `min(physical cores, 8)`) |
 | `ZCCACHE_PATH_REMAP` | zccache path-remap mode. soldr seeds `auto` on the child cargo for managed-zccache builds so multiple git worktrees of the same repo share cache hits (issue #352, Tier L1.x). Caller-supplied values are preserved. Works for non-git checkouts too: since zccache#353, `ZCCACHE_PATH_REMAP=auto` with no `.git/` ancestor falls back to the cwd as the remap root and still injects `--remap-path-prefix=<cwd>=.`, so tarball/zip/git-archive checkouts produce path-independent artifacts and share hits (the `.git/` walk is only how the preferred worktree root is discovered). | unset (soldr injects `auto`) |
 | `SOLDR_PATH_REMAP` | Escape hatch for the default `ZCCACHE_PATH_REMAP=auto` injection. `off` (case-insensitive) suppresses the injection; any other value, or unset, keeps the default behavior. | unset (`auto`) |
 | `SOLDR_ZCCACHE_MODE` | How the embedded zccache delivers a cache hit (zccache#1683, soldr#3407, zccache#1792): `link`, `copy` (always an independent writable copy), `reflink` (an independent clone, a copy where the volume cannot clone), or `reflink-or-link-or-copy` (clones, else hardlinks, else copies — the old meaning of `auto`, added in zccache 1.15.0); case-insensitive. `auto`, and leaving this and every other tier unset, means "soldr decides": zccache's own `AUTO` no longer hardlinks (zccache#1792), so soldr probes, once, whether the pair of directories a cache hit actually moves between (the zccache cache dir and the cargo target dir) supports a reflink or a hardlink, and injects the single explicit answer — `REFLINK`, `LINK`, or `COPY` — instead (soldr#3440). This also applies when your own `ZCCACHE_MODE` names `AUTO`. `--zccache-mode MODE` sets it. Precedence: `--zccache-mode` / `SOLDR_ZCCACHE_MODE` > `[zccache] mode` in `config.toml` > your own `ZCCACHE_MODE`. Soldr sets the winner as `ZCCACHE_MODE` on the cargo child; the embedded service reads it per compile, so no daemon restart is needed. An unknown value in any tier fails the build before cargo runs. | unset (soldr probes and injects `REFLINK`, `LINK`, or `COPY`) |

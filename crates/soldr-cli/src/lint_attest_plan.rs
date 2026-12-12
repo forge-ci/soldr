@@ -245,12 +245,29 @@ fn push_rust_compile_steps(
     }
 }
 
+/// The Python trees CI's Lint job formats and checks (`ci/local_gate.py`
+/// `PY_DIRS`, `./lint`). Vendored and fixture trees stay out, so the attested
+/// gate and the hosted gate judge the same files.
+pub(crate) const PY_DIRS: [&str; 7] = [
+    "src",
+    "tests",
+    ".github/scripts",
+    ".github/actions",
+    "ci",
+    "tools",
+    ".claude/hooks",
+];
+
 fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
+    let with_dirs = |mut argv: Vec<&'static str>| {
+        argv.extend(PY_DIRS);
+        argv
+    };
     [
         (
             "python/all/ruff-format",
             "ruff-format",
-            vec![
+            with_dirs(vec![
                 "uv",
                 "run",
                 "--no-project",
@@ -263,13 +280,12 @@ fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
                 "--check",
                 "--line-length",
                 "88",
-                ".",
-            ],
+            ]),
         ),
         (
             "python/all/ruff-check",
             "ruff-check",
-            vec![
+            with_dirs(vec![
                 "uv",
                 "run",
                 "--no-project",
@@ -282,8 +298,7 @@ fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
                 "--no-fix",
                 "--extend-select",
                 "I",
-                ".",
-            ],
+            ]),
         ),
         (
             "python/all/basedpyright",

@@ -21,6 +21,7 @@ use std::time::UNIX_EPOCH;
 use std::time::{Duration, SystemTime};
 
 mod activity;
+mod build_safe_gc;
 mod persistence;
 mod retired_status;
 mod state_db_purge;
@@ -113,6 +114,15 @@ pub struct MaintenanceStatus {
     /// Absent in status files written before this field existed.
     #[serde(default)]
     pub toolchain_store: ComponentOutcome,
+    /// Shared Dylint library store (`<root>/dylint/libraries/`) GC outcome (soldr#4746).
+    #[serde(default)]
+    pub dylint_libraries: ComponentOutcome,
+    /// Non-PEP517 `<root>/cargo-target/*` GC outcome (soldr#4746).
+    #[serde(default)]
+    pub cargo_targets: ComponentOutcome,
+    /// Retired `<root>/v<X.Y.Z>` version directory GC outcome (soldr#4746).
+    #[serde(default)]
+    pub retired_versions: ComponentOutcome,
     /// Bytes held by retired embedded zccache version stores, measured before
     /// this pass swept them (soldr#3329). Retired stores sit beside the live
     /// store, so `zccache.usage_before_bytes` alone understates the footprint.
@@ -163,6 +173,9 @@ impl MaintenanceStatus {
             verdicts: ComponentOutcome::default(),
             legacy_zccache: ComponentOutcome::default(),
             toolchain_store: ComponentOutcome::default(),
+            dylint_libraries: ComponentOutcome::default(),
+            cargo_targets: ComponentOutcome::default(),
+            retired_versions: ComponentOutcome::default(),
             retired_store_bytes: None,
             retired_store_count: None,
             consecutive_full_deferrals: 0,
@@ -294,6 +307,9 @@ fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
             &status.verdicts,
             &status.legacy_zccache,
             &status.toolchain_store,
+            &status.dylint_libraries,
+            &status.cargo_targets,
+            &status.retired_versions,
         ]
         .iter()
         .all(|component| component.error.is_none())
@@ -339,8 +355,19 @@ async fn run_once_with_lease_state(
                     status.deferred_reason = Some("build_active_starvation_escape".to_string());
                 }
             }
-            if escape || store_pass_due(previous.as_ref(), now) {
-                run_store_pass(context, kind, now, force_toolchain_backfill, &mut status).await;
+            let store_due = escape || store_pass_due(previous.as_ref(), now);
+            let build_safe_due =
+                escape || force_toolchain_backfill || build_safe_gc::is_due(&context.paths, now);
+            if store_due || build_safe_due {
+                build_safe_gc::run_deferred_build_safe_pass(
+                    context,
+                    kind,
+                    now,
+                    store_due,
+                    force_toolchain_backfill,
+                    &mut status,
+                )
+                .await;
             }
             return RunOnceOutcome {
                 status,
@@ -419,6 +446,9 @@ fn apply_local_outcomes(
     status.verdicts = local.verdicts;
     status.legacy_zccache = local.legacy_zccache;
     status.toolchain_store = local.toolchain_store;
+    status.dylint_libraries = local.dylint_libraries;
+    status.cargo_targets = local.cargo_targets;
+    status.retired_versions = local.retired_versions;
     if local_components_succeeded(status) {
         status.successful_at_ms = Some(unix_millis(now));
         if kind == MaintenanceKind::Full
@@ -546,54 +576,6 @@ fn store_pass_due(previous: Option<&MaintenanceStatus>, now: SystemTime) -> bool
     unix_millis(now).saturating_sub(measured_at) >= STORE_PASS_INTERVAL.as_millis() as i64
 }
 
-/// The part of a pass that is safe while builds hold the root lease
-/// (soldr#3251).
-///
-/// The embedded store serializes its own eviction against publication and cache
-/// hits (zccache#1148), which is why zccache runs it during compiles whenever it
-/// owns scheduling. Retired version stores are never the current version and
-/// are refused while their writer lock is held. Neither needs the exclusive root
-/// lease that soldr's own destructive collectors take.
-async fn run_store_pass(
-    context: &MaintenanceContext,
-    kind: MaintenanceKind,
-    now: SystemTime,
-    force_toolchain_backfill: bool,
-    status: &mut MaintenanceStatus,
-) {
-    if status.zccache_measured_at_ms.is_none() && status.zccache_error.is_none() {
-        measure_store(context, false, now, status).await;
-    }
-    let paths = context.paths.clone();
-    let shutdown = Arc::clone(&context.shutdown);
-    let work = context
-        .activity
-        .worker(None, move || {
-            let config = paths.load_config().unwrap_or_default();
-            let legacy =
-                legacy_zccache_outcome(&paths, kind, now, &daemon_policy_actions(config, kind));
-            let toolchain =
-                toolchain_backfill::run_if_due(&paths, now, force_toolchain_backfill, &|| {
-                    shutdown.is_requested()
-                });
-            (legacy, toolchain)
-        })
-        .await;
-    match work {
-        Ok((legacy, toolchain)) => {
-            if let Some(outcome) = legacy {
-                status.legacy_zccache = outcome;
-            }
-            status.toolchain_store = toolchain;
-        }
-        Err(error) => {
-            status.legacy_zccache.error = Some(format!("legacy_sweep_worker_failed: {error}"));
-            status.toolchain_store.error =
-                Some(format!("toolchain_backfill_worker_failed: {error}"));
-        }
-    }
-}
-
 /// The daemon's reclamation plan for one tick kind.
 fn daemon_policy_actions(
     config: crate::core::SoldrConfig,
@@ -654,6 +636,9 @@ struct LocalOutcomes {
     verdicts: ComponentOutcome,
     legacy_zccache: ComponentOutcome,
     toolchain_store: ComponentOutcome,
+    dylint_libraries: ComponentOutcome,
+    cargo_targets: ComponentOutcome,
+    retired_versions: ComponentOutcome,
 }
 
 #[expect(
@@ -684,6 +669,19 @@ fn run_local_components(
         toolchain_backfill::run_if_due(paths, now, force_toolchain_backfill, &|| {
             shutdown.is_requested()
         });
+    // soldr#4746: throttled, build-safe GC for dylint libraries, non-PEP517
+    // cargo-target buckets, and retired v<X.Y.Z> dirs.
+    let build_safe = build_safe_gc::run_if_due(
+        paths,
+        now,
+        force_toolchain_backfill,
+        &policy_actions,
+        false,
+        &|| shutdown.is_requested(),
+    );
+    out.dylint_libraries = build_safe.dylint_libraries;
+    out.cargo_targets = build_safe.cargo_targets;
+    out.retired_versions = build_safe.retired_versions;
     match &config {
         Ok(config) if has_action("cook") => {
             let cook = crate::cache_lib::cook_gc::cook_evict_pass_with_absolute_age(
@@ -729,23 +727,8 @@ fn run_local_components(
     };
 
     if has_action("pep517_targets") {
-        let max_age = policy_actions
-            .iter()
-            .find(|action| action.category_id == "pep517_targets")
-            .and_then(|action| action.older_than)
-            .unwrap_or(crate::cache_lib::pep517_gc::PRESSURE_MAX_AGE);
-        let pep = crate::cache_lib::pep517_gc::sweep(paths, now, max_age);
-        out.pep517_targets = ComponentOutcome {
-            items_removed: pep.removed as u64,
-            bytes_reclaimed: pep.bytes_reclaimed,
-            error: (pep.failed > 0).then(|| format!("{} PEP517 target errors", pep.failed)),
-        };
-        let wheels = crate::cache_lib::pep517_gc::sweep_wheels(paths, now, max_age);
-        out.pep517_wheels = ComponentOutcome {
-            items_removed: wheels.removed as u64,
-            bytes_reclaimed: wheels.bytes_reclaimed,
-            error: (wheels.failed > 0).then(|| format!("{} PEP517 wheel errors", wheels.failed)),
-        };
+        (out.pep517_targets, out.pep517_wheels) =
+            build_safe_gc::sweep_pep517(paths, now, &policy_actions);
     }
 
     if has_action("trash") {
