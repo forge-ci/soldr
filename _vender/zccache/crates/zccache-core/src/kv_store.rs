@@ -31,6 +31,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::NormalizedPath;
 
+/// Dedicated subdirectory name inside a zccache versioned cache root for
+/// [`FjallMetadataStore`] (soldr#4763). Kept strictly separate from `kv/`,
+/// which is owned by `zccache_artifact::kv::KvStore` (`exec_store`).
+pub const FJALL_KV_DIR_NAME: &str = "fjall-kv";
+
 /// Canonical namespace for `$CARGO_HOME/registry` portable dependency crates.
 pub const PORTABLE_DEPS_NAMESPACE: &str = "portable_deps";
 
@@ -202,34 +207,45 @@ impl FjallMetadataStore {
     pub fn open(dir: &Path, config: FjallStoreConfig) -> io::Result<Self> {
         ensure_process_cwd_valid(dir)?;
         std::fs::create_dir_all(dir)?;
-        let db = Database::builder(dir)
-            .cache_size(config.cache_size_bytes)
-            .max_journal_value_bytes(Some(config.max_journal_value_bytes))
-            .manual_journal_persist(true)
-            .open()
-            .map_err(fjall_err)?;
+        validate_existing_fjall_dir(dir)?;
+        let dir_buf = dir.to_path_buf();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> io::Result<Self> {
+            let db = Database::builder(&dir_buf)
+                .cache_size(config.cache_size_bytes)
+                .max_journal_value_bytes(Some(config.max_journal_value_bytes))
+                .manual_journal_persist(true)
+                .open()
+                .map_err(fjall_err)?;
 
-        let store = Self {
-            root: NormalizedPath::new(dir.to_path_buf()),
-            config,
-            db,
-            keyspaces: DashMap::new(),
-            resident_shards: DashMap::new(),
-            buffered_flushes: AtomicU64::new(0),
-            sync_flushes: AtomicU64::new(0),
-        };
-        // Pre-open singleton keyspaces with strict `PinningPolicy::all(false)`.
-        for name in [
-            PORTABLE_DEPS_NAMESPACE,
-            KS_META_FSCACHE,
-            KS_META_COMPILER_HASH,
-            KS_META_SYSTEM_INCLUDES,
-            KS_RUST_LIB_META_V1,
-            KS_REPO_REGISTRY,
-        ] {
-            let _ = store.ensure_keyspace(name)?;
+            let store = Self {
+                root: NormalizedPath::new(dir_buf),
+                config,
+                db,
+                keyspaces: DashMap::new(),
+                resident_shards: DashMap::new(),
+                buffered_flushes: AtomicU64::new(0),
+                sync_flushes: AtomicU64::new(0),
+            };
+            // Pre-open singleton keyspaces with strict `PinningPolicy::all(false)`.
+            for name in [
+                PORTABLE_DEPS_NAMESPACE,
+                KS_META_FSCACHE,
+                KS_META_COMPILER_HASH,
+                KS_META_SYSTEM_INCLUDES,
+                KS_RUST_LIB_META_V1,
+                KS_REPO_REGISTRY,
+            ] {
+                let _ = store.ensure_keyspace(name)?;
+            }
+            Ok(store)
+        })) {
+            Ok(result) => result,
+            Err(payload) => Err(io::Error::other(format!(
+                "fjall kv store panicked during open at {}: {}",
+                dir.display(),
+                panic_payload_message(payload)
+            ))),
         }
-        Ok(store)
     }
 
     /// Root directory of this Fjall store on disk.
@@ -442,19 +458,35 @@ impl FjallMetadataStore {
     /// Store a `rust-library-metadata-v1` probe result in the `rust_lib_meta_v1`
     /// keyspace (replacing loose `.ls` files).
     pub fn put_rust_lib_meta(&self, key: &str, text: &str) -> io::Result<()> {
-        let ks = self.ensure_keyspace(KS_RUST_LIB_META_V1)?;
-        ks.insert(key.as_bytes(), text.as_bytes())
-            .map_err(fjall_err)?;
-        self.flush_buffered()
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ks = self.ensure_keyspace(KS_RUST_LIB_META_V1)?;
+            ks.insert(key.as_bytes(), text.as_bytes())
+                .map_err(fjall_err)?;
+            self.flush_buffered()
+        })) {
+            Ok(result) => result,
+            Err(payload) => Err(io::Error::other(format!(
+                "fjall kv store panicked during put_rust_lib_meta: {}",
+                panic_payload_message(payload)
+            ))),
+        }
     }
 
     /// Fetch a `rust-library-metadata-v1` probe result from `rust_lib_meta_v1`.
     pub fn get_rust_lib_meta(&self, key: &str) -> io::Result<Option<String>> {
-        let ks = self.ensure_keyspace(KS_RUST_LIB_META_V1)?;
-        let Some(bytes) = ks.get(key.as_bytes()).map_err(fjall_err)? else {
-            return Ok(None);
-        };
-        Ok(String::from_utf8(bytes.to_vec()).ok())
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ks = self.ensure_keyspace(KS_RUST_LIB_META_V1)?;
+            let Some(bytes) = ks.get(key.as_bytes()).map_err(fjall_err)? else {
+                return Ok(None);
+            };
+            Ok(String::from_utf8(bytes.to_vec()).ok())
+        })) {
+            Ok(result) => result,
+            Err(payload) => Err(io::Error::other(format!(
+                "fjall kv store panicked during get_rust_lib_meta: {}",
+                panic_payload_message(payload)
+            ))),
+        }
     }
 
     /// Store a singleton metadata blob (`metadata.bin`, `compiler_hash.bin`, or
@@ -483,9 +515,19 @@ impl FjallMetadataStore {
     /// Group-commit buffered writes to the OS page cache with ZERO hot-path
     /// `fsync` (`PersistMode::Buffer`).
     pub fn flush_buffered(&self) -> io::Result<()> {
-        self.db.persist(PersistMode::Buffer).map_err(fjall_err)?;
-        self.buffered_flushes.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.db.persist(PersistMode::Buffer).map_err(fjall_err)
+        })) {
+            Ok(Ok(())) => {
+                self.buffered_flushes.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Ok(Err(err)) => Err(err),
+            Err(payload) => Err(io::Error::other(format!(
+                "fjall flush_buffered panicked: {}",
+                panic_payload_message(payload)
+            ))),
+        }
     }
 
     /// Idle-gated checkpoint: while compiles are in flight, only flushes to
@@ -504,12 +546,23 @@ impl FjallMetadataStore {
     /// open keyspace memtables into compressed SSTables and calls
     /// `PersistMode::SyncAll`.
     pub fn sync_durable(&self) -> io::Result<()> {
-        for ks in self.keyspaces.iter() {
-            ks.value().rotate_memtable_and_wait().map_err(fjall_err)?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
+            for ks in self.keyspaces.iter() {
+                ks.value().rotate_memtable_and_wait().map_err(fjall_err)?;
+            }
+            self.db.persist(PersistMode::SyncAll).map_err(fjall_err)?;
+            Ok(())
+        })) {
+            Ok(Ok(())) => {
+                self.sync_flushes.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Ok(Err(err)) => Err(err),
+            Err(payload) => Err(io::Error::other(format!(
+                "fjall sync_durable panicked: {}",
+                panic_payload_message(payload)
+            ))),
         }
-        self.db.persist(PersistMode::SyncAll).map_err(fjall_err)?;
-        self.sync_flushes.fetch_add(1, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Evict the coldest non-active repo shard whole from daemon RAM (called
@@ -713,6 +766,101 @@ fn ensure_process_cwd_valid(context_path: &Path) -> io::Result<()> {
             ),
         )
     })
+}
+
+fn validate_existing_fjall_dir(dir: &Path) -> io::Result<()> {
+    if !dir.join("version").try_exists()? {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jnl"))
+            && !entry.file_type()?.is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "fjall journal entry {} is not a regular file",
+                    entry.path().display()
+                ),
+            ));
+        }
+    }
+    let keyspaces_dir = dir.join("keyspaces");
+    if !keyspaces_dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "fjall keyspaces directory missing at {}",
+                keyspaces_dir.display()
+            ),
+        ));
+    }
+    if !keyspaces_dir.join("0").join("current").is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "fjall meta keyspace marker missing at {}",
+                keyspaces_dir.join("0").join("current").display()
+            ),
+        ));
+    }
+    for entry in std::fs::read_dir(&keyspaces_dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let valid_id = name.to_str().and_then(|s| s.parse::<u64>().ok()).is_some();
+        if !valid_id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "invalid non-numeric fjall keyspace entry {}",
+                    entry.path().display()
+                ),
+            ));
+        }
+        let current_marker = entry.path().join("current");
+        if current_marker.try_exists()? && !current_marker.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "fjall keyspace current marker is not a regular file: {}",
+                    current_marker.display()
+                ),
+            ));
+        }
+        let tables_dir = entry.path().join("tables");
+        if tables_dir.is_dir() {
+            for table in std::fs::read_dir(&tables_dir)? {
+                let table = table?;
+                if !table.file_type()?.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "unexpected non-file entry inside fjall tables folder {}",
+                            table.path().display()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
 }
 
 fn fjall_err(err: fjall::Error) -> io::Error {
