@@ -267,7 +267,7 @@ jobs:
           # (0.8.23) predates #1820 and GCs live target/ artifacts after every
           # build, so the next build recompiles the world. See
           # tests/test_setup_soldr_version_pins.py.
-          toolchain: 1.98.1
+          toolchain: nightly-2026-08-15
           # soldr#2451: `cache: false` alone does NOT stop setup-soldr's
           # soldr-mini / solo-toolchain / build-cache layers (each is gated on
           # its own input, not the umbrella), so the failing lanes still logged

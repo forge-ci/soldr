@@ -75,6 +75,12 @@ for arg in "$@"; do
         profile_dir="${parent%/*}"
         break
         ;;
+    */build/*/*/out)
+        # Nightly build-dir layout (soldr#4777): the test binary lives in
+        # <profile>/build/<pkg>/<hash>/out, not <profile>/deps.
+        profile_dir="${parent%/build/*/*/out}"
+        break
+        ;;
     esac
 done
 [ -n "$profile_dir" ] || refuse "no test binary under a deps/ directory in the argv" "$@"

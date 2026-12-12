@@ -54,10 +54,10 @@ export RUSTUP_HOME=/tmp/rustup-home
 export CARGO_TARGET_DIR=/tmp/soldr-target
 export RUSTFLAGS="-C force-frame-pointers=yes -C debuginfo=2"
 
-log "==> installing rust toolchain 1.98.1 ..."
-rustup toolchain install 1.98.1 --profile minimal --no-self-update 2>&1 \
+log "==> installing rust toolchain nightly-2026-08-15 ..."
+rustup toolchain install nightly-2026-08-15 --profile minimal --no-self-update 2>&1 \
     | tee -a "${OUT_DIR}/build.log" | tail -3
-rustup default 1.98.1 2>&1 | tee -a "${OUT_DIR}/build.log" | tail -3
+rustup default nightly-2026-08-15 2>&1 | tee -a "${OUT_DIR}/build.log" | tail -3
 
 log "==> building soldr multicall binary (release + frame-pointers + debuginfo) ..."
 # Release mode matters: the embedded zccache compile service runs

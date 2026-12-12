@@ -294,6 +294,7 @@ env_keys! {
     ZccacheCacheSizePercent = "ZCCACHE_CACHE_SIZE_PERCENT": Int, owned, public, "Maximum embedded zccache disk cache size as filesystem percent.";
     ZccacheDisable = "ZCCACHE_DISABLE": Bool = "0", owned, public, "Kill-switch disabling the embedded zccache compilation cache.";
     ZccacheDylintCacheInputHash = "ZCCACHE_DYLINT_CACHE_INPUT_HASH": String, owned, internal, "Soldr configuration variable `ZCCACHE_DYLINT_CACHE_INPUT_HASH`.";
+    ZccacheFrontendJobs = "ZCCACHE_FRONTEND_JOBS": Int, owned, public, "Parallel rustc frontend width the daemon may add to nightly compiles (soldr#4778); soldr seeds min(physical cores, 8), 1 disables.";
     ZccacheInnerTrace = "ZCCACHE_INNER_TRACE": Bool, owned, internal, "Soldr configuration variable `ZCCACHE_INNER_TRACE`.";
     ZccacheMaxParallelCompiles = "ZCCACHE_MAX_PARALLEL_COMPILES": Int, owned, public, "Legacy compatibility knob for fixed concurrent compile count.";
     ZccacheMode = "ZCCACHE_MODE": Enum, owned, public, "Low-level zccache artifact delivery mode.";

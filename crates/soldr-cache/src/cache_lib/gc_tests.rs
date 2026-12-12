@@ -13,6 +13,7 @@ fn candidate(path: &str, in_worktree: bool, age_seconds: i64, size_bytes: u64) -
         age_seconds,
         in_worktree,
         eligible: true,
+        skip_reason: None,
         reason: None,
     }
 }
@@ -467,6 +468,7 @@ fn purge_outcomes_remove_only_successful_rows() {
         age_seconds: 1000,
         in_worktree: false,
         eligible: true,
+        skip_reason: None,
         reason: None,
     };
     let failed_candidate = GcCandidate {
@@ -475,6 +477,7 @@ fn purge_outcomes_remove_only_successful_rows() {
         age_seconds: 1000,
         in_worktree: false,
         eligible: true,
+        skip_reason: None,
         reason: None,
     };
     let summary = apply_purge_outcomes(
@@ -512,6 +515,7 @@ fn daemon_purge_summary_removes_already_absent_rows_without_counting_bytes() {
             age_seconds: 100,
             in_worktree: false,
             eligible: true,
+            skip_reason: None,
             reason: None,
         },
         removed: false,
@@ -535,6 +539,7 @@ fn gc_error_log_includes_failure_details() {
             age_seconds: 42,
             in_worktree: false,
             eligible: true,
+            skip_reason: None,
             reason: None,
         },
         error: "permission denied".to_string(),
@@ -694,4 +699,72 @@ fn detached_target_reclamation_leaves_recreated_build_path_intact() {
     assert!(outcome.removed, "{:?}", outcome.error);
     assert!(!staging.exists());
     assert_eq!(std::fs::read(target.join("live")).unwrap(), b"new build");
+}
+
+#[test]
+fn scan_assigns_typed_skip_reasons_and_grouped_counts() {
+    let dir = TemporaryDirectory::new().unwrap();
+    let registry = TargetRegistry::open_in_memory().unwrap();
+    let now = current_unix_seconds().unwrap();
+
+    // 1. Eligible target dir: cold + large + cargo marker + inside allowlist.
+    let (_, eligible_target) = make_workspace(dir.path(), "eligible", 4096);
+    registry
+        .upsert_with_time(&eligible_target, now - 30 * 86_400)
+        .unwrap();
+    backdate(&eligible_target, 30 * 86_400);
+
+    // 2. Young target dir: freshly written.
+    let (_, young_target) = make_workspace(dir.path(), "young", 4096);
+    registry.upsert_with_time(&young_target, now - 60).unwrap();
+
+    // 3. Pinned target dir: cold + large, but carries `.soldr-gc-pin`.
+    let (pinned_ws, pinned_target) = make_workspace(dir.path(), "pinned", 4096);
+    std::fs::write(
+        pinned_ws.join(super::super::target_registry::GC_PIN_MARKER),
+        b"keep",
+    )
+    .unwrap();
+    registry
+        .upsert_with_time(&pinned_target, now - 30 * 86_400)
+        .unwrap();
+    backdate(&pinned_target, 30 * 86_400);
+
+    // 4. Not a target dir: directory without Cargo markers.
+    let impostor = dir.path().join("impostor").join("target");
+    std::fs::create_dir_all(&impostor).unwrap();
+    std::fs::write(impostor.join("notes.txt"), vec![0u8; 4096]).unwrap();
+    registry
+        .upsert_with_time(&impostor, now - 30 * 86_400)
+        .unwrap();
+    backdate(&impostor, 30 * 86_400);
+
+    // 5. Missing dir: registered, does not exist on disk.
+    let missing = dir.path().join("missing").join("target");
+    registry
+        .upsert_with_time(&missing, now - 30 * 86_400)
+        .unwrap();
+
+    let opts = GcOptions {
+        older_than_seconds: 10 * 86_400,
+        larger_than_bytes: 1024,
+        dev_roots: vec![dir.path().to_path_buf()],
+        dry_run: true,
+    };
+    let report = scan(&registry, &opts).unwrap();
+
+    assert_eq!(report.dropped_missing, 1);
+    assert_eq!(report.candidates.len(), 1);
+    assert_eq!(report.candidates[0].path, eligible_target);
+    assert_eq!(report.candidates[0].skip_reason, None);
+
+    assert_eq!(report.skipped.len(), 3);
+    let counts = report.skip_reason_counts_map();
+    assert_eq!(counts.get("young"), Some(&1));
+    assert_eq!(counts.get("pinned"), Some(&1));
+    assert_eq!(counts.get("not_target_dir"), Some(&1));
+    assert_eq!(
+        format_skip_reason_breakdown(&report.skip_reason_counts()),
+        "not_target_dir=1, pinned=1, young=1"
+    );
 }

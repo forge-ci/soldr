@@ -857,6 +857,21 @@ fn run_soldr_target_purge_background(
     let candidates = report.candidates.len();
     let skipped = report.skipped.len();
     let dropped_missing = report.dropped_missing;
+    if let Some(log_path) = background_log {
+        for entry in &report.skipped {
+            let reason = entry
+                .skip_reason
+                .unwrap_or(crate::cache_lib::gc::GcSkipReason::Unknown)
+                .as_str();
+            super::status::log_target_pass_outcome(
+                log_path,
+                &entry.path,
+                &format!("skipped:{reason}"),
+                entry.size_bytes,
+                entry.age_seconds,
+            );
+        }
+    }
     // Filter to candidates that actually live on the affected volumes.
     let mut reclaimed = 0u64;
     let mut on_volume_matched = 0usize;
@@ -896,9 +911,16 @@ fn run_soldr_target_purge_background(
         };
         on_volume_matched += 1;
         let bytes = cand.size_bytes;
+        let idle_age = cand.age_seconds;
+        let cand_path = cand.path.clone();
         let outcome = super::discovery::reclaim_candidate(paths, cand, maintenance_lease);
         if outcome.removed {
             reclaimed = reclaimed.saturating_add(bytes);
+            if let Some(log_path) = background_log {
+                super::status::log_target_pass_outcome(
+                    log_path, &cand_path, "removed", bytes, idle_age,
+                );
+            }
             if background_log.is_none() {
                 removed_rows.push(outcome.candidate.path);
             }
