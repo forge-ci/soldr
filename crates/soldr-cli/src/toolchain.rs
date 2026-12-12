@@ -840,6 +840,9 @@ pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(
     let paths = SoldrPaths::new()?;
     let memo_key = cargo_prepare_memo_key(channel, explicit_channel, &manifest);
     let store = crate::toolchain_store::note_use(&paths, channel);
+    if let Some(home) = effective_rustup_home() {
+        crate::toolchain_store::record_home_use(&home, channel);
+    }
     if memo_key
         .as_ref()
         .and_then(|key| memoized_toolchain_dir(&paths, key))

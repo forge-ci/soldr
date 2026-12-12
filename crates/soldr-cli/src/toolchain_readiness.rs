@@ -286,7 +286,10 @@ fn ensure_toolchain_in_search(
 ) -> Result<(), SoldrError> {
     for home in &search.candidates {
         match probe_toolchain_state_at(&home.value, channel, host, VerifyDepth::Deep) {
-            ToolchainReadiness::Ready => return Ok(()),
+            ToolchainReadiness::Ready => {
+                crate::toolchain_store::record_home_use(&home.value, channel);
+                return Ok(());
+            }
             ToolchainReadiness::Missing => {}
             ToolchainReadiness::Partial(missing) if home.value != search.install.value => {
                 let directory = home

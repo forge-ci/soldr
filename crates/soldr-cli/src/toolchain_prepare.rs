@@ -262,6 +262,7 @@ pub(crate) fn link_prepared_toolchain(
 ) -> Option<crate::toolchain_store::LinkStats> {
     let store = crate::toolchain_store::note_use(paths, channel);
     let rustup_home = rustup_home?;
+    crate::toolchain_store::record_home_use(rustup_home, channel);
     let toolchain_dir = discover_prepared_toolchain_dir(rustup_home, channel, host)?;
     Some(crate::toolchain_store::link_toolchain_dir(
         &store,

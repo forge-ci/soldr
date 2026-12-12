@@ -418,6 +418,9 @@ struct HomePlanReport {
     /// parsed; every toolchain in it was protected (fail closed).
     settings_unreadable: bool,
     protected: Vec<String>,
+    /// Toolchains kept because a soldr sharing this home used them within
+    /// [`MIN_IDLE`] (soldr#4849), each with the reason.
+    in_use: Vec<FailureReport>,
     /// Every eligible toolchain, whether or not it was chosen.
     candidates: Vec<CandidateReport>,
     /// The candidates chosen for uninstall. In `--dry-run` this is every
@@ -530,6 +533,35 @@ pub(crate) fn run_gc_purge_rustup_toolchain_command(
 }
 
 /// Enumerate + plan every home, sizing the candidates as it goes.
+/// A toolchain used this recently by any soldr sharing the home is never
+/// purged (soldr#4849): another root, worktree or soldr version may pin it.
+const MIN_IDLE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Split `candidates` into those idle long enough to purge and those a soldr
+/// sharing `home` used within [`MIN_IDLE`], the latter with the reason.
+fn split_recently_used(
+    home: &Path,
+    candidates: &[String],
+    now: std::time::SystemTime,
+) -> (Vec<String>, Vec<FailureReport>) {
+    let mut idle = Vec::new();
+    let mut in_use = Vec::new();
+    for name in candidates {
+        if crate::toolchain_store::home_used_within(home, name, MIN_IDLE, now) {
+            in_use.push(FailureReport {
+                toolchain: name.clone(),
+                error: format!(
+                    "used within the last {} days by a soldr sharing this rustup home",
+                    MIN_IDLE.as_secs() / 86_400
+                ),
+            });
+        } else {
+            idle.push(name.clone());
+        }
+    }
+    (idle, in_use)
+}
+
 fn plan_all_homes(
     soldr_paths: Option<&SoldrPaths>,
     shared_protected: &[String],
@@ -545,8 +577,8 @@ fn plan_all_homes(
             let plan = plan_home(&installed, &settings, shared_protected);
             // `--unused-days N` (soldr#4027): only toolchains no pin has
             // used within N days stay eligible.
-            let candidates = plan
-                .candidates
+            let (idle, in_use) = split_recently_used(&home.path, &plan.candidates, now);
+            let candidates = idle
                 .iter()
                 .filter(|name| {
                     unused_days.is_none_or(|days| {
@@ -575,6 +607,7 @@ fn plan_all_homes(
                 default_toolchain: settings.default.clone(),
                 settings_unreadable: settings.unreadable,
                 protected: plan.protected,
+                in_use,
                 candidates,
                 selected: Vec::new(),
                 uninstalled: Vec::new(),
@@ -606,6 +639,12 @@ fn print_home_scan(home: &HomePlanReport) {
         protected,
         home.candidates.len()
     );
+    for kept in &home.in_use {
+        eprintln!(
+            "soldr gc purge --kind rustup_toolchain: keeping {} in {}: {}",
+            kept.toolchain, home.rustup_home, kept.error
+        );
+    }
 }
 
 /// Prompt (unless `--all`) and record the accepted candidates in
