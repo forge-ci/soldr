@@ -2,19 +2,14 @@
 
 mod access;
 mod artifacts;
-pub(crate) mod attest_snapshot;
-pub(crate) mod attestation_v2;
 mod auth;
 pub(crate) mod auto;
 mod control;
-mod manifest;
-mod oauth;
-mod peer;
-mod retention;
 mod server;
 mod slots;
-mod snapshot;
-mod wire;
+
+pub(crate) use soldr_cli_remote::{attest_snapshot, attestation_v2};
+use soldr_cli_remote::{manifest, peer, retention, snapshot, wire};
 
 use std::io;
 use std::net::SocketAddr;

@@ -38,9 +38,9 @@ use compiler::{
 #[path = "dylint_toolchain_marker.rs"]
 mod marker;
 
-use marker::write_prepared_marker;
+use marker::{prepared_marker_path, write_prepared_marker};
 #[cfg(test)]
-use marker::write_prepared_marker_at;
+use marker::{sanitize_marker_key, write_prepared_marker_at};
 
 pub(crate) const TOOLCHAIN_ENV_VAR: &str = "SOLDR_DYLINT_TOOLCHAIN";
 pub(crate) const COMPILER_RELEASE_ENV_VAR: &str = "SOLDR_DYLINT_RUSTC_RELEASE";
@@ -197,7 +197,7 @@ pub(crate) const DYLINT_LINK_COPY_LIBRARY_ENV_VAR: &str = "DYLINT_LINK_ENABLE_CO
 pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
         .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
     else {
         return Ok(());
     };
@@ -211,7 +211,7 @@ pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), Sol
 pub(crate) fn clear_success_marker() -> Result<(), SoldrError> {
     let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
         .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
     else {
         return Ok(());
     };
@@ -522,33 +522,6 @@ pub(crate) fn is_fully_qualified_nightly(channel: &str) -> bool {
         .strip_prefix("nightly-")
         .and_then(|value| value.get(10..))
         .is_some_and(|suffix| suffix.starts_with('-') && suffix.len() > 1)
-}
-
-/// `<soldr_root>/dylint/prepared/<PREPARE_MARKER_SCHEMA>/<sanitized version>.identity`
-fn prepared_marker_path(base_dir: &Path, version: &str) -> PathBuf {
-    base_dir
-        .join("dylint")
-        .join("prepared")
-        .join(PREPARE_MARKER_SCHEMA)
-        .join(format!("{}.identity", sanitize_marker_key(version)))
-}
-
-/// Replace any character that is not filesystem-safe across every
-/// soldr-supported host with `_`. `version` is normally a plain
-/// `major.minor` string, but this also tolerates an explicit channel
-/// string being threaded through in the future without risking path
-/// traversal or reserved-character issues on Windows.
-fn sanitize_marker_key(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn prepare_ttl() -> Duration {

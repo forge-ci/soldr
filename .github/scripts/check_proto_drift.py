@@ -38,8 +38,8 @@ PAIRS = [
         "crates/soldr-cache/src/cache_lib/save.rs",
     ),
     (
-        "crates/soldr-cli/src/remote_build/wire.proto",
-        "crates/soldr-cli/src/remote_build/wire.rs",
+        "crates/soldr-cli-remote/src/wire.proto",
+        "crates/soldr-cli-remote/src/wire.rs",
     ),
 ]
 

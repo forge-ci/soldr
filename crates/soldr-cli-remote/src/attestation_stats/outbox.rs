@@ -1,4 +1,3 @@
-use kernal_api::log::tracing;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -16,7 +15,7 @@ const ORIGIN: &str = "SOLDR_ATTESTATION_STATS_ORIGIN";
 const TOKEN: &str = "SOLDR_ATTESTATION_WRITE_TOKEN";
 const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-pub(crate) fn remove_service_credentials(command: &mut std::process::Command) {
+pub fn remove_service_credentials(command: &mut std::process::Command) {
     command
         .env_remove(ORIGIN)
         .env_remove(TOKEN)
@@ -24,7 +23,7 @@ pub(crate) fn remove_service_credentials(command: &mut std::process::Command) {
         .env_remove(LIVE_SNAPSHOT_ENV);
 }
 
-pub(crate) fn start(root: &Path, tracker: Arc<LiveTracker>) {
+pub fn start(root: &Path, tracker: Arc<LiveTracker>) {
     if let Err(error) = start_sender(root, Arc::clone(&tracker)) {
         let message = format!("attestation stats sender unavailable: {error}");
         eprintln!("soldr remote: {message}");
@@ -106,7 +105,7 @@ fn start_sender(root: &Path, tracker: Arc<LiveTracker>) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) struct CompletionRecord<'a> {
+pub struct CompletionRecord<'a> {
     pub worker: Option<String>,
     pub session: &'a str,
     pub action: &'a str,
@@ -119,11 +118,11 @@ pub(crate) struct CompletionRecord<'a> {
     pub commit: Option<String>,
 }
 
-pub(crate) fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTracker) {
+pub fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTracker) {
     if std::env::var_os(ORIGIN).is_none() {
         return;
     }
-    let candidate = crate::cargo_front_door::cargo_target_triple(item.args, "");
+    let candidate = soldr_core::cargo_args::cargo_target_triple(item.args, "");
     let event = Completion {
         version: 1,
         worker: item.worker.unwrap_or_else(|| "unknown".into()),

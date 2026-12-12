@@ -8,7 +8,7 @@ use crate::core::SoldrError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum CanonicalEnforce {
+pub enum CanonicalEnforce {
     Off,
     #[default]
     Warn,
@@ -17,7 +17,7 @@ pub(crate) enum CanonicalEnforce {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "FeatureValue")]
-pub(crate) enum CanonicalFeatures {
+pub enum CanonicalFeatures {
     Explicit(Vec<String>),
     All,
 }
@@ -45,7 +45,7 @@ impl TryFrom<FeatureValue> for CanonicalFeatures {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "FeatureValue")]
-pub(crate) enum CanonicalPackages {
+pub enum CanonicalPackages {
     #[default]
     Workspace,
     Explicit(Vec<String>),
@@ -67,7 +67,7 @@ impl TryFrom<FeatureValue> for CanonicalPackages {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum CanonicalTarget {
+pub enum CanonicalTarget {
     #[default]
     ExplicitHost,
     Implicit,
@@ -75,7 +75,7 @@ pub(crate) enum CanonicalTarget {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum CanonicalUnify {
+pub enum CanonicalUnify {
     #[default]
     Auto,
     Workspace,
@@ -83,7 +83,7 @@ pub(crate) enum CanonicalUnify {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CanonicalProfile {
+pub struct CanonicalProfile {
     pub enforce: CanonicalEnforce,
     pub features: CanonicalFeatures,
     pub default_features: bool,
@@ -98,7 +98,7 @@ pub(crate) struct CanonicalProfile {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct AlternateProfile {
+pub struct AlternateProfile {
     #[serde(skip)]
     pub name: String,
     pub features: Option<CanonicalFeatures>,
@@ -139,7 +139,7 @@ impl Default for ProfileTable {
     }
 }
 
-pub(crate) fn sorted(mut values: Vec<String>) -> Vec<String> {
+pub fn sorted(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values.dedup();
     values
@@ -190,9 +190,7 @@ impl CanonicalProfile {
 
 /// Find the owning workspace even when invoked inside a member. Cargo's
 /// explicit `package.workspace` pointer also permits a non-ancestor root.
-pub(crate) fn profile_from(
-    start: &Path,
-) -> Result<Option<(CanonicalProfile, PathBuf)>, SoldrError> {
+pub fn profile_from(start: &Path) -> Result<Option<(CanonicalProfile, PathBuf)>, SoldrError> {
     let Some(nearest) = crate::cargo_metadata_soldr::find_cargo_toml(start) else {
         return Ok(None);
     };

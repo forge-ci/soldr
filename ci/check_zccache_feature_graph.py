@@ -34,9 +34,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `formatter` for the `soldr rustfmt` format cache, and both `soldr-cli` and
 # `soldr-daemon` need `mimalloc-allocator` so the `#[global_allocator]` and the
 # RSS-ceiling watchdog read the allocator through zccache's re-exported
-# `mimalloc_pprof`. `soldr-cache` needs none.
+# `mimalloc_pprof`. `soldr-cache` and `soldr-cli-remote` need none.
 MANIFEST_FEATURES = {
     "crates/soldr-cache/Cargo.toml": [],
+    "crates/soldr-cli-remote/Cargo.toml": [],
     "crates/soldr-daemon/Cargo.toml": ["mimalloc-allocator"],
     "crates/soldr-cli/Cargo.toml": ["formatter", "mimalloc-allocator"],
 }
@@ -145,10 +146,10 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     failures = _check_manifest_features()
-    # `formatter` is soldr-cli's alone: neither the cache nor the daemon has a
-    # rustfmt path, so resolving it there means unification leaked.
+    # Only the CLI facade runs rustfmt. Resolving its feature in another
+    # library would signal a feature leak.
     no_formatter = (*FORBIDDEN_FEATURES, "formatter")
-    for package in ("soldr-cache", "soldr-daemon"):
+    for package in ("soldr-cache", "soldr-daemon", "soldr-cli-remote"):
         failures.extend(
             _check_tree(
                 args.soldr,
