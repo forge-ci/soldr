@@ -198,6 +198,13 @@ const PRODUCTION_ENV_WRITERS: &[(&str, &str)] = &[
          cli_args_tests.rs left the production write correctly bare",
     ),
     (
+        "crates/soldr-cli/src/toolchain_ensure.rs",
+        "soldr#4845: `soldr toolchain ensure --channel` exports the channel as \
+         RUSTUP_TOOLCHAIN at startup so every resolver and rustup child in the run follows \
+         it. Flag-into-environment translation on the command path, not a test mutating \
+         shared state",
+    ),
+    (
         "crates/soldr-cli/src/dylint_cook_tree.rs",
         "soldr#3042: a `--tree tests` cook must compile under the same environment the \
          later Dylint UI-test stage reuses the artifacts under. `ci_test/execute.rs` sets \

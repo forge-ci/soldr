@@ -39,6 +39,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
          reintroduce the symlink race the detach design closes",
     ),
     (
+        "soldr-core/src/core/rustup_home_lock.rs",
+        "soldr#4835: heartbeat on the home lock's holder file, so a waiter can tell a live \
+         holder from a stalled one; not a compile output",
+    ),
+    (
         "soldr-cli/src/shim_materialize.rs",
         "copies a tool-shim executable, not a compile output",
     ),
