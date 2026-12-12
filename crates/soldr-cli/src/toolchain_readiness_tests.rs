@@ -196,3 +196,73 @@ fn listed_toolchain_without_channel_manifest_is_not_trusted() {
     assert!(!listed_toolchain_needs_reinstall(home, name, true).expect("complete toolchain"));
     assert!(!listed_toolchain_needs_reinstall(home, "absent", true).expect("absent toolchain"));
 }
+
+/// soldr#4835: N concurrent provisioners of one home run rustup one at a time,
+/// install once, and never uninstall a toolchain a sibling is installing.
+/// Threads contend on the lock file exactly as separate processes do.
+#[cfg(unix)]
+#[test]
+fn concurrent_pinned_installs_are_serialized_and_install_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().join("rustup");
+    let log = temp.path().join("rustup.log");
+    let busy = temp.path().join("busy");
+    let channel = "1.50.0";
+    let host = crate::pyo3_detect::host_triple();
+    let toolchain = home.join("toolchains").join(format!("{channel}-{host}"));
+    let std_lib = toolchain.join("lib/rustlib").join(host).join("lib");
+    // A fake rustup that takes a non-atomic 300 ms to build a Ready toolchain
+    // (directory first, rustc last), and records any overlapping invocation.
+    let script = format!(
+        "#!/bin/sh\n\
+         if ! mkdir '{busy}' 2>/dev/null; then echo OVERLAP >> '{log}'; fi\n\
+         echo \"RUN $*\" >> '{log}'\n\
+         case \"$1 $2\" in\n\
+         'toolchain install')\n\
+           mkdir -p '{toolchain}/bin' '{std_lib}'\n\
+           sleep 0.3\n\
+           : > '{toolchain}/lib/rustlib/multirust-channel-manifest.toml'\n\
+           : > '{std_lib}/libcore-0.rlib'\n\
+           : > '{std_lib}/libstd-0.rlib'\n\
+           : > '{toolchain}/bin/rustc'\n\
+           ;;\n\
+         'toolchain uninstall') rm -rf '{toolchain}' ;;\n\
+         esac\n\
+         rmdir '{busy}' 2>/dev/null\n\
+         exit 0\n",
+        busy = busy.display(),
+        log = log.display(),
+        toolchain = toolchain.display(),
+        std_lib = std_lib.display(),
+    );
+    let fake = temp.path().join("fake-rustup");
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Nextest runs each test in its own process, so this is not shared.
+    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+
+    let workers: Vec<_> = (0..6)
+        .map(|_| {
+            let home = home.clone();
+            std::thread::spawn(move || ensure_toolchain_installed_at(&home, channel, host))
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap().unwrap();
+    }
+
+    let recorded = std::fs::read_to_string(&log).unwrap();
+    assert!(!recorded.contains("OVERLAP"), "{recorded}");
+    assert!(!recorded.contains("toolchain uninstall"), "{recorded}");
+    assert_eq!(
+        recorded.matches("RUN toolchain install").count(),
+        1,
+        "{recorded}"
+    );
+    assert_eq!(
+        probe_toolchain_state(&home, channel, host),
+        ToolchainReadiness::Ready
+    );
+}

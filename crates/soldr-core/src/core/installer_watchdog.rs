@@ -478,6 +478,9 @@ impl InstallerActivity {
     fn observe(&mut self, now: Instant, output: bool, cpu_progress: bool) {
         if output || cpu_progress {
             self.last_progress = now;
+            // soldr#4834: waiters on a rustup home lock this process holds
+            // see the install progressing instead of a silent holder.
+            super::rustup_home_lock::beat_held_rustup_home_locks();
         }
         // A busy but silent child still needs the output-silence heartbeat.
         if output {
