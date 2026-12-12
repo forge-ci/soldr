@@ -1,8 +1,7 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind};
-use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents};
+use rustc_lint::LintContext;
+
+use crate::late_pass::ExprCtx;
 
 dylint_linting::declare_lint! {
     /// ### What it does
@@ -14,44 +13,30 @@ dylint_linting::declare_lint! {
     "require Soldr IPC construction to use blessed internal transport adapters"
 }
 
-dylint_linting::declare_lint_pass!(BanRawIpcTransport => [BAN_RAW_IPC_TRANSPORT]);
-
-impl<'tcx> LateLintPass<'tcx> for BanRawIpcTransport {
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        let filename = source_filename(cx, expr.span);
-        if !filename_is_in_scope(&filename) || filename_is_blessed_adapter(&filename) {
-            return;
-        }
-        let def_id = match expr.kind {
-            ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
-            ExprKind::Path(qpath) => match cx.qpath_res(&qpath, expr.hir_id) {
-                Res::Def(_, def_id) => Some(def_id),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(def_id) = def_id else {
-            return;
-        };
-        let path = cx
-            .get_def_path(def_id)
-            .into_iter()
-            .map(|symbol| symbol.as_str().to_string())
-            .collect::<Vec<_>>();
-        let Some(api) = raw_ipc_api(&path) else {
-            return;
-        };
-
-        cx.opt_span_lint(
-            BAN_RAW_IPC_TRANSPORT,
-            Some(expr.span),
-            DiagDecorator(move |diag| {
-                diag.primary_message(format!(
-                    "raw IPC constructor `{api}` bypasses Soldr's blessed transport boundary; call the platform-neutral internal IPC facade"
-                ));
-            }),
-        );
+pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
+    if !filename_is_in_scope(&ctx.file) || filename_is_blessed_adapter(&ctx.file) {
+        return;
     }
+    let Some(def_path) = ctx.def_path() else {
+        return;
+    };
+    let path = def_path
+        .iter()
+        .map(|symbol| symbol.as_str().to_string())
+        .collect::<Vec<_>>();
+    let Some(api) = raw_ipc_api(&path) else {
+        return;
+    };
+
+    ctx.cx.opt_span_lint(
+        BAN_RAW_IPC_TRANSPORT,
+        Some(ctx.expr.span),
+        DiagDecorator(move |diag| {
+            diag.primary_message(format!(
+                "raw IPC constructor `{api}` bypasses Soldr's blessed transport boundary; call the platform-neutral internal IPC facade"
+            ));
+        }),
+    );
 }
 
 fn raw_ipc_api(path: &[String]) -> Option<String> {
@@ -95,23 +80,6 @@ fn filename_is_blessed_adapter(filename: &str) -> bool {
     ]
     .iter()
     .any(|directory| filename.contains(directory))
-}
-
-fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
-    match cx.sess().source_map().span_to_filename(span) {
-        FileName::Real(real_filename) => real_filename
-            .local_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                real_filename
-                    .path(RemapPathScopeComponents::DIAGNOSTICS)
-                    .to_string_lossy()
-                    .into_owned()
-            }),
-        filename => filename
-            .display(RemapPathScopeComponents::DIAGNOSTICS)
-            .to_string(),
-    }
 }
 
 #[test]
