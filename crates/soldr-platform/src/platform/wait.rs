@@ -409,7 +409,14 @@ pub fn lock_exclusive_announced(file: &File, bound: Duration, what: &str) -> io:
 // Barrier
 // ---------------------------------------------------------------------------
 
-/// A reusable rendezvous whose wait is bounded.
+/// Test-only reusable rendezvous whose wait is bounded (`soldr#4767`).
+///
+/// Do NOT use in production code: if one party times out it decrements the
+/// arrival count and can permanently strand remaining parties with longer
+/// timeouts. Production fan-out/fan-in must use monotonic joins
+/// (`std::thread::JoinHandle` + [`join_for`], `rayon::scope`, or a done-token
+/// channel).
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct Barrier {
     parties: usize,
