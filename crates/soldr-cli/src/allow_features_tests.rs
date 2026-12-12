@@ -48,7 +48,10 @@ fn dependencies_and_nested_workspaces_are_never_touched() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     declaring_workspace(dir.path(), "[]");
     // Not selected by Cargo: a registry or path dependency.
-    assert_eq!(flag_for_unit(false, Some(&dir.path().join("crates/app"))), None);
+    assert_eq!(
+        flag_for_unit(false, Some(&dir.path().join("crates/app"))),
+        None
+    );
     // A Dylint library is its own workspace and needs `rustc_private`.
     assert_eq!(flag_for_unit(true, Some(&dir.path().join("lints"))), None);
     assert_eq!(flag_for_unit(true, None), None);
@@ -65,7 +68,10 @@ fn an_undeclared_workspace_gets_no_flag() {
         &dir.path().join("crates/app/Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     );
-    assert_eq!(flag_for_unit(true, Some(&dir.path().join("crates/app"))), None);
+    assert_eq!(
+        flag_for_unit(true, Some(&dir.path().join("crates/app"))),
+        None
+    );
 }
 
 #[test]
@@ -77,9 +83,19 @@ fn injection_follows_the_compiler_and_keeps_an_explicit_flag() {
         inject(&args, Some("-Zallow-features=".into())),
         ["soldr", "rustc", "-Zallow-features=", "--crate-name", "app"].map(String::from)
     );
-    let explicit: Vec<String> = ["soldr", "rustc", "-Z", "allow-features=x", "--crate-name", "a"]
-        .map(String::from)
-        .to_vec();
-    assert_eq!(inject(&explicit, Some("-Zallow-features=".into())), explicit);
+    let explicit: Vec<String> = [
+        "soldr",
+        "rustc",
+        "-Z",
+        "allow-features=x",
+        "--crate-name",
+        "a",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(
+        inject(&explicit, Some("-Zallow-features=".into())),
+        explicit
+    );
     assert_eq!(inject(&args, None), args);
 }
