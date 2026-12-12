@@ -29,8 +29,12 @@ mod delete_diagnosis;
 mod discovery;
 pub(crate) mod disk;
 mod holding_process;
+mod inventory_sync;
 mod list;
+mod orphan_roots;
+mod pressure;
 mod purge;
+mod root_registry;
 mod rustup_toolchain;
 mod stale_versions;
 mod status;
@@ -46,6 +50,7 @@ pub(crate) use cargo_native::{
     run_gc_cargo_command, run_gc_locations_command, run_gc_sweep_command,
 };
 pub(crate) use list::run_gc_list_command;
+pub(crate) use orphan_roots::run_gc_roots_command;
 pub(crate) use purge::{
     run_gc_purge_git_checkouts_command, run_gc_purge_registry_src_command,
     run_gc_purge_target_subtree_command,

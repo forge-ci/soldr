@@ -82,6 +82,11 @@ pub(super) fn should_include_caller_home(paths: &SoldrPaths) -> bool {
     true
 }
 
+/// Deliberately not the CLI's `gc::rustup_homes_for_store`: that one serves an
+/// explicit `soldr toolchain dedupe` and always includes the caller's home,
+/// while this unattended pass must leave the real `~/.rustup` alone for scoped
+/// and synthetic roots (`include_caller_home`).
+///
 /// Enumerate eligible rustup homes for backfill: the host caller's
 /// `$RUSTUP_HOME` (when `include_caller_home` is true) and the managed
 /// `<root>/rustup` home, keeping only directories with a `toolchains/` subdir
@@ -98,7 +103,7 @@ pub(super) fn rustup_homes_for_backfill(
             }
         }
     }
-    let managed = paths.root.join("rustup");
+    let managed = paths.managed_rustup_home();
     if managed.join("toolchains").is_dir()
         && !homes.iter().any(|existing| same_path(existing, &managed))
     {
@@ -153,7 +158,10 @@ fn run_for_homes_until(
             bytes_reclaimed: stats.deduplicated_bytes.saturating_add(removed_bytes),
             error: None,
         },
-        true,
+        // soldr#4839: a toolchain skipped because its home was mid-mutation
+        // leaves the pass incomplete, so no throttle marker is written and
+        // the next maintenance pass retries it.
+        stats.busy_toolchains == 0,
     )
 }
 

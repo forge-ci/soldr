@@ -371,6 +371,16 @@ pub(crate) fn run_parallel_wave(
         verbose_progress,
     };
 
+    // soldr#4838: one provisioning pass for the whole wave, so the per-target
+    // `soldr prepare` children below only find the toolchain and targets
+    // already present. The attestation callers run the same pass themselves.
+    if !attesting {
+        crate::lint_steps::provision_before_fanout(
+            wave.iter()
+                .filter_map(|step| crate::lint_steps::cargo_step_args(step)),
+        )?;
+    }
+
     std::thread::scope(|scope| {
         let mut preparations = HashMap::new();
         let mut pending: Vec<_> = wave
