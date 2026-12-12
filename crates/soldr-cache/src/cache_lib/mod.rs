@@ -37,6 +37,8 @@ pub mod state_store;
 pub mod state_store_exclusive;
 pub mod state_store_retention;
 pub mod strip_target;
+pub mod target_inventory;
+pub mod target_lease;
 pub mod target_registry;
 pub mod trash_gc;
 pub mod verdict_gc;
