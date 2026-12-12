@@ -275,6 +275,35 @@ def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
     assert f"Clippy unproven: {', '.join(targets)}" in capsys.readouterr().out
 
 
+def test_push_dylint_checks_only_the_declared_targets(monkeypatch) -> None:
+    # soldr#4776: Dylint's target scope comes from the one manifest key
+    # `soldr lint` reads; Clippy keeps checking every target.
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    plan = list(runner.rust_lint_commands([host, "aarch64-apple-darwin"], host))
+    for check in plan:
+        if check.tool == "dylint":
+            assert "--all-targets" not in check.command
+            assert {"--lib", "--bins"} <= set(check.command)
+        else:
+            assert "--all-targets" in check.command
+
+
+def test_dylint_target_flags_follow_the_manifest(tmp_path, monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    cross = load_script_module(ROOT / "ci" / "cross_dylint.py")
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text("[workspace]\n", encoding="utf-8")
+    assert cross.dylint_target_flags(tmp_path) == ("--all-targets",)
+    manifest.write_text(
+        '[workspace.metadata.soldr.lint]\ndylint_targets = ["lib", "bins"]\n',
+        encoding="utf-8",
+    )
+    assert cross.dylint_target_flags(tmp_path) == ("--lib", "--bins")
+    assert cross.dylint_target_flags(ROOT) == ("--lib", "--bins")
+
+
 def test_source_built_lint_soldr_gets_private_cache_root_not_home_root(
     monkeypatch, tmp_path
 ) -> None:

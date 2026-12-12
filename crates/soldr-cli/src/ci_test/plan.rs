@@ -158,7 +158,7 @@ pub(crate) async fn freeze(
         "--".into(),
     ];
     dylint.extend(workspace_selection(&invocation.scope));
-    dylint.push("--all-targets".into());
+    dylint.extend(dylint_target_args(&root)?);
     dylint.extend(scope_args.clone());
     stages.push(stage(
         "dylint-workspace",
@@ -550,6 +550,21 @@ fn fmt_scope(scope: &super::model::Scope) -> Vec<String> {
     args
 }
 
+/// Cargo target selectors for the workspace Dylint stage (soldr#4776): the
+/// `[workspace.metadata.soldr.lint].dylint_targets` that `soldr lint` and
+/// `./push` read, so every Dylint entry point checks the same targets;
+/// `--all-targets` when the key is unset.
+fn dylint_target_args(root: &Path) -> Result<Vec<String>, SoldrError> {
+    let (config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
+    Ok(match config.dylint_targets {
+        Some(targets) => targets
+            .iter()
+            .map(|target| target.cargo_flag().to_string())
+            .collect(),
+        None => vec!["--all-targets".into()],
+    })
+}
+
 fn workspace_selection(scope: &super::model::Scope) -> Vec<String> {
     if scope.packages.is_empty() {
         vec!["--workspace".into()]
@@ -751,6 +766,40 @@ mod tests {
         assert_eq!(
             tail_join_dependencies("dylint-test-final"),
             ["nextest", "dylint-test-final"]
+        );
+    }
+
+    /// soldr#4776: the ci-test Dylint stage checks the targets the manifest
+    /// declares, the same key `soldr lint` and `./push` read.
+    #[test]
+    fn dylint_stage_targets_follow_the_manifest() {
+        // The nextest wrapper gives each test a private TMPDIR.
+        let dir = std::env::temp_dir().join(format!("dylint-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let manifest = dir.join("Cargo.toml");
+        std::fs::write(&manifest, "[workspace]\nmembers = []\n").expect("write manifest");
+        assert_eq!(
+            dylint_target_args(&dir).expect("default scope"),
+            ["--all-targets"]
+        );
+        std::fs::write(
+            &manifest,
+            "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.lint]\n\
+             dylint_targets = [\"lib\", \"bins\"]\n",
+        )
+        .expect("write manifest");
+        assert_eq!(
+            dylint_target_args(&dir).expect("declared scope"),
+            ["--lib", "--bins"]
+        );
+    }
+
+    #[test]
+    fn this_workspace_dylints_only_libraries_and_binaries() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(
+            dylint_target_args(&root).expect("workspace scope"),
+            ["--lib", "--bins"]
         );
     }
 }
