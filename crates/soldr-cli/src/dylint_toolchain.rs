@@ -862,6 +862,9 @@ fn validate_identity(channel: &str, identity: &NightlyIdentity) -> Result<(), So
 
 fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
     let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
+    // soldr#4849: the Dylint nightly is in use too; without a stamp a purge
+    // from another root removes it between lint runs.
+    crate::toolchain_store::record_home_use(&manager_home, &plan.channel);
     crate::dylint_target::with_dylint_rustup_lock(
         &manager_home,
         "another Dylint toolchain or component install",

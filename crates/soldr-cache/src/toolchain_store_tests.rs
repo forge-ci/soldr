@@ -380,3 +380,37 @@ fn records_an_earlier_pass_hardlinked_are_detached() {
         0
     );
 }
+
+/// soldr#4849: the stamp lives in the home, so a second root with its own
+/// store still sees that the toolchain is in use.
+#[test]
+fn home_use_stamps_are_seen_by_every_root_sharing_the_home() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = root.path().join("home");
+    let now = SystemTime::now();
+    let week = Duration::from_secs(7 * 24 * 60 * 60);
+
+    // No toolchains directory: not a rustup home, nothing is written.
+    record_home_use(&home, "nightly-2026-08-15");
+    assert!(!home.join(HOME_USE_DIR).exists());
+
+    std::fs::create_dir_all(home.join("toolchains")).unwrap();
+    assert!(!home_used_within(&home, "nightly-2026-08-15", week, now));
+    record_home_use(&home, "nightly-2026-08-15");
+    // Bare and host-qualified names share one stamp.
+    let host = crate::platform::host::facts::triple();
+    assert!(home_used_within(
+        &home,
+        &format!("nightly-2026-08-15-{host}"),
+        week,
+        now
+    ));
+    assert!(!home_used_within(&home, "1.85.0", week, now));
+    // Idle past the threshold: no longer protected.
+    assert!(!home_used_within(
+        &home,
+        "nightly-2026-08-15",
+        week,
+        now + week + week
+    ));
+}

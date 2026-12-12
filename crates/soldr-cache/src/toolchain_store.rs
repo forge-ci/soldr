@@ -531,8 +531,45 @@ pub fn record_use(store: &Path, toolchain: &str) {
     if toolchain.is_empty() {
         return;
     }
-    let stamp = store.join("used").join(stamp_name(toolchain));
-    let fresh = std::fs::metadata(&stamp)
+    touch_stamp(&store.join("used").join(stamp_name(toolchain)));
+}
+
+/// Directory inside a rustup home holding its toolchains' use stamps.
+pub const HOME_USE_DIR: &str = ".soldr-used";
+
+/// Record, **inside `rustup_home`**, that `toolchain` was used now
+/// (soldr#4849). The store's stamps belong to one soldr root; a home shared
+/// by several roots, worktrees or soldr versions needs a record all of them
+/// see, or one root's purge deletes a toolchain another used an hour ago.
+/// Best effort: a read-only home is simply not stamped.
+pub fn record_home_use(rustup_home: &Path, toolchain: &str) {
+    if toolchain.is_empty() || !rustup_home.join("toolchains").is_dir() {
+        return;
+    }
+    touch_stamp(&rustup_home.join(HOME_USE_DIR).join(stamp_name(toolchain)));
+}
+
+/// When any soldr sharing `rustup_home` last used `toolchain`, if recorded.
+pub fn home_last_used(rustup_home: &Path, toolchain: &str) -> Option<SystemTime> {
+    std::fs::metadata(rustup_home.join(HOME_USE_DIR).join(stamp_name(toolchain)))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// Whether `toolchain` in `rustup_home` was used within `min_idle` of `now`
+/// by any soldr sharing the home. Purge keeps such a toolchain.
+pub fn home_used_within(
+    rustup_home: &Path,
+    toolchain: &str,
+    min_idle: Duration,
+    now: SystemTime,
+) -> bool {
+    home_last_used(rustup_home, toolchain)
+        .is_some_and(|used| now.duration_since(used).map_or(true, |age| age < min_idle))
+}
+
+fn touch_stamp(stamp: &Path) {
+    let fresh = std::fs::metadata(stamp)
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
@@ -543,7 +580,7 @@ pub fn record_use(store: &Path, toolchain: &str) {
     if let Some(parent) = stamp.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&stamp, []);
+    let _ = std::fs::write(stamp, []);
 }
 
 /// When `toolchain` was last used: its stamp, or, for a toolchain installed

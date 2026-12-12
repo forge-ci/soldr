@@ -305,3 +305,27 @@ fn installed_toolchain_names_sorts_and_skips_symlinks() {
     // Missing directory: empty, not an error.
     assert!(installed_toolchain_names(&dir.path().join("nope")).is_empty());
 }
+
+/// soldr#4849: root A stamps a toolchain in the shared home; a purge planned
+/// from anywhere keeps it and names the reason. An idle one stays eligible.
+#[test]
+fn a_toolchain_another_root_used_recently_is_kept_with_a_reason() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().join("rustup");
+    std::fs::create_dir_all(home.join("toolchains")).unwrap();
+    crate::toolchain_store::record_home_use(&home, "nightly-2026-08-15");
+    let candidates = vec!["nightly-2026-08-15".to_string(), "1.85.0".to_string()];
+    let now = std::time::SystemTime::now();
+
+    let (idle, in_use) = split_recently_used(&home, &candidates, now);
+    assert_eq!(idle, vec!["1.85.0".to_string()]);
+    assert_eq!(in_use.len(), 1);
+    assert_eq!(in_use[0].toolchain, "nightly-2026-08-15");
+    assert!(in_use[0].error.contains("7 days"), "{}", in_use[0].error);
+
+    // Idle past the threshold: eligible again.
+    let later = now + MIN_IDLE + MIN_IDLE;
+    let (idle, in_use) = split_recently_used(&home, &candidates, later);
+    assert_eq!(idle.len(), 2);
+    assert!(in_use.is_empty());
+}

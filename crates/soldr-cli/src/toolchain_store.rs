@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::core::SoldrPaths;
 
 pub(crate) use soldr_cache::toolchain_store::{
-    gc_unreferenced_objects, last_used, link_fresh, link_rustup_home, link_toolchain_dir, note_use,
-    record_use, store_root, unused_for, LinkStats,
+    gc_unreferenced_objects, home_used_within, last_used, link_fresh, link_rustup_home,
+    link_toolchain_dir, note_use, record_home_use, record_use, store_root, unused_for, LinkStats,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
