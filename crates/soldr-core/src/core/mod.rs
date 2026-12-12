@@ -47,6 +47,7 @@ pub mod spawn_exclusion;
 mod target_triple;
 mod temp;
 pub mod tool_output;
+pub mod toolchain_homes;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
 mod toolchain_resolve;

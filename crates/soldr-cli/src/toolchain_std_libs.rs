@@ -9,6 +9,7 @@
 //! cheap enough for the memo-hit path, and they drive both the memo identity and
 //! the repair.
 
+use crate::core::toolchain_homes::{ToolchainEnv, ToolchainHomes};
 use crate::core::SoldrError;
 use std::path::{Path, PathBuf};
 
@@ -280,18 +281,11 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
 
     let paths = crate::core::SoldrPaths::new()?;
     let pinned_channel = crate::prepare_cmd::pinned_toolchain_channel()?;
-    let effective_channel = pinned_channel.clone().or_else(|| {
-        std::env::var(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR)
-            .ok()
-            .filter(|value| !value.is_empty())
-    });
-
-    let caller_home =
-        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).filter(|home| !home.is_empty());
-    let caller_selected_home = caller_home.is_some();
-    let rustup_home = caller_home
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::fetch::managed_rustup_home(&paths));
+    let env = ToolchainEnv::from_process();
+    let homes = ToolchainHomes::provision(&env, &paths);
+    let effective_channel = pinned_channel.clone().or_else(|| env.explicit_toolchain());
+    let caller_selected_home = env.rustup_home_is_caller_selected();
+    let rustup_home = homes.rustup_home.value;
 
     // Lock-free fast path: every requested target already has libcore on disk.
     let missing = missing_targets_for_add(&rustup_home, effective_channel.as_deref(), &requested);
@@ -317,11 +311,7 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
             if let Some(channel) = pinned_channel.as_deref() {
                 command.args(["--toolchain", channel]);
             }
-            command.env(
-                crate::core::CARGO_HOME_ENV_VAR,
-                std::env::var_os(crate::core::CARGO_HOME_ENV_VAR)
-                    .unwrap_or_else(|| crate::fetch::managed_cargo_home(&paths).into_os_string()),
-            );
+            command.env(crate::core::CARGO_HOME_ENV_VAR, &homes.cargo_home.value);
             command.env(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
             crate::core::suppress_windows_console_window(&mut command);
             let label = still_missing.join(" ");

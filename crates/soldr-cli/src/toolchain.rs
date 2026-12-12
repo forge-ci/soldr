@@ -26,7 +26,7 @@ pub const ALLOW_UNPINNED_ENV_VAR: &str = "SOLDR_ALLOW_UNPINNED";
 
 /// rustup's own explicit-toolchain selector. Honoured as a pin by
 /// [`require_toolchain_pin`] (soldr#1917 follow-up).
-pub const RUSTUP_TOOLCHAIN_ENV_VAR: &str = "RUSTUP_TOOLCHAIN";
+pub use crate::core::toolchain_homes::RUSTUP_TOOLCHAIN_ENV_VAR;
 
 pub const TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR: &str = "SOLDR_TOOLCHAIN_COMMAND_TIMEOUT_SECS";
 const CARGO_PREPARE_MEMO_SCHEMA_VERSION: u32 = 1;
