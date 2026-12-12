@@ -160,6 +160,9 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
         ToolchainSubcommand::Doctor { json } => {
             exit_with(toolchain_doctor::run_toolchain_doctor(json))
         }
+        ToolchainSubcommand::Homes { json } => {
+            exit_with(crate::toolchain_homes_cmd::run_toolchain_homes(json))
+        }
         ToolchainSubcommand::Catalogue { json } => {
             exit_with(crate::fetch::manifest_lookup::run_toolchain_catalogue(json).await)
         }
@@ -291,6 +294,15 @@ fn run_status_command(json: bool, cache_enabled: bool) -> Result<(), SoldrError>
             crate::binaries::build_cargo_home(std::env::current_dir().ok().as_deref())
         {
             println!("cargo home: {} (source: {source})", home.display());
+            // soldr#4844: the rustup homes, store, lower and any
+            // configuration problem, as `soldr toolchain homes` reports them.
+            if let Ok(homes) = crate::toolchain_homes_cmd::process_homes_output() {
+                for line in crate::toolchain_homes_cmd::human_lines(&homes) {
+                    if !line.starts_with("cargo home: ") {
+                        println!("{line}");
+                    }
+                }
+            }
         }
     }
     Ok(())

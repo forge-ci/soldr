@@ -1797,6 +1797,7 @@ soldr toolchain ensure    # bootstrap rustup if missing, run `prepare`, smoke-ve
 soldr toolchain ensure --json  # same, but emit a stable JSON payload (schema_version: 1)
 soldr toolchain link --shim-dir <path> [--json] [--force]  # write PATH shim files (issue #407 Phase 3)
 soldr toolchain doctor [--json]   # run env-detection probes (musl-cc, shared target/) (issue #407 Phase 4)
+soldr toolchain homes [--json]    # print the resolved rustup/cargo homes, their origins and config problems (soldr#4844)
 soldr toolchain assets [--json] [--host linux-x86_64] [--target T]... [--all-targets]   # list catalogued assets (gh-runner#972)
 soldr toolchain materialize --root DIR [--assets FILE] [--json] [--target T]... [--all-targets]   # install them into DIR
 ```
@@ -2042,6 +2043,28 @@ accepts. It needs network, and refuses to run with `SOLDR_TOOLCHAIN_LOWER`,
 `SOLDR_LLVM_DIR` or `SOLDR_RELD_BIN` set. `--assets FILE` (an array, or the
 `assets --json` output) narrows the install; it can only select entries that
 are in soldr's own list, never name a new URL.
+
+#### `soldr toolchain homes`
+
+Prints where soldr looks for an installed toolchain and where it would
+install one (soldr#4855), plus the cargo home, toolchain store, lower and
+dist server. `soldr status` prints the same lines.
+
+- `rustup_search`: homes searched in order. With `RUSTUP_HOME` set this is
+  that home only; otherwise a repo-local `.rustup`, the soldr-managed home,
+  then `~/.rustup`. The first one holding a complete copy of the pinned
+  toolchain serves it and nothing is downloaded.
+- `rustup_install`: where a toolchain found in none of them is installed.
+- `serving_rustup_home`: the searched home that holds the pinned `channel`,
+  or `null`.
+- Each home is `{ "path", "origin", "exists" }`; `origin` is one of `env`,
+  `repo_local`, `managed`, `user_default`.
+- `warnings`: an empty variable (treated as unset), or `RUSTUP_HOME` set
+  together with `SOLDR_TOOLCHAIN_LOWER`.
+- `errors`: a home path that exists and is not a directory. The command
+  exits 1, and `soldr prepare` / `soldr lint` fail with the same message.
+
+`--json` emits `schema_version: 1` with `"command": "homes"`.
 
 #### `soldr toolchain doctor`
 

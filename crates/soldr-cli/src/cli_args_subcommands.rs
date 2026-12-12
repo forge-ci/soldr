@@ -196,6 +196,16 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Print the rustup and cargo homes soldr resolves, where each came
+    /// from, which home serves the pinned toolchain, and any problem with
+    /// the configuration (soldr#4844). `--json` emits a stable
+    /// `schema_version: 1` payload. Exits 1 when the configuration has an
+    /// error.
+    Homes {
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
     /// soldr#988 Phase 2 — print the resolved soldr-toolchain
     /// catalogue origins and a one-line response summary (HTTP
     /// status, content-length, etag, last-modified). Origins come from

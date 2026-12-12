@@ -285,6 +285,59 @@ impl RustupHomeSearch {
     }
 }
 
+/// What is wrong, or suspicious, about the configured homes (soldr#4843).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct HomeProblems {
+    /// Fatal: soldr cannot use this configuration.
+    pub errors: Vec<String>,
+    /// Probably not what was meant; soldr carries on.
+    pub warnings: Vec<String>,
+}
+
+impl HomeProblems {
+    /// Judge `env` and the `search` and cargo home resolved from it.
+    ///
+    /// - A home path that exists and is not a directory is an error.
+    /// - A home that does not exist yet is never an error (it is created on
+    ///   first install), and writability is not probed here.
+    /// - An empty variable, an explicit `RUSTUP_HOME` together with a lower,
+    ///   and a set `RUSTUP_TOOLCHAIN` that is empty are warnings.
+    #[must_use]
+    pub fn inspect(env: &ToolchainEnv, search: &RustupHomeSearch, cargo_home: &Path) -> Self {
+        let mut problems = Self::default();
+        for (name, path) in [
+            (RUSTUP_HOME_ENV_VAR, search.install.value.as_path()),
+            (CARGO_HOME_ENV_VAR, cargo_home),
+        ] {
+            if path.exists() && !path.is_dir() {
+                problems.errors.push(format!(
+                    "{name} resolves to {}, which exists and is not a directory",
+                    path.display()
+                ));
+            }
+        }
+        for (name, value) in [
+            (RUSTUP_HOME_ENV_VAR, &env.rustup_home),
+            (CARGO_HOME_ENV_VAR, &env.cargo_home),
+            (RUSTUP_TOOLCHAIN_ENV_VAR, &env.rustup_toolchain),
+            (SOLDR_TOOLCHAIN_LOWER_ENV_VAR, &env.lower),
+        ] {
+            if value.as_ref().is_some_and(|value| value.is_empty()) {
+                problems
+                    .warnings
+                    .push(format!("{name} is set but empty; soldr treats it as unset"));
+            }
+        }
+        if env.rustup_home_is_caller_selected() && non_empty(env.lower.as_ref()).is_some() {
+            problems.warnings.push(format!(
+                "both {RUSTUP_HOME_ENV_VAR} and {SOLDR_TOOLCHAIN_LOWER_ENV_VAR} are set; \
+                 toolchains are looked up in {RUSTUP_HOME_ENV_VAR} only"
+            ));
+        }
+        problems
+    }
+}
+
 #[cfg(test)]
 #[path = "toolchain_homes_tests.rs"]
 mod tests;
