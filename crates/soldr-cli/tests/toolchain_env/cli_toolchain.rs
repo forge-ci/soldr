@@ -965,6 +965,63 @@ fn toolchain_ensure_no_channel_emits_empty_schema_v1_payload() {
     );
 }
 
+/// soldr#4845: with no `rust-toolchain.toml`, the flags declare the
+/// toolchain. soldr 0.9.67 rejected `--channel`, so setup-soldr fell back to
+/// running rustup itself on every job.
+#[test]
+fn toolchain_ensure_takes_channel_profile_component_and_rust_target_flags() {
+    let workspace = unique_temp_dir("toolchain-ensure-flags");
+    let rustup_log = workspace.join("rustup.log");
+    let cargo_log = workspace.join("cargo.log");
+    let rustup = install_logging_fake_rustup(&rustup_log);
+    let cargo =
+        install_logging_versioned_fake_cargo(&cargo_log, "cargo 1.94.1 (abc1234 2026-04-15)");
+    let rustc = install_versioned_fake_rustc("rustc 1.94.1 (def5678 2026-04-15)");
+
+    let output = isolated_soldr_command()
+        .args(["toolchain", "ensure", "--json", "--channel", "1.94.1"])
+        .args(["--profile", "default", "--component", "clippy"])
+        .args(["--rust-target", "x86_64-unknown-linux-musl"])
+        .current_dir(&workspace)
+        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
+        .env("SOLDR_TEST_CARGO_BIN", &cargo)
+        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
+        .output()
+        .expect("failed to run soldr toolchain ensure with flags");
+    assert!(
+        output.status.success(),
+        "ensure with flags failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|_| panic!("ensure --json stdout not JSON: {stdout}"));
+    assert_eq!(parsed["channel"], Value::from("1.94.1"));
+    assert_eq!(parsed["components_added"], serde_json::json!(["clippy"]));
+    assert_eq!(
+        parsed["targets_added"],
+        serde_json::json!(["x86_64-unknown-linux-musl"])
+    );
+    assert_eq!(parsed["smoke_verify"]["ok"], Value::from(true));
+
+    let invocations = read_logged_rustup_invocations(&rustup_log);
+    let install = invocations
+        .iter()
+        .find(|args| args.starts_with(&["toolchain".to_string(), "install".to_string()]))
+        .unwrap_or_else(|| panic!("no toolchain install: {invocations:?}"));
+    assert!(install.contains(&"1.94.1".to_string()), "{install:?}");
+    let profile = install.iter().position(|arg| arg == "--profile");
+    assert_eq!(
+        profile
+            .and_then(|index| install.get(index + 1))
+            .map(String::as_str),
+        Some("default"),
+        "{install:?}"
+    );
+}
+
 // ===========================================================================
 // Tests for `soldr toolchain link --shim-dir <path>` — issue #407 Phase 3.
 //

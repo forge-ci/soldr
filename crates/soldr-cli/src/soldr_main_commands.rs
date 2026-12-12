@@ -143,8 +143,21 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
         ToolchainSubcommand::Prepare { target } => exit_with(
             crate::toolchain_prepare::run_toolchain_prepare_for_target(target.as_deref()),
         ),
-        ToolchainSubcommand::Ensure { json, target } => {
-            exit_with(toolchain_ensure::run_toolchain_ensure(json, target).await)
+        ToolchainSubcommand::Ensure {
+            json,
+            target,
+            channel,
+            profile,
+            components,
+            rust_targets,
+        } => {
+            let overrides = toolchain_ensure::EnsureOverrides {
+                channel,
+                profile,
+                components,
+                rust_targets,
+            };
+            exit_with(toolchain_ensure::run_toolchain_ensure(json, target, overrides).await)
         }
         ToolchainSubcommand::Link {
             shim_dir,
