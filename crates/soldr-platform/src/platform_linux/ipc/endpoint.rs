@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 /// Return a process-unique local-socket endpoint.
 pub fn ephemeral(prefix: &str) -> String {
     std::env::temp_dir()
-        .join(format!("{prefix}-{}-{}.sock", std::process::id(), ephemeral_nonce()))
+        .join(format!(
+            "{prefix}-{}-{}.sock",
+            std::process::id(),
+            ephemeral_nonce()
+        ))
         .display()
         .to_string()
 }
@@ -28,9 +32,7 @@ pub fn machine_runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(format!("/tmp/soldr-{}", unsafe { libc::getuid() }))
-        })
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/soldr-{}", unsafe { libc::getuid() })))
 }
 
 /// True when the filesystem hosting `path` is known to reject or fail to

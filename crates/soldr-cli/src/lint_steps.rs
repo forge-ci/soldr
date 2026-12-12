@@ -588,21 +588,7 @@ async fn run_cargo_step(
     Ok(code)
 }
 
-/// Extract the `--target <value>` (either spelling) argument from a cargo
-/// invocation's argv, if present.
-pub(crate) fn target_arg_value(args: &[String]) -> Option<String> {
-    let mut index = 0;
-    while index < args.len() {
-        if let Some(value) = args[index].strip_prefix("--target=") {
-            return Some(value.to_string());
-        }
-        if args[index] == "--target" {
-            return args.get(index + 1).cloned();
-        }
-        index += 1;
-    }
-    None
-}
+pub(crate) use soldr_core::cargo_args::target_arg_value;
 
 /// Label of the in-place format pass `soldr lint` runs before the `fmt`
 /// check when it may fix (soldr#4006).

@@ -65,7 +65,11 @@ pub async fn open_pipe_with_retry(path: &Path) -> io::Result<PipeOpen> {
 /// on a tokio worker thread (see [`run_in_pipe_worker`]), so there is
 /// no sync stream to hand back. Present so the facade surface is
 /// uniform; callers reach it only when the host is not Windows.
-pub fn connect_unix(_path: &Path, _read_timeout: Duration, _write_timeout: Duration) -> io::Result<BoxedSyncStream> {
+pub fn connect_unix(
+    _path: &Path,
+    _read_timeout: Duration,
+    _write_timeout: Duration,
+) -> io::Result<BoxedSyncStream> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "sync Unix-stream connect is not supported on Windows",

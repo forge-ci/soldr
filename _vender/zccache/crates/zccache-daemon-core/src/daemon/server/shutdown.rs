@@ -61,6 +61,18 @@ async fn drain(
     save_metadata(state).await;
     save_compiler_hashes(state).await;
     save_system_includes(state).await;
+    let kv_cache_dir = state.cache_dir.clone();
+    let kv_sync = state.checkpoint_sync.load(Ordering::Acquire);
+    if let Err(error) = kernal_api::async_engine::launch_blocking(move || {
+        super::rustc::flush_and_close_rust_library_metadata(kv_cache_dir.as_path(), kv_sync);
+    })
+    .await
+    {
+        tracing::warn!(
+            %error,
+            "shutdown: failed to join fjall rust_lib_meta_v1 close task"
+        );
+    }
     state
         .record_checkpoint_files()
         .map_err(|_| ShutdownError::Persistence)?;

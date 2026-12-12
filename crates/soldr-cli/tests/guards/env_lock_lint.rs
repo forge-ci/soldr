@@ -176,7 +176,7 @@ const PRODUCTION_ENV_WRITERS: &[(&str, &str)] = &[
         "prepend_path_dirs_to_env rewrites PATH for the child process",
     ),
     (
-        "crates/soldr-cli/src/msvc_host.rs",
+        "crates/soldr-cli-build/src/msvc_host.rs",
         "exports the discovered MSVC environment (PATH/INCLUDE/LIB) for the build",
     ),
     (
