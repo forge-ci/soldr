@@ -867,7 +867,9 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
         status = (
             "n/a "
             if _not_applicable(result)
-            else "ok  " if result.code == 0 else "FAIL"
+            else "ok  "
+            if result.code == 0
+            else "FAIL"
         )
         print(f"{status} {result.seconds:6.1f}s  {check.name}", flush=True)
         if _not_applicable(result):
