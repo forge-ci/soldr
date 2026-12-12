@@ -37,6 +37,9 @@ fn sample_maintenance_status(
         pep517_targets: ComponentOutcome::default(),
         pep517_wheels: ComponentOutcome::default(),
         trash: ComponentOutcome::default(),
+        cargo_targets: ComponentOutcome::default(),
+        dylint_libraries: ComponentOutcome::default(),
+        retired_versions: ComponentOutcome::default(),
         workspace_targets: ComponentOutcome {
             items_removed: u64::from(workspace_reclaimed > 0),
             bytes_reclaimed: workspace_reclaimed,
