@@ -244,7 +244,10 @@ commit-hash: 0123456789abcdef0123456789abcdef01234567\ncommit-date: 2026-08-14\n
 host: x86_64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 21.1.0\n";
     let proxy = crate::hash::hash_bytes(b"rustup proxy binary");
     let real = crate::hash::hash_bytes(b"toolchain rustc binary");
-    assert_eq!(rustc_vv_identity(report, proxy), rustc_vv_identity(report, real));
+    assert_eq!(
+        rustc_vv_identity(report, proxy),
+        rustc_vv_identity(report, real)
+    );
     // A different released build is a different identity.
     let other = String::from_utf8_lossy(report).replace("0123456789abcdef", "fedcba9876543210");
     assert_ne!(
