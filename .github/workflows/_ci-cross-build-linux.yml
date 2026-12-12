@@ -259,7 +259,7 @@ jobs:
       # lane's target-specific compiler/SDK setup and passes the real
       # target/profile shape.
       - name: Setup soldr build cache (Rust toolchain only)
-        uses: zackees/setup-soldr@383e5e87026bad632af3b74fae78157397480292
+        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -556,7 +556,7 @@ jobs:
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
-        uses: zackees/setup-soldr/cook@383e5e87026bad632af3b74fae78157397480292
+        uses: zackees/setup-soldr/cook@1f2b0781aaf83302aa0754780804c9cdfd79dc57
         with:
           cache: ${{ (inputs.target == 'x86_64-pc-windows-gnu' || inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-pc-windows-msvc' || inputs.target == 'x86_64-pc-windows-msvc' || inputs.target == 'aarch64-unknown-linux-gnu') && 'true' || 'false' }}
           # soldr#3019: fatal on `main`, a warning on pull requests.

@@ -234,10 +234,9 @@ jobs:
       # 0.9.16 (zccache 1.13.22) against a 1.14.14 store was 0 HIT / 381 MISS
       # on every run, a 139 s step. tests/test_bootstrap_zccache_pin.py fails
       # when Cargo.toml's zccache pin moves without this declaration.
-      # bootstrap-embeds-zccache: 1.15.28
-      # bootstrap-zccache-pending: 1.15.29
+      # bootstrap-embeds-zccache: 1.15.29
       - name: Setup pinned soldr toolchain
-        uses: zackees/setup-soldr@383e5e87026bad632af3b74fae78157397480292
+        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -942,13 +941,17 @@ jobs:
       # run saves a fresh generation; `check_cache_budget.py --prune`
       # supersedes the older ones. Sits after the scrub so no lock, socket or
       # pid file from the just-stopped daemon is archived.
+      # soldr#4805: stage prunes zccache version trees other than the
+      # Cargo.toml pin and reports staged=false when no live tree remains, so
+      # a generation carrying only dead versions is never saved.
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
         if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' }}
+        id: zccache_unit_stage
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Tier-2 zccache object store (soldr#3102)
-        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' }}
+        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.host_ci_cache_stop.outcome == 'success' && steps.zccache_unit_stage.outputs.staged == 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-actions-cache/zccache-daemon-state
