@@ -69,7 +69,7 @@ soldr-maturin = ["wheel"]
 # `cargo` shim on PATH finds no rust-toolchain.toml and refuses to pick a
 # toolchain. Name this repo's pin explicitly; a guard in
 # tests/test_install_soldr_maturin.py keeps it equal to rust-toolchain.toml.
-soldr-maturin = { RUSTUP_TOOLCHAIN = "1.98.1" }
+soldr-maturin = { RUSTUP_TOOLCHAIN = "nightly-2026-08-15" }
 
 [tool.maturin]
 manifest-path = "crates/soldr-cli/Cargo.toml"

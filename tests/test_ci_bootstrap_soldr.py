@@ -23,7 +23,7 @@ def test_source_bootstrap_drivers_use_soldr() -> None:
                 if "setup-soldr@" in str(previous.get("uses", ""))
             )
             config = setup["with"]
-            assert str(config["toolchain"]) == "1.98.1"
+            assert str(config["toolchain"]) == "nightly-2026-08-15"
             for key in (
                 "cache",
                 "build-cache",

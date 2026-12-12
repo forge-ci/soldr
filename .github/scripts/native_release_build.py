@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 
-TOOLCHAIN = "1.98.1"
+TOOLCHAIN = "nightly-2026-08-15"
 
 
 def cargo_command(driver: Path, *args: str) -> list[str]:

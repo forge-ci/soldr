@@ -209,7 +209,7 @@ Anything not registered falls through the generic External subcommand, which res
   compatibility names and do not replace the embedded service on the normal
   path. To deliberately test an external compiler wrapper, set
   `SOLDR_RUSTC_WRAPPER=/path/to/zccache` (or another wrapper) explicitly.
-- **The Dylint nightly is declared by the lint library, never derived** (soldr#2945): `dylints/soldr_dylints/rust-toolchain.toml` names the channel, which is the only one for which a `dylint-driver` is published. Do not infer it from the project's stable pin — lint libraries link `rustc-dev` and track the compiler API, so the right nightly is routinely several minor versions ahead of stable (today: stable `1.98.1`, lints `nightly-2026-08-15`). soldr used to derive it from stable and then demand a driver for the derived value, which made `soldr dylint` fail on **every** host while CI stayed green — because CI runs `soldr ci-test`, which read the manifests, and nothing in CI ran `soldr dylint`. **A green CI lane only proves the verb CI runs.** When a tool has more than one entry point, check that they resolve their inputs through one implementation, or expect them to drift.
+- **The Dylint nightly is declared by the lint library, never derived** (soldr#2945): `dylints/soldr_dylints/rust-toolchain.toml` names the channel, which is the only one for which a `dylint-driver` is published. Do not infer it from the project's stable pin — lint libraries link `rustc-dev` and track the compiler API, so the right nightly is routinely several minor versions ahead of stable (before soldr#4777: stable `1.98.1`, lints `nightly-2026-08-15`; the root pin now writes the same nightly literal). soldr used to derive it from stable and then demand a driver for the derived value, which made `soldr dylint` fail on **every** host while CI stayed green — because CI runs `soldr ci-test`, which read the manifests, and nothing in CI ran `soldr dylint`. **A green CI lane only proves the verb CI runs.** When a tool has more than one entry point, check that they resolve their inputs through one implementation, or expect them to drift.
 - **Rustup follows the toolchain, Cargo storage follows the host** (soldr#1799/#1768/#4402): `binaries::apply_resolved_toolchain_homes` activates Soldr's managed `RUSTUP_HOME` only for binaries inside the managed toolchain homes. Normal builds share `~/.cargo` across host and managed toolchains. An explicit `CARGO_HOME` or a project-local `.cargo/bin` takes precedence. Cargo reads project `.cargo/config.toml` through its standard config search. Build logs record the toolchain's `home_origin` beside the resolved binary. `.github/scripts/check_toolchain_homes.py` verifies managed origin claims.
 - **All Rust toolchain commands go through soldr**: `cargo`, `rustup`, `rustc`, `rustfmt`, `clippy-driver`, `cargo-clippy`, `cargo-fmt`, `rustdoc`, `rust-gdb`, `rust-lldb`, and `rust-analyzer` must be invoked as `soldr <tool> ...` (or `uv run soldr <tool> ...`). This includes invocations with leading env-var assignments — `RUSTUP_TOOLCHAIN=... cargo build` is the same policy violation as `cargo build`. clud enforces this in agent shell tools (see Dogfooding below — the in-repo hook is no longer the enforcement point); the helper script `bench/build_local_zccache.sh` and any documented workflow must follow the same rule. Env-vars prefixed before `soldr` are fine — the policy is about routing the tool, not forbidding env overrides.
 
@@ -506,22 +506,30 @@ comparison. That is too fragile a mechanism for finding this class.
 
 ## Toolchain
 
-- Rust 1.98.1 (rust-toolchain.toml), edition 2021, MSRV 1.98
-  (`[workspace.package].rust-version`). The MSRV and the pinned toolchain are
+- Rust `nightly-2026-08-15` (rust-toolchain.toml; `rustc 1.99.0-nightly`),
+  edition 2021, MSRV 1.98 (`[workspace.package].rust-version`). **One pinned
+  dated nightly runs every daily lane** -- build, Clippy, Dylint, `ci-test` and
+  release (soldr#4777, owner policy soldr#4772: soldr is an `app`, so it runs
+  no stable-rustc check). The root pin and
+  `dylints/soldr_dylints/rust-toolchain.toml` are two literal declarations of
+  the same channel, never derived from each other;
+  `tests/test_single_daily_toolchain.py` checks they agree and that every
+  hard-coded copy (workflow `toolchain:` inputs, release/wheel scripts,
+  `pyproject.toml`) matches. The MSRV and the pinned toolchain are
   the same compiler train — soldr does not support building on an older
   compiler, so "will this still build on the MSRV?" is never a reason to avoid
   a newer std API. Guarded by
   `crates/soldr-cli/tests/guards/msrv_doc_matches_manifest.rs`.
-- **The MSRV names a train, never a patch release** (soldr#3305). `soldr
-  ci-test` compiles this workspace with *two* compilers: the stable pin, and
-  the dated nightly that `dylints/soldr_dylints/rust-toolchain.toml` declares. A dated
+- **The MSRV names a train, never a patch release** (soldr#3305). Before
+  soldr#4777, `soldr ci-test` compiled this workspace with *two* compilers: a
+  stable pin and the dated nightly that `dylints/soldr_dylints/rust-toolchain.toml`
+  declares; now both are the same dated nightly. A dated
   nightly reports the `.0` release of its train (`nightly-2026-05-28` is
   `1.98.0-nightly`), so `rust-version = "1.98.1"` makes Cargo refuse to build
   under it — `error: rustc 1.98.0-nightly is not supported`. Two components
   (`"1.98"`) mean `>=1.98.0`, which both compilers satisfy. Nothing local
-  catches a patch-level MSRV: the nightly's rustc version is recorded nowhere
-  in-tree, and `cargo build`, clippy and the whole test suite all run under the
-  stable pin, so it fails only in the Linux `ci-test` lane.
+  catches a patch-level MSRV directly, so `tests/test_single_daily_toolchain.py`
+  asserts `rust-version` keeps two components.
 - Python >=3.10 (for PyPI distribution via Maturin)
 - uv for Python dependency management
 - Workspace dependencies shared in root `Cargo.toml`
