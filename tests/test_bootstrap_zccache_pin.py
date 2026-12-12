@@ -25,8 +25,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -165,6 +168,82 @@ def _latest_release_tag() -> str | None:
     return None
 
 
+GITHUB_REMOTE_RE = re.compile(
+    r"(?:github\.com[:/])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?$"
+)
+
+
+def _github_repo_slug(remote_url: str | None = None) -> str | None:
+    """Resolve `owner/repo` from `GITHUB_REPOSITORY` or git `origin`."""
+    if remote_url is None:
+        env_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        if "/" in env_repo:
+            return env_repo
+        remote = run_captured(
+            ["git", "remote", "get-url", "origin"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if remote.returncode != 0 or not isinstance(remote.stdout, str):
+            return None
+        remote_url = remote.stdout.strip()
+    match = GITHUB_REMOTE_RE.search(remote_url)
+    return match.group(1) if match else None
+
+
+def _is_published_release_tag(
+    tag: str,
+    *,
+    repo: str | None = None,
+    token: str | None = None,
+) -> bool:
+    """Return False only when GitHub confirms `tag` is NOT a published release.
+
+    `release_publish.py ensure-tag` pushes `refs/tags/vX.Y.Z` before creating
+    and publishing the draft release. If publishing has not completed yet, the
+    tag exists in git while the release is still a draft and cannot be consumed
+    by `setup-soldr`. GitHub's `/releases/tags/{tag}` endpoint returns 404 for
+    unpublished/draft releases and 200 with `draft: false` once published.
+    Any network, auth, or API error fails closed (returns True) so offline or
+    degraded runs never silently weaken the `#4443` guard.
+    """
+    slug = repo if repo is not None else _github_repo_slug()
+    if not slug:
+        return True
+    auth_token = (
+        token
+        if token is not None
+        else (
+            os.environ.get("GITHUB_TOKEN", "").strip()
+            or os.environ.get("GH_TOKEN", "").strip()
+        )
+    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "soldr-test-bootstrap-zccache-pin",
+    }
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{slug}/releases/tags/{tag}",
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        return True
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return True
+    if not isinstance(payload, dict):
+        return True
+    return not bool(payload.get("draft", False))
+
+
 def test_bootstrap_declares_the_workspace_zccache() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     cargo = (REPO_ROOT / WORKSPACE_MANIFEST).read_text(encoding="utf-8")
@@ -173,7 +252,11 @@ def test_bootstrap_declares_the_workspace_zccache() -> None:
     workspace = workspace_zccache(cargo)
     latest_tag = _latest_release_tag()
     latest_tag_zccache = _tag_zccache_version(latest_tag) if latest_tag else None
-    already_shipped = latest_tag_zccache == workspace
+    already_shipped = (
+        latest_tag is not None
+        and latest_tag_zccache == workspace
+        and (pending is None or _is_published_release_tag(latest_tag))
+    )
     assert bootstrap_matches_workspace(
         declared,
         pending,
@@ -318,3 +401,80 @@ def test_runtime_bootstrap_checker_rejects_version_skew_and_accepts_match(
     )
     assert code_ext == 1
     assert "external" in err_ext.getvalue()
+
+
+def test_github_repo_slug_parses_https_and_ssh_remotes() -> None:
+    assert (
+        _github_repo_slug("https://github.com/forge-ci/soldr.git") == "forge-ci/soldr"
+    )
+    assert _github_repo_slug("https://github.com/forge-ci/soldr") == "forge-ci/soldr"
+    assert _github_repo_slug("git@github.com:forge-ci/soldr.git") == "forge-ci/soldr"
+    assert _github_repo_slug("file:///tmp/local-repo") is None
+
+
+def test_is_published_release_tag_handles_published_draft_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from email.message import Message
+
+    class _FakeResponse:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    seen_auth: list[str | None] = []
+
+    def fake_published(
+        req: urllib.request.Request, timeout: float = 0
+    ) -> _FakeResponse:
+        assert timeout > 0
+        seen_auth.append(req.get_header("Authorization"))
+        return _FakeResponse(json.dumps({"draft": False}).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_published)
+    assert (
+        _is_published_release_tag("v0.9.65", repo="forge-ci/soldr", token="tok") is True
+    )
+    assert seen_auth == ["Bearer tok"]
+
+    def fake_draft(_req: urllib.request.Request, timeout: float = 0) -> _FakeResponse:
+        assert timeout > 0
+        return _FakeResponse(json.dumps({"draft": True}).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_draft)
+    assert (
+        _is_published_release_tag("v0.9.67", repo="forge-ci/soldr", token="") is False
+    )
+
+    def fake_404(req: urllib.request.Request, timeout: float = 0) -> _FakeResponse:
+        assert timeout > 0
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", Message(), None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_404)
+    assert (
+        _is_published_release_tag("v0.9.67", repo="forge-ci/soldr", token="") is False
+    )
+
+    def fake_502(req: urllib.request.Request, timeout: float = 0) -> _FakeResponse:
+        assert timeout > 0
+        raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", Message(), None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_502)
+    assert _is_published_release_tag("v0.9.67", repo="forge-ci/soldr", token="") is True
+
+    def fake_network_error(
+        _req: urllib.request.Request, timeout: float = 0
+    ) -> _FakeResponse:
+        assert timeout > 0
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_network_error)
+    assert _is_published_release_tag("v0.9.67", repo="forge-ci/soldr", token="") is True
