@@ -426,6 +426,7 @@ pub(crate) mod toolchain_dir_name;
 pub mod toolchain_doctor;
 pub mod toolchain_ensure;
 mod toolchain_funnel;
+mod toolchain_homes_cmd;
 pub mod toolchain_link;
 pub(crate) mod toolchain_lower;
 mod toolchain_lower_cache;

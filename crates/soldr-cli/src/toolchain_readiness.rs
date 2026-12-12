@@ -243,12 +243,23 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
 /// The homes to search for an installed toolchain, for this process.
 pub(crate) fn rustup_home_search() -> Result<RustupHomeSearch, SoldrError> {
     let paths = SoldrPaths::new()?;
-    Ok(RustupHomeSearch::resolve(
-        &ToolchainEnv::from_process(),
+    let env = ToolchainEnv::from_process();
+    let search = RustupHomeSearch::resolve(
+        &env,
         &paths,
         std::env::current_dir().ok().as_deref(),
         crate::core::user_home_dir().ok().as_deref(),
-    ))
+    );
+    // soldr#4843: a home that is a file can never work; say so here rather
+    // than let rustup fail three layers down.
+    let cargo_home = ToolchainHomes::provision(&env, &paths).cargo_home.value;
+    let problems = crate::core::toolchain_homes::HomeProblems::inspect(&env, &search, &cargo_home);
+    if let Some(error) = problems.errors.first() {
+        return Err(SoldrError::Other(format!(
+            "{error}. Point it at a directory, or unset it."
+        )));
+    }
+    Ok(search)
 }
 
 /// The first home in `search` that holds a usable `channel` (shallow check),

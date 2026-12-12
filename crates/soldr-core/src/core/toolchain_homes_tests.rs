@@ -234,3 +234,44 @@ fn rustup_home_search_by_environment() {
     assert_eq!(empty.install, managed);
     assert_eq!(empty.candidates.len(), 2);
 }
+
+/// soldr#4843: a home that is a file is fatal; a missing home is fine;
+/// empty and conflicting variables warn.
+#[test]
+fn home_problems_by_configuration() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let inspect = |env: &ToolchainEnv| {
+        let search = RustupHomeSearch::resolve(env, &paths, None, None);
+        let cargo = ToolchainHomes::provision(env, &paths).cargo_home.value;
+        HomeProblems::inspect(env, &search, &cargo)
+    };
+
+    // Nothing set, nothing exists yet: no problems.
+    assert_eq!(inspect(&ToolchainEnv::default()), HomeProblems::default());
+
+    let file = temp.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    let as_file = inspect(&env(file.to_str(), None));
+    assert_eq!(as_file.errors.len(), 1, "{as_file:?}");
+    assert!(as_file.errors[0].contains("not a directory"));
+
+    let missing = temp.path().join("not-yet");
+    assert_eq!(
+        inspect(&env(missing.to_str(), None)).errors,
+        Vec::<String>::new()
+    );
+
+    let empty = inspect(&env(Some(""), Some("")));
+    assert_eq!(empty.warnings.len(), 2, "{empty:?}");
+
+    let conflict = inspect(&ToolchainEnv {
+        rustup_home: Some("/caller/rustup".into()),
+        lower: Some("/lower".into()),
+        ..ToolchainEnv::default()
+    });
+    assert!(conflict
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("only")));
+}
