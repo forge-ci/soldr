@@ -211,7 +211,7 @@ pub(crate) fn reinstall_rust_std(channel: &str, triple: &str) -> Result<(), Sold
     ]);
     crate::apply_implicit_toolchain_homes(&mut remove);
     // A failed removal is not fatal: the component may already be gone.
-    let _ = crate::toolchain::run_toolchain_command(
+    let _ = crate::toolchain_funnel::run_mutation(
         &mut remove,
         &format!("rustup component remove rust-std-{triple} --toolchain {channel}"),
     )?;
