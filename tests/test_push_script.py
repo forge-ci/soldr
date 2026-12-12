@@ -223,7 +223,8 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     assert int(cross_env.cargo_build_jobs) >= 2
 
 
-def test_push_rust_lint_batches_linux_clippy_and_keeps_dylint_separate(monkeypatch):
+def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
+    """soldr#4779: Linux cross targets share one Clippy and one Dylint run."""
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
     runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
     host = "x86_64-unknown-linux-gnu"
@@ -234,7 +235,9 @@ def test_push_rust_lint_batches_linux_clippy_and_keeps_dylint_separate(monkeypat
         ("clippy", host),
         ("clippy", "linux-batch"),
         ("clippy", darwin),
-        *(("dylint", target) for target in (host, *linux, darwin)),
+        ("dylint", host),
+        ("dylint", "linux-batch"),
+        ("dylint", darwin),
     ]
     batch = plan[1]
     assert batch.batch_targets == linux
@@ -247,6 +250,43 @@ def test_push_rust_lint_batches_linux_clippy_and_keeps_dylint_separate(monkeypat
         "-D",
         "warnings",
     )
+    dylint_batch = plan[4]
+    assert dylint_batch.batch_targets == linux
+    separator = dylint_batch.command.index("--")
+    assert dylint_batch.command[:separator] == ("soldr", "cargo", "dylint", "--all")
+    assert dylint_batch.command[separator + 1 :] == (
+        "--workspace",
+        "--all-targets",
+        "--target",
+        linux[0],
+        "--target",
+        linux[1],
+    )
+    # Every declared target is still covered by exactly one Dylint check.
+    covered = [
+        target
+        for check in plan
+        if check.tool == "dylint"
+        for target in (check.batch_targets or (check.target,))
+    ]
+    assert sorted(covered) == sorted((host, *linux, darwin))
+
+
+def test_a_skipped_cross_dylint_also_skips_the_linux_dylint_batch(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    linux = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+    plan = runner.select_checks(
+        [host, *linux], host, ROOT, ["crates/soldr-cli/src/lint_steps.rs"]
+    )
+    assert [(c.tool, c.target) for c in plan.checks] == [
+        ("clippy", host),
+        ("clippy", "linux-batch"),
+        ("dylint", host),
+    ]
+    assert plan.skipped_count == 1
 
 
 def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
@@ -272,3 +312,28 @@ def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
     assert result.returncode == 101
     assert cancelled.is_set()
     assert f"Clippy unproven: {', '.join(targets)}" in capsys.readouterr().out
+
+
+def test_failed_dylint_batch_reports_every_member_unproven(monkeypatch, capsys):
+    import subprocess
+    import threading
+
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    targets = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl")
+    batch = next(
+        check
+        for check in runner.rust_lint_commands([host, *targets], host)
+        if check.batch_targets and check.tool == "dylint"
+    )
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 101),
+    )
+    result = runner._run_one(
+        batch, host, ROOT, 2, {}, threading.Event(), threading.Lock()
+    )
+    assert result.returncode == 101
+    assert f"Dylint unproven: {', '.join(targets)}" in capsys.readouterr().out

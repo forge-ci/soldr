@@ -463,7 +463,10 @@ pub(crate) async fn prepare_cargo_invocation(
         }
         targets = crate::dylint_target::requested_targets_for_cargo(&args)?;
     }
-    if targets.len() > 1 && crate::cargo_front_door::first_cargo_subcommand(&args) == Some("clippy")
+    if targets.len() > 1
+        && clippy_batch::batches_multiple_targets(crate::cargo_front_door::first_cargo_subcommand(
+            &args,
+        ))
     {
         let paths = SoldrPaths::new()?;
         let feature_args = cargo_feature_flags(&args);
@@ -471,7 +474,7 @@ pub(crate) async fn prepare_cargo_invocation(
         for target in &targets {
             if !clippy_batch::supports_clippy_batch_target(target) {
                 return Err(SoldrError::Other(format!(
-                    "cannot prepare {target} in a shared Clippy environment"
+                    "cannot prepare {target} in a shared multi-target lint environment"
                 )));
             }
             preps.push(prepare_target_with_scope(&paths, target, &feature_args, true).await?);

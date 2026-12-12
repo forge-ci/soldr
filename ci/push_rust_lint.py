@@ -80,13 +80,16 @@ def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]
             yield RustLintCheck(
                 "clippy", target, (*clippy, "--target", target, *deny_warnings)
             )
-    for target in (host, *cross):
-        target_flags = () if target == host else ("--target", target)
-        yield RustLintCheck(
-            "dylint",
-            target,
-            ("soldr", "cargo", "dylint", "--all", "--", *scope, *target_flags),
-        )
+    dylint = ("soldr", "cargo", "dylint", "--all", "--", *scope)
+    yield RustLintCheck("dylint", host, dylint)
+    if len(linux) > 1:
+        # soldr#4779: Dylint forwards every `--target` to one `cargo check`,
+        # so the Linux cross targets share host proc-macros and build scripts.
+        batch_flags = tuple(arg for target in linux for arg in ("--target", target))
+        yield RustLintCheck("dylint", "linux-batch", (*dylint, *batch_flags), linux)
+    for target in cross:
+        if len(linux) <= 1 or target not in linux:
+            yield RustLintCheck("dylint", target, (*dylint, "--target", target))
 
 
 def select_checks(
@@ -210,7 +213,10 @@ def _run_one(
         cancel.set()
     with print_lock:
         if status and check.batch_targets:
-            print(f"Clippy unproven: {', '.join(check.batch_targets)}", flush=True)
+            print(
+                f"{check.tool.capitalize()} unproven: {', '.join(check.batch_targets)}",
+                flush=True,
+            )
         if status and text:
             sys.stdout.write(text)
             if not text.endswith("\n"):
@@ -385,7 +391,10 @@ def _run_serial(checks: tuple[RustLintCheck, ...]) -> int:
         )
         if status:
             if check.batch_targets:
-                print(f"Clippy unproven: {', '.join(check.batch_targets)}", flush=True)
+                print(
+                    f"{check.tool.capitalize()} unproven: {', '.join(check.batch_targets)}",
+                    flush=True,
+                )
             return status
     return 0
 

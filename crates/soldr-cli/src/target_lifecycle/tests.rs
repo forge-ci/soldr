@@ -673,6 +673,34 @@ fn cross_dylint_requires_the_same_target_prep_as_clippy() {
     )));
 }
 
+// soldr#4779: a multi-target Dylint batch must prepare every requested Linux
+// target into the shared environment, exactly like a Clippy batch. Before
+// this, only Clippy batched and Dylint silently prepared its first target.
+#[test]
+fn multi_target_dylint_batches_every_target_like_clippy() {
+    use super::clippy_batch::{batches_multiple_targets, supports_clippy_batch_target};
+    assert!(batches_multiple_targets(Some("clippy")));
+    assert!(batches_multiple_targets(Some("dylint")));
+    for other in [Some("build"), Some("check"), Some("test"), None] {
+        assert!(!batches_multiple_targets(other), "{other:?}");
+    }
+    let args: Vec<String> = "dylint --all -- --workspace --target aarch64-unknown-linux-gnu \
+         --target x86_64-unknown-linux-musl"
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        crate::cargo_front_door::first_cargo_subcommand(&args),
+        Some("dylint")
+    );
+    let targets = crate::dylint_target::requested_targets_for_cargo(&args).unwrap();
+    assert_eq!(
+        targets,
+        ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+    );
+    assert!(targets.iter().all(|t| supports_clippy_batch_target(t)));
+}
+
 // soldr#4056: cargo-dylint builds its lint library for the host with no
 // `--target`; a Darwin prep promoted into `CARGO_ENCODED_RUSTFLAGS` handed
 // `-C link-arg=--target=arm64-apple-darwin` to host build-script links. The
