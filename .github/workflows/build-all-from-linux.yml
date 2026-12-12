@@ -95,6 +95,10 @@ jobs:
 
       # Rust std for the cross target. (This is the rust toolchain, not
       # a cross C toolchain — soldr provisions the latter itself.)
+      # Kept as a rust-install action (soldr#4846): this lane's driver is the
+      # previous released soldr from PyPI, and the toolchain, target and
+      # components must land in one fresh install (#2703) that does not
+      # depend on that older soldr's own install path.
       - name: Install Rust toolchain + cross target
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:

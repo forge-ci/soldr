@@ -310,12 +310,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain + target
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: nightly-2026-08-15
-          targets: ${{ matrix.target }}
-
       # LLVM toolchain (clang-cl / lld-link / llvm-lib) is auto-bootstrapped
       # by soldr's cargo front door for *-pc-windows-msvc xwin lanes — see
       # `fetch::ensure_llvm_toolchain` + `prepare_xwin_env` in
@@ -341,6 +335,14 @@ jobs:
           chmod +x "$RUNNER_TEMP/soldr-bin/soldr"
           echo "$RUNNER_TEMP/soldr-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/soldr-bin/soldr" --version
+
+      # soldr#4846: the pinned toolchain and the cross target's Rust std come
+      # from soldr, into the rustup home the build reads.
+      - name: Install pinned Rust toolchain
+        run: soldr toolchain prepare
+
+      - name: Add Rust target
+        run: soldr rustup target add "${{ matrix.target }}"
 
       - name: Verify zstd present
         run: zstd --version | head -n1

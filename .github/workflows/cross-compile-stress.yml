@@ -103,12 +103,6 @@ jobs:
       # Rust std for the cross target. soldr provisions the C cross toolchain
       # (sysroots, compiler, linker) itself — that machinery is what this sweep
       # stresses — so there is deliberately NO host apt/brew cross toolchain.
-      - name: Install Rust toolchain + cross target
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: nightly-2026-08-15
-          targets: ${{ matrix.target }}
-
       # The pinned soldr that drives the cross-build (self-provisions the
       # toolchain). SHA + version kept in step with every other build lane; the
       # setup-soldr pin guards assert both stay current.
@@ -119,6 +113,13 @@ jobs:
           cook-delta: false
           toolchain: nightly-2026-08-15
           cache: false
+
+      # soldr#4846: the Rust std for the cross target, added by soldr to the
+      # same rustup home the build reads (a separate rust-install action put
+      # it in the runner's home instead, soldr#2822).
+      - name: Add Rust target
+        shell: bash
+        run: soldr rustup target add "${{ matrix.target }}"
 
       # continue-on-error: a red cross-build is a finding here, not an abort.
       # The record step below turns the outcome into a result row regardless.

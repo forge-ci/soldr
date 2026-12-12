@@ -85,6 +85,8 @@ jobs:
         with:
           submodules: recursive
 
+      # Bootstrap (soldr#4846): this job builds soldr from source before any
+      # soldr exists in it, so soldr cannot install the toolchain here.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
