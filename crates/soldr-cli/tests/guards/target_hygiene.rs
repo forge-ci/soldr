@@ -11,11 +11,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::common;
+
 const OS_BINDINGS: &[&str] = &["libc", "windows-sys"];
 const OS_BINDING_OWNERS: &[&str] = &["soldr-platform"];
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    common::workspace_root()
 }
 
 fn parse(text: &str) -> toml::Value {
