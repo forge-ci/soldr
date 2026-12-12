@@ -175,6 +175,16 @@ fn host_triple_for_llvm() -> Option<&'static str> {
     }
 }
 
+/// The compiled-in `(url, sha256)` pin of the managed LLVM bundle for
+/// `triple`, or `None` when the table has no row for it (toolchain asset
+/// enumeration).
+pub(super) fn managed_pin_for(triple: &str) -> Option<(&'static str, &'static str)> {
+    LLVM_ASSETS
+        .iter()
+        .find(|(t, _)| *t == triple)
+        .map(|(_, asset)| (asset.url, asset.sha256))
+}
+
 /// Does this host have a managed LLVM asset?
 pub(super) fn host_has_managed_llvm() -> bool {
     host_llvm_asset().is_some()

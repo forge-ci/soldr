@@ -292,35 +292,66 @@ async fn resolve_plan_inner(
         return Ok(plan.with_provenance(requested.provenance));
     }
     let paths = crate::core::SoldrPaths::new()?;
-    let bytes = crate::fetch::fetch_verified_catalogue_asset(
-        &paths,
-        "zackees",
-        "soldr-toolchain",
-        "assets",
-        MAP_ASSET,
-    )
-    .await?;
     let plan = if let Some(channel) = requested.channel.as_deref().filter(|c| is_dated_nightly(c)) {
-        let plan = match select_explicit_from_map(&bytes, channel) {
-            Ok(plan) => plan,
-            Err(map_error) => {
-                if let Some(plan) = plan_from_installed_explicit_nightly(channel)? {
-                    plan
-                } else if install_explicit_if_unmapped {
-                    install_and_observe_explicit_nightly(channel)?
-                } else {
-                    return Err(map_error);
-                }
-            }
-        };
-        plan.with_provenance(requested.provenance)
+        // The channel is already named, so the version map is only an
+        // identity shortcut: a catalogue that lacks the map (or is
+        // unreachable) must not block a lint library that declares its own
+        // nightly (soldr#2945).
+        let map = crate::fetch::fetch_verified_catalogue_asset(
+            &paths,
+            "zackees",
+            "soldr-toolchain",
+            "assets",
+            MAP_ASSET,
+        )
+        .await;
+        plan_for_declared_nightly(
+            channel,
+            map,
+            plan_from_installed_explicit_nightly,
+            install_explicit_if_unmapped.then_some(install_and_observe_explicit_nightly),
+        )?
+        .with_provenance(requested.provenance)
     } else {
+        let bytes = crate::fetch::fetch_verified_catalogue_asset(
+            &paths,
+            "zackees",
+            "soldr-toolchain",
+            "assets",
+            MAP_ASSET,
+        )
+        .await?;
         // No tier named a nightly outright, so the channel that comes back is
         // the map's own choice, whatever the Rust version was derived from.
         let version = requested_rust_version(requested.channel.as_deref())?;
         select_from_map(&bytes, &version)?.with_provenance(ChannelProvenance::VersionMap)
     };
     Ok(plan)
+}
+
+/// Resolve the identity of a nightly the precedence chain already named.
+///
+/// The map is consulted first because it avoids a rustc probe, but a missing
+/// or unreachable map is tolerated: the installed toolchain (or, when allowed,
+/// a fresh install) answers instead. The map error is surfaced only when
+/// neither fallback can.
+fn plan_for_declared_nightly(
+    channel: &str,
+    map: Result<Vec<u8>, SoldrError>,
+    installed: impl FnOnce(&str) -> Result<Option<DylintToolchainPlan>, SoldrError>,
+    install: Option<impl FnOnce(&str) -> Result<DylintToolchainPlan, SoldrError>>,
+) -> Result<DylintToolchainPlan, SoldrError> {
+    let map_error = match map.and_then(|bytes| select_explicit_from_map(&bytes, channel)) {
+        Ok(plan) => return Ok(plan),
+        Err(error) => error,
+    };
+    if let Some(plan) = installed(channel)? {
+        return Ok(plan);
+    }
+    match install {
+        Some(install) => install(channel),
+        None => Err(map_error),
+    }
 }
 
 /// Reuse the compiler identity the environment already carries, but only when

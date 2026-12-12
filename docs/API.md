@@ -1780,6 +1780,8 @@ soldr toolchain ensure    # bootstrap rustup if missing, run `prepare`, smoke-ve
 soldr toolchain ensure --json  # same, but emit a stable JSON payload (schema_version: 1)
 soldr toolchain link --shim-dir <path> [--json] [--force]  # write PATH shim files (issue #407 Phase 3)
 soldr toolchain doctor [--json]   # run env-detection probes (musl-cc, shared target/) (issue #407 Phase 4)
+soldr toolchain assets [--json] [--host linux-x86_64] [--target T]... [--all-targets]   # list catalogued assets (gh-runner#972)
+soldr toolchain materialize --root DIR [--assets FILE] [--json] [--target T]... [--all-targets]   # install them into DIR
 ```
 
 `prepare` runs, in order:
@@ -2000,6 +2002,29 @@ Notes on the schema:
 - `link` never adds the shim directory to the caller's `PATH` — that
   is the caller's responsibility (e.g. setup-soldr emits a GitHub
   Actions `addPath` call after consuming the JSON).
+
+#### `soldr toolchain assets` / `soldr toolchain materialize`
+
+Build a read-only `SOLDR_TOOLCHAIN_LOWER` image (forge-ci/gh-runner#972).
+
+`assets` lists, offline and from the compiled-in pins, the catalogued assets a
+`linux-x86_64` host fetches: `asset`, `version`, `target` (null for host
+tools), `install_rel_path` (relative to the soldr root: `bin/...` or
+`sdk/...`), `stamp` (the completion marker inside it), and `url` / `sha256`
+where the pin is compiled in (LLVM, xwin, reld; catalogue bundles carry the
+URL only, their sha256 comes from the catalogue). `--json` prints
+`{"schema_version":1,"host":...,"assets":[...]}`. Default targets are
+`x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`; `--target` replaces
+them and `--all-targets` adds every known target. apple-sdk, swift and the
+Darwin toolchain are not listed.
+
+`materialize --root DIR` installs those assets through the normal installers
+(`ensure_*`), so stamps, case aliases and layout match what a job writes under
+its own root: `<DIR>/bin/...`, `<DIR>/sdk/...`, exactly what the lower lookup
+accepts. It needs network, and refuses to run with `SOLDR_TOOLCHAIN_LOWER`,
+`SOLDR_LLVM_DIR` or `SOLDR_RELD_BIN` set. `--assets FILE` (an array, or the
+`assets --json` output) narrows the install; it can only select entries that
+are in soldr's own list, never name a new URL.
 
 #### `soldr toolchain doctor`
 
