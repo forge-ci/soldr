@@ -100,8 +100,6 @@ use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 use crate::daemon::db::{Event, EventKind};
 use kernal_api::log::tracing;
 
-#[cfg(test)]
-use crate::daemon::db;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -329,7 +327,7 @@ fn write_build_log_with_history(
 }
 
 #[cfg(test)]
-pub(crate) fn write_build_log_with_history_for_test(
+fn write_build_log_with_history_for_test(
     request: &BuildLogRequest<'_>,
     events: &[Event],
 ) -> Result<PathBuf, SoldrError> {
@@ -395,7 +393,7 @@ struct BuildLogDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BuildMeta {
+pub struct BuildMeta {
     target: String,
     profile: String,
     debug: bool,
@@ -477,7 +475,7 @@ struct Totals {
 /// newline (`\n`) becomes a numeric character reference (`&#xNN;`) so
 /// the output stays well-formed even if a crate name or cwd path
 /// somehow embeds one.
-pub(crate) fn xml_escape_attr(s: &str) -> String {
+pub fn xml_escape_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -895,7 +893,7 @@ fn build_link_step(events: &[Event]) -> LinkStep {
 /// Derive `[profile.*]`-driven build metadata from the invoked argv and
 /// the target `Cargo.toml`. RUSTFLAGS / `CARGO_PROFILE_*` env overrides
 /// are intentionally out of scope for v1 — see the module doc.
-pub(crate) fn derive_build_meta(args: &[String], cwd: &Path) -> BuildMeta {
+pub fn derive_build_meta(args: &[String], cwd: &Path) -> BuildMeta {
     let profile = derive_profile(args);
     let target = derive_target(args, cwd);
 

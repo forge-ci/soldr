@@ -1,0 +1,22 @@
+[package]
+name = "soldr-cli-diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Build logs, cache health and CLI process diagnostics"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+soldr-cache = { path = "../soldr-cache" }
+soldr-core = { path = "../soldr-core" }
+soldr-daemon = { path = "../soldr-daemon" }
+soldr-platform = { path = "../soldr-platform" }
+toml = { workspace = true }
+kernal-api = { workspace = true, features = ["log-tracing"] }
+
+[lints]
+workspace = true

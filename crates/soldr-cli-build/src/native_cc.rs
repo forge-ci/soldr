@@ -56,7 +56,7 @@ use std::path::Path;
 /// (or `false` / `off` / `no`) skips this module; rustc-side zccache caching
 /// stays on. Truthy values (`1`, `true`, `yes`, any other non-empty string)
 /// keep the default-on behaviour.
-pub(crate) const NATIVE_CACHE_ENV_VAR: &str = "SOLDR_NATIVE_CACHE";
+pub const NATIVE_CACHE_ENV_VAR: &str = "SOLDR_NATIVE_CACHE";
 
 /// cc-rs honors this list to recognize wrapper-style compilers without a
 /// hardcoded match against its built-in known-wrapper set. Setting it
@@ -76,7 +76,7 @@ const KNOWN_WRAPPERS: &[&str] = &["zccache", "zccache-soldr", "sccache", "ccache
 /// wraps user-set values but leaves unset vars alone (Windows
 /// default); `UserDisabled` skips everything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NativeCacheDecision {
+pub enum NativeCacheDecision {
     /// Inject wrapping for set + unset compiler env vars.
     Inject,
     /// Inject wrapping only when the user already set the env var —
@@ -89,7 +89,7 @@ pub(crate) enum NativeCacheDecision {
 
 /// Compute the decision for the current process. Pure: only inspects
 /// the env var and the compile-time host platform.
-pub(crate) fn native_cache_decision() -> NativeCacheDecision {
+pub fn native_cache_decision() -> NativeCacheDecision {
     if env_is_falsy(std::env::var_os(NATIVE_CACHE_ENV_VAR).as_deref()) {
         return NativeCacheDecision::UserDisabled;
     }
@@ -160,7 +160,7 @@ fn env_is_falsy(value: Option<&OsStr>) -> bool {
 /// `target` is the active cargo build target (`x86_64-unknown-linux-gnu`,
 /// etc.) when known; passed through to discover target-specific
 /// `CC_<triple>` / `CXX_<triple>` values cc-rs honors.
-pub(crate) fn inject_native_cache_env(
+pub fn inject_native_cache_env(
     cargo: &mut std::process::Command,
     wrapper_shim: &Path,
     target: Option<&str>,

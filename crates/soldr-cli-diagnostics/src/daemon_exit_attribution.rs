@@ -12,19 +12,19 @@ const LAST_REAPED_EXIT_FILE: &str = "last-reaped-exit.json";
 const ATTRIBUTION_MAX_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DaemonExitSummary {
-    pub(crate) pid: u32,
-    pub(crate) route: String,
-    pub(crate) exit_code: Option<i32>,
-    pub(crate) signal: Option<i32>,
-    pub(crate) signal_name: Option<String>,
-    pub(crate) summary: String,
+pub struct DaemonExitSummary {
+    pub pid: u32,
+    pub route: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub signal_name: Option<String>,
+    pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) watchdog_cause: Option<String>,
-    pub(crate) unix_ms: u64,
+    pub watchdog_cause: Option<String>,
+    pub unix_ms: u64,
 }
 
-pub(crate) fn last_exit_path(paths: &SoldrPaths) -> PathBuf {
+pub fn last_exit_path(paths: &SoldrPaths) -> PathBuf {
     crate::cache_lib::soldr_daemon_dir(paths).join(LAST_REAPED_EXIT_FILE)
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn last_exit_path(paths: &SoldrPaths) -> PathBuf {
 /// `running-process` returns `0` on clean exit, negative `-sig` (or
 /// shell-style `128 + sig`) when terminated by a Unix signal, and positive
 /// non-zero exit codes otherwise.
-pub(crate) fn describe_wait_code(code: i32) -> (Option<i32>, Option<i32>, Option<String>, String) {
+pub fn describe_wait_code(code: i32) -> (Option<i32>, Option<i32>, Option<String>, String) {
     let signal = if code < 0 {
         code.checked_neg()
     } else if (129..=192).contains(&code) {
@@ -68,7 +68,7 @@ fn known_signal_name(signal: i32) -> Option<&'static str> {
 
 /// Inspect the tail of `daemon-spawn.log` for a recent zccache lock-watchdog
 /// diagnostic line so an aborted daemon's watchdog cause is surfaced.
-pub(crate) fn extract_watchdog_cause(log_path: &Path) -> Option<String> {
+pub fn extract_watchdog_cause(log_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(log_path).ok()?;
     text.lines()
         .rev()
@@ -83,7 +83,7 @@ pub(crate) fn extract_watchdog_cause(log_path: &Path) -> Option<String> {
 
 /// Record an abnormal daemon child exit (signal or non-zero exit code) under
 /// `<root>/cache/soldr-daemon/last-reaped-exit.json`.
-pub(crate) fn record_reaped_exit(
+pub fn record_reaped_exit(
     paths: &SoldrPaths,
     route: &str,
     pid: u32,
@@ -118,11 +118,11 @@ pub(crate) fn record_reaped_exit(
 
 /// Read a recent abnormal daemon exit matching `route`, if recorded within
 /// [`ATTRIBUTION_MAX_AGE`].
-pub(crate) fn recent_abnormal_exit(paths: &SoldrPaths, route: &str) -> Option<DaemonExitSummary> {
+pub fn recent_abnormal_exit(paths: &SoldrPaths, route: &str) -> Option<DaemonExitSummary> {
     recent_abnormal_exit_at(paths, route, now_unix_ms())
 }
 
-pub(crate) fn recent_abnormal_exit_at(
+pub fn recent_abnormal_exit_at(
     paths: &SoldrPaths,
     route: &str,
     now_ms: u64,

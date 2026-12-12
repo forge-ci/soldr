@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 /// A running executable that shadows a managed `.exe` sibling.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShimShadowing {
+pub struct ShimShadowing {
     /// The extensionless file that wins on `PATH`.
     pub running: PathBuf,
     /// The installer-managed `.exe` beside it.
@@ -40,7 +40,7 @@ pub(crate) struct ShimShadowing {
 /// and on every platform. Only an extensionless path can shadow, because
 /// that is the whole mechanism: a file with an extension is not what a shell
 /// picks up for bare `soldr`.
-pub(crate) fn shadowed_sibling_path(current: &Path) -> Option<PathBuf> {
+pub fn shadowed_sibling_path(current: &Path) -> Option<PathBuf> {
     if current.extension().is_some() {
         return None;
     }
@@ -58,7 +58,7 @@ pub(crate) fn shadowed_sibling_path(current: &Path) -> Option<PathBuf> {
 /// so a matching pair is the healthy steady state and must not be reported).
 /// A content hash would be more precise but this runs against a 33 MB binary
 /// and the length check separates the states we care about.
-pub(crate) fn detect_shadowing_at(current: &Path) -> Option<ShimShadowing> {
+pub fn detect_shadowing_at(current: &Path) -> Option<ShimShadowing> {
     let installed = shadowed_sibling_path(current)?;
     let running_len = std::fs::metadata(current).ok()?.len();
     let installed_len = std::fs::metadata(&installed).ok()?.len();
@@ -72,13 +72,13 @@ pub(crate) fn detect_shadowing_at(current: &Path) -> Option<ShimShadowing> {
 }
 
 /// [`detect_shadowing_at`] against the running executable.
-pub(crate) fn detect_shadowing() -> Option<ShimShadowing> {
+pub fn detect_shadowing() -> Option<ShimShadowing> {
     detect_shadowing_at(&std::env::current_exe().ok()?)
 }
 
 /// Operator-facing explanation. Separate from the printer so tests can
 /// assert the wording without capturing stdout.
-pub(crate) fn shadowing_report(found: &ShimShadowing) -> String {
+pub fn shadowing_report(found: &ShimShadowing) -> String {
     format!(
         "  status:    SHADOWED -- the soldr you are running is not the installed one\n\
          \x20 running:   {}\n\
@@ -98,7 +98,7 @@ pub(crate) fn shadowing_report(found: &ShimShadowing) -> String {
 
 /// Outcome of an explicit [`remove_shadowing_at`] request.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RemovalOutcome {
+pub enum RemovalOutcome {
     /// Nothing was shadowing; nothing to do.
     NothingToDo,
     /// The shadowing file was deleted outright.
@@ -139,7 +139,7 @@ pub(crate) enum RemovalOutcome {
 /// back to renaming. A failure at both is reported rather than swallowed,
 /// because a silent no-op would leave the user believing they had fixed a
 /// machine that is still broken.
-pub(crate) fn remove_shadowing_at(current: &Path) -> RemovalOutcome {
+pub fn remove_shadowing_at(current: &Path) -> RemovalOutcome {
     let Some(found) = detect_shadowing_at(current) else {
         return RemovalOutcome::NothingToDo;
     };
@@ -176,7 +176,7 @@ fn disused_name_for(path: &Path) -> PathBuf {
 
 /// Operator-facing text for a [`RemovalOutcome`]. Split from the printer so
 /// the wording is assertable without capturing stdout.
-pub(crate) fn removal_report(outcome: &RemovalOutcome) -> String {
+pub fn removal_report(outcome: &RemovalOutcome) -> String {
     match outcome {
         RemovalOutcome::NothingToDo => {
             "  status:    ok (nothing shadowing the installed soldr; nothing removed)".to_string()
@@ -210,7 +210,7 @@ pub(crate) fn removal_report(outcome: &RemovalOutcome) -> String {
 }
 
 /// Print the `shim hygiene:` section for an explicit removal request.
-pub(crate) fn print_shim_removal_section() {
+pub fn print_shim_removal_section() {
     println!();
     println!("shim hygiene:");
     let outcome = match std::env::current_exe() {
@@ -233,7 +233,7 @@ pub(crate) fn print_shim_removal_section() {
 /// Pure path logic. An older version's directory that sits *after* this
 /// version's shims is harmless and not reported; when this version's directory
 /// is absent, every versioned shim directory is reported.
-pub(crate) fn stale_versioned_shim_dirs(entries: &[PathBuf], current_shims: &Path) -> Vec<PathBuf> {
+pub fn stale_versioned_shim_dirs(entries: &[PathBuf], current_shims: &Path) -> Vec<PathBuf> {
     let mut stale = Vec::new();
     for entry in entries {
         if entry == current_shims {
@@ -278,7 +278,7 @@ fn stale_shims_report(stale: &[PathBuf], current_shims: &Path) -> Option<String>
 }
 
 /// Print the `shim hygiene:` doctor section.
-pub(crate) fn print_shim_hygiene_section() {
+pub fn print_shim_hygiene_section() {
     println!();
     println!("shim hygiene:");
     match detect_shadowing() {

@@ -23,19 +23,19 @@ use serde::{Deserialize, Serialize};
 
 #[path = "attest_snapshot_cli.rs"]
 mod cli;
-pub(super) use cli::maybe_freeze_worker_target;
-pub(crate) use cli::{run_cli, SnapshotArgs, SnapshotCommand};
+pub use cli::maybe_freeze_worker_target;
+pub use cli::{run_cli, SnapshotArgs, SnapshotCommand};
 
-pub(crate) const SNAPSHOT_STORE_ENV: &str = "SOLDR_ATTEST_SNAPSHOT_STORE";
-pub(crate) const DELTA_LAYER_MARKER: &str = ".soldr-delta-layer.json";
-pub(crate) const DEFAULT_MAX_DELTA_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
+pub const SNAPSHOT_STORE_ENV: &str = "SOLDR_ATTEST_SNAPSHOT_STORE";
+pub const DELTA_LAYER_MARKER: &str = ".soldr-delta-layer.json";
+pub const DEFAULT_MAX_DELTA_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 const KEY_DOMAIN: &str = "soldr-attest-snapshot-key-v1";
 const COMPAT_DOMAIN: &str = "soldr-attest-snapshot-compat-v1";
 
 /// Storage backend used to materialize immutable base layers and `delta-layer-1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SnapshotBackend {
+pub enum SnapshotBackend {
     Auto,
     Btrfs,
     Reflink,
@@ -43,7 +43,7 @@ pub(crate) enum SnapshotBackend {
 }
 
 impl SnapshotBackend {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Btrfs => "btrfs",
@@ -52,7 +52,7 @@ impl SnapshotBackend {
         }
     }
 
-    pub(crate) fn parse_stored(value: &str) -> Self {
+    pub fn parse_stored(value: &str) -> Self {
         match value {
             "btrfs" => Self::Btrfs,
             "reflink" => Self::Reflink,
@@ -63,26 +63,26 @@ impl SnapshotBackend {
 
 /// Canonical content-addressing key for an attestation base snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SnapshotKey {
-    pub(crate) repo: String,
-    pub(crate) tree_hash: String,
-    pub(crate) toolchain_hash: String,
-    pub(crate) target_triple: String,
-    pub(crate) feature_set: BTreeSet<String>,
-    pub(crate) lockfile_hash: String,
+pub struct SnapshotKey {
+    pub repo: String,
+    pub tree_hash: String,
+    pub toolchain_hash: String,
+    pub target_triple: String,
+    pub feature_set: BTreeSet<String>,
+    pub lockfile_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dylint_driver_abi: Option<String>,
+    pub dylint_driver_abi: Option<String>,
     #[serde(default)]
-    pub(crate) codegen_env: BTreeMap<String, String>,
+    pub codegen_env: BTreeMap<String, String>,
 }
 
 impl SnapshotKey {
-    pub(crate) fn normalized_repo(&self) -> String {
+    pub fn normalized_repo(&self) -> String {
         self.repo.trim().to_ascii_lowercase()
     }
 
     /// Deterministic SHA-256 over the full key including `tree_hash`.
-    pub(crate) fn key_id(&self) -> io::Result<String> {
+    pub fn key_id(&self) -> io::Result<String> {
         let canonical = serde_json::to_vec(&serde_json::json!({
             "repo": self.normalized_repo(),
             "tree_hash": self.tree_hash,
@@ -103,7 +103,7 @@ impl SnapshotKey {
 
     /// Deterministic SHA-256 over compatibility dimensions (excluding `tree_hash`).
     /// Descendant commits can only share a base snapshot with identical `compat_key`.
-    pub(crate) fn compat_key(&self) -> io::Result<String> {
+    pub fn compat_key(&self) -> io::Result<String> {
         let canonical = serde_json::to_vec(&serde_json::json!({
             "repo": self.normalized_repo(),
             "toolchain_hash": self.toolchain_hash,
@@ -123,95 +123,95 @@ impl SnapshotKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ManifestEntry {
-    pub(crate) size: u64,
-    pub(crate) sha256: String,
+pub struct ManifestEntry {
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SnapshotRecord {
-    pub(crate) key_id: String,
-    pub(crate) compat_key: String,
-    pub(crate) repo: String,
-    pub(crate) branch: String,
-    pub(crate) tree_hash: String,
-    pub(crate) toolchain_hash: String,
-    pub(crate) target_triple: String,
-    pub(crate) lockfile_hash: String,
-    pub(crate) created_unix_ms: u64,
-    pub(crate) last_used_unix_ms: u64,
-    pub(crate) total_bytes: u64,
-    pub(crate) file_count: u64,
-    pub(crate) backend: SnapshotBackend,
-    pub(crate) path: PathBuf,
+pub struct SnapshotRecord {
+    pub key_id: String,
+    pub compat_key: String,
+    pub repo: String,
+    pub branch: String,
+    pub tree_hash: String,
+    pub toolchain_hash: String,
+    pub target_triple: String,
+    pub lockfile_hash: String,
+    pub created_unix_ms: u64,
+    pub last_used_unix_ms: u64,
+    pub total_bytes: u64,
+    pub file_count: u64,
+    pub backend: SnapshotBackend,
+    pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) superseded_by: Option<String>,
+    pub superseded_by: Option<String>,
 }
 
 /// Marker stored inside a checked-out CI job target dir recording its flat
 /// `delta-layer-1` binding (depth is always 1; deltas never stack).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DeltaLayerMarker {
-    pub(crate) schema_version: u32,
-    pub(crate) depth: u8,
-    pub(crate) base_snapshot_key: String,
-    pub(crate) base_compat_key: String,
-    pub(crate) base_tree_hash: String,
-    pub(crate) base_repo: String,
-    pub(crate) base_branch: String,
-    pub(crate) base_file_count: u64,
-    pub(crate) base_total_bytes: u64,
-    pub(crate) max_delta_bytes: u64,
-    pub(crate) backend: SnapshotBackend,
-    pub(crate) base_manifest: BTreeMap<String, ManifestEntry>,
+pub struct DeltaLayerMarker {
+    pub schema_version: u32,
+    pub depth: u8,
+    pub base_snapshot_key: String,
+    pub base_compat_key: String,
+    pub base_tree_hash: String,
+    pub base_repo: String,
+    pub base_branch: String,
+    pub base_file_count: u64,
+    pub base_total_bytes: u64,
+    pub max_delta_bytes: u64,
+    pub backend: SnapshotBackend,
+    pub base_manifest: BTreeMap<String, ManifestEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum MatchKind {
+pub enum MatchKind {
     ExactHead,
     NearestAncestor { distance: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ResolvedSnapshot {
-    pub(crate) match_kind: MatchKind,
-    pub(crate) record: SnapshotRecord,
+pub struct ResolvedSnapshot {
+    pub match_kind: MatchKind,
+    pub record: SnapshotRecord,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct DeltaStatus {
-    pub(crate) depth: u8,
-    pub(crate) base_snapshot_key: String,
-    pub(crate) base_tree_hash: String,
-    pub(crate) reused_files: u64,
-    pub(crate) reused_bytes: u64,
-    pub(crate) delta_files: u64,
-    pub(crate) delta_bytes: u64,
-    pub(crate) deleted_files: u64,
-    pub(crate) warm_start_hit_rate: f64,
-    pub(crate) max_delta_bytes: u64,
-    pub(crate) delta_exceeds_threshold: bool,
-    pub(crate) superseded_by: Option<String>,
-    pub(crate) needs_rebase: bool,
+pub struct DeltaStatus {
+    pub depth: u8,
+    pub base_snapshot_key: String,
+    pub base_tree_hash: String,
+    pub reused_files: u64,
+    pub reused_bytes: u64,
+    pub delta_files: u64,
+    pub delta_bytes: u64,
+    pub deleted_files: u64,
+    pub warm_start_hit_rate: f64,
+    pub max_delta_bytes: u64,
+    pub delta_exceeds_threshold: bool,
+    pub superseded_by: Option<String>,
+    pub needs_rebase: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct GcReport {
-    pub(crate) evicted_superseded: Vec<String>,
-    pub(crate) evicted_lru: Vec<String>,
-    pub(crate) reclaimed_bytes: u64,
-    pub(crate) remaining_snapshots: usize,
-    pub(crate) remaining_bytes: u64,
+pub struct GcReport {
+    pub evicted_superseded: Vec<String>,
+    pub evicted_lru: Vec<String>,
+    pub reclaimed_bytes: u64,
+    pub remaining_snapshots: usize,
+    pub remaining_bytes: u64,
 }
 
 /// Content-addressed store of immutable attestation base snapshots.
-pub(crate) struct SnapshotStore {
+pub struct SnapshotStore {
     root: PathBuf,
 }
 
 impl SnapshotStore {
-    pub(crate) fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         fs::create_dir_all(root.join("bases"))?;
         fs::create_dir_all(root.join("manifests"))?;
@@ -273,7 +273,7 @@ impl SnapshotStore {
     /// itself carried a `delta-layer-1` marker, that marker is stripped so deltas
     /// never stack. Marks older snapshots on the same `(repo, branch, compat_key)`
     /// as superseded by this snapshot.
-    pub(crate) fn freeze(
+    pub fn freeze(
         &self,
         source_target_dir: &Path,
         key: &SnapshotKey,
@@ -373,7 +373,7 @@ impl SnapshotStore {
     /// Resolve the exact head snapshot or nearest attested ancestor matching
     /// `key.compat_key()`. `ancestors` must be ordered nearest-first starting
     /// with `HEAD^{tree}`.
-    pub(crate) fn resolve_base(
+    pub fn resolve_base(
         &self,
         key: &SnapshotKey,
         ancestors: &[String],
@@ -416,7 +416,7 @@ impl SnapshotStore {
 
     /// Materialize a writable `delta-layer-1` working target directory directly
     /// from an immutable base snapshot. Never stacks deltas.
-    pub(crate) fn checkout_delta_layer_1(
+    pub fn checkout_delta_layer_1(
         &self,
         key_id: &str,
         dest_target_dir: &Path,
@@ -472,7 +472,7 @@ impl SnapshotStore {
 
     /// Measure warm-start reuse and exclusive delta bytes for a checked-out
     /// `delta-layer-1` target directory, and indicate whether rebase is needed.
-    pub(crate) fn measure_delta(
+    pub fn measure_delta(
         &self,
         dest_target_dir: &Path,
         override_max_delta_bytes: Option<u64>,
@@ -531,7 +531,7 @@ impl SnapshotStore {
     /// Garbage-collect snapshots: evict branch-superseded snapshots first, then
     /// evict remaining snapshots in LRU order until both count and byte budgets
     /// are satisfied.
-    pub(crate) fn gc(&self, max_snapshots: usize, max_bytes: u64) -> io::Result<GcReport> {
+    pub fn gc(&self, max_snapshots: usize, max_bytes: u64) -> io::Result<GcReport> {
         let mut all = self.list(None)?;
         let mut evicted_superseded = Vec::new();
         let mut evicted_lru = Vec::new();
@@ -573,7 +573,7 @@ impl SnapshotStore {
         })
     }
 
-    pub(crate) fn list(&self, repo_filter: Option<&str>) -> io::Result<Vec<SnapshotRecord>> {
+    pub fn list(&self, repo_filter: Option<&str>) -> io::Result<Vec<SnapshotRecord>> {
         let conn = self.db()?;
         let mut out = Vec::new();
         if let Some(repo) = repo_filter {
@@ -610,7 +610,7 @@ impl SnapshotStore {
         Ok(out)
     }
 
-    pub(crate) fn get_by_key(&self, key_id: &str) -> io::Result<Option<SnapshotRecord>> {
+    pub fn get_by_key(&self, key_id: &str) -> io::Result<Option<SnapshotRecord>> {
         let conn = self.db()?;
         conn.query_row(
             "SELECT key_id, compat_key, repo, branch, tree_hash, toolchain_hash,

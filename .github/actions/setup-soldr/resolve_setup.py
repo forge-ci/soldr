@@ -320,7 +320,7 @@ def main() -> None:
         build_cache_key = f"{build_cache_key}-{sanitized_suffix}"
 
     # Native compiler cache policy (issue #311). Default-on at the action
-    # level mirrors the runtime default-on in `soldr-cli/src/native_cc.rs`.
+    # level mirrors the runtime default-on in `soldr-cli-build/src/native_cc.rs`.
     # When the input is explicitly false, write SOLDR_NATIVE_CACHE=0 to
     # GITHUB_ENV so every later `soldr cargo ...` step in the job skips
     # CC / CXX wrapping. When true, we don't write the env var: the

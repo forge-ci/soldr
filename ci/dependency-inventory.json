@@ -39,6 +39,28 @@
       "windows-sys",
       "zccache"
     ],
+    "soldr-cli-build": [
+      "semver",
+      "serde",
+      "thiserror",
+      "toml"
+    ],
+    "soldr-cli-diagnostics": [
+      "kernal-api",
+      "serde",
+      "serde_json",
+      "toml"
+    ],
+    "soldr-cli-remote": [
+      "clap",
+      "kernal-api",
+      "prost",
+      "running-process",
+      "rusqlite",
+      "serde",
+      "serde_json",
+      "zccache"
+    ],
     "soldr-core": [
       "kernal-api",
       "libc",

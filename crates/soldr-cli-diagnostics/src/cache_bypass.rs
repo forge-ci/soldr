@@ -24,11 +24,11 @@ use crate::core::{SoldrConfig, SoldrPaths};
 const BYPASS_LOG_FILENAME: &str = "cache-bypasses.jsonl";
 
 /// Maximum recent entries surfaced in `soldr status`.
-pub(crate) const STATUS_RECENT_LIMIT: usize = 5;
+pub const STATUS_RECENT_LIMIT: usize = 5;
 
 /// One recorded cache-bypass session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct BypassEntry {
+pub struct BypassEntry {
     pub ts_ms: u64,
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,19 +39,19 @@ pub(crate) struct BypassEntry {
 
 /// Rollup of cache-bypass sessions surfaced in `soldr status`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct BypassRollup {
+pub struct BypassRollup {
     pub total: usize,
     pub recent: Vec<BypassEntry>,
 }
 
 /// Path to `<root>/logs/cache-bypasses.jsonl`.
 #[must_use]
-pub(crate) fn bypass_log_path(paths: &SoldrPaths) -> PathBuf {
+pub fn bypass_log_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join("logs").join(BYPASS_LOG_FILENAME)
 }
 
 /// Resolve the compile-slot budget that governs a `ZCCACHE_DISABLE=1` run.
-pub(crate) fn resolve_bypass_slot_budget(paths: &SoldrPaths) -> ResolvedJobs {
+pub fn resolve_bypass_slot_budget(paths: &SoldrPaths) -> ResolvedJobs {
     let config_limit = SoldrConfig::load(&paths.config_file)
         .ok()
         .and_then(|c| c.jobs.max_parallel_compiles);
@@ -66,10 +66,7 @@ pub(crate) fn resolve_bypass_slot_budget(paths: &SoldrPaths) -> ResolvedJobs {
 /// - Positive integer `n <= max_slots` -> `None` (caller's tighter cap stands).
 /// - Non-numeric / invalid value -> `None` (let Cargo report the syntax error).
 #[must_use]
-pub(crate) fn capped_cargo_build_jobs_env(
-    existing_env: Option<&str>,
-    max_slots: usize,
-) -> Option<usize> {
+pub fn capped_cargo_build_jobs_env(existing_env: Option<&str>, max_slots: usize) -> Option<usize> {
     let max_slots = max_slots.max(1);
     match existing_env.map(str::trim).filter(|raw| !raw.is_empty()) {
         None => Some(max_slots),
@@ -83,7 +80,7 @@ pub(crate) fn capped_cargo_build_jobs_env(
 /// Rewrite any explicit `-j N` / `--jobs N` / `-jN` / `--jobs=N` before `--`
 /// whose numeric value exceeds `max_slots` down to `max_slots`.
 #[must_use]
-pub(crate) fn cap_cargo_jobs_args(args: &[String], max_slots: usize) -> Vec<String> {
+pub fn cap_cargo_jobs_args(args: &[String], max_slots: usize) -> Vec<String> {
     let max_slots = max_slots.max(1);
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
@@ -145,7 +142,7 @@ pub(crate) fn cap_cargo_jobs_args(args: &[String], max_slots: usize) -> Vec<Stri
 
 /// Format the one-line warning emitted on stderr when `ZCCACHE_DISABLE=1` is set.
 #[must_use]
-pub(crate) fn format_bypass_warning(budget: ResolvedJobs, capped: bool) -> String {
+pub fn format_bypass_warning(budget: ResolvedJobs, capped: bool) -> String {
     if capped {
         format!(
             "soldr warning: ZCCACHE_DISABLE=1 bypasses the compile cache; \
@@ -161,7 +158,7 @@ pub(crate) fn format_bypass_warning(budget: ResolvedJobs, capped: bool) -> Strin
 
 /// Apply the concurrency cap, emit the one-line visibility warning, and record
 /// the bypass session for `soldr status`.
-pub(crate) fn enforce_and_record_zccache_disable(
+pub fn enforce_and_record_zccache_disable(
     command: &mut std::process::Command,
     paths: &SoldrPaths,
     subcommand: Option<&str>,
@@ -188,7 +185,7 @@ pub(crate) fn enforce_and_record_zccache_disable(
 
 /// Append one JSONL bypass event. Best-effort: callers ignore errors so logging
 /// can never fail a build.
-pub(crate) fn record_bypass(
+pub fn record_bypass(
     path: &Path,
     reason: &str,
     subcommand: Option<&str>,
@@ -218,7 +215,7 @@ pub(crate) fn record_bypass(
 
 /// Parse the bypass JSONL into a rollup. Pure and tolerant of corrupt lines.
 #[must_use]
-pub(crate) fn summarize(jsonl: &str, max_recent: usize) -> BypassRollup {
+pub fn summarize(jsonl: &str, max_recent: usize) -> BypassRollup {
     let mut entries = Vec::new();
     for line in jsonl.lines() {
         let line = line.trim();
@@ -263,7 +260,7 @@ pub(crate) fn summarize(jsonl: &str, max_recent: usize) -> BypassRollup {
 
 /// Collect the bypass rollup for `soldr status`.
 #[must_use]
-pub(crate) fn collect(paths: &SoldrPaths, max_recent: usize) -> BypassRollup {
+pub fn collect(paths: &SoldrPaths, max_recent: usize) -> BypassRollup {
     let path = bypass_log_path(paths);
     match std::fs::read_to_string(&path) {
         Ok(text) => summarize(&text, max_recent),
@@ -273,7 +270,7 @@ pub(crate) fn collect(paths: &SoldrPaths, max_recent: usize) -> BypassRollup {
 
 /// Render the human `soldr status` section for recorded cache bypasses.
 #[must_use]
-pub(crate) fn render_section(rollup: &BypassRollup) -> Vec<String> {
+pub fn render_section(rollup: &BypassRollup) -> Vec<String> {
     if rollup.total == 0 {
         return vec!["cache bypasses: none recorded".to_string()];
     }
@@ -292,7 +289,7 @@ pub(crate) fn render_section(rollup: &BypassRollup) -> Vec<String> {
 }
 
 /// Print the `soldr status` cache-bypass section.
-pub(crate) fn print_section(rollup: &BypassRollup) {
+pub fn print_section(rollup: &BypassRollup) {
     for line in render_section(rollup) {
         println!("{line}");
     }

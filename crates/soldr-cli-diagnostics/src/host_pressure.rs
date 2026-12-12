@@ -33,10 +33,10 @@ use std::io::Write;
 /// The platform crate owns the classification: a Unix `ExitStatus::code`
 /// is a 0-255 wait status and can never collide with this value, so the
 /// check is harmless there and the tests run on every platform.
-pub(crate) const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142_u32 as i32;
+pub const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142_u32 as i32;
 
 /// True when `exit_code` is the process-initialization failure above.
-pub(crate) fn is_process_init_failure(exit_code: i32) -> bool {
+pub fn is_process_init_failure(exit_code: i32) -> bool {
     crate::platform::process::exit::is_init_failure(exit_code)
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn is_process_init_failure(exit_code: i32) -> bool {
 /// lead -- and then lists what to check. Asserting a cause the tool has not
 /// measured sends people to fix the wrong thing, which is the exact failure
 /// this module exists to prevent.
-pub(crate) fn process_init_failure_note(tool: &str) -> String {
+pub fn process_init_failure_note(tool: &str) -> String {
     format!(
         "soldr: {tool} exited 0x{:08X} (STATUS_DLL_INIT_FAILED) -- the OS refused to \
          initialize the process, so it died before running.\n\
@@ -89,11 +89,7 @@ pub(crate) fn process_init_failure_note(tool: &str) -> String {
 /// Returns whether the note fired, so callers can record it. Write failures
 /// are ignored: this is advisory output on an already-failing path and must
 /// never mask the original exit code.
-pub(crate) fn report_process_init_failure(
-    sink: &mut impl Write,
-    tool: &str,
-    exit_code: i32,
-) -> bool {
+pub fn report_process_init_failure(sink: &mut impl Write, tool: &str, exit_code: i32) -> bool {
     if !is_process_init_failure(exit_code) {
         return false;
     }
@@ -110,7 +106,7 @@ pub(crate) fn report_process_init_failure(
 /// *after* the fact, blind to the transient peak. The snapshot is best-effort:
 /// every probe yields `None` on failure and nothing here can change the
 /// already-set exit code.
-pub(crate) fn report_process_init_failure_to_stderr(tool: &str, exit_code: i32) -> bool {
+pub fn report_process_init_failure_to_stderr(tool: &str, exit_code: i32) -> bool {
     // soldr#2024: both direct-exec paths call this immediately after the
     // child ran with inherited stdio, which makes it the one place that
     // sees "a tool spoke for this invocation" without either caller
@@ -135,19 +131,19 @@ pub(crate) fn report_process_init_failure_to_stderr(tool: &str, exit_code: i32) 
 /// stay `None` so the module still compiles and unit-tests on the Linux dev
 /// harness.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct HostPressureSnapshot {
+pub struct HostPressureSnapshot {
     /// Build parallelism: `CARGO_BUILD_JOBS` if set and parseable, else
     /// [`std::thread::available_parallelism`].
-    pub(crate) jobs: Option<usize>,
+    pub jobs: Option<usize>,
     /// Total number of running processes on the host (Windows only).
-    pub(crate) total_processes: Option<u32>,
+    pub total_processes: Option<u32>,
     /// Of those, how many are compiler/toolchain-ish images
     /// (see [`is_compiler_image`]) (Windows only).
-    pub(crate) compiler_processes: Option<u32>,
+    pub compiler_processes: Option<u32>,
     /// System commit charge currently in use, in MiB (Windows only).
-    pub(crate) commit_used_mb: Option<u64>,
+    pub commit_used_mb: Option<u64>,
     /// System commit limit, in MiB (Windows only).
-    pub(crate) commit_limit_mb: Option<u64>,
+    pub commit_limit_mb: Option<u64>,
 }
 
 /// Resolve build parallelism the same way cargo/soldr would perceive it:

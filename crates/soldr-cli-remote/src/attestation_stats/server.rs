@@ -14,7 +14,7 @@ use super::{
 };
 
 #[derive(clap::Subcommand)]
-pub(crate) enum AttestationCommand {
+pub enum AttestationCommand {
     /// Serve durable remote-build statistics.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
@@ -23,7 +23,7 @@ pub(crate) enum AttestationCommand {
         database: PathBuf,
     },
     /// Freeze, resolve, check out (`delta-layer-1`), inspect, or GC attestation base snapshots (soldr#4498).
-    Snapshot(Box<crate::remote_build::attest_snapshot::SnapshotArgs>),
+    Snapshot(Box<crate::attest_snapshot::SnapshotArgs>),
 }
 
 struct Server {
@@ -58,12 +58,12 @@ impl Server {
     }
 }
 
-pub(crate) async fn run(command: AttestationCommand) -> io::Result<i32> {
+pub async fn run(command: AttestationCommand) -> io::Result<i32> {
     let AttestationCommand::Serve { listen, database } = command else {
         let AttestationCommand::Snapshot(args) = command else {
             unreachable!();
         };
-        return crate::remote_build::attest_snapshot::run_cli(*args);
+        return crate::attest_snapshot::run_cli(*args);
     };
     let read = credential("SOLDR_ATTESTATION_READ_TOKEN")?;
     let write = credential("SOLDR_ATTESTATION_WRITE_TOKEN")?;
