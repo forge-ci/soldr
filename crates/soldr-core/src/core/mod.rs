@@ -38,6 +38,7 @@ pub mod jobs;
 pub mod materialization_mode;
 mod paths;
 pub mod quiet;
+pub mod rustup_home_lock;
 /// soldr#4308 -- `SOLDR_SCOPE` and the read-only `SOLDR_TOOLCHAIN_LOWER`.
 pub mod scope;
 /// soldr#3098 -- staged-write / child-spawn exclusion (re-export of the
