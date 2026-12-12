@@ -527,12 +527,14 @@ pub(in crate::daemon::server) async fn complete_context(
         && rustc_args.target.is_none()
         && !rustc_args.emit_types.iter().any(|kind| kind == "metadata")
         && !super::library_inventory::candidate(compilation.output_file.as_path());
-    library_metadata::set_durable_dir(state.cache_dir.as_path());
     let state = Arc::clone(state);
     let target = rustc_args.target.clone();
     let probe_cwd = cwd.to_path_buf();
     let probe_env = super::super::compiler_spawn::rustup_probe_env(client_env);
     let resolved = kernal_api::async_engine::launch_blocking(move || {
+        // soldr#4763: initialize the durable metadata store on the blocking
+        // pool rather than on a Tokio async worker thread.
+        library_metadata::set_durable_dir(state.cache_dir.as_path());
         let files = state.cache_system.metadata();
         let probe = ProbeContext {
             probe_dir: state.depfile_tmpdir.as_path(),
