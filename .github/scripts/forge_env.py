@@ -842,8 +842,155 @@ def select(env: Mapping[str, str]) -> Path:
     return domain
 
 
-def _adopt_directory(source: Path, dest: Path) -> None:
-    """Atomically replace ``dest`` with ``source``, keeping ``dest`` a real dir."""
+# soldr#4805 (gh-runner#934): a restored tier-2 generation once carried a
+# 6.95 GiB dead `v1.15.26` tree next to the live version. The EXDEV copy
+# fallback below put all of it into an 8 GiB per-slot tmpfs and the job hit
+# ENOSPC. Version trees other than the live zccache versions (the workspace
+# pin and the version the setup-soldr bootstrap embeds) are pruned before
+# adopt and before save, and the copy is refused when it would take more than
+# this fraction of the destination's free space.
+ZCCACHE_VERSION_DIR = re.compile(r"^v\d+\.\d+\.\d+(?:[-+].*)?$")
+ZCCACHE_PIN = re.compile(
+    r'^zccache\s*=\s*\{[^}\n]*\bversion\s*=\s*"=?([0-9][^"]*)"', re.MULTILINE
+)
+# The bootstrap soldr that builds the workspace may embed an older zccache
+# while a pin bump is pending (soldr#4443); its tree is live too.
+BOOTSTRAP_ZCCACHE = re.compile(
+    r"^\s*# bootstrap-embeds-zccache: v?(\S+)$", re.MULTILINE
+)
+BUILD_AND_TEST_WORKFLOW = Path(".github/workflows/_build-and-test.yml")
+ZCCACHE_VERSION_ENV = "FORGE_ZCCACHE_VERSIONS"
+ADOPT_COPY_MAX_FREE_FRACTION = 0.5
+GIB = 1024**3
+
+
+def _first_match(path: Path, pattern: re.Pattern[str]) -> str | None:
+    try:
+        match = pattern.search(path.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    return match.group(1) if match else None
+
+
+def expected_zccache_versions(
+    env: Mapping[str, str], workspace: Path
+) -> tuple[str, ...]:
+    """The live zccache versions: env override, else Cargo pin + bootstrap's.
+
+    ``FORGE_ZCCACHE_VERSIONS`` is a comma-separated override. Otherwise the
+    workspace's exact ``zccache`` pin (what the source-built soldr embeds) and
+    the ``# bootstrap-embeds-zccache:`` declaration in ``_build-and-test.yml``
+    (what the setup-soldr bootstrap embeds). Empty means unknown: no pruning.
+    """
+    override = env.get(ZCCACHE_VERSION_ENV, "")
+    found = [item.strip().lstrip("v") for item in override.split(",")]
+    if not any(found):
+        found = [
+            _first_match(workspace / "Cargo.toml", ZCCACHE_PIN) or "",
+            _first_match(workspace / BUILD_AND_TEST_WORKFLOW, BOOTSTRAP_ZCCACHE) or "",
+        ]
+    return tuple(dict.fromkeys(item for item in found if item))
+
+
+def _is_live_version_dir(name: str, versions: Sequence[str]) -> bool:
+    for version in versions:
+        live = f"v{version}"
+        if name == live or name.startswith((f"{live}-", f"{live}+")):
+            return True
+    return False
+
+
+def prune_dead_zccache_versions(root: Path, versions: Sequence[str]) -> list[Path]:
+    """Remove every ``v<X.Y.Z>`` tree under ``root`` not named in ``versions``.
+
+    Same rule as ``measure_zccache_working_set.py --prune-dead-version-dirs``
+    but keyed on the expected version rather than atime, because nothing has
+    touched a freshly restored tree yet. Unversioned paths are kept.
+    """
+    pruned: list[Path] = []
+    if root.is_symlink() or not root.is_dir():
+        return pruned
+    for dirpath, dirnames, _filenames in os.walk(root):
+        keep: list[str] = []
+        for name in dirnames:
+            path = Path(dirpath) / name
+            if not ZCCACHE_VERSION_DIR.match(name) or path.is_symlink():
+                keep.append(name)
+                continue
+            if not _is_live_version_dir(name, versions):
+                _discard_tree(path)
+                pruned.append(path)
+        # Never descend into version trees: nested names are store content.
+        dirnames[:] = keep
+    return pruned
+
+
+def has_live_zccache_version(root: Path, versions: Sequence[str]) -> bool:
+    """True iff ``root`` holds a populated tree of any of ``versions``."""
+    if root.is_symlink() or not root.is_dir():
+        return False
+    for dirpath, dirnames, _filenames in os.walk(root):
+        for name in dirnames:
+            if _is_live_version_dir(name, versions) and _dir_is_populated(
+                Path(dirpath) / name
+            ):
+                return True
+        dirnames[:] = [n for n in dirnames if not ZCCACHE_VERSION_DIR.match(n)]
+    return False
+
+
+def _prune_report(root: Path, versions: Sequence[str], when: str) -> None:
+    pruned = prune_dead_zccache_versions(root, versions)
+    if pruned:
+        names = ", ".join(sorted({path.name for path in pruned}))
+        live = ", ".join(f"v{version}" for version in versions)
+        print(
+            f"forge_env: pruned dead zccache version trees {when} "
+            f"(live {live}): {names} (soldr#4805)"
+        )
+
+
+def tree_bytes(path: Path) -> int:
+    """Bytes a ``copytree`` of ``path`` writes (regular files, links not shared)."""
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path):
+        for name in filenames:
+            try:
+                info = (Path(dirpath) / name).lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def _free_bytes(path: Path) -> int:
+    probe_dir = path
+    while not probe_dir.exists() and probe_dir != probe_dir.parent:
+        probe_dir = probe_dir.parent
+    return shutil.disk_usage(probe_dir).free
+
+
+def _copy_fits(source: Path, dest: Path) -> bool:
+    """False (with a loud warning) when the copy would eat over half the free space."""
+    size = tree_bytes(source)
+    free = _free_bytes(dest.parent)
+    if size <= free * ADOPT_COPY_MAX_FREE_FRACTION:
+        return True
+    print(
+        f"::warning::forge_env: tier-2 restore {size / GIB:.2f} GiB > "
+        f"{int(ADOPT_COPY_MAX_FREE_FRACTION * 100)}% of free {free / GIB:.2f} GiB "
+        f"on {dest.parent}; starting cold (gh-runner#934)"
+    )
+    return False
+
+
+def _adopt_directory(source: Path, dest: Path) -> bool:
+    """Atomically replace ``dest`` with ``source``, keeping ``dest`` a real dir.
+
+    Returns False, leaving ``dest`` untouched and discarding ``source``, when a
+    cross-device copy would not fit (soldr#4805).
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     suffix = uuid4().hex
     incoming = dest.with_name(f".{dest.name}-{suffix}.incoming")
@@ -853,6 +1000,9 @@ def _adopt_directory(source: Path, dest: Path) -> None:
         try:
             source.rename(incoming)
         except OSError:
+            if not _copy_fits(source, dest):
+                _discard_tree(source)
+                return False
             shutil.copytree(source, incoming, symlinks=True)
             _discard_tree(source)
         if dest.is_symlink() or dest.exists():
@@ -870,10 +1020,21 @@ def _adopt_directory(source: Path, dest: Path) -> None:
         _discard_tree(incoming)
         if not keep_previous:
             _discard_tree(previous)
+    return True
 
 
-def attach_restored(workspace: Path, cache_root: Path, layer: str) -> bool:
-    """Adopt workspace-relative Actions cache payload into ``FORGE_CACHE_ROOT``."""
+def attach_restored(
+    workspace: Path,
+    cache_root: Path,
+    layer: str,
+    *,
+    zccache_versions: Sequence[str] = (),
+) -> bool:
+    """Adopt workspace-relative Actions cache payload into ``FORGE_CACHE_ROOT``.
+
+    For ``tier-2`` with known ``zccache_versions``, dead version trees are
+    pruned from the stage first so they are never copied in (soldr#4805).
+    """
     if cache_root.is_symlink():
         raise ValueError(f"host CI cache root is a symlink: {cache_root}")
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
@@ -882,14 +1043,27 @@ def attach_restored(workspace: Path, cache_root: Path, layer: str) -> bool:
         src = stage_root / mapping.stage_rel
         dst = cache_root / mapping.cache_rel
         if src.is_dir() and not src.is_symlink():
-            _adopt_directory(src, dst)
-            moved = True
+            if layer == "tier-2" and zccache_versions:
+                _prune_report(src, zccache_versions, "before adopt")
+            if _adopt_directory(src, dst):
+                moved = True
     cleanup_stage(workspace)
     return moved
 
 
-def stage_save(workspace: Path, cache_root: Path, layer: str) -> bool:
-    """Stage a ``FORGE_CACHE_ROOT`` subtree at its workspace-relative path for save."""
+def stage_save(
+    workspace: Path,
+    cache_root: Path,
+    layer: str,
+    *,
+    zccache_versions: Sequence[str] = (),
+) -> bool:
+    """Stage a ``FORGE_CACHE_ROOT`` subtree at its workspace-relative path for save.
+
+    For ``tier-2`` with known ``zccache_versions``, dead version trees are
+    pruned from the stage, and nothing is staged when no live tree remains,
+    so a generation without the running version is never saved (soldr#4805).
+    """
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
     staged = False
     for mapping in ACTIONS_CACHE_LAYERS[layer]:
@@ -900,6 +1074,16 @@ def stage_save(workspace: Path, cache_root: Path, layer: str) -> bool:
         _discard_tree(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dst, symlinks=True)
+        if layer == "tier-2" and zccache_versions:
+            _prune_report(dst, zccache_versions, "before save")
+            if not has_live_zccache_version(dst, zccache_versions):
+                live = ", ".join(f"v{version}" for version in zccache_versions)
+                print(
+                    f"::warning::forge_env: no live zccache ({live}) tree in "
+                    f"{src}; not saving tier-2 (soldr#4805)"
+                )
+                _discard_tree(dst)
+                continue
         staged = True
     return staged
 
@@ -1050,7 +1234,12 @@ def _run_attach(
             return
         attach_dylint(_resolve_runner_temp(args, env), workspace)
     else:
-        attach_restored(workspace, _resolve_cache_root(args, env), args.layer)
+        attach_restored(
+            workspace,
+            _resolve_cache_root(args, env),
+            args.layer,
+            zccache_versions=expected_zccache_versions(env, workspace),
+        )
 
 
 def _run_stage(
@@ -1064,7 +1253,18 @@ def _run_stage(
         return
     if args.layer not in ACTIONS_CACHE_LAYERS:
         parser.error("stage needs --layer tier-2|dylint-driver (or --cleanup)")
-    stage_save(workspace, _resolve_cache_root(args, env), args.layer)
+    staged = stage_save(
+        workspace,
+        _resolve_cache_root(args, env),
+        args.layer,
+        zccache_versions=expected_zccache_versions(env, workspace),
+    )
+    github_output = env.get("GITHUB_OUTPUT", "").strip()
+    if github_output:
+        _write_kv_file(
+            Path(github_output),
+            (EnvEntry("staged", "true" if staged else "false"),),
+        )
 
 
 def _build_parser() -> argparse.ArgumentParser:
