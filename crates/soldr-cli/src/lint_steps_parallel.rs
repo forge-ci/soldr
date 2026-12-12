@@ -603,7 +603,11 @@ fn read_output_file(mut file: File) -> Vec<u8> {
 fn cancel_active_siblings(active: &mut Vec<RunningStep>) {
     for running in active.iter_mut() {
         let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
-        let _ = crate::platform::wait::wait_for(&mut running.child, crate::platform::wait::PROBE);
+        if let Err(err) =
+            crate::platform::wait::wait_for(&mut running.child, crate::platform::wait::PROBE)
+        {
+            eprintln!("soldr: sibling lint step reap failed: {err}");
+        }
     }
     active.clear();
 }

@@ -95,10 +95,11 @@ fn target_arg(args: &[String]) -> Option<&str> {
     found
 }
 
-/// Rewrite one host-tool link: `-C linker=` becomes `cc`, incompatible
-/// link-args are removed, and on an x86_64 GNU/Linux `host` rustc's own lld
-/// feature is switched off. Returns `None` when `args` is not a build-script
-/// or proc-macro link through the managed shim, or `cc` is `None`.
+/// Rewrite one host-tool link: `-C linker=` becomes `cc` (and is added when
+/// the unit names no linker), incompatible link-args are removed, and on an
+/// x86_64 GNU/Linux `host` rustc's own lld feature is switched off. Returns
+/// `None` when `args` is not a build-script or proc-macro link through the
+/// managed shim or the default linker, or `cc` is `None`.
 ///
 /// Pure: reads no fetch state, so the result is the same whether the managed
 /// LLVM is pending or complete.
@@ -108,13 +109,20 @@ pub(crate) fn rewrite_host_tool_link(
     host: &str,
 ) -> Option<Vec<String>> {
     let cc = cc?.to_str()?;
+    let linker = crate::llvm_fetch_wait::linker_arg(args);
+    // soldr#4774: a host-tool link that names no linker (a Dylint run, whose
+    // Cargo is not given the managed shim) gets the same system-`cc` link as
+    // one that names the shim. Otherwise one proc-macro is linked two ways --
+    // rustc's default self-contained lld vs. `cc` -- and every crate that
+    // `--extern`s it keys apart, so Clippy and Dylint shared no entries.
+    // A linker the user chose explicitly is still left alone.
     if !is_host_tool_unit(args)
         || !crate::llvm_fetch_wait::invocation_links(args)
-        || !crate::llvm_fetch_wait::linker_arg(args)
-            .is_some_and(crate::llvm_fetch_wait::names_managed_shim)
+        || !linker.is_none_or(crate::llvm_fetch_wait::names_managed_shim)
     {
         return None;
     }
+    let add_linker = linker.is_none();
     let mut out = Vec::with_capacity(args.len());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -164,6 +172,9 @@ pub(crate) fn rewrite_host_tool_link(
             }
             None => out.push(arg.clone()),
         }
+    }
+    if add_linker {
+        out.extend(["-C".to_string(), format!("linker={cc}")]);
     }
     if host == RUSTC_LLD_TRIPLE && target_arg(args).is_none_or(|target| target == host) {
         out.extend(["-C".to_string(), "linker-features=-lld".to_string()]);
