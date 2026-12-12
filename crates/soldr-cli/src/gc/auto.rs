@@ -63,6 +63,8 @@ const SCRATCH_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 // diagnostics to `auto-gc.log`, so the inherited streams carry nothing.
 #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
+    // soldr#4828: record private roots so the orphan-root pass can find them.
+    super::root_registry::note_root_use(paths);
     if auto_gc_env_disabled() {
         return;
     }
@@ -491,6 +493,7 @@ fn run_root_wide_maintenance(
         );
     }
     super::stale_versions::run_and_log(paths, log_path);
+    super::orphan_roots::run_and_log(paths, log_path);
 
     let db_path = crate::cache_lib::data_db_path(paths);
     if has_policy_action("daemon_events")

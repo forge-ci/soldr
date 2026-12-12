@@ -39,6 +39,13 @@ fn default_home_dir_name() -> &'static str {
     ".soldr"
 }
 
+/// The home-anchored default root (`~/.soldr`), ignoring `SOLDR_CACHE_DIR`
+/// and `SOLDR_SCOPE`. Host-level bookkeeping about *other* roots (the private
+/// root registry, soldr#4828) lives here.
+pub fn default_root() -> Result<PathBuf, SoldrError> {
+    home_dir().map(|home| home.join(default_home_dir_name()))
+}
+
 /// The soldr version segment used by per-version `~/.soldr/v<X.Y.Z>/**`
 /// state. Source of truth for `SoldrPaths::versioned_root` and
 /// `SoldrPaths::versioned_shims_dir`. See zackees/soldr#743 for the
