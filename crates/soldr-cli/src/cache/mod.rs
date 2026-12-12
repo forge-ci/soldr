@@ -326,6 +326,14 @@ pub(crate) fn print_maintenance_status(
             status.deferred_reason.as_deref().unwrap_or("pass failed")
         ),
     }
+    if status.eager_prune.items_removed > 0 || status.eager_prune.bytes_reclaimed > 0 {
+        println!(
+            "  eager prune:    reclaimed={} ({} bytes) / {} items",
+            crate::cache_lib::target_registry::human_size(status.eager_prune.bytes_reclaimed),
+            status.eager_prune.bytes_reclaimed,
+            status.eager_prune.items_removed,
+        );
+    }
     for (name, component) in [
         ("cook", &status.cook),
         ("history", &status.history),
@@ -340,6 +348,7 @@ pub(crate) fn print_maintenance_status(
         ("verdicts", &status.verdicts),
         ("legacy zccache", &status.legacy_zccache),
         ("toolchain store", &status.toolchain_store),
+        ("eager prune", &status.eager_prune),
     ] {
         if component.items_removed > 0 || component.bytes_reclaimed > 0 {
             println!(

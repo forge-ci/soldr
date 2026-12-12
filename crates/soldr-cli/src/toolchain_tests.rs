@@ -667,6 +667,44 @@ fn rustup_passthrough_download_verbs_are_recognised() {
     }
 }
 
+/// soldr#4836: verbs that change the home take its lock; `run` and read-only
+/// verbs never wait on it.
+#[test]
+fn passthrough_mutation_classifier_covers_removing_and_settings_verbs() {
+    let args = |words: &[&str]| -> Vec<String> { words.iter().map(|w| (*w).to_string()).collect() };
+    for mutating in [
+        &["toolchain", "install", "1.95.0"][..],
+        &["toolchain", "uninstall", "nightly-2026-05-26"],
+        &["toolchain", "link", "mine", "/some/dir"],
+        &["component", "remove", "rust-src"],
+        &["target", "remove", "wasm32-unknown-unknown"],
+        &["+nightly", "target", "add", "wasm32-unknown-unknown"],
+        &["override", "set", "stable"],
+        &["set", "profile", "minimal"],
+        &["self", "update"],
+        &["update"],
+    ] {
+        assert!(
+            super::rustup_args_mutate_home(&args(mutating)),
+            "{mutating:?}"
+        );
+    }
+    for read_only in [
+        &["run", "nightly", "cargo", "build"][..],
+        &["toolchain", "list"],
+        &["component", "list", "--installed"],
+        &["which", "rustc"],
+        &["show", "home"],
+        &["override", "list"],
+        &["--version"],
+    ] {
+        assert!(
+            !super::rustup_args_mutate_home(&args(read_only)),
+            "{read_only:?}"
+        );
+    }
+}
+
 fn pin_args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_string()).collect()
 }

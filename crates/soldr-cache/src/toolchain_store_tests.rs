@@ -256,3 +256,39 @@ fn link_toolchain_dir_aborts_remaining_files_on_cross_device_error() {
     );
     assert_eq!(stats.skipped_files, 1);
 }
+
+/// soldr#4839: while a rustup mutation holds a home's lock, linking touches
+/// nothing in that home and reports the toolchain as busy.
+#[test]
+fn linking_skips_a_home_whose_lock_is_held_by_a_mutation() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("rustup");
+    let rustc = home.join("toolchains/1.98.1/bin/rustc");
+    write(&rustc, b"rustc");
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder_home = home.clone();
+    let holder = std::thread::spawn(move || {
+        crate::core::rustup_home_lock::with_rustup_home_lock(&holder_home, "install", |_guard| {
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok::<(), crate::core::SoldrError>(())
+        })
+        .unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let (busy, completed) = link_rustup_home_until(&store, &home, &|| false);
+    assert!(completed);
+    assert_eq!(busy.busy_toolchains, 1);
+    assert_eq!(busy.files, 0);
+    assert!(!store.join("objects").exists() || collect_store_inodes(&store).is_empty());
+
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    let linked = link_rustup_home(&store, &home);
+    assert_eq!(linked.busy_toolchains, 0);
+    assert_eq!(linked.new_objects, 1);
+}

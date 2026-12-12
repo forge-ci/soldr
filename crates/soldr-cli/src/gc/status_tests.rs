@@ -37,6 +37,9 @@ fn sample_maintenance_status(
         pep517_targets: ComponentOutcome::default(),
         pep517_wheels: ComponentOutcome::default(),
         trash: ComponentOutcome::default(),
+        cargo_targets: ComponentOutcome::default(),
+        dylint_libraries: ComponentOutcome::default(),
+        retired_versions: ComponentOutcome::default(),
         workspace_targets: ComponentOutcome {
             items_removed: u64::from(workspace_reclaimed > 0),
             bytes_reclaimed: workspace_reclaimed,
@@ -46,6 +49,7 @@ fn sample_maintenance_status(
         verdicts: ComponentOutcome::default(),
         legacy_zccache: ComponentOutcome::default(),
         toolchain_store: ComponentOutcome::default(),
+        eager_prune: ComponentOutcome::default(),
         retired_store_bytes: None,
         retired_store_count: None,
         consecutive_full_deferrals: u32::from(deferred_reason.is_some()),
