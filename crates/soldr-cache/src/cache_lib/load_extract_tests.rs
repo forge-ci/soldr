@@ -149,3 +149,131 @@ fn restored_file_runs_after_a_fork_during_its_staged_write(spawn_guard: bool) {
     });
     assert!(status.success(), "restored script must exit 0: {status:?}");
 }
+
+/// soldr#4767 regression: when one extraction worker finishes much later than
+/// its siblings (e.g. >60s `HELPER_JOIN` on slow storage or queued behind
+/// `manifest_for_replay`), `ExtractDispatch` must still join monotonically and
+/// return cleanly instead of losing barrier quorum and hanging for 24h.
+#[test]
+fn straggler_worker_does_not_deadlock_load_shutdown() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let ws = root.path().join("ws");
+    let cache = root.path().join("cache");
+    let restore = root.path().join("restore");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(ws.join("src/a.rs"), b"pub fn a() -> u32 { 1 }\n").unwrap();
+    std::fs::write(ws.join("src/b.rs"), b"pub fn b() -> u32 { 2 }\n").unwrap();
+    std::fs::write(cache.join("fast.bin"), b"fast payload").unwrap();
+    std::fs::write(cache.join("straggler.bin"), b"slow payload").unwrap();
+
+    let archive = root.path().join("straggler.tar.zst");
+    save(&SaveOptions {
+        workspace: Some(&ws),
+        cache_dir: Some(&cache),
+        out: &archive,
+        zstd_level: 1,
+        threads: Some(2),
+        mtimes_only: false,
+        profile: SaveProfile::Full,
+    })
+    .unwrap();
+
+    // Hold one extraction worker for 400ms while its sibling drains the
+    // channel immediately; shutdown must join both monotonically without
+    // losing quorum (soldr#4767).
+    *extract_test_hooks::HOOK.lock() = Some(Box::new(|staged: &Path| {
+        if staged.to_string_lossy().contains("straggler.bin") {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }));
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let archive_clone = archive.clone();
+    let restore_clone = restore.clone();
+    let ws_clone = ws.clone();
+    let loader = std::thread::spawn(move || {
+        let res = load(&LoadOptions {
+            archive: &archive_clone,
+            cache_dir: Some(&restore_clone),
+            workspace: Some(&ws_clone),
+            threads: Some(2),
+            mtimes_only: false,
+            profile_extract: false,
+            auto_defender_exclude: false,
+        });
+        let _ = done_tx.send(res);
+    });
+
+    let outcome = done_rx.recv_timeout(Duration::from_secs(3));
+    *extract_test_hooks::HOOK.lock() = None;
+
+    let report = outcome
+        .expect("soldr#4767 deadlock: load() hung past 3s after straggler worker finished")
+        .expect("load() must succeed");
+    let _ = loader.join();
+    assert_eq!(report.cache_files_restored, 2);
+    assert_eq!(report.source_files_in_manifest, 2);
+    assert_eq!(
+        std::fs::read(restore.join("fast.bin")).unwrap(),
+        b"fast payload"
+    );
+    assert_eq!(
+        std::fs::read(restore.join("straggler.bin")).unwrap(),
+        b"slow payload"
+    );
+}
+
+/// soldr#4767 regression: `threads: Some(1)` with both workspace mtime replay
+/// and >64 cache files (exceeding the bounded channel depth) must never
+/// oversubscribe a 1-thread rayon pool or stall.
+#[test]
+fn single_thread_load_with_workspace_replay_and_backpressure_completes() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let ws = root.path().join("ws");
+    let cache = root.path().join("cache");
+    let restore = root.path().join("restore");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    for i in 0..16 {
+        std::fs::write(
+            ws.join(format!("src/f{i}.rs")),
+            format!("pub const X{i}: u32 = {i};\n"),
+        )
+        .unwrap();
+    }
+    for i in 0..80 {
+        std::fs::write(
+            cache.join(format!("item-{i:03}.bin")),
+            format!("payload-{i}"),
+        )
+        .unwrap();
+    }
+
+    let archive = root.path().join("single-thread.tar.zst");
+    save(&SaveOptions {
+        workspace: Some(&ws),
+        cache_dir: Some(&cache),
+        out: &archive,
+        zstd_level: 1,
+        threads: Some(2),
+        mtimes_only: false,
+        profile: SaveProfile::Full,
+    })
+    .unwrap();
+
+    let report = load(&LoadOptions {
+        archive: &archive,
+        cache_dir: Some(&restore),
+        workspace: Some(&ws),
+        threads: Some(1),
+        mtimes_only: false,
+        profile_extract: false,
+        auto_defender_exclude: false,
+    })
+    .expect("single-thread load with workspace replay must succeed");
+    assert_eq!(report.cache_files_restored, 80);
+    assert_eq!(report.source_files_in_manifest, 16);
+}

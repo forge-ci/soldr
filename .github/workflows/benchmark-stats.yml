@@ -137,7 +137,7 @@ jobs:
         run: rustup toolchain install 1.98.1 --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: pre-seeds ~/.rustup before setup-soldr puts soldr on PATH (soldr#1340)
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         env:
           ACTION_WORKSPACE: ${{ github.workspace }}/soldr
           # setup-soldr#629: optional S3 remote build cache (DO Spaces).

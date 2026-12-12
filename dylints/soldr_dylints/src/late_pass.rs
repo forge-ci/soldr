@@ -11,7 +11,7 @@
 use std::cell::OnceCell;
 
 use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind, Item};
+use rustc_hir::{Expr, ExprKind, Item, LetStmt};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
 use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
@@ -29,6 +29,11 @@ pub(crate) fn late_lints() -> LintVec {
         ban_raw_network_access::BAN_RAW_NETWORK_ACCESS,
         ban_raw_process_creation::BAN_RAW_PROCESS_CREATION,
         ban_raw_sync_primitive::BAN_RAW_SYNC_PRIMITIVE,
+        ban_raw_sync_primitive::BAN_PRODUCTION_BARRIER,
+        ban_raw_sync_primitive::BAN_BLOCKING_IN_RAYON,
+        ban_raw_sync_primitive::BAN_LONG_CHILD_INTERNAL_SYNC,
+        ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
+        ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
     ]
 }
@@ -82,11 +87,12 @@ impl ExprCtx<'_, '_> {
 
 /// Whether any late lint can act on an expression of this kind. Every lint
 /// matches a method call or a resolved path; `ban_swallowed_child_stdio`
-/// also matches struct literals.
+/// also matches struct literals, and `ban_long_child_internal_sync`
+/// inspects the arguments of a call.
 pub(crate) fn kind_is_linted(kind: &ExprKind<'_>) -> bool {
     matches!(
         kind,
-        ExprKind::MethodCall(..) | ExprKind::Path(..) | ExprKind::Struct(..)
+        ExprKind::MethodCall(..) | ExprKind::Path(..) | ExprKind::Struct(..) | ExprKind::Call(..)
     )
 }
 
@@ -112,6 +118,10 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
         ban_raw_process_creation::check_item(cx, item);
+    }
+
+    fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx LetStmt<'tcx>) {
+        ban_raw_sync_primitive::check_local(cx, local);
     }
 }
 
@@ -179,11 +189,25 @@ fn merged_pass_carries_every_late_lint() {
     declared.sort();
     assert_eq!(declared, LATE_LINT_MODULES, "late-lint modules drifted");
 
-    let registered: Vec<String> = late_lints().iter().map(|lint| lint.name_lower()).collect();
-    assert_eq!(
-        registered, LATE_LINT_MODULES,
-        "merged pass lint list drifted"
-    );
+    // Every lint each late module declares must be registered by the merged
+    // pass. A module may declare several (ban_raw_sync_primitive declares six).
+    let mut expected: Vec<String> = Vec::new();
+    for module in LATE_LINT_MODULES {
+        let text =
+            std::fs::read_to_string(src.join(format!("{module}.rs"))).expect("read lint module");
+        for block in text.split("dylint_linting::declare_lint! {").skip(1) {
+            let name = block
+                .lines()
+                .map(str::trim)
+                .find_map(|line| line.strip_prefix("pub ")?.strip_suffix(','))
+                .expect("declare_lint! names a `pub NAME,`");
+            expected.push(name.to_ascii_lowercase());
+        }
+    }
+    expected.sort();
+    let mut registered: Vec<String> = late_lints().iter().map(|lint| lint.name_lower()).collect();
+    registered.sort();
+    assert_eq!(registered, expected, "merged pass lint list drifted");
 
     let pass = std::fs::read_to_string(src.join("late_pass.rs")).expect("read late_pass.rs");
     for module in LATE_LINT_MODULES {
@@ -192,6 +216,10 @@ fn merged_pass_carries_every_late_lint() {
             "SoldrLatePass::check_expr does not call {module}"
         );
     }
+    assert!(
+        pass.contains("ban_raw_sync_primitive::check_local(cx, local);"),
+        "SoldrLatePass::check_local does not call ban_raw_sync_primitive"
+    );
 }
 
 #[test]

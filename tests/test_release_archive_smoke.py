@@ -140,6 +140,20 @@ class TestVersionJson:
         assert problem is not None and "0.9.2" in problem
 
 
+class TestExpectedReportedVersion:
+    def test_release_build_expects_the_bare_version(self) -> None:
+        assert smoke.expected_reported_version("v0.9.67", None) == "0.9.67"
+        assert smoke.expected_reported_version("v0.9.67", "  ") == "0.9.67"
+
+    def test_patched_build_expects_the_suffix(self) -> None:
+        # gh-runner#930: SOLDR_VERSION_SUFFIX=dell.<sha12> builds report it.
+        expected = smoke.expected_reported_version("v0.9.67", "dell.9ca2788e1004")
+        assert expected == "0.9.67+dell.9ca2788e1004"
+        payload = '{"soldr_version":"0.9.67+dell.9ca2788e1004"}'
+        assert smoke.version_json_problem(payload, expected) is None
+        assert smoke.version_json_problem(payload, "0.9.67") is not None
+
+
 class TestInvocationDefaults:
     def test_default_paths_follow_runner_and_release_target(
         self, tmp_path: Path

@@ -42,6 +42,11 @@ fn test_ui(lint: &str) {
         "ban_raw_network_access",
         "ban_raw_process_creation",
         "ban_raw_sync_primitive",
+        "ban_production_barrier",
+        "ban_blocking_in_rayon",
+        "ban_long_child_internal_sync",
+        "ban_discarded_wait_result",
+        "ban_blocking_in_async",
         "ban_swallowed_child_stdio",
     ]
     .into_iter()
