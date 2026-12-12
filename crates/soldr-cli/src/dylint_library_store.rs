@@ -89,7 +89,9 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
         }
     }
     for root in [
-        std::env::var_os("CARGO_HOME").map(PathBuf::from),
+        crate::core::toolchain_homes::ToolchainEnv::from_process()
+            .cargo_home
+            .map(PathBuf::from),
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")),
     ]
     .into_iter()

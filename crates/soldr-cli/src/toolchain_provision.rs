@@ -85,7 +85,8 @@ fn provision(
                 &toolchain_dirs[0],
                 super::toolchain_host(&toolchain_dirs[0]).as_deref(),
                 &key.targets,
-                std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR)
+                crate::core::toolchain_homes::ToolchainEnv::from_process()
+                    .rustup_home
                     .is_some_and(|home| !home.is_empty()),
                 &mut |triple| {
                     repaired = true;

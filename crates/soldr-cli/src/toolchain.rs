@@ -392,7 +392,8 @@ fn dylint_scoped_channel() -> Option<String> {
 
 fn scope_rustup_args_to_pin(args: &[String]) -> Result<Vec<String>, SoldrError> {
     let start_dir = std::env::current_dir().map_err(SoldrError::from)?;
-    let rustup_toolchain = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR);
+    let rustup_toolchain =
+        crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain;
     scope_rustup_args_to_pin_in(args, &start_dir, rustup_toolchain.as_deref())
 }
 
@@ -767,7 +768,11 @@ pub fn unpinned_allowed() -> bool {
 /// opposite of that. Note `probe_direct_toolchain_binary` already defers to
 /// rustup when this is set, so the resolution path agrees.
 fn rustup_toolchain_pinned() -> bool {
-    rustup_toolchain_value_set(std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR).as_deref())
+    rustup_toolchain_value_set(
+        crate::core::toolchain_homes::ToolchainEnv::from_process()
+            .rustup_toolchain
+            .as_deref(),
+    )
 }
 
 /// Pure predicate behind [`rustup_toolchain_pinned`]: set and non-blank.

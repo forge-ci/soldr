@@ -499,7 +499,8 @@ fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
 
 /// User-level cargo configuration also feeds every build.
 fn cargo_home_config() -> String {
-    let home = std::env::var_os("CARGO_HOME")
+    let home = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .cargo_home
         .map(PathBuf::from)
         .or_else(|| crate::core::home_dir().ok().map(|h| h.join(".cargo")));
     let Some(home) = home else {

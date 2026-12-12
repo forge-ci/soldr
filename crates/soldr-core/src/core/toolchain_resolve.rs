@@ -17,9 +17,7 @@ use serde::Deserialize;
 
 use super::target_triple::{compile_time_arch, compile_time_host_os, TargetTriple};
 use super::toolchain_manifest::read_rust_toolchain_manifest;
-use super::{
-    non_empty_env_path, CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR, RUSTUP_TOOLCHAIN_ENV_VAR,
-};
+use super::{non_empty_env_path, CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR};
 
 #[derive(Debug, Deserialize)]
 struct CargoConfigFile {
@@ -183,8 +181,12 @@ impl ImplicitToolchainHomes {
     fn detect(start_dir: Option<&Path>) -> Self {
         Self::from_env(
             start_dir,
-            std::env::var_os(CARGO_HOME_ENV_VAR).as_deref(),
-            std::env::var_os(RUSTUP_HOME_ENV_VAR).as_deref(),
+            super::toolchain_homes::ToolchainEnv::from_process()
+                .cargo_home
+                .as_deref(),
+            super::toolchain_homes::ToolchainEnv::from_process()
+                .rustup_home
+                .as_deref(),
         )
     }
 
@@ -199,18 +201,26 @@ impl ImplicitToolchainHomes {
 }
 
 fn cargo_home_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
-    non_empty_env_path(std::env::var_os(CARGO_HOME_ENV_VAR).as_deref())
-        .map(|path| path.join("bin"))
-        .or_else(|| {
-            ImplicitToolchainHomes::detect(start_dir)
-                .cargo_home
-                .map(|path| path.join("bin"))
-        })
+    non_empty_env_path(
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .cargo_home
+            .as_deref(),
+    )
+    .map(|path| path.join("bin"))
+    .or_else(|| {
+        ImplicitToolchainHomes::detect(start_dir)
+            .cargo_home
+            .map(|path| path.join("bin"))
+    })
 }
 
 fn rustup_home_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
-    non_empty_env_path(std::env::var_os(RUSTUP_HOME_ENV_VAR).as_deref())
-        .or_else(|| ImplicitToolchainHomes::detect(start_dir).rustup_home)
+    non_empty_env_path(
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .rustup_home
+            .as_deref(),
+    )
+    .or_else(|| ImplicitToolchainHomes::detect(start_dir).rustup_home)
 }
 
 fn rustup_toolchain_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
@@ -305,9 +315,12 @@ pub fn apply_implicit_toolchain_homes(command: &mut Command, start_dir: Option<&
 /// Apply only the implicit Rustup home for a caller that selects Cargo's
 /// home separately.
 pub fn apply_implicit_rustup_home(command: &mut Command, start_dir: Option<&Path>) {
-    if let Some(home) =
-        implicit_rustup_home(start_dir, std::env::var_os(RUSTUP_HOME_ENV_VAR).as_deref())
-    {
+    if let Some(home) = implicit_rustup_home(
+        start_dir,
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .rustup_home
+            .as_deref(),
+    ) {
         command.env(RUSTUP_HOME_ENV_VAR, home);
     }
 }
@@ -324,7 +337,11 @@ pub fn suppress_windows_console_window(command: &mut Command) {
 }
 
 pub fn probe_toolchain_binary(tool: &str, start_dir: Option<&Path>) -> Option<PathBuf> {
-    if rustup_toolchain_env_is_explicit(std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR).as_deref()) {
+    if rustup_toolchain_env_is_explicit(
+        super::toolchain_homes::ToolchainEnv::from_process()
+            .rustup_toolchain
+            .as_deref(),
+    ) {
         return None;
     }
 
@@ -362,7 +379,8 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
 }
 
 fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(toolchain) = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR)
+    if let Some(toolchain) = super::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_toolchain
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
     {
@@ -397,6 +415,7 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::RUSTUP_TOOLCHAIN_ENV_VAR;
     use super::*;
     use kernal_api::fs::TemporaryDirectory;
     use std::{ffi::OsString, fs};

@@ -344,7 +344,10 @@ fn probe_direct_toolchain_binary(
     tool: &str,
     start_dir: Option<&std::path::Path>,
 ) -> Option<std::path::PathBuf> {
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_some_and(|value| !value.is_empty()) {
+    if crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_toolchain
+        .is_some_and(|value| !value.is_empty())
+    {
         return None;
     }
 
@@ -715,7 +718,9 @@ fn apply_managed_cargo_home_if_available_for_paths(
     start_dir: Option<&std::path::Path>,
     paths: &SoldrPaths,
 ) {
-    if std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).is_none()
+    if crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .cargo_home
+        .is_none()
         && find_ancestor_dir(start_dir, ".cargo").is_none()
     {
         let managed = crate::fetch::managed_cargo_home(paths);
@@ -730,7 +735,9 @@ fn apply_managed_rustup_home_if_available_for_paths(
     start_dir: Option<&std::path::Path>,
     paths: &SoldrPaths,
 ) {
-    if std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).is_none()
+    if crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_home
+        .is_none()
         && find_ancestor_dir(start_dir, ".rustup").is_none()
     {
         let managed = crate::fetch::managed_rustup_home(paths);

@@ -474,7 +474,7 @@ fn build_child_cargo_command(
     apply_child_cargo_toolchain_env(&mut command, spec);
     if spec.dylint_plan.is_some() {
         if let Ok(paths) = SoldrPaths::new() {
-            let caller_home = std::env::var_os(crate::core::CARGO_HOME_ENV_VAR);
+            let caller_home = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home;
             crate::dylint_library_cache::apply_homes(&mut command, spec.cargo, &paths, caller_home.as_deref());
         }
     }
@@ -530,7 +530,7 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     // `component_install::maybe_install_component_for_subcommand`.
     if let Some(toolchain) = spec.explicit_toolchain {
         command.env("RUSTUP_TOOLCHAIN", toolchain);
-    } else if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+    } else if crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain.is_none() {
         crate::toolchain_dir_name::export_manifest_channel(command);
     }
     if let Some(plan) = spec.dylint_plan {

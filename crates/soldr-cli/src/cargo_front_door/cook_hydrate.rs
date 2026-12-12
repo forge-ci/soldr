@@ -413,7 +413,10 @@ fn yellow_warning_prefix() -> String {
 }
 
 fn current_cargo_home() -> Option<PathBuf> {
-    if let Some(env_val) = std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
+    if let Some(env_val) = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .cargo_home
+        .filter(|v| !v.is_empty())
+    {
         return Some(PathBuf::from(env_val));
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;

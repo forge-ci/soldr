@@ -68,8 +68,9 @@ fn lower_toolchain_add(
 }
 
 fn effective_rustup_home_for_lower() -> Option<PathBuf> {
-    if let Some(explicit) =
-        std::env::var_os(crate::core::RUSTUP_HOME_ENV_VAR).filter(|value| !value.is_empty())
+    if let Some(explicit) = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_home
+        .filter(|value| !value.is_empty())
     {
         return Some(PathBuf::from(explicit));
     }

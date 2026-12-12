@@ -117,7 +117,7 @@ fn cargo_config_candidates_in(dir: &Path) -> [PathBuf; 2] {
 /// resolvable, which means we just skip the per-user config (the walk
 /// of the manifest dir still contributes).
 fn cargo_home_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("CARGO_HOME") {
+    if let Some(v) = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home {
         if !v.is_empty() {
             return Some(PathBuf::from(v));
         }

@@ -1,7 +1,7 @@
 fn resolved_toolchain_is_nightly(explicit_toolchain: Option<&str>) -> bool {
     let candidate = explicit_toolchain
         .map(str::to_owned)
-        .or_else(|| std::env::var("RUSTUP_TOOLCHAIN").ok());
+        .or_else(|| crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain.and_then(|value| value.into_string().ok()));
     candidate.is_some_and(|toolchain| {
         let channel = toolchain
             .split('-')

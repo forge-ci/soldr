@@ -148,7 +148,7 @@ pub fn find_on_path(name: &str, path_value: &std::ffi::OsStr) -> Option<PathBuf>
 /// real file. The error message names both attempts so the user
 /// knows whether to install rustup or set `RUSTUP_HOME`.
 fn resolve_rustup_cargo() -> Result<PathBuf, SoldrError> {
-    if let Some(home) = std::env::var_os("CARGO_HOME") {
+    if let Some(home) = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home {
         let candidate = PathBuf::from(home)
             .join("bin")
             .join(crate::platform::executable::name::native("cargo"));

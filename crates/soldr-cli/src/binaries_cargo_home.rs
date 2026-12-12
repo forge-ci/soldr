@@ -28,7 +28,7 @@ pub(super) fn explicit_cargo_home_binary(tool: &str) -> Option<PathBuf> {
 
 /// Default Cargo registry storage for a resolved toolchain build.
 pub(crate) fn build_cargo_home(start_dir: Option<&Path>) -> Option<(PathBuf, &'static str)> {
-    if let Some(explicit) = std::env::var_os(CARGO_HOME_ENV_VAR) {
+    if let Some(explicit) = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home {
         return Some((explicit.into(), "explicit"));
     }
     if scope::current_scope().is_some() {

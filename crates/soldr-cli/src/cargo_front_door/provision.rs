@@ -149,7 +149,10 @@ pub(crate) async fn provision_native_build_tools(
     // installed-toolchain dir name first, then the (Windows-only) default
     // target, then the linker override.
     let mut command = std::process::Command::new("cargo");
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+    if crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_toolchain
+        .is_none()
+    {
         crate::toolchain_dir_name::export_manifest_channel(&mut command);
     }
     crate::toolchain_dir_name::apply_installed_toolchain_dir_name(&mut command);
