@@ -36,6 +36,7 @@
 //! destructively repaired automatically: the error names the exact directory
 //! and explicit recovery command.
 
+use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
 use crate::core::{run_installer_command, InstallerWatchdogConfig, SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
 
@@ -49,6 +50,10 @@ pub(crate) struct MissingToolchainEvidence {
     /// named for this host (soldr#3376): `components` still claims `rust-std`,
     /// and rustup reports "up to date", but a build fails with `E0463`.
     pub(crate) host_std: bool,
+    /// rustup's install records disagree with each other or with the files
+    /// on disk (soldr#4840): a listed component without a manifest, a missing
+    /// `multirust-config.toml` or `bin/cargo`, or a missing manifest entry.
+    pub(crate) component_state: bool,
 }
 
 impl MissingToolchainEvidence {
@@ -62,6 +67,9 @@ impl MissingToolchainEvidence {
         }
         if self.host_std {
             paths.push("lib/rustlib/<host>/lib/{libcore,libstd}-*.rlib");
+        }
+        if self.component_state {
+            paths.push("lib/rustlib/{components,manifest-*,multirust-config.toml}");
         }
         paths
     }
@@ -104,6 +112,7 @@ pub(crate) fn classify(
         channel_manifest: !channel_manifest_exists,
         native_rustc: !rustc_exists,
         host_std: !host_std_exists,
+        component_state: false,
     };
     if missing.channel_manifest || missing.native_rustc || missing.host_std {
         ToolchainReadiness::Partial(missing)
@@ -127,6 +136,25 @@ pub(crate) fn native_rustc_path(toolchain_dir: &Path) -> PathBuf {
 /// Filesystem-only classification of one already-selected toolchain
 /// directory. Selection policy belongs to the caller; readiness does not.
 pub(crate) fn classify_toolchain_dir(toolchain_dir: &Path) -> ToolchainReadiness {
+    classify_toolchain_dir_at(toolchain_dir, VerifyDepth::Shallow)
+}
+
+/// Whether `defects` include one beyond the compiler and channel manifest,
+/// which [`MissingToolchainEvidence`] reports on their own.
+fn has_component_defect(defects: &[ToolchainDefect]) -> bool {
+    defects.iter().any(|defect| match defect {
+        ToolchainDefect::MissingConfig { path } => path != TOOLCHAIN_CHANNEL_MANIFEST,
+        ToolchainDefect::MissingBinary { path } => !path.contains("rustc"),
+        ToolchainDefect::MissingManifest { .. } | ToolchainDefect::MissingPayload { .. } => true,
+    })
+}
+
+/// [`classify_toolchain_dir`] at a chosen depth: shallow on the `soldr cargo`
+/// path, deep where a toolchain is being prepared (soldr#4840).
+pub(crate) fn classify_toolchain_dir_at(
+    toolchain_dir: &Path,
+    depth: VerifyDepth,
+) -> ToolchainReadiness {
     let channel_manifest = toolchain_dir.join(TOOLCHAIN_CHANNEL_MANIFEST);
     let rustc = native_rustc_path(toolchain_dir);
     // A directory named for another host (or with no host suffix) is not judged
@@ -138,12 +166,28 @@ pub(crate) fn classify_toolchain_dir(toolchain_dir: &Path) -> ToolchainReadiness
     .is_none_or(|host| {
         crate::toolchain_std_libs::missing_std_triples(toolchain_dir, Some(&host), &[]).is_empty()
     });
-    classify(
+    let base = classify(
         toolchain_dir.is_dir(),
         channel_manifest.is_file(),
         rustc.is_file(),
         host_std_exists,
-    )
+    );
+    if base == ToolchainReadiness::Missing
+        || !has_component_defect(&verify_toolchain_dir(toolchain_dir, depth))
+    {
+        return base;
+    }
+    let mut missing = match base {
+        ToolchainReadiness::Partial(missing) => missing,
+        _ => MissingToolchainEvidence {
+            channel_manifest: false,
+            native_rustc: false,
+            host_std: false,
+            component_state: false,
+        },
+    };
+    missing.component_state = true;
+    ToolchainReadiness::Partial(missing)
 }
 
 /// Filesystem-only probe against an explicit home — no process spawns, so
@@ -153,10 +197,19 @@ pub(crate) fn probe_toolchain_state(
     channel: &str,
     host: &str,
 ) -> ToolchainReadiness {
+    probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Shallow)
+}
+
+fn probe_toolchain_state_at(
+    rustup_home: &Path,
+    channel: &str,
+    host: &str,
+    depth: VerifyDepth,
+) -> ToolchainReadiness {
     let dir = rustup_home
         .join("toolchains")
         .join(toolchain_dir_name(channel, host));
-    classify_toolchain_dir(&dir)
+    classify_toolchain_dir_at(&dir, depth)
 }
 
 /// The `RUSTUP_HOME` that [`crate::prepare_cmd::rustup_add_target`] forces
@@ -202,7 +255,10 @@ fn ensure_toolchain_installed_at(
     channel: &str,
     host: &str,
 ) -> Result<(), SoldrError> {
-    if probe_toolchain_state(rustup_home, channel, host) == ToolchainReadiness::Ready {
+    // Deep: this is the prepare/lint path, not the per-`soldr cargo` one.
+    if probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep)
+        == ToolchainReadiness::Ready
+    {
         return Ok(());
     }
     crate::toolchain_funnel::with_home_lock_at(
@@ -213,7 +269,7 @@ fn ensure_toolchain_installed_at(
 }
 
 fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Result<(), SoldrError> {
-    match probe_toolchain_state(rustup_home, channel, host) {
+    match probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep) {
         ToolchainReadiness::Ready => Ok(()),
         ToolchainReadiness::Missing => {
             if !crate::core::quiet::diagnostics_suppressed() {
@@ -290,8 +346,14 @@ pub(crate) fn listed_toolchain_needs_reinstall(
         channel_manifest: !directory.join(TOOLCHAIN_CHANNEL_MANIFEST).is_file(),
         native_rustc: !native_rustc_path(&directory).is_file(),
         host_std: false,
+        // The same shallow check `classify_toolchain_dir` runs, so the two
+        // cannot disagree about a half-install (soldr#4840).
+        component_state: has_component_defect(&verify_toolchain_dir(
+            &directory,
+            VerifyDepth::Shallow,
+        )),
     };
-    if !missing.channel_manifest && !missing.native_rustc {
+    if !missing.channel_manifest && !missing.native_rustc && !missing.component_state {
         return Ok(false);
     }
     if caller_selected_home {

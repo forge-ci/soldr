@@ -40,6 +40,7 @@ fn classification_matrix() {
             channel_manifest: true,
             native_rustc: true,
             host_std: false,
+            component_state: false,
         })
     );
     assert_eq!(
@@ -48,6 +49,7 @@ fn classification_matrix() {
             channel_manifest: true,
             native_rustc: false,
             host_std: false,
+            component_state: false,
         })
     );
     assert_eq!(
@@ -56,6 +58,7 @@ fn classification_matrix() {
             channel_manifest: false,
             native_rustc: true,
             host_std: false,
+            component_state: false,
         })
     );
     assert_eq!(classify(true, true, true, true), ToolchainReadiness::Ready);
@@ -94,6 +97,7 @@ fn probe_reports_missing_partial_and_ready() {
             channel_manifest: true,
             native_rustc: true,
             host_std: judged,
+            component_state: false,
         })
     );
 
@@ -112,6 +116,7 @@ fn probe_reports_missing_partial_and_ready() {
             channel_manifest: true,
             native_rustc: false,
             host_std: judged,
+            component_state: false,
         })
     );
     std::fs::write(
@@ -127,6 +132,7 @@ fn probe_reports_missing_partial_and_ready() {
                 channel_manifest: false,
                 native_rustc: false,
                 host_std: true,
+                component_state: false,
             })
         );
     }
@@ -150,6 +156,7 @@ fn caller_selected_partial_toolchain_has_non_destructive_recovery_guidance() {
             channel_manifest: true,
             native_rustc: false,
             host_std: false,
+            component_state: false,
         },
     )
     .to_string();
@@ -265,4 +272,102 @@ fn concurrent_pinned_installs_are_serialized_and_install_once() {
         probe_toolchain_state(&home, channel, host),
         ToolchainReadiness::Ready
     );
+}
+
+/// A complete rustup-shaped install for `host` under `home`.
+fn rustup_shaped_toolchain(home: &Path, name: &str, host: &str) -> PathBuf {
+    let dir = home.join("toolchains").join(name);
+    let rustlib = dir.join("lib/rustlib");
+    let std_lib = format!("lib/rustlib/{host}/lib");
+    let components = [
+        (format!("rustc-{host}"), vec!["bin/rustc".to_owned()]),
+        (format!("cargo-{host}"), vec!["bin/cargo".to_owned()]),
+        (
+            format!("rust-std-{host}"),
+            vec![
+                format!("{std_lib}/libcore-0.rlib"),
+                format!("{std_lib}/libstd-0.rlib"),
+            ],
+        ),
+    ];
+    std::fs::create_dir_all(&rustlib).unwrap();
+    let mut listed = String::new();
+    for (component, files) in &components {
+        listed.push_str(component);
+        listed.push('\n');
+        let mut manifest = String::new();
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+            manifest.push_str(&format!("file:{file}\n"));
+        }
+        std::fs::write(rustlib.join(format!("manifest-{component}")), manifest).unwrap();
+    }
+    std::fs::write(rustlib.join("components"), listed).unwrap();
+    std::fs::write(rustlib.join("multirust-channel-manifest.toml"), b"").unwrap();
+    std::fs::write(rustlib.join("multirust-config.toml"), b"").unwrap();
+    dir
+}
+
+/// soldr#4840: the half-installs that used to read as Ready are defects, and
+/// `classify_toolchain_dir` and `listed_toolchain_needs_reinstall` agree on
+/// every fixture (they used to disagree, which defeated the provision memo).
+#[cfg(unix)]
+#[test]
+fn half_installs_are_not_ready_and_the_predicates_agree() {
+    let host = crate::pyo3_detect::host_triple();
+    let name = format!("1.50.0-{host}");
+    type Damage = fn(&Path, &str);
+    let shallow: [(&str, Damage); 3] = [
+        ("listed component without a manifest", |dir, host| {
+            std::fs::remove_file(dir.join(format!("lib/rustlib/manifest-rust-std-{host}")))
+                .unwrap();
+        }),
+        ("no bin/cargo", |dir, _| {
+            std::fs::remove_file(dir.join("bin/cargo")).unwrap();
+        }),
+        ("no multirust-config.toml", |dir, _| {
+            std::fs::remove_file(dir.join("lib/rustlib/multirust-config.toml")).unwrap();
+        }),
+    ];
+
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let intact = rustup_shaped_toolchain(temp.path(), &name, host);
+    assert_eq!(classify_toolchain_dir(&intact), ToolchainReadiness::Ready);
+    assert!(!listed_toolchain_needs_reinstall(temp.path(), &name, false).unwrap());
+
+    for (what, damage) in shallow {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let dir = rustup_shaped_toolchain(temp.path(), &name, host);
+        damage(&dir, host);
+        let ToolchainReadiness::Partial(missing) = classify_toolchain_dir(&dir) else {
+            panic!("{what}: must not be Ready");
+        };
+        assert!(missing.component_state, "{what}");
+        assert!(
+            listed_toolchain_needs_reinstall(temp.path(), &name, false).unwrap(),
+            "{what}: the two predicates must agree"
+        );
+        assert!(
+            listed_toolchain_needs_reinstall(temp.path(), &name, true).is_err(),
+            "{what}: a caller-selected home is reported, not repaired"
+        );
+    }
+
+    // A file a manifest lists is gone: only the deep check sees it.
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dir = rustup_shaped_toolchain(temp.path(), &name, host);
+    std::fs::remove_file(dir.join("bin/cargo")).unwrap();
+    std::fs::write(
+        dir.join(format!("lib/rustlib/manifest-cargo-{host}")),
+        "file:bin/cargo\nfile:share/doc/cargo/LICENSE\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("bin/cargo"), b"x").unwrap();
+    assert_eq!(classify_toolchain_dir(&dir), ToolchainReadiness::Ready);
+    assert!(matches!(
+        classify_toolchain_dir_at(&dir, VerifyDepth::Deep),
+        ToolchainReadiness::Partial(missing) if missing.component_state
+    ));
 }

@@ -41,6 +41,7 @@ pub(crate) fn run_toolchain_doctor(json: bool) -> Result<i32, SoldrError> {
         ),
         probe_cargo_on_path_shadowing(),
         probe_rustlib_integrity(),
+        probe_toolchain_install(),
     ];
 
     let all_ok = probes.iter().all(|p| p.ok);
@@ -119,6 +120,39 @@ pub(crate) const PROBE_CARGO_ON_PATH_SHADOWING: &str = "cargo-on-path-shadowing"
 /// `can't find crate for core / std` error even though `rustup target
 /// list --installed` reports the target as present.
 pub(crate) const PROBE_RUSTLIB_INTEGRITY: &str = "rustlib-integrity";
+/// Probe name for soldr#4840: rustup's install records for the active
+/// toolchain (`components`, `manifest-*`, `multirust-config.toml`) checked
+/// against each other and against the files on disk.
+pub(crate) const PROBE_TOOLCHAIN_INSTALL: &str = "toolchain-install";
+
+/// Deep-verify the active toolchain's install. `ok = false` lists typed
+/// `defects`; a toolchain that cannot be resolved is skipped, not a finding.
+pub(crate) fn probe_toolchain_install() -> ProbeResult {
+    let root = crate::binaries::resolve_toolchain_binary("rustc")
+        .ok()
+        .and_then(|rustc| Some(rustc.parent()?.parent()?.to_path_buf()));
+    match root {
+        Some(root) => probe_toolchain_install_at(&root),
+        None => ProbeResult {
+            name: PROBE_TOOLCHAIN_INSTALL.to_string(),
+            ok: true,
+            details: json!({ "skipped": "no-rustc" }),
+        },
+    }
+}
+
+pub(crate) fn probe_toolchain_install_at(toolchain_root: &Path) -> ProbeResult {
+    use crate::core::toolchain_verify::{verify_toolchain_dir, VerifyDepth};
+    let defects = verify_toolchain_dir(toolchain_root, VerifyDepth::Deep);
+    ProbeResult {
+        name: PROBE_TOOLCHAIN_INSTALL.to_string(),
+        ok: defects.is_empty(),
+        details: json!({
+            "toolchain_root": toolchain_root.display().to_string(),
+            "defects": defects,
+        }),
+    }
+}
 
 /// Detect availability of a musl C compiler on PATH. On non-Linux
 /// hosts the probe is skipped (ok=true, details=`{"skipped": "not-linux"}`)
@@ -797,5 +831,31 @@ mod tests {
         assert_eq!(probes[0]["name"], Value::from(PROBE_MUSL_CC));
         assert_eq!(probes[1]["name"], Value::from(PROBE_SHARED_TARGET_WARNING));
         assert!(json["elapsed_ms"].is_number());
+    }
+
+    /// soldr#4840: defects are reported as typed JSON objects.
+    #[test]
+    fn probe_toolchain_install_reports_typed_defects() {
+        let dir = tempdir("toolchain-install");
+        let rustlib = dir.join("lib/rustlib");
+        std::fs::create_dir_all(&rustlib).unwrap();
+        std::fs::write(
+            rustlib.join("components"),
+            "rustc-x\nrust-std-wasm32-unknown-unknown\n",
+        )
+        .unwrap();
+        // One manifest present: rustup's records are in use in this tree.
+        std::fs::write(rustlib.join("manifest-rustc-x"), "").unwrap();
+        let result = probe_toolchain_install_at(&dir);
+        assert!(!result.ok);
+        let defects = result.details["defects"].as_array().expect("defects");
+        assert!(defects.iter().any(|defect| {
+            defect["kind"] == "missing_manifest"
+                && defect["component"] == "rust-std-wasm32-unknown-unknown"
+        }));
+        assert!(defects
+            .iter()
+            .any(|defect| defect["kind"] == "missing_config"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

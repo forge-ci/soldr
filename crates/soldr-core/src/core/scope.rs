@@ -144,6 +144,14 @@ pub fn toolchain_manifest_has_component(dir: &Path, component: &str) -> bool {
 /// checking other components rely on the manifest entry.
 #[must_use]
 pub fn component_payload_present(toolchain_dir: &Path, host: &str, component: &str) -> bool {
+    // soldr#4840: rustup's own manifest for the component is authoritative
+    // when it exists; the per-component probes below remain for toolchains
+    // that carry no manifest for it.
+    if let Some(complete) =
+        super::toolchain_verify::component_payload_complete(toolchain_dir, component)
+    {
+        return complete;
+    }
     match component.trim_end_matches("-preview") {
         "rustc-dev" => {
             let lib_dir = toolchain_dir

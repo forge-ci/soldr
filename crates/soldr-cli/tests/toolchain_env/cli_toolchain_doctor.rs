@@ -48,11 +48,13 @@ fn toolchain_doctor_json_emits_schema_version_one_with_host_and_probes() {
     // soldr#1059 added the `cargo-on-path-shadowing` row.
     // soldr#1188 added the `rustlib-integrity` row.
     let probes = parsed["probes"].as_array().expect("probes array");
-    assert_eq!(probes.len(), 4, "expected 4 probes, got {}", probes.len());
+    // soldr#4840 added the `toolchain-install` row.
+    assert_eq!(probes.len(), 5, "expected 5 probes, got {}", probes.len());
     assert_eq!(probes[0]["name"], Value::from("musl-cc"));
     assert_eq!(probes[1]["name"], Value::from("shared-target-warning"));
     assert_eq!(probes[2]["name"], Value::from("cargo-on-path-shadowing"));
     assert_eq!(probes[3]["name"], Value::from("rustlib-integrity"));
+    assert_eq!(probes[4]["name"], Value::from("toolchain-install"));
     // Each probe MUST carry an `ok` boolean and a `details` object.
     for probe in probes {
         assert!(probe["ok"].is_boolean(), "probe.ok must be bool: {probe}");
