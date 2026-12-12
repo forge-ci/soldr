@@ -231,7 +231,41 @@ fn hash_rustc_identity_matches_rustc_vv_output_when_rustc_available() {
         .expect("rustc -vV must spawn");
     assert!(output.status.success());
     let binary = crate::hash::hash_file(rustc.as_path()).unwrap();
-    assert_eq!(identity, version_and_binary(&output.stdout, binary));
+    assert_eq!(identity, rustc_vv_identity(&output.stdout, binary));
+}
+
+/// soldr#4774: the rustup proxy and the toolchain's own `rustc` are different
+/// files that report the same released build; they must key one identity, so
+/// Clippy (proxy) and Dylint (direct path) share entries.
+#[test]
+fn released_rustc_identity_ignores_which_file_was_invoked() {
+    let report = b"rustc 1.99.0-nightly (0123456 2026-08-14)\nbinary: rustc\n\
+commit-hash: 0123456789abcdef0123456789abcdef01234567\ncommit-date: 2026-08-14\n\
+host: x86_64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 21.1.0\n";
+    let proxy = crate::hash::hash_bytes(b"rustup proxy binary");
+    let real = crate::hash::hash_bytes(b"toolchain rustc binary");
+    assert_eq!(
+        rustc_vv_identity(report, proxy),
+        rustc_vv_identity(report, real)
+    );
+    // A different released build is a different identity.
+    let other = String::from_utf8_lossy(report).replace("0123456789abcdef", "fedcba9876543210");
+    assert_ne!(
+        rustc_vv_identity(report, real),
+        rustc_vv_identity(other.as_bytes(), real)
+    );
+}
+
+/// A build without a real commit hash cannot be identified by its report, so
+/// the binary content still separates two such compilers.
+#[test]
+fn unknown_commit_rustc_identity_keeps_the_binary_hash() {
+    let report = b"rustc 1.99.0-dev\nbinary: rustc\ncommit-hash: unknown\n\
+host: x86_64-unknown-linux-gnu\nrelease: 1.99.0-dev\n";
+    let a = crate::hash::hash_bytes(b"local build a");
+    let b = crate::hash::hash_bytes(b"local build b");
+    assert_ne!(rustc_vv_identity(report, a), rustc_vv_identity(report, b));
+    assert_eq!(rustc_vv_identity(report, a), version_and_binary(report, a));
 }
 
 /// Stubbed binary that can't be spawned falls back to the file-content

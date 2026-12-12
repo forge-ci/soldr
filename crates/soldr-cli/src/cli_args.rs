@@ -71,7 +71,7 @@ help                   Print this message or the help of the given subcommand\n\
 #[derive(clap::Parser)]
 #[command(
     name = "soldr",
-    version,
+    version = crate::core::version(),
     about = "Instant tools. Instant builds.",
     long_about = ROOT_LONG_ABOUT,
     before_help = ROOT_BEFORE_HELP,

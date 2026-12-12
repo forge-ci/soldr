@@ -341,6 +341,11 @@ impl SoldrBackendLauncher {
                 paths.root.display()
             ))
         })?;
+        // soldr#4763: launch the daemon with its own persistent root as cwd
+        // rather than inheriting whatever working directory the broker has.
+        if paths.root.is_dir() {
+            command.current_dir(&paths.root);
+        }
         // spawn_blocking cannot cancel a running OS thread. Re-check the
         // original connection's hard deadline at the last possible point so
         // a timed-out route worker cannot materialize a daemon afterward.
