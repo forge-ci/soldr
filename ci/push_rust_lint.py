@@ -50,37 +50,112 @@ class RustLintResult:
     output: str
 
 
-def rust_lint_commands(targets: list[str], host: str) -> Iterator[RustLintCheck]:
+LINUX_BATCHABLE = frozenset(
+    {
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+    }
+)
+ALL_TARGETS_SCOPE = ("--workspace", "--all-targets")
+LIB_BINS_SCOPE = ("--workspace", "--lib", "--bins")
+PLATFORM_SCOPE = ("-p", "soldr-platform", "--lib")
+KERNAL_API_SCOPE = ("-p", "kernal-api", "--lib")
+
+# soldr#4779: the orthogonal ./push Clippy matrix. Every crate outside
+# soldr-platform is cfg-free (platform_cfg_boundary_ratchet.py), so the full
+# workspace is linted on one target per ABI axis and the remaining targets
+# lint only soldr-platform, whose public API is arch-invariant within each OS
+# family (platform_api_parity.py). aarch64-unknown-linux-musl covers both the
+# `c_char = u8` arch and the musl libc ABI in one full-workspace pass. A target
+# missing from this table falls back to the full sweep, and
+# SOLDR_PUSH_RUST_LINT_FULL=1 restores the full 9-target sweep.
+ORTHOGONAL_CLIPPY_SCOPE: dict[str, tuple[str, ...]] = {
+    "x86_64-unknown-linux-gnu": ALL_TARGETS_SCOPE,
+    "x86_64-pc-windows-msvc": ALL_TARGETS_SCOPE,
+    "aarch64-unknown-linux-musl": LIB_BINS_SCOPE,
+    "aarch64-apple-darwin": LIB_BINS_SCOPE,
+    "x86_64-pc-windows-gnu": LIB_BINS_SCOPE,
+    "aarch64-unknown-linux-gnu": PLATFORM_SCOPE,
+    "x86_64-unknown-linux-musl": PLATFORM_SCOPE,
+    "x86_64-apple-darwin": PLATFORM_SCOPE,
+    "aarch64-pc-windows-msvc": PLATFORM_SCOPE,
+}
+
+
+def full_sweep_requested() -> bool:
+    return os.environ.get("SOLDR_PUSH_RUST_LINT_FULL", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def clippy_scope(
+    target: str, host: str, full: bool, changed: list[str] | None
+) -> tuple[str, ...]:
+    if full or target == host:
+        return ALL_TARGETS_SCOPE
+    scope = ORTHOGONAL_CLIPPY_SCOPE.get(target, ALL_TARGETS_SCOPE)
+    if scope == PLATFORM_SCOPE and (
+        changed is None
+        or any(path.startswith("_vender/kernal-api/") for path in changed)
+    ):
+        # kernal-api carries its own target_arch/target_env cfgs.
+        return (*PLATFORM_SCOPE, *KERNAL_API_SCOPE)
+    return scope
+
+
+def rust_lint_commands(
+    targets: list[str],
+    host: str,
+    *,
+    full: bool = True,
+    changed: list[str] | None = None,
+) -> Iterator[RustLintCheck]:
     cross = tuple(dict.fromkeys(target for target in targets if target != host))
     # The other SDKs use per-architecture process globals and PATH shims.
     linux = tuple(
         target
         for target in cross
         if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
-        and target
-        in {
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-unknown-linux-musl",
-            "aarch64-unknown-linux-musl",
-        }
+        and target in LINUX_BATCHABLE
     )
-    scope = ("--workspace", "--all-targets")
-    clippy = ("soldr", "cargo", "clippy", *scope)
     deny_warnings = ("--", "-D", "warnings")
-    yield RustLintCheck("clippy", host, (*clippy, *deny_warnings))
-    if len(linux) > 1:
-        # Start the shared DAG alongside the host and scalar checks.
-        batch_flags = tuple(arg for target in linux for arg in ("--target", target))
-        yield RustLintCheck(
-            "clippy", "linux-batch", (*clippy, *batch_flags, *deny_warnings), linux
-        )
-    for target in cross:
-        if len(linux) <= 1 or target not in linux:
-            yield RustLintCheck(
-                "clippy", target, (*clippy, "--target", target, *deny_warnings)
+    clippy = ("soldr", "cargo", "clippy")
+    yield RustLintCheck("clippy", host, (*clippy, *ALL_TARGETS_SCOPE, *deny_warnings))
+    # Linux targets batch only with targets that share their Clippy scope.
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for target in linux:
+        groups.setdefault(clippy_scope(target, host, full, changed), []).append(target)
+    batched = set()
+    for scope, members in groups.items():
+        if len(members) > 1:
+            # Start the shared DAG alongside the host and scalar checks.
+            batch_flags = tuple(arg for t in members for arg in ("--target", t))
+            name = (
+                "linux-batch"
+                if scope == ALL_TARGETS_SCOPE
+                else "linux-batch-"
+                + ("platform" if scope[:2] == PLATFORM_SCOPE[:2] else "lib-bins")
             )
-    dylint = ("soldr", "cargo", "dylint", "--all", "--", *scope)
+            yield RustLintCheck(
+                "clippy",
+                name,
+                (*clippy, *scope, *batch_flags, *deny_warnings),
+                tuple(members),
+            )
+            batched.update(members)
+    for target in cross:
+        if target not in batched:
+            scope = clippy_scope(target, host, full, changed)
+            yield RustLintCheck(
+                "clippy",
+                target,
+                (*clippy, *scope, "--target", target, *deny_warnings),
+            )
+    dylint = ("soldr", "cargo", "dylint", "--all", "--", *ALL_TARGETS_SCOPE)
     yield RustLintCheck("dylint", host, dylint)
     if len(linux) > 1:
         # soldr#4779: Dylint forwards every `--target` to one `cargo check`,
@@ -102,7 +177,9 @@ def select_checks(
 
     Host Clippy, all cross-target Clippy passes, and host Dylint always run.
     """
-    checks = tuple(rust_lint_commands(targets, host))
+    checks = tuple(
+        rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
+    )
     if os.environ.get("SOLDR_PUSH_RUST_LINT_NO_SKIP", "").strip() in {
         "1",
         "true",
