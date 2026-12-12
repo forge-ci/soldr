@@ -420,6 +420,7 @@ pub mod target_alias;
 pub mod target_lifecycle;
 pub(crate) mod timeout_registry;
 pub mod toolchain;
+pub(crate) mod toolchain_assets_cmd;
 pub(crate) mod toolchain_dir_name;
 pub mod toolchain_doctor;
 pub mod toolchain_ensure;
