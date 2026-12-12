@@ -292,3 +292,91 @@ fn linking_skips_a_home_whose_lock_is_held_by_a_mutation() {
     assert_eq!(linked.busy_toolchains, 0);
     assert_eq!(linked.new_objects, 1);
 }
+
+/// soldr#4848: rustup rewrites its records under `lib/rustlib/` through the
+/// existing inode. Two homes holding the same toolchain must not share them:
+/// a `target add` in one would rewrite the other's component list.
+#[test]
+fn rustup_records_stay_private_to_each_home() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let name = "toolchains/1.85.0-x86_64-unknown-linux-gnu";
+    let homes = [root.path().join("home-a"), root.path().join("home-b")];
+    for home in &homes {
+        let dir = home.join(name);
+        write(&dir.join("bin/rustc"), b"rustc-bytes");
+        write(&dir.join("lib/rustlib/components"), b"rustc-x86_64\n");
+        write(
+            &dir.join("lib/rustlib/multirust-config.toml"),
+            b"config_version = \"1\"\n",
+        );
+        write(&dir.join("lib/rustlib/x86_64/lib/libstd.rlib"), b"std");
+    }
+    for home in &homes {
+        let stats = link_rustup_home(&store, home);
+        assert_eq!(stats.files, 2, "records are not counted as store files");
+        assert_eq!(stats.detached_records, 0);
+    }
+    let [a, b] = homes.map(|home| home.join(name));
+    assert!(
+        same(&a.join("bin/rustc"), &b.join("bin/rustc")),
+        "payload is shared"
+    );
+    assert!(same(
+        &a.join("lib/rustlib/x86_64/lib/libstd.rlib"),
+        &b.join("lib/rustlib/x86_64/lib/libstd.rlib")
+    ));
+
+    // What `rustup target add` does in home A: write through the inode.
+    let components = a.join("lib/rustlib/components");
+    assert!(!same(&components, &b.join("lib/rustlib/components")));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&components)
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"rust-std-wasm32-unknown-unknown\n").unwrap();
+    drop(file);
+    assert_eq!(
+        std::fs::read(b.join("lib/rustlib/components")).unwrap(),
+        b"rustc-x86_64\n",
+        "home B's component list must not change"
+    );
+}
+
+/// soldr#4848: homes an earlier soldr already linked share their records.
+/// The next pass gives each record its own inode again, content unchanged.
+#[test]
+fn records_an_earlier_pass_hardlinked_are_detached() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let name = "toolchains/1.85.0-x86_64-unknown-linux-gnu";
+    let a = root.path().join("home-a").join(name);
+    let b = root.path().join("home-b").join(name);
+    write(&a.join("lib/rustlib/components"), b"rustc-x86_64\n");
+    std::fs::create_dir_all(b.join("lib/rustlib")).unwrap();
+    std::fs::hard_link(
+        a.join("lib/rustlib/components"),
+        b.join("lib/rustlib/components"),
+    )
+    .unwrap();
+    assert!(same(
+        &a.join("lib/rustlib/components"),
+        &b.join("lib/rustlib/components")
+    ));
+
+    let stats = link_rustup_home(&store, &root.path().join("home-a"));
+    assert_eq!(stats.detached_records, 1);
+    assert!(!same(
+        &a.join("lib/rustlib/components"),
+        &b.join("lib/rustlib/components")
+    ));
+    assert_eq!(
+        std::fs::read(a.join("lib/rustlib/components")).unwrap(),
+        b"rustc-x86_64\n"
+    );
+    // A second pass has nothing left to detach.
+    assert_eq!(
+        link_rustup_home(&store, &root.path().join("home-a")).detached_records,
+        0
+    );
+}

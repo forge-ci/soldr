@@ -13,9 +13,15 @@
 //! away. A file on another filesystem cannot be hardlinked and is left as it
 //! is, and counted.
 //!
-//! Hardlinks are safe here because rustup never edits an installed file
-//! in place: install, update and uninstall each create or remove whole
-//! files, which leaves the other links untouched.
+//! Hardlinks are safe for a toolchain's payload: install, update and
+//! uninstall create or remove those files whole, which leaves the other
+//! links untouched. rustup's own records are the exception (soldr#4848):
+//! `components`, `multirust-config.toml`, `multirust-channel-manifest.toml`
+//! and `rust-installer-version`, directly under `lib/rustlib/`, are
+//! rewritten through the existing inode by `target add` and `component add`.
+//! A hardlinked copy would carry one home's component list into another, so
+//! every file directly under `lib/rustlib/` stays a private copy, and one
+//! that an earlier soldr linked is given its own inode again.
 //!
 //! The store also keeps a last-use stamp per toolchain under
 //! `<store>/used/<name>`, which
@@ -61,6 +67,9 @@ pub struct LinkStats {
     /// Toolchain directories left untouched because a rustup mutation held
     /// their home's lock (soldr#4839). They are linked on a later pass.
     pub busy_toolchains: u64,
+    /// rustup record files that shared an inode with another home and were
+    /// given a private copy again (soldr#4848).
+    pub detached_records: u64,
 }
 
 impl LinkStats {
@@ -71,6 +80,7 @@ impl LinkStats {
         self.new_objects += other.new_objects;
         self.skipped_files += other.skipped_files;
         self.busy_toolchains += other.busy_toolchains;
+        self.detached_records += other.detached_records;
     }
 }
 
@@ -230,6 +240,10 @@ where
             let path = entry.path();
             if kind.is_dir() {
                 pending.push(path);
+            } else if kind.is_file() && is_rustup_record(toolchain_dir, &path) {
+                if detach_shared_record(&path).unwrap_or(false) {
+                    stats.detached_records += 1;
+                }
             } else if kind.is_file() {
                 stats.files += 1;
                 match link_file_with_hasher(store, &path, known_inodes, hasher) {
@@ -373,6 +387,38 @@ where
 
 /// Link `object` next to `file`, then rename over `file` so the path is never
 /// missing.
+/// rustup's own records: the files directly under `<toolchain>/lib/rustlib/`
+/// (`components`, `manifest-*`, `multirust-*`, `rust-installer-version`).
+/// rustup rewrites several of them in place, so they are never hardlinked
+/// (soldr#4848). Matched by location rather than by name so a record a
+/// later rustup adds is covered too.
+fn is_rustup_record(toolchain_dir: &Path, file: &Path) -> bool {
+    file.parent() == Some(toolchain_dir.join("lib").join("rustlib").as_path())
+}
+
+/// Give `file` an inode of its own when it shares one (an earlier soldr
+/// hardlinked it into the store). Returns whether it was shared. The copy is
+/// renamed over the original, so a reader sees the old or the new file.
+fn detach_shared_record(file: &Path) -> io::Result<bool> {
+    if link_count(file).unwrap_or(1) <= 1 {
+        return Ok(false);
+    }
+    let temp = file.with_file_name(format!(
+        ".{}.soldr-detach-{}",
+        file.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&temp);
+    std::fs::copy(file, &temp)?;
+    if let Err(error) = std::fs::rename(&temp, file) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(true)
+}
+
 fn replace_with_hardlink(object: &Path, file: &Path) -> io::Result<()> {
     let temp = file.with_file_name(format!(
         ".{}.soldr-store-{}",
