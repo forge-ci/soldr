@@ -501,3 +501,121 @@ fn a_transient_install_failure_is_retried_once_and_others_are_not() {
         "error: component 'rust-std' is unavailable"
     ));
 }
+
+#[cfg(unix)]
+fn search_of(
+    candidates: &[(&Path, crate::core::toolchain_homes::HomeOrigin)],
+    install: usize,
+) -> RustupHomeSearch {
+    let homes: Vec<_> = candidates
+        .iter()
+        .map(|(path, origin)| crate::core::toolchain_homes::Resolved {
+            value: path.to_path_buf(),
+            origin: *origin,
+        })
+        .collect();
+    RustupHomeSearch {
+        install: homes[install].clone(),
+        candidates: homes,
+    }
+}
+
+/// soldr#4855: a complete toolchain in the standard home is used where it
+/// is; nothing is installed into the empty managed home. A defective one is
+/// passed over, left untouched, and the managed home is installed into.
+#[cfg(unix)]
+#[test]
+fn an_installed_toolchain_is_found_before_anything_is_fetched() {
+    use crate::core::toolchain_homes::HomeOrigin;
+    let host = crate::pyo3_detect::host_triple();
+    let channel = "1.50.0";
+    let name = format!("{channel}-{host}");
+    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let managed = temp.path().join("managed");
+    let standard = temp.path().join("standard");
+    let log = temp.path().join("rustup.log");
+    let managed_dir = managed.join("toolchains").join(&name);
+    let fake = stub_rustup(
+        temp.path(),
+        &managed_dir,
+        &install_complete(&managed_dir, host),
+    );
+    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+    let search = search_of(
+        &[
+            (&managed, HomeOrigin::Managed),
+            (&standard, HomeOrigin::UserDefault),
+        ],
+        0,
+    );
+
+    // Complete in the standard home: found, nothing run.
+    let standard_dir = rustup_shaped_toolchain(&standard, &name, host);
+    ensure_toolchain_in_search(&search, channel, host).unwrap();
+    assert!(!log.exists(), "nothing may be installed");
+    assert_eq!(serving_rustup_home(&search, channel, host), standard);
+
+    // Defective in the standard home: skipped and left as it is; the
+    // managed home is installed into and then serves.
+    std::fs::remove_file(standard_dir.join("lib/rustlib/multirust-config.toml")).unwrap();
+    ensure_toolchain_in_search(&search, channel, host).unwrap();
+    let recorded = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        recorded.matches("RUN toolchain install").count(),
+        1,
+        "{recorded}"
+    );
+    assert!(!recorded.contains("uninstall"), "{recorded}");
+    assert!(standard_dir.join("bin/rustc").is_file());
+    assert!(!standard_dir
+        .join("lib/rustlib/multirust-config.toml")
+        .exists());
+    assert_eq!(serving_rustup_home(&search, channel, host), managed);
+}
+
+/// soldr#4855: with an explicit home, soldr looks only there. An empty
+/// override gets the install even though another home has the toolchain.
+#[cfg(unix)]
+#[test]
+fn an_explicit_home_is_the_only_home_searched() {
+    use crate::core::toolchain_homes::HomeOrigin;
+    let host = crate::pyo3_detect::host_triple();
+    let channel = "1.50.0";
+    let name = format!("{channel}-{host}");
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let explicit = temp.path().join("explicit");
+    let standard = temp.path().join("standard");
+    rustup_shaped_toolchain(&standard, &name, host);
+    let explicit_dir = explicit.join("toolchains").join(&name);
+    let fake = stub_rustup(
+        temp.path(),
+        &explicit_dir,
+        &install_complete(&explicit_dir, host),
+    );
+    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+    std::env::set_var(crate::core::RUSTUP_HOME_ENV_VAR, &explicit);
+
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let search = RustupHomeSearch::resolve(
+        &ToolchainEnv::from_process(),
+        &paths,
+        None,
+        Some(&standard.parent().unwrap().join("user")),
+    );
+    assert_eq!(search.candidates.len(), 1);
+    assert_eq!(search.install.origin, HomeOrigin::Env);
+    ensure_toolchain_in_search(&search, channel, host).unwrap();
+    let recorded = std::fs::read_to_string(temp.path().join("rustup.log")).unwrap();
+    assert_eq!(
+        recorded.matches("RUN toolchain install").count(),
+        1,
+        "{recorded}"
+    );
+    assert!(explicit_dir.join("bin/rustc").is_file());
+
+    // Present in the explicit home: found, nothing more is run.
+    ensure_toolchain_in_search(&search, channel, host).unwrap();
+    let again = std::fs::read_to_string(temp.path().join("rustup.log")).unwrap();
+    assert_eq!(again, recorded);
+}

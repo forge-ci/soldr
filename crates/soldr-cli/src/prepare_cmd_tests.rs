@@ -483,6 +483,12 @@ fn rustup_add_target_uses_soldr_managed_rustup_state() {
     let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
     let _cargo_home = EnvVarGuard::remove(crate::core::CARGO_HOME_ENV_VAR);
     let _rustup_home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
+    // soldr#4855: an installed toolchain is now found before anything is
+    // fetched. Keep this host's own homes and pin out of the search: no
+    // standard home, and a working directory with no pin or `.rustup` above.
+    let _home = EnvVarGuard::set("HOME", tmp.path().join("no-user-home"));
+    let _profile = EnvVarGuard::set("USERPROFILE", tmp.path().join("no-user-home"));
+    let _cwd_guard = CwdGuard::enter(Path::new(std::path::MAIN_SEPARATOR_STR));
 
     // A triple that is never a CI host: the soldr#2613 host short-circuit
     // must not skip the spawn these assertions observe.
