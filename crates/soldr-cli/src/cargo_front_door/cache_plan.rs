@@ -306,6 +306,7 @@ mod tests {
                 path_remap: Some("auto"),
                 worktree_root: Some(std::path::PathBuf::from("/tmp/worktree")),
                 materialization_mode: None,
+                frontend_jobs: None,
             },
             wrapper_path: std::path::PathBuf::from("/tmp/soldr-shims/rustc"),
             daemon_path: std::path::PathBuf::from("/tmp/soldr-daemon"),
