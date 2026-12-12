@@ -312,6 +312,10 @@ const RUSTC_FLAGS_WITH_VALUE: &[&str] = &[
     "--codegen",
     "--remap-path-prefix",
     "--env-set",
+    // soldr#4774: two-arg forms are flags, not positional inputs.
+    "--jobs-frontend",
+    "--jobs-backend",
+    "--jobs-linker",
 ];
 
 /// Parse a rustc invocation to determine cacheability — no environment access.
@@ -634,6 +638,13 @@ pub fn parse_rustc_plan_with_syntax(
                 i += 1;
                 continue;
             }
+        }
+
+        // soldr#4774: pure concurrency flags are not key material.
+        let width = crate::rustc_concurrency::rustc_concurrency_flag_width(args, i);
+        if width != 0 {
+            i += width;
+            continue;
         }
 
         // Known flags that take a value — skip both

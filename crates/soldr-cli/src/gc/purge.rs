@@ -488,7 +488,7 @@ pub(super) fn run_gc_purge_candidates(
     }
 
     for worker in workers {
-        crate::platform::wait::join_for(worker, crate::platform::wait::LONG_CHILD)
+        crate::platform::wait::join_for(worker, crate::platform::wait::HELPER_JOIN)
             .map_err(|_| SoldrError::Other("gc worker panicked or did not finish".to_string()))?;
     }
 

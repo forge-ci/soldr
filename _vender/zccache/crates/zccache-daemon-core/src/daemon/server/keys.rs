@@ -611,6 +611,14 @@ pub(super) fn request_fingerprint(
 ) -> ContentHash {
     let mut h = crate::hash::StreamHasher::new();
     let tool = compiler;
+    // soldr#4774: thread-count flags never change the compile result.
+    let stripped;
+    let args = if compiler_is_rustc_like(tool) {
+        stripped = crate::compiler::rustc_concurrency::strip_rustc_concurrency_flags(args);
+        stripped.as_slice()
+    } else {
+        args
+    };
     let compiler = crate::core::path::normalize_for_key(compiler);
     let mut remap_value = false;
     let normalized_args = args.iter().map(|arg| {
