@@ -555,3 +555,45 @@ fn probe_target_dir_honors_target_dir_flag_config_and_workspace_root() {
     };
     assert_eq!(probe_target_dir(&outside), lone.join("target"));
 }
+
+// soldr#4778: the parallel rustc frontend width seeded on the child cargo.
+#[test]
+fn frontend_jobs_seed_is_physical_cores_capped_at_eight() {
+    assert_eq!(resolve_frontend_jobs_env(None, Some(8)), Some(8));
+    assert_eq!(resolve_frontend_jobs_env(None, Some(4)), Some(4));
+    assert_eq!(resolve_frontend_jobs_env(None, Some(64)), Some(8));
+    assert_eq!(resolve_frontend_jobs_env(Some(""), Some(6)), Some(6));
+}
+
+#[test]
+fn frontend_jobs_seed_is_skipped_on_single_core_or_unknown_hosts() {
+    assert_eq!(resolve_frontend_jobs_env(None, Some(1)), None);
+    assert_eq!(resolve_frontend_jobs_env(None, None), None);
+}
+
+#[test]
+fn frontend_jobs_caller_value_is_never_overwritten() {
+    for value in ["1", "4", "off"] {
+        assert_eq!(resolve_frontend_jobs_env(Some(value), Some(16)), None, "{value}");
+    }
+}
+
+#[test]
+fn frontend_jobs_seed_reaches_the_child_cargo_environment() {
+    let mut env = ZccacheChildEnv::from_inputs(
+        None,
+        None,
+        None,
+        std::path::Path::new("/tmp"),
+        None,
+        || crate::core::materialization_mode::ZccacheMode::Copy,
+    );
+    env.frontend_jobs = Some(6);
+    let mut cargo = std::process::Command::new("cargo");
+    env.apply_to_command(&mut cargo);
+    let seeded = cargo
+        .get_envs()
+        .find(|(key, _)| *key == ZCCACHE_FRONTEND_JOBS_ENV_VAR)
+        .and_then(|(_, value)| value);
+    assert_eq!(seeded, Some(std::ffi::OsStr::new("6")));
+}
