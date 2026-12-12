@@ -332,8 +332,12 @@ fn media_githubusercontent_is_read_through_and_stored() {
         let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
         let (mirror, _stats, store) = start_proxy(&upstream).await;
         let _env = MirrorEnv::set(&mirror, true);
-        let first = client_download_part(part_at(MEDIA_URL)).await.expect("first");
-        let second = client_download_part(part_at(MEDIA_URL)).await.expect("second");
+        let first = client_download_part(part_at(MEDIA_URL))
+            .await
+            .expect("first");
+        let second = client_download_part(part_at(MEDIA_URL))
+            .await
+            .expect("second");
         assert_eq!(first, BODY);
         assert_eq!(first, second);
         assert_eq!(count.load(Ordering::SeqCst), 1, "one upstream fetch");
