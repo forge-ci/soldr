@@ -182,6 +182,14 @@ const REPLAY_WORKER_RECV_TIMEOUT: Duration = Duration::from_secs(60);
 /// aborts a hold or wait past 15 s (soldr#3836), so the poll stays short; a
 /// timeout only means the driver is slow and the worker simply polls again.
 const EXTRACT_WORKER_RECV_TIMEOUT: Duration = Duration::from_secs(1);
+/// Budget for pushing one entry into the 64-slot extraction channel
+/// (`soldr#4767`). Long enough for slow storage spikes, short enough to fail
+/// loudly rather than hanging 24 hours (`LONG_CHILD`).
+const EXTRACT_SEND_TIMEOUT: Duration = Duration::from_secs(300);
+/// Budget for joining each dedicated extraction worker thread after the
+/// driver closes the channel (`soldr#4767`). Thread exit is monotonic: a fast
+/// worker never un-arrives while a straggler drains its final file.
+const EXTRACT_WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Default zstd compression level — matches what setup-soldr's TS impl
 /// has been using (level 3 gives ~0.26 ratio on Rust artifact caches at

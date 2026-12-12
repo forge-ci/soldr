@@ -80,7 +80,11 @@ fn gdb_dump(debugger: &Path, pid: u32) -> Result<(), String> {
         )),
         Ok(None) => {
             let _ = child.kill();
-            let _ = soldr_platform::wait::wait_for(&mut child, soldr_platform::wait::PROBE);
+            if let Err(err) =
+                soldr_platform::wait::wait_for(&mut child, soldr_platform::wait::PROBE)
+            {
+                eprintln!("soldr-nextest-wrapper: gdb reap after timeout failed: {err}");
+            }
             Err(format!(
                 "nextest timeout: gdb failed (timed out after {} seconds); using /proc fallback\n",
                 DIAGNOSTIC_TIMEOUT.as_secs()

@@ -375,7 +375,7 @@ jobs:
 
       - name: Set up Soldr bootstrap for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           # Forge-ci first (soldr#4649, #4653): cook is on iff FORGE_COOK == 'on'
           # (persistent node cache). Hosted fallback keeps every reuse layer off.
@@ -562,7 +562,7 @@ jobs:
 
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -745,7 +745,7 @@ jobs:
       # uses a published soldr solely to build the source driver (soldr#3934).
       - name: Set up soldr for bootstrap build
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           toolchain: nightly-2026-08-15
           cook-delta: false
@@ -1439,7 +1439,7 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           toolchain: nightly-2026-08-15
           cook-delta: false
