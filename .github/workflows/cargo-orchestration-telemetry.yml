@@ -51,7 +51,7 @@ jobs:
       # installs the pinned Cargo/rustup toolchain before the source build and
       # before the telemetry runner isolates each case's cache/target trees.
       - name: Prepare pinned Rust and Cargo toolchain
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -70,7 +70,7 @@ jobs:
         run: soldr cargo build -p soldr-cli --bin soldr
 
       - name: Stop setup-soldr builder cache before source telemetry
-        uses: zackees/setup-soldr/cleanup@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr/cleanup@301830f80e2e1868eb6e70f5dcdffdce861c9144
 
       - name: Retire the bootstrap broker before source telemetry
         shell: bash

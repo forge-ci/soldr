@@ -69,3 +69,53 @@ fn file_lock_times_out_while_another_handle_holds_it() {
     lock_shared_for(&contender, Duration::from_secs(5)).expect("released");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wait_recv_for_registers_and_unregisters_in_lock_watchdog() {
+    let (tx, rx) = sync_channel::<u8>(1);
+    let (entered_tx, entered_rx) = channel::<()>();
+    let waiter = std::thread::spawn(move || {
+        let _ = entered_tx.send(());
+        let _ = recv_for(&rx, Duration::from_millis(300));
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("entered");
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let mut observed = false;
+    while Instant::now() < deadline {
+        if super::super::sync::has_registered_wait("wait::recv_for") {
+            observed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = tx.try_send(1);
+    join_for(waiter, Duration::from_secs(5)).expect("joined waiter");
+    assert!(
+        observed,
+        "wait::recv_for must register in soldr-lock-watchdog while blocked (soldr#4769)"
+    );
+    assert!(
+        !super::super::sync::has_registered_wait("wait::recv_for"),
+        "wait::recv_for must unregister once complete"
+    );
+}
+
+#[test]
+fn constrained_bounded_channel_backpressure_and_join_complete_deterministically() {
+    let (tx, rx) = sync_channel::<usize>(2);
+    let consumer = std::thread::spawn(move || {
+        let mut sum = 0usize;
+        while let Ok(v) = recv_for(&rx, Duration::from_secs(5)) {
+            sum += v;
+        }
+        sum
+    });
+    for i in 1..=64 {
+        send_for(&tx, i, Duration::from_secs(5)).expect("send under backpressure");
+    }
+    drop(tx);
+    let total = join_for(consumer, Duration::from_secs(5)).expect("consumer joined");
+    assert_eq!(total, (1..=64).sum::<usize>());
+}

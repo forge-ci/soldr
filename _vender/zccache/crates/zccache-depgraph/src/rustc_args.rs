@@ -183,6 +183,14 @@ pub fn parse_rustc_args(args: &[String], cwd: &Path) -> RustcParsedArgs {
     while i < args.len() {
         let arg = &args[i];
 
+        // soldr#4774: thread-count flags never change emitted bytes, so they
+        // stay out of the context key.
+        let width = zccache_compiler::rustc_concurrency::rustc_concurrency_flag_width(args, i);
+        if width != 0 {
+            i += width;
+            continue;
+        }
+
         // --edition <val> or --edition=<val>
         if let Some(val) = take_option(arg, "--edition", args.get(i + 1), &mut i) {
             result.edition = Some(val);

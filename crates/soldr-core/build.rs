@@ -10,7 +10,39 @@
 /// var against an already-compiled dev binary.
 fn main() {
     println!("cargo:rerun-if-env-changed=SOLDR_RELEASE_CI");
-    if std::env::var("SOLDR_RELEASE_CI").as_deref() == Ok("1") {
+    let official = std::env::var("SOLDR_RELEASE_CI").as_deref() == Ok("1");
+    if official {
         println!("cargo:rustc-env=SOLDR_OFFICIAL_BUILD=1");
     }
+    println!(
+        "cargo:rustc-env=SOLDR_DISPLAY_VERSION={}",
+        display_version(official)
+    );
+}
+
+/// The version soldr reports (`soldr --version`, `soldr version --json`).
+/// `SOLDR_VERSION_SUFFIX` appends semver build metadata to the Cargo version,
+/// so a locally patched build is distinguishable from the release it is based
+/// on (`0.9.67+dell.0a6491f5abcd`) without editing Cargo.toml. Official
+/// release builds refuse a suffix: a published binary always reports exactly
+/// its release version.
+fn display_version(official: bool) -> String {
+    println!("cargo:rerun-if-env-changed=SOLDR_VERSION_SUFFIX");
+    let base = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let suffix = std::env::var("SOLDR_VERSION_SUFFIX").unwrap_or_default();
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        return base;
+    }
+    assert!(
+        !official,
+        "SOLDR_VERSION_SUFFIX is for local/patched builds; official release builds (SOLDR_RELEASE_CI=1) report the plain Cargo version"
+    );
+    assert!(
+        suffix
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "SOLDR_VERSION_SUFFIX must be semver build metadata (dot-separated [0-9A-Za-z-] identifiers), got {suffix:?}"
+    );
+    format!("{base}+{suffix}")
 }

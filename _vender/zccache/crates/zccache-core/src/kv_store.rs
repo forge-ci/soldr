@@ -200,6 +200,7 @@ impl FjallMetadataStore {
     /// Open or create a daemon-exclusive Fjall store at `dir` with explicit
     /// configuration.
     pub fn open(dir: &Path, config: FjallStoreConfig) -> io::Result<Self> {
+        ensure_process_cwd_valid(dir)?;
         std::fs::create_dir_all(dir)?;
         let db = Database::builder(dir)
             .cache_size(config.cache_size_bytes)
@@ -628,6 +629,7 @@ impl FjallMetadataStore {
         if let Some(existing) = self.keyspaces.get(name) {
             return Ok(existing.value().clone());
         }
+        ensure_process_cwd_valid(self.root.as_path())?;
         let ks = self
             .db
             .keyspace(name, bounded_keyspace_options)
@@ -694,6 +696,23 @@ fn prefix_key(prefix: &[u8], key: &[u8]) -> Vec<u8> {
     buf.extend_from_slice(prefix);
     buf.extend_from_slice(key);
     buf
+}
+
+/// Upstream `lsm-tree` (`Config::default()`) resolves a relative default path
+/// via `std::path::absolute(".lsm.data").expect(...)`, which panics with
+/// `ENOENT` whenever the process's current working directory has been deleted
+/// (soldr#4763). Probe `std::env::current_dir()` first so callers receive a
+/// clean `io::Error` instead of aborting a Tokio worker thread.
+fn ensure_process_cwd_valid(context_path: &Path) -> io::Result<()> {
+    std::env::current_dir().map(|_| ()).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "fjall kv store cannot open {}: process current working directory is unavailable ({err})",
+                context_path.display()
+            ),
+        )
+    })
 }
 
 fn fjall_err(err: fjall::Error) -> io::Error {

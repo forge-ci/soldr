@@ -741,7 +741,12 @@ fn versioned_identity_from_probe(
 ) -> RustcIdentity {
     let reason = match probe {
         ProbeOutcome::Completed(output) if output.success && !output.stdout.is_empty() => {
-            return RustcIdentity::VerifiedVersion(version_and_binary(&output.stdout, binary));
+            let identity = if version_flag == "-vV" {
+                rustc_vv_identity(&output.stdout, binary)
+            } else {
+                version_and_binary(&output.stdout, binary)
+            };
+            return RustcIdentity::VerifiedVersion(identity);
         }
         ProbeOutcome::TimedOut => {
             warn_probe_timeout(path, timeout);
@@ -762,6 +767,38 @@ pub(super) fn version_and_binary(version: &[u8], binary: ContentHash) -> Content
     hash.update(binary.as_bytes());
     hash.update(version);
     hash.finalize()
+}
+
+/// The identity of a rustc whose `-vV` succeeded.
+///
+/// A released toolchain's `-vV` names its exact build (`commit-hash:`,
+/// `release:`, `host:`, `LLVM version:`), which is the identity Cargo itself
+/// fingerprints. Keying it on the report alone makes the rustup proxy
+/// (`~/.cargo/bin/rustc`) and the toolchain's own `bin/rustc` -- two different
+/// files that run the same compiler -- one identity, so a Clippy run (proxy)
+/// and a Dylint run (direct toolchain path) share cache entries (soldr#4774).
+///
+/// A build without a real commit hash (`commit-hash: unknown`, a local or
+/// distro build) cannot be told apart by its report, so it keeps the binary
+/// content hash as well.
+pub(super) fn rustc_vv_identity(version: &[u8], binary: ContentHash) -> ContentHash {
+    if !names_release_commit(version) {
+        return version_and_binary(version, binary);
+    }
+    let mut hash = crate::hash::StreamHasher::new();
+    hash.update(b"zccache-rustc-release-identity-v1\0");
+    hash.update(version);
+    hash.finalize()
+}
+
+/// Whether a `-vV` report carries a 40-hex `commit-hash:` line.
+fn names_release_commit(version: &[u8]) -> bool {
+    String::from_utf8_lossy(version).lines().any(|line| {
+        line.trim()
+            .strip_prefix("commit-hash:")
+            .map(str::trim)
+            .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
 }
 
 fn versioned_identity(path: &Path, version_flag: &str) -> Option<RustcIdentity> {
