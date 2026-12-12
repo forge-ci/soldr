@@ -160,6 +160,40 @@ where
     lock_and_run(home, what, None, operation)
 }
 
+/// Run `operation` under a shared, non-waiting hold on `home`'s lock, for
+/// work that reads or relinks installed toolchain files and must not overlap
+/// an install (soldr#4839). Shared holders do not exclude each other. While
+/// a mutation holds the lock this returns [`RustupHomeLockError::Busy`] and
+/// `operation` does not run. A thread that already holds the exclusive lock
+/// passes through. The home is never created.
+pub fn try_with_rustup_home_shared_lock<T>(
+    home: &Path,
+    operation: impl FnOnce() -> T,
+) -> Result<T, RustupHomeLockError> {
+    let unavailable = |path: &Path, source| RustupHomeLockError::Unavailable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let home = std::fs::canonicalize(home).map_err(|source| unavailable(home, source))?;
+    if HELD_ON_THREAD.with(|held| held.borrow().contains(&home)) {
+        return Ok(operation());
+    }
+    let lock_path = rustup_home_lock_path(&home);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| unavailable(&lock_path, source))?;
+    let Ok(_shared) = kernal_api::platform::fs::try_lock_shared(&file) else {
+        return Err(RustupHomeLockError::Busy {
+            holder: describe_holder(&home.join(HOLDER_FILE)),
+            home,
+        });
+    };
+    Ok(operation())
+}
+
 fn lock_and_run<T, E, F>(
     home: &Path,
     what: &str,

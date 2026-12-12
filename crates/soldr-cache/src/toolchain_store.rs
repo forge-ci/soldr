@@ -58,6 +58,9 @@ pub struct LinkStats {
     pub new_objects: u64,
     /// Files that could not be linked (another filesystem, a file in use).
     pub skipped_files: u64,
+    /// Toolchain directories left untouched because a rustup mutation held
+    /// their home's lock (soldr#4839). They are linked on a later pass.
+    pub busy_toolchains: u64,
 }
 
 impl LinkStats {
@@ -67,6 +70,7 @@ impl LinkStats {
         self.deduplicated_bytes += other.deduplicated_bytes;
         self.new_objects += other.new_objects;
         self.skipped_files += other.skipped_files;
+        self.busy_toolchains += other.busy_toolchains;
     }
 }
 
@@ -172,6 +176,42 @@ where
     {
         return (stats, true);
     }
+    // soldr#4839: never relink files under a running rustup mutation. A
+    // directory outside a `<home>/toolchains/` layout has no home to lock.
+    let home = toolchain_dir
+        .parent()
+        .filter(|parent| parent.file_name().is_some_and(|name| name == "toolchains"))
+        .and_then(Path::parent);
+    let Some(home) = home else {
+        return walk_toolchain_dir(store, toolchain_dir, known_inodes, hasher, should_stop);
+    };
+    let walked = crate::core::rustup_home_lock::try_with_rustup_home_shared_lock(home, || {
+        walk_toolchain_dir(store, toolchain_dir, known_inodes, hasher, should_stop)
+    });
+    match walked {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!(
+                "soldr: toolchain store: skipping {}: {error}",
+                toolchain_dir.display()
+            );
+            stats.busy_toolchains += 1;
+            (stats, true)
+        }
+    }
+}
+
+fn walk_toolchain_dir<F>(
+    store: &Path,
+    toolchain_dir: &Path,
+    known_inodes: &mut HashSet<InodeKey>,
+    hasher: &mut F,
+    should_stop: &dyn Fn() -> bool,
+) -> (LinkStats, bool)
+where
+    F: FnMut(&Path) -> io::Result<String>,
+{
+    let mut stats = LinkStats::default();
     let mut pending = vec![toolchain_dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         if should_stop() {

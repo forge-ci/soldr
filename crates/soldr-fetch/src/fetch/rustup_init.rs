@@ -331,7 +331,7 @@ pub fn managed_cargo_home(paths: &SoldrPaths) -> PathBuf {
 }
 
 pub fn managed_rustup_home(paths: &SoldrPaths) -> PathBuf {
-    paths.root.join("rustup")
+    paths.managed_rustup_home()
 }
 
 fn rustup_filename() -> &'static str {
