@@ -10,9 +10,9 @@
 //! unoptimized hash. This guard derives the set of unoptimized profiles from
 //! the manifest itself, so a new `opt-level = 0` profile is covered too.
 
+use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
 
 /// Crates on the cold-start hashing path (blake3 and its SIMD helpers, sha2
 /// and its CPU-feature probe).
@@ -30,7 +30,7 @@ const BUILD_OVERRIDE_PROFILES: &[&str] = &["dev", "test"];
 type Sections = BTreeMap<String, BTreeMap<String, String>>;
 
 fn manifest_sections() -> Sections {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::workspace_root();
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
     parse_sections(&manifest)
 }
