@@ -202,6 +202,8 @@ pub fn run() -> std::process::ExitCode {
     // path in the environment. Restoring it here — before anything reads argv
     // — is what makes the trampoline and hardlink shapes the same program.
     let raw_args = multicall::apply_shim_argv0_override(raw_args);
+    // soldr#4810: opt-in platform trust roots, before any HTTP client exists.
+    soldr_fetch::fetch::tls_roots::apply_platform_roots_env();
 
     let inherited_provenance = crate::replay_nextest::InheritedProvenance::capture();
     let compiler_callback = match crate::wrapper_role::capture(&raw_args) {
@@ -233,11 +235,11 @@ pub fn run() -> std::process::ExitCode {
                 // the broker connector it dialed the private daemon endpoint
                 // and always saw NotRunning, even with a live daemon.
                 let _ = crate::broker_control_transport::install();
-                guarded_exit(block_on_exit_code(run_with_args(
+                guarded_exit(run_with_args_sync_first(
                     "soldr",
                     &args,
                     &inherited_provenance,
-                )));
+                ));
             }
             None => {}
         }
@@ -382,19 +384,11 @@ fn run_main(
         }
         // Short-circuit: requested version == current. Continue with args
         // that have `--as <ver>` stripped.
-        return block_on_exit_code(run_with_args(
-            &raw_args[0],
-            &trampoline_args,
-            inherited_provenance,
-        ));
+        return run_with_args_sync_first(&raw_args[0], &trampoline_args, inherited_provenance);
     }
     startup_trace::phase(startup_trace::phase::VERSION_PIN);
 
-    block_on_exit_code(run_with_args(
-        &raw_args[0],
-        &raw_args[1..],
-        inherited_provenance,
-    ))
+    run_with_args_sync_first(&raw_args[0], &raw_args[1..], inherited_provenance)
 }
 
 // Process-lifetime runtime: this drives the whole CLI command (soldr#3836).
@@ -421,14 +415,15 @@ fn soldr_as_env_pin() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-async fn run_with_args(
+/// Parse CLI arguments before starting Tokio so pure-sync verbs (`save`,
+/// `load`, `status`, `clean`, `purge`, `version`, `config`, `logs`, `broker`,
+/// `verdict`) execute directly without spawning idle `tokio-rt-worker`
+/// threads (`soldr#4769`).
+fn run_with_args_sync_first(
     prog: &str,
     args: &[String],
     inherited_provenance: &crate::replay_nextest::InheritedProvenance,
-) -> Result<i32, SoldrError> {
-    // Reached only once `block_on_exit_code` has built the multi-thread runtime
-    // and is driving this future.
-    startup_trace::phase(startup_trace::phase::TOKIO_RUNTIME);
+) -> i32 {
     let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
     argv.push(prog.to_string());
     argv.extend(args.iter().cloned());
@@ -437,7 +432,48 @@ async fn run_with_args(
     // invocation path's UX exactly.
     let cli = Cli::parse_from(argv);
     startup_trace::phase(startup_trace::phase::CLAP_PARSE);
-    let outcome = Box::pin(run_cli(cli, inherited_provenance))
+
+    let flags = resolve_dispatch_flags(&cli);
+    cli.export_global_env();
+
+    match try_dispatch_pure_sync_command(cli.command, flags) {
+        Ok(None) => {
+            startup_trace::phase(startup_trace::phase::COMMAND_DISPATCH);
+            0
+        }
+        Err(err) => report_and_exit(err),
+        Ok(Some(command)) => {
+            block_on_exit_code(run_parsed_async(command, flags, inherited_provenance))
+        }
+    }
+}
+
+async fn run_with_args(
+    prog: &str,
+    args: &[String],
+    inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+) -> Result<i32, SoldrError> {
+    let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
+    argv.push(prog.to_string());
+    argv.extend(args.iter().cloned());
+    let cli = Cli::parse_from(argv);
+    let flags = resolve_dispatch_flags(&cli);
+    cli.export_global_env();
+    match try_dispatch_pure_sync_command(cli.command, flags)? {
+        None => Ok(0),
+        Some(command) => run_parsed_async(command, flags, inherited_provenance).await,
+    }
+}
+
+async fn run_parsed_async(
+    command: Commands,
+    flags: DispatchFlags,
+    inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+) -> Result<i32, SoldrError> {
+    // Reached only once `block_on_exit_code` has built the multi-thread runtime
+    // and is driving this future.
+    startup_trace::phase(startup_trace::phase::TOKIO_RUNTIME);
+    let outcome = Box::pin(run_cli_parsed(command, flags, inherited_provenance))
         .await
         .map(|_| 0);
     // soldr#2785: attribute the command body. Everything above this line is

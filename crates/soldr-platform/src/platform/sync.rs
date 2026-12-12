@@ -72,6 +72,10 @@ struct Entry {
     site: &'static Location<'static>,
     thread: String,
     since: Instant,
+    /// A wait's own caller bound; the watchdog reports it only past
+    /// `max(bound, hold_limit())`, so a legitimately long bounded wait
+    /// (e.g. a child pipe drain) stays quiet.
+    bound: Option<Duration>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -96,7 +100,11 @@ fn current_thread_name() -> String {
         .map_or_else(|| format!("{:?}", thread.id()), str::to_string)
 }
 
-fn register_waiting(kind: &'static str, site: &'static Location<'static>) -> u64 {
+fn register_waiting(
+    kind: &'static str,
+    site: &'static Location<'static>,
+    bound: Option<Duration>,
+) -> u64 {
     start_watchdog();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let entry = Entry {
@@ -106,6 +114,7 @@ fn register_waiting(kind: &'static str, site: &'static Location<'static>) -> u64
         site,
         thread: current_thread_name(),
         since: Instant::now(),
+        bound,
     };
     with_registry(|entries| entries.push(entry));
     id
@@ -142,7 +151,13 @@ fn overdue_report(
     limit: Duration,
     reported: &[u64],
 ) -> Option<Overdue> {
-    let overdue = |entry: &&Entry| now.saturating_duration_since(entry.since) > limit;
+    let overdue = |entry: &&Entry| {
+        let allowed = match (entry.phase, entry.bound) {
+            (Phase::Waiting, Some(bound)) => bound.max(limit),
+            _ => limit,
+        };
+        now.saturating_duration_since(entry.since) > allowed
+    };
     let hold_overrun = entries
         .iter()
         .filter(overdue)
@@ -220,6 +235,37 @@ impl Drop for Ticket {
     }
 }
 
+/// Report-only registration for blocking waits in `soldr_platform::wait`
+/// (`soldr#4769`). Because it stays in `Phase::Waiting` (never `Phase::Holding`),
+/// `soldr-lock-watchdog` emits one diagnostic naming `site` and thread if the
+/// wait outlives `hold_limit()`, and never aborts the process.
+pub(crate) struct WaitTicket(u64);
+
+impl WaitTicket {
+    pub(crate) fn enter(
+        kind: &'static str,
+        site: &'static Location<'static>,
+        bound: Duration,
+    ) -> Self {
+        Self(register_waiting(kind, site, Some(bound)))
+    }
+}
+
+impl Drop for WaitTicket {
+    fn drop(&mut self) {
+        unregister(self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn has_registered_wait(kind: &str) -> bool {
+    with_registry(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.phase == Phase::Waiting && entry.kind == kind)
+    })
+}
+
 /// Poll `attempt` until it yields or `timeout` passes, backing off from 50 us
 /// to 5 ms between attempts.
 fn poll_for<G>(
@@ -287,7 +333,7 @@ impl<T: ?Sized> Mutex<T> {
     /// briefly. An overrun of [`hold_limit`] aborts with every registered site.
     #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let ticket = Ticket(register_waiting("Mutex", Location::caller()));
+        let ticket = Ticket(register_waiting("Mutex", Location::caller(), None));
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         MutexGuard {
@@ -302,7 +348,7 @@ impl<T: ?Sized> Mutex<T> {
     pub fn lock_for(&self, timeout: Duration) -> Result<MutexGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_lock()))?;
-        let ticket = Ticket(register_waiting("Mutex", site));
+        let ticket = Ticket(register_waiting("Mutex", site, None));
         mark_holding(ticket.0);
         Ok(MutexGuard {
             guard,
@@ -315,7 +361,7 @@ impl<T: ?Sized> Mutex<T> {
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let site = Location::caller();
         let guard = try_result(self.inner.try_lock())?;
-        let ticket = Ticket(register_waiting("Mutex", site));
+        let ticket = Ticket(register_waiting("Mutex", site, None));
         mark_holding(ticket.0);
         Some(MutexGuard {
             guard,
@@ -472,7 +518,7 @@ impl<T: ?Sized> RwLock<T> {
     /// Critical section, shared.
     #[track_caller]
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        let ticket = Ticket(register_waiting("RwLock(read)", Location::caller()));
+        let ticket = Ticket(register_waiting("RwLock(read)", Location::caller(), None));
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         RwLockReadGuard {
@@ -484,7 +530,7 @@ impl<T: ?Sized> RwLock<T> {
     /// Critical section, exclusive.
     #[track_caller]
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        let ticket = Ticket(register_waiting("RwLock(write)", Location::caller()));
+        let ticket = Ticket(register_waiting("RwLock(write)", Location::caller(), None));
         let guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         mark_holding(ticket.0);
         RwLockWriteGuard {
@@ -498,7 +544,7 @@ impl<T: ?Sized> RwLock<T> {
     pub fn read_for(&self, timeout: Duration) -> Result<RwLockReadGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_read()))?;
-        let ticket = Ticket(register_waiting("RwLock(read)", site));
+        let ticket = Ticket(register_waiting("RwLock(read)", site, None));
         mark_holding(ticket.0);
         Ok(RwLockReadGuard {
             guard,
@@ -511,7 +557,7 @@ impl<T: ?Sized> RwLock<T> {
     pub fn write_for(&self, timeout: Duration) -> Result<RwLockWriteGuard<'_, T>, LockTimeout> {
         let site = Location::caller();
         let guard = poll_for(timeout, || try_result(self.inner.try_write()))?;
-        let ticket = Ticket(register_waiting("RwLock(write)", site));
+        let ticket = Ticket(register_waiting("RwLock(write)", site, None));
         mark_holding(ticket.0);
         Ok(RwLockWriteGuard {
             guard,
@@ -585,7 +631,7 @@ impl<T: ?Sized> AsyncMutex<T> {
     pub fn lock(&self) -> impl std::future::Future<Output = AsyncMutexGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncMutex", site));
+            let ticket = Ticket(register_waiting("AsyncMutex", site, None));
             #[allow(clippy::disallowed_methods)]
             let guard = self.inner.lock().await;
             mark_holding(ticket.0);
@@ -610,7 +656,7 @@ impl<T: ?Sized> AsyncMutex<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncMutex", site));
+            let ticket = Ticket(register_waiting("AsyncMutex", site, None));
             mark_holding(ticket.0);
             Ok(AsyncMutexGuard {
                 guard,
@@ -624,7 +670,7 @@ impl<T: ?Sized> AsyncMutex<T> {
     pub fn try_lock(&self) -> Option<AsyncMutexGuard<'_, T>> {
         let site = Location::caller();
         let guard = self.inner.try_lock().ok()?;
-        let ticket = Ticket(register_waiting("AsyncMutex", site));
+        let ticket = Ticket(register_waiting("AsyncMutex", site, None));
         mark_holding(ticket.0);
         Some(AsyncMutexGuard {
             guard,
@@ -684,7 +730,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
     pub fn read(&self) -> impl std::future::Future<Output = AsyncRwLockReadGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site));
+            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site, None));
             #[allow(clippy::disallowed_methods)]
             let guard = self.inner.read().await;
             mark_holding(ticket.0);
@@ -700,7 +746,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
     pub fn write(&self) -> impl std::future::Future<Output = AsyncRwLockWriteGuard<'_, T>> {
         let site = Location::caller();
         async move {
-            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site));
+            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site, None));
             #[allow(clippy::disallowed_methods)]
             let guard = self.inner.write().await;
             mark_holding(ticket.0);
@@ -725,7 +771,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site));
+            let ticket = Ticket(register_waiting("AsyncRwLock(read)", site, None));
             mark_holding(ticket.0);
             Ok(AsyncRwLockReadGuard {
                 guard,
@@ -748,7 +794,7 @@ impl<T: ?Sized> AsyncRwLock<T> {
                 .map_err(|_| LockTimeout {
                     waited: start.elapsed(),
                 })?;
-            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site));
+            let ticket = Ticket(register_waiting("AsyncRwLock(write)", site, None));
             mark_holding(ticket.0);
             Ok(AsyncRwLockWriteGuard {
                 guard,
