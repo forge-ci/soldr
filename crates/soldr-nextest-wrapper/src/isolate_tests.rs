@@ -72,6 +72,7 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
     // soldr#4447: an outer `soldr --no-cache` exports this for its own
     // re-entries; a test's nested soldr must decide caching for itself.
     command.env("SOLDR_CACHE_ENABLED", "0");
+    command.env("SOLDR_GLOBAL_DELEGATING", "1");
     apply(&mut command, base.path()).expect("apply");
     for name in OUTER_SESSION_ENVS {
         assert!(
@@ -86,6 +87,12 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
             .get_envs()
             .any(|(key, value)| key == "SOLDR_CACHE_ENABLED" && value.is_none()),
         "the outer front door's no-cache choice is not inherited"
+    );
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "SOLDR_GLOBAL_DELEGATING" && value.is_none()),
+        "a test starts a fresh invocation even when CI delegated to a newer Soldr"
     );
 }
 

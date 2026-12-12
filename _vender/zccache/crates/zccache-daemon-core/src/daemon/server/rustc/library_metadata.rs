@@ -51,34 +51,126 @@ pub(super) fn probe_count() -> u64 {
     PROBE_COUNT.with(std::cell::Cell::get)
 }
 
-static DURABLE: OnceLock<NormalizedPath> = OnceLock::new();
-static DURABLE_KV: OnceLock<Option<Arc<crate::core::kv_store::FjallMetadataStore>>> =
-    OnceLock::new();
+#[derive(Default)]
+struct DurableKvState {
+    legacy_dir: Option<NormalizedPath>,
+    attempted_dir: Option<NormalizedPath>,
+    store: Option<Arc<crate::core::kv_store::FjallMetadataStore>>,
+}
+
+static DURABLE_KV: OnceLock<State<DurableKvState>> = OnceLock::new();
+static DURABLE_KV_INIT_GATE: OnceLock<Arc<Gate>> = OnceLock::new();
+
+fn durable_kv_state() -> &'static State<DurableKvState> {
+    DURABLE_KV.get_or_init(|| State::new(DurableKvState::default()))
+}
+
+fn durable_kv_init_gate() -> &'static Arc<Gate> {
+    DURABLE_KV_INIT_GATE.get_or_init(|| Arc::new(Gate::new()))
+}
+
+fn current_durable_kv() -> Option<Arc<crate::core::kv_store::FjallMetadataStore>> {
+    durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| slot.store.clone())
+        .ok()
+        .flatten()
+}
 
 /// Persist probe output across daemon restarts and generations inside the
 /// daemon-exclusive Fjall `rust_lib_meta_v1` keyspace (soldr#4705, replacing
 /// thousands of loose `.ls` files in `rust-library-metadata-v1/`). Legacy `.ls`
 /// files are still read as a transparent fallback when present.
 ///
-/// Serialized through [`OnceLock::get_or_init`] so concurrent cold compiles
-/// never race `FjallMetadataStore::open_default` on the same `kv/` lock, and a
-/// failure caches `None` rather than retrying on every compile (soldr#4763).
+/// Must run on a blocking thread (never a Tokio worker): opening Fjall performs
+/// synchronous filesystem recovery and locking. Uses `FJALL_KV_DIR_NAME`
+/// (`fjall-kv/`) rather than `kv/` so it never collides with
+/// `zccache_artifact::kv::KvStore` (`exec_store`), serializes initialization
+/// across concurrent `--extern` compiles, and latches failed opens for this
+/// cache directory so a damaged store falls back cleanly to `.ls` files
+/// without retrying on every compile (soldr#4763).
 pub(in crate::daemon::server) fn set_durable_dir(dir: &Path) {
-    let _ = DURABLE.set(NormalizedPath::new(dir.join("rust-library-metadata-v1")));
-    let _ = DURABLE_KV.get_or_init(|| {
-        let kv_dir = dir.join("kv");
-        match crate::core::kv_store::FjallMetadataStore::open_default(&kv_dir) {
-            Ok(store) => Some(Arc::new(store)),
-            Err(err) => {
-                tracing::warn!(
-                    dir = %kv_dir.display(),
-                    error = %err,
-                    "rust library metadata kv store unavailable; falling back to legacy .ls files"
-                );
+    let legacy_dir = NormalizedPath::new(dir.join("rust-library-metadata-v1"));
+    let kv_dir = NormalizedPath::new(dir.join(crate::core::kv_store::FJALL_KV_DIR_NAME));
+    let already_attempted = durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| {
+            slot.attempted_dir.as_ref() == Some(&kv_dir)
+        })
+        .unwrap_or(false);
+    if already_attempted {
+        return;
+    }
+    let Ok(_init_guard) = durable_kv_init_gate().try_blocking_acquire_for(PROBE_WAIT) else {
+        return;
+    };
+    let already_attempted = durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| {
+            slot.attempted_dir.as_ref() == Some(&kv_dir)
+        })
+        .unwrap_or(false);
+    if already_attempted {
+        return;
+    }
+    let opened = match crate::core::kv_store::FjallMetadataStore::open_default(kv_dir.as_path()) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                path = %kv_dir.display(),
+                "failed to open fjall rust_lib_meta_v1 store; falling back to loose .ls metadata files"
+            );
+            None
+        }
+    };
+    let previous = durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| {
+            slot.legacy_dir = Some(legacy_dir);
+            slot.attempted_dir = Some(kv_dir);
+            std::mem::replace(&mut slot.store, opened)
+        })
+        .ok()
+        .flatten();
+    drop(previous);
+}
+
+/// Flush and release the process-cached Fjall `rust_lib_meta_v1` handle on
+/// daemon shutdown so buffered writes persist cleanly and `fjall-kv/lock` is
+/// released before `cache_root_lock` is dropped (soldr#4763).
+pub(in crate::daemon::server) fn flush_and_close_durable_kv(dir: &Path, sync: bool) {
+    let kv_dir = NormalizedPath::new(dir.join(crate::core::kv_store::FJALL_KV_DIR_NAME));
+    let Ok(_init_guard) = durable_kv_init_gate().try_blocking_acquire_for(PROBE_WAIT) else {
+        tracing::warn!(
+            path = %kv_dir.display(),
+            "timed out waiting for fjall rust_lib_meta_v1 init gate during shutdown"
+        );
+        return;
+    };
+    let store = durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| {
+            if slot.attempted_dir.as_ref() == Some(&kv_dir) {
+                slot.legacy_dir = None;
+                slot.attempted_dir = None;
+                slot.store.take()
+            } else {
                 None
             }
+        })
+        .ok()
+        .flatten();
+    if let Some(store) = store {
+        let flush_res = if sync {
+            store.sync_durable()
+        } else {
+            store.flush_buffered()
+        };
+        if let Err(error) = flush_res {
+            tracing::warn!(
+                %error,
+                path = %kv_dir.display(),
+                "failed to flush fjall rust_lib_meta_v1 store on shutdown"
+            );
         }
-    });
+        drop(store);
+    }
 }
 
 fn durable_key(key: (ContentHash, ContentHash)) -> String {
@@ -86,16 +178,20 @@ fn durable_key(key: (ContentHash, ContentHash)) -> String {
 }
 
 fn durable_path(key: (ContentHash, ContentHash)) -> Option<NormalizedPath> {
-    DURABLE.get().map(|dir| {
-        NormalizedPath::new(
-            dir.as_path()
-                .join(format!("{}-{}.ls", key.0.to_hex(), key.1.to_hex())),
-        )
-    })
+    let dir = durable_kv_state()
+        .try_with_blocking_for(STATE_WAIT, |slot| slot.legacy_dir.clone())
+        .ok()
+        .flatten()?;
+    Some(NormalizedPath::new(dir.as_path().join(format!(
+        "{}-{}.ls",
+        key.0.to_hex(),
+        key.1.to_hex()
+    ))))
 }
 
 fn durable_read(key: (ContentHash, ContentHash)) -> Option<Metadata> {
-    if let Some(store) = DURABLE_KV.get().and_then(Option::as_ref) {
+    let kv = current_durable_kv();
+    if let Some(store) = kv.as_deref() {
         if let Ok(Some(text)) = store.get_rust_lib_meta(&durable_key(key)) {
             if let Ok(parsed) = parse(&text) {
                 return Some(parsed);
@@ -104,14 +200,14 @@ fn durable_read(key: (ContentHash, ContentHash)) -> Option<Metadata> {
     }
     let text = std::fs::read_to_string(durable_path(key)?.as_path()).ok()?;
     let parsed = parse(&text).ok()?;
-    if let Some(store) = DURABLE_KV.get().and_then(Option::as_ref) {
+    if let Some(store) = kv.as_deref() {
         let _ = store.put_rust_lib_meta(&durable_key(key), &text);
     }
     Some(parsed)
 }
 
 fn write_disk_cache(key: (ContentHash, ContentHash), text: &str) {
-    if let Some(store) = DURABLE_KV.get().and_then(Option::as_ref) {
+    if let Some(store) = current_durable_kv() {
         if store.put_rust_lib_meta(&durable_key(key), text).is_ok() {
             return;
         }

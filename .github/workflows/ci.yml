@@ -570,7 +570,7 @@ jobs:
           # (0.8.23) predates #1820 and GCs live target/ artifacts after every
           # build, so the next build recompiles the world. See
           # tests/test_setup_soldr_version_pins.py.
-          toolchain: 1.98.1
+          toolchain: nightly-2026-08-15
           # soldr#2451: `cache: false` does not gate setup-soldr's soldr-mini /
           # solo-toolchain / build-cache layers, so these lanes still restored a
           # cached soldr 0.8.29 + buildcache-v2. This repo IS soldr — no self-
@@ -747,7 +747,7 @@ jobs:
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
         uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
-          toolchain: 1.98.1
+          toolchain: nightly-2026-08-15
           cook-delta: false
           cache: false
           build-cache: false
@@ -1282,8 +1282,8 @@ jobs:
           set -euo pipefail
           driver="$RUNNER_TEMP/soldr-bin/soldr"
           chmod +x "$driver"
-          "$driver" rustup toolchain install 1.98.1 --profile minimal --no-self-update
-          "$driver" rustup target add "${{ matrix.target }}" --toolchain 1.98.1
+          "$driver" rustup toolchain install nightly-2026-08-15 --profile minimal --no-self-update
+          "$driver" rustup target add "${{ matrix.target }}" --toolchain nightly-2026-08-15
 
       # zackees/ci.yml#209 (CACHE-025) retired the Swatinem/rust-cache step
       # that used to restore `wheel-cross-<target>-release-v1` here. Unlike
@@ -1441,7 +1441,7 @@ jobs:
       - name: Set up soldr for local driver build
         uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
-          toolchain: 1.98.1
+          toolchain: nightly-2026-08-15
           cook-delta: false
           cache: false
           build-cache: false

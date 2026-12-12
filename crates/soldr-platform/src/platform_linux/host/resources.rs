@@ -10,7 +10,10 @@ use std::sync::OnceLock;
 /// budget and OOM events that actually govern Soldr.
 pub fn cgroup_v2_dir() -> Option<std::path::PathBuf> {
     let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    cgroup_v2_dir_from(&membership, std::path::Path::new(crate::host::resources::CGROUP_V2_ROOT))
+    cgroup_v2_dir_from(
+        &membership,
+        std::path::Path::new(crate::host::resources::CGROUP_V2_ROOT),
+    )
 }
 
 pub(super) fn cgroup_v2_dir_from(
@@ -20,7 +23,10 @@ pub(super) fn cgroup_v2_dir_from(
     membership.lines().find_map(|line| {
         let relative = line.strip_prefix("0::")?.trim();
         let relative = std::path::Path::new(relative.trim_start_matches('/'));
-        if relative.components().any(|part| part == std::path::Component::ParentDir) {
+        if relative
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
             return None;
         }
         Some(mount.join(relative))
@@ -51,7 +57,9 @@ fn cores_from_sysfs(cpu_root: &std::path::Path) -> Option<usize> {
         let is_cpu_dir = path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("cpu") && name[3..].chars().all(|c| c.is_ascii_digit()));
+            .is_some_and(|name| {
+                name.starts_with("cpu") && name[3..].chars().all(|c| c.is_ascii_digit())
+            });
         if !is_cpu_dir {
             continue;
         }
@@ -144,7 +152,8 @@ mod tests {
 
     #[test]
     fn vm_rss_kb_parses_the_status_line_and_ignores_neighbors() {
-        let status = "Name:\tsoldr-daemon\nVmSize:\t  999999 kB\nVmRSS:\t   524288 kB\nThreads:\t37\n";
+        let status =
+            "Name:\tsoldr-daemon\nVmSize:\t  999999 kB\nVmRSS:\t   524288 kB\nThreads:\t37\n";
         assert_eq!(parse_vm_rss_kb(status), Some(524288));
     }
 
@@ -182,7 +191,12 @@ core id         : 0
     fn sysfs_parser_counts_distinct_sibling_lists() {
         let temp = std::env::temp_dir().join(format!("soldr-platform-cpu-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
-        for (cpu, siblings) in [("cpu0", "0,2"), ("cpu1", "1,3"), ("cpu2", "0,2"), ("cpu3", "1,3")] {
+        for (cpu, siblings) in [
+            ("cpu0", "0,2"),
+            ("cpu1", "1,3"),
+            ("cpu2", "0,2"),
+            ("cpu3", "1,3"),
+        ] {
             let topo = temp.join(cpu).join("topology");
             std::fs::create_dir_all(&topo).unwrap();
             let mut file = std::fs::File::create(topo.join("thread_siblings_list")).unwrap();

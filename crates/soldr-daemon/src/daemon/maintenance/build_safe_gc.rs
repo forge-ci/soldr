@@ -1,0 +1,431 @@
+//! Build-safe, throttled GC for soldr-owned directories whose eviction is
+//! individually locked and does not require the host-wide root lease
+//! (soldr#4746).
+//!
+//! Runs in both the normal maintenance pass and the `build_active` deferred
+//! path so continuously building workstations never starve reclamation of:
+//! - `<root>/dylint/libraries/*` (per-key lock + `.cargo-lock`)
+//! - `<root>/cargo-target/*` excluding `pep517` (per-target `.cargo-lock`)
+//! - `<root>/v<X.Y.Z>` retired version directories (running + 1 previous +
+//!   live process / ledger / lock / 3d TTL protected)
+//! - `<root>/cargo-target/pep517/*` (per-target `.cargo-lock`)
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::core::SoldrPaths;
+
+use super::{
+    atomic_write, daemon_policy_actions, legacy_zccache_outcome, measure_store, toolchain_backfill,
+    unix_millis, ComponentOutcome, MaintenanceContext, MaintenanceKind, MaintenanceStatus,
+};
+
+/// Minimum cadence between automatic build-safe GC passes (1 hour).
+pub(super) const BUILD_SAFE_GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const BUILD_SAFE_GC_MARKER: &str = "last-build-safe-gc-v1";
+
+#[derive(Default)]
+pub(super) struct BuildSafeGcOutcomes {
+    pub(super) dylint_libraries: ComponentOutcome,
+    pub(super) cargo_targets: ComponentOutcome,
+    pub(super) retired_versions: ComponentOutcome,
+    pub(super) pep517_targets: ComponentOutcome,
+}
+
+pub(super) fn marker_path(paths: &SoldrPaths) -> PathBuf {
+    paths.cache.join("soldr-daemon").join(BUILD_SAFE_GC_MARKER)
+}
+
+pub(super) fn read_last_run(paths: &SoldrPaths) -> Option<SystemTime> {
+    let value = std::fs::read_to_string(marker_path(paths)).ok()?;
+    let millis = value.trim().parse::<u64>().ok()?;
+    Some(UNIX_EPOCH + Duration::from_millis(millis))
+}
+
+pub(super) fn record_last_run(paths: &SoldrPaths, now: SystemTime) -> std::io::Result<()> {
+    let path = marker_path(paths);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    atomic_write(&path, format!("{}\n", unix_millis(now)).as_bytes())
+}
+
+pub(super) fn is_due(paths: &SoldrPaths, now: SystemTime) -> bool {
+    read_last_run(paths).is_none_or(|last| {
+        now.duration_since(last).unwrap_or(BUILD_SAFE_GC_INTERVAL) >= BUILD_SAFE_GC_INTERVAL
+    })
+}
+
+pub(super) fn sweep_pep517(
+    paths: &SoldrPaths,
+    now: SystemTime,
+    policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
+) -> (ComponentOutcome, ComponentOutcome) {
+    let max_age = policy_actions
+        .iter()
+        .find(|action| action.category_id == "pep517_targets")
+        .and_then(|action| action.older_than)
+        .unwrap_or(crate::cache_lib::pep517_gc::PRESSURE_MAX_AGE);
+    let targets = sweep_pep517_targets(paths, now, policy_actions);
+    let wheels = crate::cache_lib::pep517_gc::sweep_wheels(paths, now, max_age);
+    let wheels_outcome = ComponentOutcome {
+        items_removed: wheels.removed as u64,
+        bytes_reclaimed: wheels.bytes_reclaimed,
+        error: (wheels.failed > 0).then(|| format!("{} PEP517 wheel errors", wheels.failed)),
+    };
+    (targets, wheels_outcome)
+}
+
+pub(super) fn sweep_pep517_targets(
+    paths: &SoldrPaths,
+    now: SystemTime,
+    policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
+) -> ComponentOutcome {
+    let max_age = policy_actions
+        .iter()
+        .find(|action| action.category_id == "pep517_targets")
+        .and_then(|action| action.older_than)
+        .unwrap_or(crate::cache_lib::pep517_gc::PRESSURE_MAX_AGE);
+    let pep = crate::cache_lib::pep517_gc::sweep(paths, now, max_age);
+    ComponentOutcome {
+        items_removed: pep.removed as u64,
+        bytes_reclaimed: pep.bytes_reclaimed,
+        error: (pep.failed > 0).then(|| format!("{} PEP517 target errors", pep.failed)),
+    }
+}
+
+/// Run the build-safe collectors when overdue or forced, persisting the
+/// throttle marker on completion unless `should_stop` triggers first.
+pub(super) fn run_if_due(
+    paths: &SoldrPaths,
+    now: SystemTime,
+    force: bool,
+    policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
+    include_pep517: bool,
+    should_stop: &dyn Fn() -> bool,
+) -> BuildSafeGcOutcomes {
+    let mut out = BuildSafeGcOutcomes::default();
+    if should_stop() || (!force && !is_due(paths, now)) {
+        return out;
+    }
+
+    let dylint = crate::cache_lib::dylint_libraries_gc::sweep_default(paths, now);
+    out.dylint_libraries = ComponentOutcome {
+        items_removed: dylint.removed as u64,
+        bytes_reclaimed: dylint.bytes_reclaimed,
+        error: (dylint.failed > 0)
+            .then(|| format!("{} dylint library eviction errors", dylint.failed)),
+    };
+
+    if should_stop() {
+        return out;
+    }
+    let cargo_targets = crate::cache_lib::cargo_target_gc::sweep_default(paths, now);
+    out.cargo_targets = ComponentOutcome {
+        items_removed: cargo_targets.removed as u64,
+        bytes_reclaimed: cargo_targets.bytes_reclaimed,
+        error: (cargo_targets.failed > 0)
+            .then(|| format!("{} cargo-target eviction errors", cargo_targets.failed)),
+    };
+
+    if should_stop() {
+        return out;
+    }
+    let protected_exes: Vec<PathBuf> =
+        crate::daemon::other_generations::recorded_generation_owners(paths)
+            .into_iter()
+            .filter(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid))
+            .map(|owner| owner.exe)
+            .collect();
+    let retired = crate::cache_lib::retired_versions_gc::sweep_default(paths, now, &protected_exes);
+    out.retired_versions = ComponentOutcome {
+        items_removed: retired.removed as u64,
+        bytes_reclaimed: retired.bytes_reclaimed,
+        error: (retired.failed > 0)
+            .then(|| format!("{} retired version eviction errors", retired.failed)),
+    };
+
+    if include_pep517 && !should_stop() {
+        out.pep517_targets = sweep_pep517_targets(paths, now, policy_actions);
+    }
+
+    if !should_stop() {
+        if let Err(error) = record_last_run(paths, now) {
+            kernal_api::log::tracing::warn!(%error, "could not record build-safe GC timestamp");
+        }
+    }
+    out
+}
+
+/// The part of a pass that is safe while builds hold the root lease
+/// (soldr#3251, soldr#4746).
+///
+/// The embedded store serializes its own eviction against publication and cache
+/// hits (zccache#1148). Retired version stores, toolchain dedupe, and our
+/// individually locked build-safe collectors (`dylint_libraries`,
+/// `cargo_targets`, `retired_versions`, `pep517_targets`) never require the
+/// host-wide exclusive root lease.
+pub(super) async fn run_deferred_build_safe_pass(
+    context: &MaintenanceContext,
+    kind: MaintenanceKind,
+    now: SystemTime,
+    run_store: bool,
+    force: bool,
+    status: &mut MaintenanceStatus,
+) {
+    if run_store && status.zccache_measured_at_ms.is_none() && status.zccache_error.is_none() {
+        measure_store(context, false, now, status).await;
+    }
+    let paths = context.paths.clone();
+    let shutdown = Arc::clone(&context.shutdown);
+    let work = context
+        .activity
+        .worker(None, move || {
+            let config = paths.load_config().unwrap_or_default();
+            let policy_actions = daemon_policy_actions(config, kind);
+            let legacy = run_store
+                .then(|| legacy_zccache_outcome(&paths, kind, now, &policy_actions))
+                .flatten();
+            let toolchain =
+                toolchain_backfill::run_if_due(&paths, now, force, &|| shutdown.is_requested());
+            let build_safe = run_if_due(&paths, now, force, &policy_actions, true, &|| {
+                shutdown.is_requested()
+            });
+            (legacy, toolchain, build_safe)
+        })
+        .await;
+    match work {
+        Ok((legacy, toolchain, build_safe)) => {
+            if let Some(outcome) = legacy {
+                status.legacy_zccache = outcome;
+            }
+            status.toolchain_store = toolchain;
+            status.dylint_libraries = build_safe.dylint_libraries;
+            status.cargo_targets = build_safe.cargo_targets;
+            status.retired_versions = build_safe.retired_versions;
+            status.pep517_targets = build_safe.pep517_targets;
+        }
+        Err(error) => {
+            status.legacy_zccache.error = Some(format!("legacy_sweep_worker_failed: {error}"));
+            status.toolchain_store.error =
+                Some(format!("toolchain_backfill_worker_failed: {error}"));
+            status.dylint_libraries.error = Some(format!("build_safe_gc_worker_failed: {error}"));
+            status.cargo_targets.error = Some(format!("build_safe_gc_worker_failed: {error}"));
+            status.retired_versions.error = Some(format!("build_safe_gc_worker_failed: {error}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::maintenance::tests::{completed_pass, store_test_daemon_identity};
+    use crate::daemon::maintenance::{run_once, MaintenanceActivity, ShutdownSignal};
+    use crate::zccache_embedded::SoldrZccacheService;
+    use std::path::Path;
+
+    /// soldr#4746: legacy maintenance-status-v1.json files written before the
+    /// `dylint_libraries`, `cargo_targets`, and `retired_versions` fields
+    /// existed still deserialize cleanly with default zero outcomes.
+    #[test]
+    fn old_status_json_without_build_safe_gc_fields_deserializes() {
+        let mut legacy = serde_json::to_value(completed_pass(100, 1 << 30)).expect("encode");
+        let object = legacy.as_object_mut().expect("status object");
+        for field in ["dylint_libraries", "cargo_targets", "retired_versions"] {
+            assert!(object.remove(field).is_some(), "{field} must be serialized");
+        }
+        let decoded: MaintenanceStatus =
+            serde_json::from_value(legacy).expect("old status decodes");
+        assert_eq!(decoded.dylint_libraries, ComponentOutcome::default());
+        assert_eq!(decoded.cargo_targets, ComponentOutcome::default());
+        assert_eq!(decoded.retired_versions, ComponentOutcome::default());
+    }
+
+    fn age_tree_at(root: &Path, when: SystemTime) {
+        let stamp = kernal_api::fs::FileTime::from_system_time(when);
+        let mut entries = vec![root.to_path_buf()];
+        let mut index = 0;
+        while index < entries.len() {
+            if entries[index].is_dir() {
+                for entry in std::fs::read_dir(&entries[index]).expect("read tree") {
+                    entries.push(entry.expect("entry").path());
+                }
+            }
+            index += 1;
+        }
+        for path in entries.iter().rev() {
+            kernal_api::fs::set_file_mtime(path, stamp).expect("age entry");
+        }
+    }
+
+    struct BuildSafeGcFixture {
+        stale_dylint: PathBuf,
+        fresh_dylint: PathBuf,
+        stale_cargo_target: PathBuf,
+        stale_pep517: PathBuf,
+        current_ver: PathBuf,
+        prev_ver: PathBuf,
+        retired_ver: PathBuf,
+    }
+
+    fn seed_build_safe_gc_fixture(paths: &SoldrPaths, t0: SystemTime) -> BuildSafeGcFixture {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let stale_dylint = paths
+            .root
+            .join("dylint/libraries/nightly-x86_64-unknown-linux-gnu-1111111111111111");
+        std::fs::create_dir_all(stale_dylint.join("release")).expect("dylint dir");
+        std::fs::write(stale_dylint.join("release/liblint.so"), vec![b'd'; 2048])
+            .expect("dylint file");
+        age_tree_at(&stale_dylint, t0 - 10 * day);
+
+        let fresh_dylint = paths
+            .root
+            .join("dylint/libraries/nightly-x86_64-unknown-linux-gnu-2222222222222222");
+        std::fs::create_dir_all(fresh_dylint.join("release")).expect("fresh dylint");
+        std::fs::write(fresh_dylint.join("release/liblint.so"), b"keep").expect("fresh file");
+        age_tree_at(&fresh_dylint, t0 - day);
+
+        let stale_cargo_target = paths.root.join("cargo-target/zccache/rust-lint");
+        std::fs::create_dir_all(stale_cargo_target.join("debug")).expect("cargo target");
+        std::fs::write(
+            stale_cargo_target.join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172",
+        )
+        .expect("tag");
+        std::fs::write(
+            stale_cargo_target.join("debug/artifact.rlib"),
+            vec![b'c'; 4096],
+        )
+        .expect("artifact");
+        age_tree_at(&stale_cargo_target, t0 - 5 * day);
+
+        let stale_pep517 = paths.root.join("cargo-target/pep517/old-proj");
+        std::fs::create_dir_all(&stale_pep517).expect("pep517 target");
+        std::fs::write(stale_pep517.join("blob.bin"), vec![b'p'; 1024]).expect("pep517 blob");
+        age_tree_at(&stale_pep517, t0 - 5 * day);
+
+        let current_ver = paths
+            .root
+            .join(format!("v{}", crate::core::MANAGED_SHIM_VERSION));
+        let prev_ver = paths.root.join("v0.1.1");
+        let retired_ver = paths.root.join("v0.1.0");
+        for (dir, size) in [
+            (&current_ver, 128usize),
+            (&prev_ver, 128),
+            (&retired_ver, 3072),
+        ] {
+            std::fs::create_dir_all(dir.join("shims")).expect("ver shims");
+            std::fs::write(dir.join("shims/rustc"), vec![b'v'; size]).expect("shim");
+            age_tree_at(dir, t0 - 10 * day);
+        }
+
+        BuildSafeGcFixture {
+            stale_dylint,
+            fresh_dylint,
+            stale_cargo_target,
+            stale_pep517,
+            current_ver,
+            prev_ver,
+            retired_ver,
+        }
+    }
+
+    /// soldr#4746: `dylint_libraries`, `cargo_targets`, `retired_versions`, and
+    /// `pep517_targets` are individually locked and build-safe, so daemon
+    /// maintenance runs them even when a build holds the host-wide root lease
+    /// (`build_active`), and throttles subsequent runs within 1h.
+    #[test]
+    fn run_once_runs_build_safe_gc_even_while_build_holds_root_lease() {
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let paths = SoldrPaths::with_root(temp.path().join("owned"));
+            std::fs::create_dir_all(&paths.root).expect("root");
+            let day = Duration::from_secs(24 * 60 * 60);
+            let t0 = UNIX_EPOCH + 200 * day;
+            let fx = seed_build_safe_gc_fixture(&paths, t0);
+
+            let service = Arc::new(
+                SoldrZccacheService::start(&paths, &store_test_daemon_identity())
+                    .await
+                    .expect("start embedded zccache service"),
+            );
+            let context = MaintenanceContext {
+                paths: paths.clone(),
+                db_path: crate::cache_lib::data_db_path(&paths),
+                compile_service: Arc::clone(&service),
+                shutdown: Arc::new(ShutdownSignal::default()),
+                activity: MaintenanceActivity::default(),
+            };
+
+            let build = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 13)
+                .expect("build lease");
+            let deferred = run_once(&context, MaintenanceKind::Pressure, t0).await;
+            assert_eq!(deferred.deferred_reason.as_deref(), Some("build_active"));
+            assert_eq!(deferred.dylint_libraries.error, None, "{deferred:?}");
+            assert_eq!(deferred.dylint_libraries.items_removed, 1, "{deferred:?}");
+            assert!(deferred.dylint_libraries.bytes_reclaimed >= 2048);
+            assert_eq!(deferred.cargo_targets.error, None, "{deferred:?}");
+            assert_eq!(deferred.cargo_targets.items_removed, 1, "{deferred:?}");
+            assert!(deferred.cargo_targets.bytes_reclaimed >= 4096);
+            assert_eq!(deferred.retired_versions.error, None, "{deferred:?}");
+            assert_eq!(deferred.retired_versions.items_removed, 1, "{deferred:?}");
+            assert!(deferred.retired_versions.bytes_reclaimed >= 3072);
+            assert_eq!(deferred.pep517_targets.error, None, "{deferred:?}");
+            assert_eq!(deferred.pep517_targets.items_removed, 1, "{deferred:?}");
+            assert!(deferred.pep517_targets.bytes_reclaimed >= 1024);
+
+            assert!(!fx.stale_dylint.exists());
+            assert!(fx.fresh_dylint.is_dir());
+            assert!(!fx.stale_cargo_target.exists());
+            assert!(!fx.stale_pep517.exists());
+            assert!(!fx.retired_ver.exists());
+            assert!(fx.prev_ver.is_dir());
+            assert!(fx.current_ver.is_dir());
+
+            // Second pass within 1h is throttled cleanly without sleeping.
+            let stale_again = paths.root.join("cargo-target/zccache/rust-lint-2");
+            std::fs::create_dir_all(stale_again.join("debug")).expect("cargo target 2");
+            std::fs::write(
+                stale_again.join("CACHEDIR.TAG"),
+                b"Signature: 8a477f597d28d172",
+            )
+            .expect("tag");
+            std::fs::write(stale_again.join("debug/a.rlib"), b"1234").expect("artifact");
+            age_tree_at(&stale_again, t0 - 5 * day);
+
+            let throttled = run_once(
+                &context,
+                MaintenanceKind::Pressure,
+                t0 + Duration::from_secs(10 * 60),
+            )
+            .await;
+            assert_eq!(throttled.cargo_targets, ComponentOutcome::default());
+            assert!(stale_again.is_dir(), "throttled pass must not run yet");
+
+            // Once 1h has elapsed, build-safe GC runs again even while build lease is still held.
+            let due_again = run_once(
+                &context,
+                MaintenanceKind::Pressure,
+                t0 + BUILD_SAFE_GC_INTERVAL,
+            )
+            .await;
+            assert_eq!(due_again.cargo_targets.items_removed, 1, "{due_again:?}");
+            assert!(!stale_again.exists());
+
+            drop(build);
+            drop(context);
+            if let Ok(service) = Arc::try_unwrap(service) {
+                service
+                    .shutdown(zccache::embedded::ShutdownMode::Graceful)
+                    .await
+                    .expect("shutdown");
+            }
+        });
+    }
+}

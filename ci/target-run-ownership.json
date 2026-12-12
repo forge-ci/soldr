@@ -61,6 +61,7 @@
         "cli_gc_auto_sweep",
         "cli_gc_extras",
         "cli_gc_git_checkouts",
+        "cli_gc_observability",
         "cli_gc_registry_src",
         "cli_gc_report_only",
         "cli_gc_rustup_purge",

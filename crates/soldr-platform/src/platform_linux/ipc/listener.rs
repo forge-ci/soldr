@@ -17,7 +17,9 @@ use crate::platform::ipc::listener::{
 /// used to fence retiring-daemon cleanup. On identity-capture failure
 /// the freshly bound socket is removed so a successor can claim the
 /// endpoint cleanly.
-pub fn claim_control_endpoint_at(sock: &Path) -> io::Result<(BoxedControlListener, SocketIdentity)> {
+pub fn claim_control_endpoint_at(
+    sock: &Path,
+) -> io::Result<(BoxedControlListener, SocketIdentity)> {
     if let Some(parent) = sock.parent() {
         running_process::broker::secure_dir::ensure_private_dir(parent)?;
     }
@@ -114,7 +116,7 @@ pub fn bind_owner_only_listener(
     use kernal_api::ipc::raw::local_socket::ListenerOptions;
     use kernal_api::ipc::raw::os::unix::local_socket::ListenerOptionsExt as _;
     use running_process::broker::server::singleton_bind::{
-        bind_singleton_with, BindSingletonError, wrap_socket_name,
+        bind_singleton_with, wrap_socket_name, BindSingletonError,
     };
 
     if let Some(parent) = std::path::Path::new(socket_path).parent() {
@@ -148,7 +150,8 @@ mod tests {
             .expect("runtime");
         let _context = runtime.enter();
         // TMPDIR can be too long for a Unix socket path.
-        let temp = kernal_api::fs::TemporaryDirectory::in_directory("/tmp", ".tmp-").expect("socket tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::in_directory("/tmp", ".tmp-")
+            .expect("socket tempdir");
         let parent = temp.path().join("missing").join("runtime");
         let socket = parent.join("daemon.session");
         let listener = bind_owner_only_listener(&socket.display().to_string())
@@ -164,9 +167,11 @@ mod tests {
             .build()
             .expect("runtime");
         let _context = runtime.enter();
-        let temp = kernal_api::fs::TemporaryDirectory::in_directory("/tmp", ".tmp-").expect("socket tempdir");
+        let temp = kernal_api::fs::TemporaryDirectory::in_directory("/tmp", ".tmp-")
+            .expect("socket tempdir");
         let socket = temp.path().join("control.sock");
-        let (old_listener, old_identity) = claim_control_endpoint_at(&socket).expect("old endpoint");
+        let (old_listener, old_identity) =
+            claim_control_endpoint_at(&socket).expect("old endpoint");
         std::fs::remove_file(&socket).expect("unlink old endpoint name");
         let (replacement_listener, replacement_identity) =
             claim_control_endpoint_at(&socket).expect("replacement endpoint");

@@ -47,6 +47,7 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
                     path_remap: Some("auto"),
                     worktree_root: Some(tmp.path().join("checkout")),
                     materialization_mode: None,
+                    frontend_jobs: None,
                 },
                 wrapper_path: tmp.path().join("shims/rustc"),
                 daemon_path: tmp.path().join("soldr-daemon"),

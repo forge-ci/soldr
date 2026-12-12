@@ -870,7 +870,28 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
             )
 
 
-def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
+def _prune_sandboxes() -> int:
+    """Prune idle/old local-gate sandboxes under ~/.cache/soldr-local-gate (soldr#4074)."""
+    ci_dir = str(Path(__file__).resolve().parent)
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    from local_gate_gc import (
+        default_cache_root,
+        format_prune_summary,
+        policy_from_env,
+        prune_local_gate_cache,
+    )
+
+    summary = prune_local_gate_cache(
+        default_cache_root(os.environ),
+        policy=policy_from_env(os.environ),
+    )
+    if line := format_prune_summary(summary, always=True):
+        print(line, flush=True)
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -881,13 +902,24 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         help="one GATE-007 lane, or `lint` (= the remote Lint job: py-static + guards)",
     )
     parser.add_argument("--list", action="store_true", help="print the checks and exit")
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="prune idle/old local-gate sandboxes under ~/.cache/soldr-local-gate and exit",
+    )
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2))
     parser.add_argument(
         "--base-ref",
         default=None,
         help="git base ref or commit SHA for merge-base ratchets",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.prune:
+        return _prune_sandboxes()
 
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)

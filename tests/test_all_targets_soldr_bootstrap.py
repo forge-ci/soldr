@@ -55,7 +55,7 @@ def test_source_bootstrap_installs_soldr_before_build():
     setup = next(
         step for step in steps[:build] if "setup-soldr@" in str(step.get("uses", ""))
     )
-    assert str(setup["with"]["toolchain"]) == "1.98.1"
+    assert str(setup["with"]["toolchain"]) == "nightly-2026-08-15"
     assert setup["with"]["cache"] is False
     assert setup["with"]["prebuild-deps"] == "none"
     assert "soldr cargo build" in steps[build]["run"]
