@@ -168,6 +168,7 @@
         "cli_daemon_target_touch",
         "cli_debug_trace_observer",
         "daemon_cache_maintenance",
+        "daemon_deleted_cwd_session_compile",
         "daemon_fast_sigterm",
         "daemon_restart_warmth",
         "daemon_rss_ceiling",
@@ -820,6 +821,12 @@
       "source_id": "daemon-target-replay",
       "test_prefix": "daemon_restart_warmth::",
       "reason": "Replay graceful and hard-kill restart continuity on every target."
+    },
+    {
+      "id": "daemon-deleted-cwd-session-compile",
+      "source_id": "daemon-target-replay",
+      "test_prefix": "daemon_deleted_cwd_session_compile::",
+      "reason": "Broker and daemon cwd detachment must prevent both Windows directory-removal locks and Unix deleted-cwd ENOENT panics in Fjall/lsm-tree during SESSION compiles (soldr#4763)."
     },
     {
       "id": "daemon-fast-sigterm",
