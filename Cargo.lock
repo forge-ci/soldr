@@ -2238,6 +2238,7 @@ dependencies = [
  "ring",
  "running-process",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",

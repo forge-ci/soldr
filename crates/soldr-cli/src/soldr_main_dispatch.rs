@@ -11,29 +11,51 @@ fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
     guarded_exit(result?)
 }
 
-async fn run_cli(
-    cli: Cli,
-    inherited_provenance: &crate::replay_nextest::InheritedProvenance,
-) -> Result<(), SoldrError> {
+fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
     // #1364: a truthy `ZCCACHE_DISABLE` acts like `--no-cache` so the
     // standard zccache kill-switch actually bypasses the wrapper/daemon.
     // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
     // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
     // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
-    let flags = DispatchFlags {
+    DispatchFlags {
         cache_enabled: !cli.no_cache
             && !cargo_front_door::zccache_disable_requested()
             && crate::cache_lib::cache_enabled_in_current_process(),
         trust_inherited_soldr_env: cli.trust_inherited_soldr_env,
-    };
-    // soldr#1766 / soldr#1761: global flags with an env-var spelling are
-    // published together by `Cli::export_global_env`, so the whole process
-    // tree -- including the daemon, which auto-forwards `SOLDR_*` -- agrees
-    // without threading booleans through every prepare path.
-    cli.export_global_env();
+    }
+}
 
+/// Dispatch pure-synchronous CLI verbs before booting the Tokio runtime
+/// (`soldr#4769`). Returns `Ok(Some(command))` when the command requires an
+/// async runtime.
+fn try_dispatch_pure_sync_command(
+    command: Commands,
+    flags: DispatchFlags,
+) -> Result<Option<Commands>, SoldrError> {
+    let handled = match command {
+        Commands::Save(args) => guarded_exit(save_load::run_save(args)),
+        Commands::Hydrate(args) => guarded_exit(save_load::run_load(args)),
+        Commands::Status { json } => run_status_command(json, flags.cache_enabled),
+        Commands::Clean => cache::clear_zccache_cache(),
+        Commands::Purge => cache::purge_soldr_cache(),
+        Commands::Config { command } => crate::config_cmd::run_config_command(command),
+        Commands::Logs { command } => run_logs_command(command),
+        Commands::Version { json } => run_version_command(json),
+        Commands::SessionEnd { id, clear, json } => cache::run_session_end_command(id, clear, json),
+        Commands::Broker { command } => crate::broker_cmd::run_broker_command(command),
+        Commands::Verdict { args } => exit_with(crate::verdict::cli::run(&args)),
+        other => return Ok(Some(other)),
+    };
+    handled.map(|()| None)
+}
+
+async fn run_cli_parsed(
+    command: Commands,
+    flags: DispatchFlags,
+    inherited_provenance: &crate::replay_nextest::InheritedProvenance,
+) -> Result<(), SoldrError> {
     // Each family handles its own commands and hands any other back.
-    let Some(command) = dispatch_build_command(cli.command, flags, inherited_provenance).await?
+    let Some(command) = dispatch_build_command(command, flags, inherited_provenance).await?
     else {
         return Ok(());
     };

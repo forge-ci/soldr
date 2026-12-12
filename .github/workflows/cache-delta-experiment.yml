@@ -100,7 +100,7 @@ jobs:
         # before the release-auto workflow has built and published
         # the matching tarball; setup-soldr fetches by tag, so an
         # unpublished version 404s here.
-        uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
@@ -203,7 +203,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: zackees/setup-soldr@1f2b0781aaf83302aa0754780804c9cdfd79dc57
+      - uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           cook-delta: false
           # 0.7.29 brings `soldr cook` — see delta job above for why.
