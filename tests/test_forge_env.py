@@ -1209,3 +1209,161 @@ def test_auto_release_build_jobs_use_forge_env_caching_contract() -> None:
         assert body.index("forge_env.py probe") < body.index("zackees/setup-soldr@")
         assert body.index("zackees/setup-soldr@") < body.index("forge_env.py select")
         assert body.index("forge_env.py select") < body.index("forge_env.py release")
+
+
+def _zccache_store(root: Path, versions: dict[str, int]) -> None:
+    """Lay out ``embedded-v1/<version>/artifacts/obj`` trees of the given sizes."""
+    for version, size in versions.items():
+        obj = root / "embedded-v1" / version / "artifacts" / "obj"
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        obj.write_bytes(b"x" * size)
+
+
+def test_expected_zccache_versions_read_env_then_cargo_and_bootstrap(
+    tmp_path: Path,
+) -> None:
+    mod = _load_script()
+    assert mod.expected_zccache_versions({}, REPO_ROOT)
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace.dependencies]\nzccache = { path = "x", version = "=1.15.29", '
+        "default-features = false }\n",
+        encoding="utf-8",
+    )
+    assert mod.expected_zccache_versions({}, tmp_path) == ("1.15.29",)
+    workflow = tmp_path / mod.BUILD_AND_TEST_WORKFLOW
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("      # bootstrap-embeds-zccache: 1.15.28\n", encoding="utf-8")
+    assert mod.expected_zccache_versions({}, tmp_path) == ("1.15.29", "1.15.28")
+    env = {"FORGE_ZCCACHE_VERSIONS": "v1.15.30, 1.15.31"}
+    assert mod.expected_zccache_versions(env, tmp_path) == ("1.15.30", "1.15.31")
+    assert mod.expected_zccache_versions({}, tmp_path / "missing") == ()
+
+
+def test_tier2_attach_prunes_dead_zccache_versions_before_adopt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#4805: a dead v1.15.26 tree is never adopted next to the live one."""
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    stage = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state"
+    _zccache_store(stage, {"v1.15.26": 300, "v1.15.28": 100})
+    (stage / "embedded-v1" / "index.json").write_text("{}", encoding="utf-8")
+
+    assert mod.attach_restored(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+    store = cache_dir / "cache" / "zccache" / "daemon-state" / "embedded-v1"
+    assert sorted(p.name for p in store.iterdir()) == ["index.json", "v1.15.28"]
+    assert "v1.15.26" in capsys.readouterr().out
+
+
+def test_tier2_attach_skips_copy_over_half_free_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#4805: the EXDEV copy fallback starts cold rather than filling tmpfs."""
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    stage = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state"
+    _zccache_store(stage, {"v1.15.28": 1000})
+    existing = cache_dir / "cache" / "zccache" / "daemon-state" / "keep"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("old", encoding="utf-8")
+
+    def exdev(self: Path, target: Path) -> Path:
+        raise OSError(18, "Invalid cross-device link")
+
+    monkeypatch.setattr(Path, "rename", exdev)
+    monkeypatch.setattr(mod, "_free_bytes", lambda _path: 1500)
+    assert (
+        mod.attach_restored(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+        is False
+    )
+    out = capsys.readouterr().out
+    assert "::warning::forge_env: tier-2 restore" in out
+    assert "starting cold (gh-runner#934)" in out
+    assert existing.read_text(encoding="utf-8") == "old"
+    assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
+
+
+def test_tier2_attach_copies_when_it_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    stage = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state"
+    _zccache_store(stage, {"v1.15.28": 1000})
+    real_rename = Path.rename
+
+    def exdev_from_stage(self: Path, target: Path) -> Path:
+        if mod.ACTIONS_CACHE_STAGE_ROOT in self.parts:
+            raise OSError(18, "Invalid cross-device link")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", exdev_from_stage)
+    monkeypatch.setattr(mod, "_free_bytes", lambda _path: 2000)
+    assert mod.attach_restored(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+    adopted = cache_dir / "cache" / "zccache" / "daemon-state" / "embedded-v1"
+    assert (adopted / "v1.15.28" / "artifacts" / "obj").stat().st_size == 1000
+
+
+def test_tier2_stage_save_prunes_dead_versions_and_refuses_dead_only(
+    tmp_path: Path,
+) -> None:
+    """soldr#4805: never save dead versions, nor a key with no live tree."""
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    store = cache_dir / "cache" / "zccache" / "daemon-state"
+    _zccache_store(store, {"v1.15.26": 300, "v1.15.28": 100})
+    staged = ws / mod.ACTIONS_CACHE_STAGE_ROOT / "zccache-daemon-state"
+
+    assert mod.stage_save(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+    assert sorted(p.name for p in (staged / "embedded-v1").iterdir()) == ["v1.15.28"]
+    # The live store itself is untouched; only the staged copy is pruned.
+    assert (store / "embedded-v1" / "v1.15.26").is_dir()
+
+    assert not mod.stage_save(ws, cache_dir, "tier-2", zccache_versions=("1.15.29",))
+    assert not staged.exists()
+
+
+def test_stage_cli_reports_staged_output(tmp_path: Path) -> None:
+    mod = _load_script()
+    ws = tmp_path / "workspace"
+    cache_dir = tmp_path / "soldr-cache"
+    _zccache_store(cache_dir / "cache" / "zccache" / "daemon-state", {"v1.15.26": 10})
+    output = tmp_path / "github-output"
+    argv = ["stage", "--layer", "tier-2", "--workspace", str(ws)]
+    argv += ["--soldr-cache-dir", str(cache_dir)]
+    env = {"GITHUB_OUTPUT": str(output), "FORGE_ZCCACHE_VERSIONS": "1.15.28"}
+    with pytest.MonkeyPatch.context() as patch:
+        for key, value in env.items():
+            patch.setenv(key, value)
+        assert mod.main(argv) == 0
+    assert output.read_text(encoding="utf-8").strip() == "staged=false"
+
+
+def test_tier2_save_is_gated_on_staged_output() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    stage = _step_body(
+        workflow, "Stage Tier-2 zccache store for Actions cache save (soldr#4442)"
+    )
+    assert "id: zccache_unit_stage" in stage
+    save = _step_body(workflow, "Save Tier-2 zccache object store (soldr#3102)")
+    assert "steps.zccache_unit_stage.outputs.staged == 'true'" in save
+
+
+def test_prune_keeps_every_live_version_and_unversioned_paths(tmp_path: Path) -> None:
+    """Bootstrap (pending pin bump) and workspace versions are both live."""
+    mod = _load_script()
+    _zccache_store(tmp_path, {"v1.15.26": 1, "v1.15.28": 1, "v1.15.29-abab": 1})
+    (tmp_path / "embedded-v1" / "v1").mkdir()
+    pruned = mod.prune_dead_zccache_versions(tmp_path, ("1.15.29", "1.15.28"))
+    assert [path.name for path in pruned] == ["v1.15.26"]
+    assert sorted(p.name for p in (tmp_path / "embedded-v1").iterdir()) == [
+        "v1",
+        "v1.15.28",
+        "v1.15.29-abab",
+    ]
+    assert mod.has_live_zccache_version(tmp_path, ("1.15.28",))
+    assert not mod.has_live_zccache_version(tmp_path, ("1.15.30",))
