@@ -23,9 +23,12 @@ mkdir -p "$STAGING"
 
 WRAPPER="${WRAPPER:-python3 /src/.github/scripts/run_with_ts.py}"
 
+# The channel is the repository pin (soldr#4846); a literal here went stale.
+CHANNEL="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+test -n "$CHANNEL" || { echo "no channel in rust-toolchain.toml" >&2; exit 1; }
 echo "::group::rustup + target install"
-$WRAPPER rustup toolchain install 1.95.0 --profile minimal --no-self-update
-$WRAPPER rustup default 1.95.0
+$WRAPPER rustup toolchain install "$CHANNEL" --profile minimal --no-self-update
+$WRAPPER rustup default "$CHANNEL"
 $WRAPPER rustup target add "$TARGET"
 echo "::endgroup::"
 

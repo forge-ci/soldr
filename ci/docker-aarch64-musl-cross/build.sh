@@ -15,9 +15,12 @@ TARGET="${1:-aarch64-unknown-linux-musl}"
 STAGING="${STAGING:-$PWD/staging}"
 mkdir -p "$STAGING"
 
+# The channel is the repository pin (soldr#4846); a literal here went stale.
+CHANNEL="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+test -n "$CHANNEL" || { echo "no channel in rust-toolchain.toml" >&2; exit 1; }
 echo "::group::rustup + target install"
-rustup toolchain install 1.95.0 --profile minimal --no-self-update
-rustup default 1.95.0
+rustup toolchain install "$CHANNEL" --profile minimal --no-self-update
+rustup default "$CHANNEL"
 rustup target add "$TARGET"
 echo "::endgroup::"
 
