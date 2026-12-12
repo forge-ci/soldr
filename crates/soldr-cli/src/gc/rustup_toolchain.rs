@@ -94,7 +94,9 @@ pub(super) fn homes_for_enumeration(paths: Option<&SoldrPaths>) -> Vec<Enumerate
 }
 
 /// The rustup homes the central toolchain store links (soldr#4027): the
-/// same caller + managed pair the purge enumerates.
+/// same caller + managed pair the purge enumerates. The daemon's unattended
+/// backfill uses its own `rustup_homes_for_backfill`, which additionally
+/// leaves the caller's home out for scoped and synthetic roots.
 pub(crate) fn rustup_homes_for_store(paths: Option<&SoldrPaths>) -> Vec<PathBuf> {
     homes_for_enumeration(paths)
         .into_iter()

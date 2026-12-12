@@ -212,3 +212,54 @@ fn try_lock_reports_busy_with_the_holder_and_does_not_run() {
     })
     .unwrap();
 }
+
+#[test]
+fn shared_holds_coexist_and_yield_to_a_mutation() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    // Two shared holders at once.
+    let nested = try_with_rustup_home_shared_lock(temp.path(), || {
+        try_with_rustup_home_shared_lock(temp.path(), || 7)
+    });
+    assert!(matches!(nested, Ok(Ok(7))), "{nested:?}");
+
+    // A mutation in another thread makes the home busy for shared work.
+    let release = Arc::new(AtomicBool::new(false));
+    let (holder, holding) = hold_until(temp.path(), &release, false);
+    wait_until(&holding);
+    let busy = try_with_rustup_home_shared_lock(temp.path(), || ());
+    release.store(true, Ordering::SeqCst);
+    holder.join().unwrap();
+    assert!(
+        matches!(busy, Err(RustupHomeLockError::Busy { .. })),
+        "{busy:?}"
+    );
+
+    // The thread that holds the exclusive lock passes through.
+    with_rustup_home_lock(temp.path(), "mutate", |_guard| {
+        try_with_rustup_home_shared_lock(temp.path(), || ())
+    })
+    .unwrap();
+
+    // A shared hold blocks a non-waiting mutation, and a missing home is
+    // reported, not created.
+    let blocked = try_with_rustup_home_shared_lock(temp.path(), || {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    try_with_rustup_home_lock(temp.path(), "purge", |_guard| {
+                        Ok::<(), RustupHomeLockError>(())
+                    })
+                })
+                .join()
+                .unwrap()
+        })
+    })
+    .unwrap();
+    assert!(
+        matches!(blocked, Err(RustupHomeLockError::Busy { .. })),
+        "{blocked:?}"
+    );
+    let missing = temp.path().join("absent");
+    assert!(try_with_rustup_home_shared_lock(&missing, || ()).is_err());
+    assert!(!missing.exists());
+}

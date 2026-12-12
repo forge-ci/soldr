@@ -166,6 +166,12 @@ impl SoldrPaths {
         paths
     }
 
+    /// The soldr-managed rustup home of this root. The one spelling of
+    /// `<root>/rustup` outside scope mounting (soldr#4839).
+    pub fn managed_rustup_home(&self) -> PathBuf {
+        self.root.join("rustup")
+    }
+
     /// Root for public caches shared by scopes.
     pub fn unscoped_root(&self) -> &Path {
         &self.unscoped_root
