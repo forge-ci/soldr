@@ -1,0 +1,491 @@
+//! RED -> GREEN tests for disk-pressure override (#4489 Spec §3 & Criterion #5,
+//! #4227 indexed shortlist, hysteresis, <5% loud warning, race revalidation,
+//! no-progress cooldown, and per-target locking).
+
+use super::*;
+use crate::cache_lib::build_active::BuildRootLease;
+use crate::cache_lib::target_inventory::TargetInventory;
+use std::cell::RefCell;
+
+struct MutableDiskProbe {
+    capacity: u64,
+    free: RefCell<u64>,
+    probe_calls: RefCell<usize>,
+}
+
+impl MutableDiskProbe {
+    fn new(capacity: u64, initial_free: u64) -> Self {
+        Self {
+            capacity,
+            free: RefCell::new(initial_free),
+            probe_calls: RefCell::new(0),
+        }
+    }
+
+    fn set_free(&self, free: u64) {
+        *self.free.borrow_mut() = free;
+    }
+}
+
+impl DiskFreeProbe for MutableDiskProbe {
+    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+        let mut calls = self.probe_calls.borrow_mut();
+        *calls += 1;
+        Some(*self.free.borrow())
+    }
+
+    fn capacity_bytes(&self, _path: &Path) -> Option<u64> {
+        Some(self.capacity)
+    }
+}
+
+/// Probe whose reported free space rises dynamically whenever tracked target
+/// directories are actually removed from disk (simulating real OS reclamation
+/// so hysteresis stops strictly on ACTUAL probed free space!).
+struct ReactiveDiskProbe {
+    capacity: u64,
+    base_free: u64,
+    tracked_targets: Vec<(PathBuf, u64)>,
+}
+
+impl DiskFreeProbe for ReactiveDiskProbe {
+    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+        let freed: u64 = self
+            .tracked_targets
+            .iter()
+            .filter(|(p, _)| !p.exists())
+            .map(|(_, bytes)| *bytes)
+            .sum();
+        Some(self.base_free.saturating_add(freed))
+    }
+
+    fn capacity_bytes(&self, _path: &Path) -> Option<u64> {
+        Some(self.capacity)
+    }
+}
+
+fn make_target(dev: &Path, name: &str) -> PathBuf {
+    let ws = dev.join(name);
+    let target = ws.join("target");
+    std::fs::create_dir_all(target.join("debug")).unwrap();
+    std::fs::write(ws.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
+    std::fs::write(target.join("debug").join("artifact.rlib"), vec![0u8; 2048]).unwrap();
+    target
+}
+
+fn hold_cargo_lock(target: &Path) -> OwnedFileLock {
+    let lock_path = target.join(".cargo-lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    try_lock_exclusive_owned(file).unwrap()
+}
+
+/// #4489 Acceptance Criterion #5 & #4227:
+/// - Simulated 1 TiB volume at 8% free (< 10% trigger, hysteresis to 15%).
+/// - Reclaims targets idle >= 1h purely from precomputed SQLite shortlist
+///   (an unregistered on-disk target is NEVER touched, proving zero FS walk!).
+/// - Stops as soon as ACTUAL probed free space reaches 15% (leaves remaining
+///   candidates untouched once hysteresis target is satisfied!).
+/// - A leased target (held `.cargo-lock`) is NEVER touched!
+/// - Active host-wide `BuildRootLease` does NOT block pressure reclaim!
+#[test]
+fn pressure_below_10_percent_reclaims_from_shortlist_stops_at_15_percent_and_preserves_leased() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root.clone());
+
+    // Hold host-wide BuildRootLease to prove Spec §0 & §3: target pressure
+    // reclaim is NEVER deferred by host-wide build activity.
+    let _host_lease = BuildRootLease::acquire(&paths).unwrap();
+
+    let leased_target = make_target(&dev, "leased-oldest");
+    let merged_target = make_target(&dev, "merged-first");
+    let second_target = make_target(&dev, "second-reclaim");
+    let spared_target = make_target(&dev, "spared-after-15pct");
+    let fresh_target = make_target(&dev, "fresh-under-1h");
+    // Unregistered on-disk target — must NOT be discovered/deleted on the
+    // pressure path (proves zero filesystem walk).
+    let unregistered_on_disk = make_target(&dev, "unregistered-not-in-db");
+
+    let _cargo_guard = hold_cargo_lock(&leased_target);
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    // Leased target is merged & oldest, so it's #1 on shortlist, but MUST be skipped!
+    inv.record_build(&leased_target, "vol-x", now - 20_000, 40 * GIB, true)
+        .unwrap();
+    inv.update_merge_evidence(&leased_target, true, Some("1111aaaa"), now)
+        .unwrap();
+
+    inv.record_build(&merged_target, "vol-x", now - 10_000, 40 * GIB, true)
+        .unwrap();
+    inv.update_merge_evidence(&merged_target, true, Some("2222bbbb"), now)
+        .unwrap();
+
+    inv.record_build(&second_target, "vol-x", now - 8_000, 40 * GIB, false)
+        .unwrap();
+    inv.record_build(&spared_target, "vol-x", now - 5_000, 40 * GIB, false)
+        .unwrap();
+    inv.record_build(&fresh_target, "vol-x", now - 1_800, 40 * GIB, false)
+        .unwrap();
+
+    // 1000 GiB capacity, 80 GiB free (8% < 10% trigger; 15% target = 150 GiB).
+    // Removing 2 targets (40 GiB each) brings free to 160 GiB >= 150 GiB -> STOP!
+    let disk = ReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        base_free: 80 * GIB,
+        tracked_targets: vec![
+            (leased_target.clone(), 40 * GIB),
+            (merged_target.clone(), 40 * GIB),
+            (second_target.clone(), 40 * GIB),
+            (spared_target.clone(), 40 * GIB),
+        ],
+    };
+
+    let config = AutoGcConfig::default();
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+    let log = root.join("logs/auto-gc.log");
+
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-x",
+        &dev,
+        &config,
+        &disk,
+        &options,
+        Some(&log),
+        |_| {},
+    );
+
+    assert!(
+        report.target_reached,
+        "should reach 15% hysteresis target: {report:?}"
+    );
+    assert!(!report.critical_warning_emitted, "8% is not < 5%");
+    assert_eq!(report.free_bytes_after, 160 * GIB);
+    assert_eq!(
+        report.removed_targets,
+        vec![merged_target.clone(), second_target.clone()],
+        "must remove in shortlist order and stop once 15% free is reached"
+    );
+    assert!(
+        leased_target.exists(),
+        "leased target must remain untouched"
+    );
+    assert!(
+        spared_target.exists(),
+        "candidate after 15% hysteresis target must be spared"
+    );
+    assert!(
+        fresh_target.exists(),
+        "target idle < 1h must never be touched"
+    );
+    assert!(
+        unregistered_on_disk.exists(),
+        "unregistered target on disk must remain untouched (zero FS walk on pressure path)"
+    );
+    assert!(report
+        .skipped_targets
+        .iter()
+        .any(|(p, r)| p == &leased_target && r == "active_cargo_lock"));
+}
+
+/// #4227 Acceptance Criterion: a target that becomes active (acquires
+/// `.cargo-lock` OR refreshes `last_build_unix`) between planning and reclaim
+/// MUST be preserved!
+#[test]
+fn target_becoming_active_between_planning_and_reclaim_is_preserved() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root);
+
+    let acquires_lock = make_target(&dev, "races-with-lock");
+    let refreshes_build = make_target(&dev, "races-with-build-touch");
+    let still_idle = make_target(&dev, "remains-idle");
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    inv.record_build(&acquires_lock, "vol-r", now - 10_000, 10 * GIB, false)
+        .unwrap();
+    inv.record_build(&refreshes_build, "vol-r", now - 9_000, 10 * GIB, false)
+        .unwrap();
+    inv.record_build(&still_idle, "vol-r", now - 8_000, 10 * GIB, false)
+        .unwrap();
+
+    let disk = ReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        base_free: 60 * GIB,
+        tracked_targets: vec![(still_idle.clone(), 100 * GIB)],
+    };
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+
+    let held_locks: RefCell<Vec<OwnedFileLock>> = RefCell::new(Vec::new());
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-r",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        None,
+        |candidate| {
+            if candidate == acquires_lock {
+                held_locks.borrow_mut().push(hold_cargo_lock(candidate));
+            } else if candidate == refreshes_build {
+                inv.record_build(candidate, "vol-r", now - 10, 10 * GIB, false)
+                    .unwrap();
+            }
+        },
+    );
+
+    assert!(
+        acquires_lock.exists(),
+        "target that acquired .cargo-lock after shortlist query must be preserved"
+    );
+    assert!(
+        refreshes_build.exists(),
+        "target whose last_build_unix refreshed after shortlist query must be preserved"
+    );
+    assert!(
+        !still_idle.exists(),
+        "remaining idle target must still be reclaimed"
+    );
+    assert_eq!(report.removed_targets, vec![still_idle]);
+    assert!(report
+        .skipped_targets
+        .iter()
+        .any(|(p, r)| p == &acquires_lock && r == "active_cargo_lock"));
+    assert!(report
+        .skipped_targets
+        .iter()
+        .any(|(p, r)| p == &refreshes_build && r == "became_fresh"));
+}
+
+/// #4489 Spec §3 & #3815: simulated volume below 5% free MUST emit a loud
+/// critical warning (`level=CRITICAL free_percent=<pct>`) AND still NEVER touch
+/// a target with a live `.cargo-lock`!
+#[test]
+fn pressure_below_5_percent_emits_critical_warning_and_still_preserves_locked_target() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root.clone());
+
+    let locked_target = make_target(&dev, "active-under-emergency");
+    let _cargo_guard = hold_cargo_lock(&locked_target);
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    inv.record_build(&locked_target, "vol-crit", now - 50_000, 100 * GIB, true)
+        .unwrap();
+
+    // 3% free (30 GiB of 1000 GiB) -> below 5% emergency threshold!
+    let disk = MutableDiskProbe::new(1000 * GIB, 30 * GIB);
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+    let log = root.join("logs/auto-gc.log");
+
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-crit",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        Some(&log),
+        |_| {},
+    );
+
+    assert!(
+        report.critical_warning_emitted,
+        "volume at 3% free must emit critical warning"
+    );
+    assert!(
+        locked_target.exists(),
+        "locked target must NEVER be touched even under <5% emergency pressure"
+    );
+    let log_text = std::fs::read_to_string(&log).expect("read auto-gc.log");
+    assert!(
+        log_text.contains("level=CRITICAL") && log_text.contains("free_percent=3.00"),
+        "expected CRITICAL free_percent warning in auto-gc.log, got:\n{log_text}"
+    );
+}
+
+/// #4227 Acceptance Criterion: repeat pressure triggers respect the
+/// no-progress cooldown after a zero-reclaim pass and per-volume in-flight lock.
+#[test]
+fn repeat_pressure_triggers_respect_no_progress_cooldown_and_in_flight_lock() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root.clone());
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    let disk = MutableDiskProbe::new(1000 * GIB, 70 * GIB);
+    let log = root.join("logs/auto-gc.log");
+
+    let make_opts = |ts: i64| PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: ts,
+        cooldown_secs: 900,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+
+    // First trigger: no eligible targets -> zero progress -> arms cooldown.
+    let first = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-cd",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &make_opts(now),
+        Some(&log),
+        |_| {},
+    );
+    assert!(!first.skipped_cooldown);
+    assert_eq!(first.reclaimed_bytes, 0);
+
+    // Add a newly eligible target and trigger 60s later (inside 900s cooldown).
+    let target = make_target(&dev, "later-target");
+    inv.record_build(&target, "vol-cd", now - 10_000, 10 * GIB, false)
+        .unwrap();
+
+    let second = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-cd",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &make_opts(now + 60),
+        Some(&log),
+        |_| {},
+    );
+    assert!(
+        second.skipped_cooldown,
+        "repeat trigger inside cooldown window must back off"
+    );
+    assert!(target.exists(), "cooldown must prevent immediate re-run");
+
+    // Hold per-volume in-flight lock after cooldown expires -> must skip cleanly.
+    let held = try_volume_pressure_lock(&paths, "vol-cd").expect("acquire volume lock");
+    let third = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-cd",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &make_opts(now + 1_000),
+        Some(&log),
+        |_| {},
+    );
+    assert!(third.skipped_in_flight);
+    assert!(target.exists());
+    drop(held);
+
+    // After cooldown expires and lock is free, reclaim proceeds!
+    disk.set_free(70 * GIB);
+    let fourth = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-cd",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &make_opts(now + 1_000),
+        Some(&log),
+        |_| {},
+    );
+    assert!(!fourth.skipped_cooldown);
+    assert!(!fourth.skipped_in_flight);
+    assert!(
+        !target.exists(),
+        "reclaim must proceed once cooldown expires"
+    );
+}
+
+#[test]
+fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    run_git(&["add", "a.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    // Commit on main is an ancestor of main -> verified!
+    let (verified_main, sha_main) =
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo);
+    assert!(verified_main, "commit on main must verify as ancestor");
+    assert!(sha_main.is_some());
+
+    // Branch named "merged-feature" with an unmerged commit MUST NOT verify!
+    run_git(&["checkout", "-b", "merged-feature"]);
+    std::fs::write(repo.join("b.txt"), "unmerged\n").unwrap();
+    run_git(&["add", "b.txt"]);
+    run_git(&["commit", "-m", "unmerged work"]);
+
+    let (verified_unmerged, sha_unmerged) =
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo);
+    assert!(
+        !verified_unmerged,
+        "unmerged commit must stay merge_verified=false regardless of branch name"
+    );
+    assert!(sha_unmerged.is_some());
+}

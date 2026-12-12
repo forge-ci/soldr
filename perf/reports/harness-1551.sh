@@ -188,6 +188,7 @@ run_mode nightly-checksum
 # Sanity probe: env-var spelling of the unstable flag (no CLI flag needed).
 restore_pristine
 touch "$SRC/src/main.rs"
+# shellcheck disable=SC2015  # intentional: report FAILED with the subshell status
 ( cd "$SRC" && \
   RUSTC_COUNT_FILE="$LOGD/envvar.count" RUSTC_WRAPPER="$WRAP" \
   CARGO_TARGET_DIR="$ROOT/tgt-nightly-checksum" \

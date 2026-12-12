@@ -224,7 +224,16 @@ fn run_component_add(component: &str, channel: Option<&str>) -> bool {
     // Let rustup print its install progress so users see what is
     // happening. The notice we emitted on stderr above is the
     // soldr-side framing.
-    matches!(crate::platform::wait::status_for(&mut cmd, crate::platform::wait::LONG_CHILD), Ok(s) if s.success())
+    // soldr#4836: under the lock of the home this child mutates.
+    let what = format!("rustup component add {component}");
+    let home = crate::toolchain_funnel::command_home(&cmd);
+    let status = crate::toolchain_funnel::with_command_home_lock(home, &what, |_guard| {
+        Ok(crate::platform::wait::status_for(
+            &mut cmd,
+            crate::platform::wait::LONG_CHILD,
+        ))
+    });
+    matches!(status, Ok(Ok(s)) if s.success())
 }
 
 fn emit_install_notice(component: &str, channel: Option<&str>) {

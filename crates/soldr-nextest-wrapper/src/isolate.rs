@@ -54,7 +54,7 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// The outer CLI may also have delegated to a newer installed Soldr.
 /// Inheriting its marker would skip delegation and exempt unrelated test
 /// invocations from reentrancy checks.
-const OUTER_SESSION_ENVS: [&str; 9] = [
+const OUTER_SESSION_ENVS: [&str; 10] = [
     "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
@@ -63,6 +63,7 @@ const OUTER_SESSION_ENVS: [&str; 9] = [
     "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
     "SOLDR_EXTRACT_CACHE_DIR",
     "SOLDR_GLOBAL_DELEGATING",
+    "SOLDR_SHARED_TOOLS_DIR",
     "RUSTC_WRAPPER",
 ];
 

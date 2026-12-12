@@ -474,6 +474,12 @@ pub(crate) enum Commands {
     /// Run only those checks with `lint python`. `--black` and `--isort` enable
     /// Ruff formatting and import sorting. `--fix` applies both enabled modes.
     ///
+    /// Shell lint runs pinned shellcheck (`shellcheck-py`, `-S info`) over tracked
+    /// `*.sh`/`*.bash` files and extensionless sh/bash scripts; repos without shell
+    /// files skip it. Opt out with `[workspace.metadata.soldr.lint] shell = false`;
+    /// tune with `shell = { version = "0.11.0.1", severity = "style" }`. Per-repo
+    /// suppressions belong in `.shellcheckrc`.
+    ///
     /// `lint plan --format json` prints declared client work without compiling.
     /// `lint rust --attest` verifies a clean committed workspace and writes
     /// tree-bound evidence to stdout and `$SOLDR_HOME/attest/<tree>.json`.

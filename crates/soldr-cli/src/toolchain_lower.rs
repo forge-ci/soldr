@@ -107,7 +107,7 @@ pub(crate) fn rustup_component_remove_for_dylint(
         "rustup component remove {component} --toolchain {channel}"
     ))?;
     let mut command = build_rustup_component_command(Some(home), "remove", channel, component);
-    let status = run_toolchain_command(
+    let status = crate::toolchain_funnel::run_mutation(
         &mut command,
         &format!("rustup component remove {component} --toolchain {channel}"),
     )?;
@@ -152,7 +152,7 @@ fn rustup_component_add_at(
         "rustup component add {component} --toolchain {channel}"
     ))?;
     let mut command = build_rustup_component_command(home, "add", channel, component);
-    let status = run_toolchain_command(
+    let status = crate::toolchain_funnel::run_mutation(
         &mut command,
         &format!("rustup component add {component} --toolchain {channel}"),
     )?;
@@ -258,7 +258,7 @@ fn rustup_targets_add_at(
         "rustup target add {joined} --toolchain {channel}"
     ))?;
     let mut command = build_rustup_targets_add_command(home, channel, targets);
-    let status = run_toolchain_command(
+    let status = crate::toolchain_funnel::run_mutation(
         &mut command,
         &format!("rustup target add {joined} --toolchain {channel}"),
     )?;

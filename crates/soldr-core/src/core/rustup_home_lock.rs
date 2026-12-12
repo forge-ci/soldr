@@ -1,0 +1,370 @@
+//! One cross-process lock per `RUSTUP_HOME` (soldr#4834, plan soldr#4833).
+//!
+//! rustup does not protect a home against concurrent mutation: two installs
+//! race in the shared `downloads/` and `tmp/` directories and leave a
+//! toolchain half-installed (soldr#4829). Every soldr path that installs,
+//! removes or repairs anything inside a rustup home takes this lock first.
+//!
+//! The lock file always lives inside the home, so every root, scope and alias
+//! sharing that home takes the same file. Callers probe readiness lock-free and
+//! lock only when a mutation is needed, so a read-only home that needs no
+//! change never has the file created.
+//!
+//! Waiting is never silent and never unbounded (soldr#3815): the holder
+//! records who it is, and its installer watchdog refreshes a heartbeat while
+//! the install makes progress. A waiter announces the holder periodically and
+//! fails loudly once the heartbeat is older than the stall timeout. A
+//! progressing install is never cut off, and there is no unlocked fallback.
+
+use super::SoldrError;
+use std::cell::RefCell;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The lock file, directly inside the rustup home.
+pub const RUSTUP_HOME_LOCK_FILE: &str = ".soldr-rustup-home.lock";
+/// Holder identity and heartbeat (mtime), beside the lock file.
+const HOLDER_FILE: &str = ".soldr-rustup-home.holder";
+/// Minimum spacing between heartbeat writes from the installer watchdog.
+const BEAT_MIN_INTERVAL_SECS: u64 = 5;
+
+/// Lock files (canonical) this process currently holds, for the heartbeat.
+static HELD_HOLDER_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static LAST_BEAT_SECS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Homes locked by this thread: the lock is not reentrant, so a nested
+    /// call on the same home passes through instead of deadlocking.
+    static HELD_ON_THREAD: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Why the home lock could not be taken.
+#[derive(Debug, thiserror::Error)]
+pub enum RustupHomeLockError {
+    /// The home or its lock file cannot be created or opened (for example a
+    /// read-only home that needs a mutation).
+    #[error(
+        "cannot lock the rustup home: {path} cannot be created or opened ({source}). \
+         soldr never mutates a rustup home without this lock. Make the home writable, \
+         or point RUSTUP_HOME at a writable directory."
+    )]
+    Unavailable { path: PathBuf, source: io::Error },
+    /// Another process holds the lock and has shown no progress for `stall`.
+    #[error(
+        "the rustup home lock {path} is held by {holder} with no progress for {idle_secs}s \
+         (limit {stall_secs}s). The holder looks hung. Inspect it, stop it if it is stuck, \
+         then retry; `soldr daemon status` and `soldr logs paths` show soldr's own state."
+    )]
+    Stalled {
+        path: PathBuf,
+        holder: String,
+        idle_secs: u64,
+        stall_secs: u64,
+    },
+    /// Another process holds the lock and the caller asked not to wait.
+    #[error(
+        "the rustup home at {home} is busy: its lock is held by {holder}. \
+         Nothing was changed; retry when that work finishes."
+    )]
+    Busy { home: PathBuf, holder: String },
+    /// The lock call itself failed.
+    #[error("locking the rustup home at {path} failed: {source}")]
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl From<RustupHomeLockError> for SoldrError {
+    fn from(error: RustupHomeLockError) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+/// Wait behaviour; tests inject short durations.
+#[derive(Debug, Clone, Copy)]
+pub struct RustupHomeLockPolicy {
+    /// A holder whose heartbeat is older than this is treated as hung.
+    pub stall: Duration,
+    /// How often a waiter re-checks the holder and announces the wait.
+    pub announce: Duration,
+}
+
+impl RustupHomeLockPolicy {
+    /// Stall limit from the installer watchdog (`SOLDR_INSTALLER_STALL_TIMEOUT_SECS`
+    /// family), plus one announce interval of slack so a holder whose watchdog
+    /// is about to kill a stalled installer reports first.
+    pub fn from_env() -> Self {
+        let announce = Duration::from_secs(60);
+        Self {
+            stall: super::installer_watchdog::installer_stall_timeout() + announce,
+            announce,
+        }
+    }
+}
+
+/// Proof that the current thread holds the lock on [`Self::home`]. Functions
+/// that mutate a rustup home take `&RustupHomeGuard`, so they cannot be called
+/// unlocked.
+#[derive(Debug)]
+pub struct RustupHomeGuard {
+    home: PathBuf,
+}
+
+impl RustupHomeGuard {
+    /// The locked home (canonical).
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+}
+
+/// The lock file for `home`.
+pub fn rustup_home_lock_path(home: &Path) -> PathBuf {
+    home.join(RUSTUP_HOME_LOCK_FILE)
+}
+
+/// Run `operation` holding the exclusive lock on `home`, creating the home if
+/// it does not exist. `what` names the work for other processes' wait lines.
+pub fn with_rustup_home_lock<T, E, F>(home: &Path, what: &str, operation: F) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    with_rustup_home_lock_policy(home, what, RustupHomeLockPolicy::from_env(), operation)
+}
+
+/// [`with_rustup_home_lock`] with an explicit wait policy.
+pub fn with_rustup_home_lock_policy<T, E, F>(
+    home: &Path,
+    what: &str,
+    policy: RustupHomeLockPolicy,
+    operation: F,
+) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    lock_and_run(home, what, Some(policy), operation)
+}
+
+/// Like [`with_rustup_home_lock`], but never waits: when another process
+/// holds the lock this returns [`RustupHomeLockError::Busy`] naming the
+/// holder and `operation` does not run. For maintenance (GC) that must not
+/// queue behind, or remove a toolchain out from under, a running install.
+pub fn try_with_rustup_home_lock<T, E, F>(home: &Path, what: &str, operation: F) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    lock_and_run(home, what, None, operation)
+}
+
+/// Run `operation` under a shared, non-waiting hold on `home`'s lock, for
+/// work that reads or relinks installed toolchain files and must not overlap
+/// an install (soldr#4839). Shared holders do not exclude each other. While
+/// a mutation holds the lock this returns [`RustupHomeLockError::Busy`] and
+/// `operation` does not run. A thread that already holds the exclusive lock
+/// passes through. The home is never created.
+pub fn try_with_rustup_home_shared_lock<T>(
+    home: &Path,
+    operation: impl FnOnce() -> T,
+) -> Result<T, RustupHomeLockError> {
+    let unavailable = |path: &Path, source| RustupHomeLockError::Unavailable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let home = std::fs::canonicalize(home).map_err(|source| unavailable(home, source))?;
+    if HELD_ON_THREAD.with(|held| held.borrow().contains(&home)) {
+        return Ok(operation());
+    }
+    let lock_path = rustup_home_lock_path(&home);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| unavailable(&lock_path, source))?;
+    let Ok(_shared) = kernal_api::platform::fs::try_lock_shared(&file) else {
+        return Err(RustupHomeLockError::Busy {
+            holder: describe_holder(&home.join(HOLDER_FILE)),
+            home,
+        });
+    };
+    Ok(operation())
+}
+
+fn lock_and_run<T, E, F>(
+    home: &Path,
+    what: &str,
+    wait: Option<RustupHomeLockPolicy>,
+    operation: F,
+) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    let unavailable = |path: &Path, source| RustupHomeLockError::Unavailable {
+        path: path.to_path_buf(),
+        source,
+    };
+    std::fs::create_dir_all(home).map_err(|source| unavailable(home, source))?;
+    let home = std::fs::canonicalize(home).map_err(|source| unavailable(home, source))?;
+    let guard = RustupHomeGuard { home: home.clone() };
+    if HELD_ON_THREAD.with(|held| held.borrow().contains(&home)) {
+        return operation(&guard);
+    }
+
+    let lock_path = rustup_home_lock_path(&home);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| unavailable(&lock_path, source))?;
+    let holder_path = home.join(HOLDER_FILE);
+    match wait {
+        Some(policy) => acquire(&file, &lock_path, &holder_path, what, policy)?,
+        None => {
+            if kernal_api::fs_try_lock_exclusive(&file).is_err() {
+                return Err(RustupHomeLockError::Busy {
+                    home,
+                    holder: describe_holder(&holder_path),
+                }
+                .into());
+            }
+        }
+    }
+
+    let _held = Held::enter(file, home, holder_path, what);
+    operation(&guard)
+}
+
+fn acquire(
+    file: &File,
+    lock_path: &Path,
+    holder_path: &Path,
+    what: &str,
+    policy: RustupHomeLockPolicy,
+) -> Result<(), RustupHomeLockError> {
+    let started = Instant::now();
+    loop {
+        match crate::platform::wait::lock_exclusive_for(file, policy.announce) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+            Err(source) => {
+                return Err(RustupHomeLockError::Io {
+                    path: lock_path.to_path_buf(),
+                    source,
+                })
+            }
+        }
+        let holder = describe_holder(holder_path);
+        // No holder record yet (the holder is between locking and recording):
+        // measure from when this wait began.
+        let idle = heartbeat_age(holder_path).unwrap_or_else(|| started.elapsed());
+        if idle >= policy.stall {
+            return Err(RustupHomeLockError::Stalled {
+                path: lock_path.to_path_buf(),
+                holder,
+                idle_secs: idle.as_secs(),
+                stall_secs: policy.stall.as_secs(),
+            });
+        }
+        eprintln!(
+            "soldr: waiting for the rustup home lock to {what} -- held by {holder} \
+             ({}s so far, last progress {}s ago)",
+            started.elapsed().as_secs(),
+            idle.as_secs(),
+        );
+    }
+}
+
+fn describe_holder(holder_path: &Path) -> String {
+    std::fs::read_to_string(holder_path)
+        .ok()
+        .map(|text| text.trim().replace('\n', ", "))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "an unidentified process".to_string())
+}
+
+fn heartbeat_age(holder_path: &Path) -> Option<Duration> {
+    let modified = std::fs::metadata(holder_path).ok()?.modified().ok()?;
+    Some(
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default(),
+    )
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Held-lock bookkeeping; released on drop so a panic in the operation still
+/// unlocks and unregisters.
+struct Held {
+    file: File,
+    home: PathBuf,
+    holder_path: PathBuf,
+}
+
+impl Held {
+    fn enter(file: File, home: PathBuf, holder_path: PathBuf, what: &str) -> Self {
+        // Best effort: the record is diagnostics for waiters, never a gate.
+        let record = format!(
+            "pid {}\n{what}\nsince unix {}\n",
+            std::process::id(),
+            unix_now_secs()
+        );
+        let _ = std::fs::write(&holder_path, record);
+        HELD_ON_THREAD.with(|held| held.borrow_mut().push(home.clone()));
+        HELD_HOLDER_FILES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(holder_path.clone());
+        Self {
+            file,
+            home,
+            holder_path,
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD_ON_THREAD.with(|held| held.borrow_mut().retain(|home| home != &self.home));
+        HELD_HOLDER_FILES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|path| path != &self.holder_path);
+        let _ = std::fs::remove_file(&self.holder_path);
+        let _ = kernal_api::fs_unlock(&self.file);
+    }
+}
+
+/// Refresh the heartbeat of every home lock this process holds. Called by the
+/// installer watchdog whenever the installer makes progress; rate-limited.
+pub fn beat_held_rustup_home_locks() {
+    let now = unix_now_secs();
+    let last = LAST_BEAT_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < BEAT_MIN_INTERVAL_SECS {
+        return;
+    }
+    LAST_BEAT_SECS.store(now, Ordering::Relaxed);
+    let held = HELD_HOLDER_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for path in held {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "rustup_home_lock_tests.rs"]
+mod tests;
