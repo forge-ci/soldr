@@ -161,6 +161,15 @@ debug = false
 # shipping builds. See docs/BUILD_PROFILE_LEVERS.md ("codegen units").
 # `version_lockstep.rs` guards that no profile reintroduces the pin.
 
+# soldr#4775: proc-macros and build scripts run on every build but are
+# compiled once and cached, so optimize them in the everyday profiles. Every
+# `serde_derive` / `clap_derive` / `prost-derive` expansion and every build
+# script then runs optimized code; `debug = false` keeps their DWARF out of the
+# link. Guarded by `tests/guards/unoptimized_profile_hashing.rs`.
+[profile.dev.build-override]
+opt-level = 3
+debug = false
+
 # soldr#3138: blake3 must be optimized even in the dev/test profiles.
 #
 # Soldr hashes its own ~100 MB executable image on every cold broker route
@@ -228,6 +237,10 @@ opt-level = 3
 debug = "line-tables-only"
 
 [profile.test.package."*"]
+debug = false
+
+[profile.test.build-override]
+opt-level = 3
 debug = false
 
 # Same reason as `[profile.dev.package.blake3]` above. The gate's test binaries
@@ -331,6 +344,26 @@ debug = false
 # Cargo's jobserver and its LLVM codegen threads take Cargo's tokens
 # (soldr#4014) -- no per-crate pin is needed.
 
+# soldr#4775: this profile is `opt-level = 0`, so it needs the same
+# hash-crate overrides as `[profile.dev]` (soldr#3138/#3163): its binaries
+# cold-start brokers and daemons, and an unoptimized blake3/sha2 costs seconds
+# per start. `tests/guards/unoptimized_profile_hashing.rs` covers every
+# `opt-level = 0` profile.
+[profile.ci-bootstrap.package.blake3]
+opt-level = 3
+
+[profile.ci-bootstrap.package.constant_time_eq]
+opt-level = 3
+
+[profile.ci-bootstrap.package.arrayvec]
+opt-level = 3
+
+[profile.ci-bootstrap.package.sha2]
+opt-level = 3
+
+[profile.ci-bootstrap.package.cpufeatures]
+opt-level = 3
+
 # soldr#1357 — fast-compile profile for CI cross-build lanes. Same
 # rationale as ci-bootstrap but applied to Stage B of
 # `_ci-cross-build-linux.yml` where `soldr build --profile ci-release --target X`
@@ -391,6 +424,26 @@ split-debuginfo = "off"
 # without losing the soldr#1168 line-table backtrace target.
 [profile.ci-nextest.package."*"]
 debug = false
+
+# soldr#4775: this profile is `opt-level = 0`, so it needs the same
+# hash-crate overrides as `[profile.dev]` (soldr#3138/#3163): its binaries
+# cold-start brokers and daemons, and an unoptimized blake3/sha2 costs seconds
+# per start. `tests/guards/unoptimized_profile_hashing.rs` covers every
+# `opt-level = 0` profile.
+[profile.ci-nextest.package.blake3]
+opt-level = 3
+
+[profile.ci-nextest.package.constant_time_eq]
+opt-level = 3
+
+[profile.ci-nextest.package.arrayvec]
+opt-level = 3
+
+[profile.ci-nextest.package.sha2]
+opt-level = 3
+
+[profile.ci-nextest.package.cpufeatures]
+opt-level = 3
 
 [workspace.lints.rust]
 unused_mut = "deny"
