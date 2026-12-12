@@ -251,10 +251,7 @@ fn parse_options_validates_flags_and_rejects_unknown() {
 fn ruff_steps_scan_the_same_trees_as_ci_lint() {
     // CI's Lint job runs ruff over `ci/local_gate.py` PY_DIRS, never `.`;
     // scanning `.` pulled vendored and fixture trees into the attested gate.
-    let gate = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/local_gate.py"),
-    )
-    .expect("read ci/local_gate.py");
+    let gate = include_str!("../../../ci/local_gate.py");
     let start = gate.find("PY_DIRS = (").expect("PY_DIRS in local_gate.py");
     let body = &gate[start..start + gate[start..].find(')').expect("PY_DIRS close")];
     let ci_dirs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
