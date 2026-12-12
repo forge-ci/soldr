@@ -74,9 +74,9 @@ pub use env::{
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
-    run_installer_command_output, InstallerWatchdogConfig, DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS,
-    DEFAULT_INSTALLER_STALL_TIMEOUT_SECS, INSTALLER_SAFETY_TIMEOUT_ENV_VAR,
-    INSTALLER_STALL_TIMEOUT_ENV_VAR,
+    run_installer_command_output, run_installer_command_with_stderr_tail, InstallerWatchdogConfig,
+    DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS, DEFAULT_INSTALLER_STALL_TIMEOUT_SECS,
+    INSTALLER_SAFETY_TIMEOUT_ENV_VAR, INSTALLER_STALL_TIMEOUT_ENV_VAR,
 };
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,

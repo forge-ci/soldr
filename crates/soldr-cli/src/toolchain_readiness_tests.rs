@@ -371,3 +371,133 @@ fn half_installs_are_not_ready_and_the_predicates_agree() {
         ToolchainReadiness::Partial(missing) if missing.component_state
     ));
 }
+
+/// A stub rustup that logs its argv; `install` is the shell body run for
+/// `toolchain install`, and `toolchain uninstall` removes the directory.
+#[cfg(unix)]
+fn stub_rustup(temp: &Path, toolchain: &Path, install: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\necho \"RUN $*\" >> '{log}'\n\
+         case \"$1 $2\" in\n\
+         'toolchain install')\n{install}\n;;\n\
+         'toolchain uninstall') rm -rf '{toolchain}' ;;\n\
+         esac\nexit 0\n",
+        log = temp.join("rustup.log").display(),
+        toolchain = toolchain.display(),
+    );
+    let fake = temp.join("fake-rustup");
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake
+}
+
+/// Shell that builds the same complete tree as [`rustup_shaped_toolchain`].
+#[cfg(unix)]
+fn install_complete(toolchain: &Path, host: &str) -> String {
+    let lib = format!("lib/rustlib/{host}/lib");
+    format!(
+        "T='{t}'; mkdir -p \"$T/bin\" \"$T/{lib}\"\n\
+         : > \"$T/bin/rustc\"; : > \"$T/bin/cargo\"\n\
+         : > \"$T/{lib}/libcore-0.rlib\"; : > \"$T/{lib}/libstd-0.rlib\"\n\
+         printf 'rustc-{host}\\ncargo-{host}\\nrust-std-{host}\\n' > \"$T/lib/rustlib/components\"\n\
+         echo file:bin/rustc > \"$T/lib/rustlib/manifest-rustc-{host}\"\n\
+         echo file:bin/cargo > \"$T/lib/rustlib/manifest-cargo-{host}\"\n\
+         echo file:{lib}/libcore-0.rlib > \"$T/lib/rustlib/manifest-rust-std-{host}\"\n\
+         : > \"$T/lib/rustlib/multirust-channel-manifest.toml\"\n\
+         : > \"$T/lib/rustlib/multirust-config.toml\"",
+        t = toolchain.display(),
+    )
+}
+
+/// soldr#4841: a defective toolchain in a home Soldr owns is uninstalled and
+/// reinstalled, and ends Ready at deep depth; one in a caller-selected home
+/// is reported with the named defect and nothing is run.
+#[cfg(unix)]
+#[test]
+fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
+    let host = crate::pyo3_detect::host_triple();
+    let channel = "1.50.0";
+    let name = format!("{channel}-{host}");
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().join("rustup");
+    let dir = rustup_shaped_toolchain(&home, &name, host);
+    std::fs::remove_file(dir.join("lib/rustlib/multirust-config.toml")).unwrap();
+    let log = temp.path().join("rustup.log");
+    let fake = stub_rustup(temp.path(), &dir, &install_complete(&dir, host));
+    // Nextest runs each test in its own process, so this is not shared.
+    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+
+    std::env::set_var(crate::core::RUSTUP_HOME_ENV_VAR, &home);
+    let error = ensure_toolchain_installed_at(&home, channel, host).unwrap_err();
+    assert!(
+        error.to_string().contains("multirust-config.toml"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("caller-selected"), "{error}");
+    assert!(!log.exists(), "a caller-selected home is never mutated");
+
+    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    ensure_toolchain_installed_at(&home, channel, host).unwrap();
+    let recorded = std::fs::read_to_string(&log).unwrap();
+    let runs: Vec<&str> = recorded.lines().collect();
+    assert_eq!(runs.len(), 2, "{recorded}");
+    assert!(
+        runs[0].starts_with("RUN toolchain uninstall 1.50.0"),
+        "{recorded}"
+    );
+    assert!(
+        runs[1].starts_with("RUN toolchain install 1.50.0"),
+        "{recorded}"
+    );
+    assert_eq!(
+        classify_toolchain_dir_at(&dir, VerifyDepth::Deep),
+        ToolchainReadiness::Ready
+    );
+}
+
+/// soldr#4841: a transient rustup failure is retried once; any other failure
+/// is not retried.
+#[cfg(unix)]
+#[test]
+fn a_transient_install_failure_is_retried_once_and_others_are_not() {
+    let host = crate::pyo3_detect::host_triple();
+    let channel = "1.50.0";
+    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    for (stderr, expected_runs, succeeds) in [
+        (
+            "error: could not rename downloaded file from 'a' to 'b'",
+            2,
+            true,
+        ),
+        ("error: toolchain '1.50.0' is not installable", 1, false),
+    ] {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let home = temp.path().join("rustup");
+        let dir = home.join("toolchains").join(format!("{channel}-{host}"));
+        let first = temp.path().join("first-attempt-done");
+        // Fail the first attempt with `stderr`; succeed on any later one.
+        let install = format!(
+            "if [ ! -e '{first}' ]; then : > '{first}'; echo \"{stderr}\" >&2; exit 1; fi\n{ok}",
+            first = first.display(),
+            ok = install_complete(&dir, host),
+        );
+        let fake = stub_rustup(temp.path(), &dir, &install);
+        std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+
+        let result = ensure_toolchain_installed_at(&home, channel, host);
+        assert_eq!(result.is_ok(), succeeds, "{stderr}: {result:?}");
+        let recorded = std::fs::read_to_string(temp.path().join("rustup.log")).unwrap();
+        assert_eq!(
+            recorded.matches("RUN toolchain install").count(),
+            expected_runs,
+            "{stderr}: {recorded}"
+        );
+    }
+    assert!(is_transient_rustup_failure(
+        "error: Connection reset by peer"
+    ));
+    assert!(!is_transient_rustup_failure(
+        "error: component 'rust-std' is unavailable"
+    ));
+}
