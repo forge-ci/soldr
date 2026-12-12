@@ -550,20 +550,6 @@ fn find_dsymutil_in_rustup() -> Option<PathBuf> {
     None
 }
 
-#[cfg(test)]
-fn add_mingw_w64_gcc_env(
-    prep: &mut BlessedPrep,
-    target_triple: &str,
-    mingw_root: &std::path::Path,
-) {
-    prep.path_dirs
-        .insert(0, crate::fetch::mingw_w64_gcc::bin_dir(mingw_root));
-    prep.env.extend(crate::fetch::mingw_w64_gcc::env_for_target(
-        mingw_root,
-        target_triple,
-    ));
-}
-
 /// Env var that opts out of the managed cmake/ninja injection and
 /// leaves cmake resolution to the system PATH. Set to any non-empty
 /// value (other than `"0"`) to trigger. Unlike the removed
