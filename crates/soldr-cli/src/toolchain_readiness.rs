@@ -243,6 +243,17 @@ pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
 /// The homes to search for an installed toolchain, for this process.
 pub(crate) fn rustup_home_search() -> Result<RustupHomeSearch, SoldrError> {
     let paths = SoldrPaths::new()?;
+    // soldr#4851: a configured read-only lower is linked into the managed
+    // home before any probe, so its toolchains are found rather than
+    // installed again. `ensure_dirs` does the same, but not every command
+    // that reaches a probe has called it.
+    if let Some(lower) = crate::core::toolchain_lower() {
+        crate::core::scope::mount_lower_toolchains(
+            &paths.root,
+            &paths.managed_rustup_home(),
+            &lower,
+        )?;
+    }
     let env = ToolchainEnv::from_process();
     let search = RustupHomeSearch::resolve(
         &env,
