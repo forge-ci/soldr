@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib
-import os
 import sys
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 WARNING = "UNATTESTED: running hosted soldr lint"
@@ -58,18 +61,20 @@ def main() -> int:
     if sys.version_info < STDLIB_PYTHON_FLOOR:
         raise SystemExit("owner attestation verification requires Python 3.11+")
     try:
-        failures = verify(Path.cwd(), os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
+        failures = verify(
+            Path.cwd(), _env.require(EnvKey.BASE_SHA), _env.require(EnvKey.HEAD_SHA)
+        )
     except (KeyError, ValueError) as exc:
         failures = [str(exc)]
     if failures:
         for failure in failures:
             print(f"  {failure}")
         print(f"::warning::{WARNING}")
-        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+        with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
             summary.write(f"### {WARNING}\n\n")
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+    with Path(_env.require(EnvKey.GITHUB_OUTPUT)).open("a", encoding="utf-8") as output:
         output.write(f"verified={'false' if failures else 'true'}\n")
     return 0
 

@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
+import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -100,14 +104,14 @@ def main(argv=None) -> int:
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
-    repo = os.environ["GITHUB_REPOSITORY"]
+    repo = _env.require(EnvKey.GITHUB_REPOSITORY)
     if not REPOSITORY.fullmatch(repo) or not SHA.fullmatch(args.candidate_sha):
         raise ValueError("authoritative repository and exact lowercase SHA required")
-    token = os.environ["GITHUB_TOKEN"]
+    token = _env.require(EnvKey.GITHUB_TOKEN)
     metadata = github_get(repo, "", token)
     default = metadata["default_branch"]
     # Fail before further reads or any candidate execution on an untrusted ref.
-    if os.environ["GITHUB_REF"] != "refs/heads/" + default:
+    if _env.require(EnvKey.GITHUB_REF) != "refs/heads/" + default:
         raise ValueError("dispatch must use the authoritative default branch")
     branch = github_get(repo, "branches/" + urllib.parse.quote(default, safe=""), token)
     default_sha = branch["commit"]["sha"]
@@ -133,7 +137,7 @@ def main(argv=None) -> int:
         pulls,
         repository=repo,
         candidate_sha=args.candidate_sha,
-        invocation_ref=os.environ["GITHUB_REF"],
+        invocation_ref=_env.require(EnvKey.GITHUB_REF),
     )
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, sort_keys=True))

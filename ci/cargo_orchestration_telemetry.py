@@ -60,6 +60,9 @@ from dataclasses import dataclass, is_dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 PROC_SELF_CGROUP = Path("/proc/self/cgroup")
 PROC_SELF_MOUNTINFO = Path("/proc/self/mountinfo")
 DEFAULT_INTERVAL_SECONDS = 0.2
@@ -384,7 +387,7 @@ def prepared_cargo_or_rustup_available(
     environment: dict[str, str] | None = None,
 ) -> bool:
     """Whether Soldr can resolve a pre-existing Cargo/rustup toolchain."""
-    resolved_environment = dict(os.environ) if environment is None else environment
+    resolved_environment = _env.snapshot() if environment is None else environment
     cargo_home = Path(resolved_environment.get("CARGO_HOME", Path.home() / ".cargo"))
     if (cargo_home / "bin" / "cargo").is_file():
         return True
@@ -456,7 +459,7 @@ def run_case(  # noqa: C901
     command_log = case_root / "command.log"
     target_dir.mkdir(parents=True)
     cache_dir.mkdir()
-    environment = os.environ.copy()
+    environment = _env.snapshot()
     if jobs == "auto":
         environment.pop("CARGO_BUILD_JOBS", None)
         environment.pop("SOLDR_JOBS", None)

@@ -22,13 +22,15 @@ from __future__ import annotations
 import http.client
 import json
 import math
-import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -265,7 +267,7 @@ def decide_route(
 
 
 def main() -> int:
-    env = dict(os.environ)
+    env = _env.snapshot()
     try:
         decision = decide_route(env)
     # Routing must never abort the job: fall back to hosted with a warning.

@@ -60,12 +60,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
 from crate_graph import changed_paths  # noqa: E402 -- script-relative import
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 TARGET = "x86_64-pc-windows-msvc"
 PROFILE = "ci-nextest"
 NOT_APPLICABLE = 75  # EX_TEMPFAIL: local-gate's "not on this host"
 GATE = f"rust/{TARGET}/test"
 OUT = ROOT / "target" / "winvm-lane"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "soldr-winvm"
+CACHE = Path(_env.get(EnvKey.XDG_CACHE_HOME, Path.home() / ".cache")) / "soldr-winvm"
 SSH_USER = "Docker"
 GUEST_SCRIPT = ROOT / "ci" / "winvm_guest.ps1"
 SHARE_SUBDIR = "soldr-winvm"
@@ -195,7 +199,7 @@ def find_vm(container: str) -> Vm | None:
         raise LaneError(
             f"container {container} has no /shared mount or no published 22/tcp"
         )
-    key = Path(os.environ.get("SOLDR_WINVM_SSH_KEY") or shared.parent / "vm_key")
+    key = Path(_env.get(EnvKey.SOLDR_WINVM_SSH_KEY) or shared.parent / "vm_key")
     if not key.is_file():
         raise LaneError(f"SSH key {key} is missing (set SOLDR_WINVM_SSH_KEY)")
     return Vm(
@@ -481,7 +485,7 @@ def main() -> int:
         print(reason, flush=True)
         return NOT_APPLICABLE
     OUT.mkdir(parents=True, exist_ok=True)
-    container = os.environ.get("SOLDR_WINVM_CONTAINER", "dockur-win")
+    container = _env.get(EnvKey.SOLDR_WINVM_CONTAINER, "dockur-win")
     try:
         vm = find_vm(container) if _kvm_usable() else None
     except LaneError as exc:

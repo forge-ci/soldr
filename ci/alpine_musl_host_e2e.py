@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def container_command(image: str, github_token: str | None) -> list[str]:
@@ -48,7 +53,7 @@ def main() -> int:
     parser.add_argument("--image", required=True)
     parser.add_argument("--timeout-seconds", type=int, default=600)
     args = parser.parse_args()
-    command = container_command(args.image, os.environ.get("SOLDR_GITHUB_TOKEN"))
+    command = container_command(args.image, _env.get(EnvKey.SOLDR_GITHUB_TOKEN))
     print(f"$ {' '.join(command[:-1])} <script>", flush=True)
     try:
         return subprocess.run(

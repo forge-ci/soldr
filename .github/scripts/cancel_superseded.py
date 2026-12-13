@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -61,7 +65,7 @@ def api(path: str, method: str = "GET") -> dict:
         f"https://api.github.com/{path}",
         method=method,
         headers={
-            "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+            "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
             "Accept": "application/vnd.github+json",
         },
     )
@@ -74,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    repo = os.environ["GITHUB_REPOSITORY"]
-    current = api(f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    repo = _env.require(EnvKey.GITHUB_REPOSITORY)
+    current = api(f"repos/{repo}/actions/runs/{_env.require(EnvKey.GITHUB_RUN_ID)}")
     workflow = current["workflow_id"]
     runs: list[dict] = []
     for status in LIVE:

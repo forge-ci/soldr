@@ -55,6 +55,10 @@ from local_gate_gc import (  # noqa: E402 -- script-relative import precedes thi
     prune_local_gate_cache,
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 
 @dataclass(frozen=True)
 class EnvVar:
@@ -301,7 +305,7 @@ def workspace_test_plan(
 
 def run_step(step: Step, *, repo: Path, transcript: list[str] | None = None) -> None:
     """Run one step, streaming its output; with ``transcript``, also keep it."""
-    env = os.environ.copy()
+    env = _env.snapshot()
     for name in step.unset:
         env.pop(name, None)
     for name in [n for n in env if n.startswith(step.unset_prefixes)]:
@@ -603,7 +607,7 @@ def absolute_git_dir(repo: Path) -> Path:
 
 def prepare_host(repo: Path) -> HostRun:
     """Isolate this process's environment for the driver's own steps."""
-    caller = dict(os.environ)
+    caller = _env.snapshot()
     bootstrap = shutil.which("soldr", path=caller.get("PATH"))
     if bootstrap is None:
         raise IsolationError("no `soldr` on PATH to bootstrap the checkout")
@@ -687,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fail-fast",
         action="store_true",
-        default=os.environ.get("SOLDR_LOCAL_TEST_FAIL_FAST") == "1",
+        default=_env.get(EnvKey.SOLDR_LOCAL_TEST_FAIL_FAST) == "1",
         help="stop scheduling tests after the first failure (SOLDR_LOCAL_TEST_FAIL_FAST=1)",
     )
     args = parser.parse_args(argv)

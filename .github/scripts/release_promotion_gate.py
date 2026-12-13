@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 WORKFLOW_PATH = ".github/workflows/auto-release.yml"
 SMOKE_PREFIX = "Smoke "
@@ -118,7 +122,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument(
-        "--repository", default=os.environ.get("GITHUB_REPOSITORY", "zackees/soldr")
+        "--repository", default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
     )
     parser.add_argument(
         "--build-matrix",
@@ -126,7 +130,7 @@ def main() -> int:
         help="the release build matrix JSON (release_completeness.py --build-matrix)",
     )
     args = parser.parse_args()
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN) or ""
     api = f"https://api.github.com/repos/{args.repository}/actions/runs/{args.run_id}"
     raw_run = get_json(api, token)
     raw_jobs = get_json(f"{api}/jobs?per_page=100", token)

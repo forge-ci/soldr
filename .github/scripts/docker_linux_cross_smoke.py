@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import struct
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ def main() -> int:
     if result.returncode:
         return result.returncode or 1
 
-    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", fixture / "target"))
+    target_dir = Path(_env.get(EnvKey.CARGO_TARGET_DIR, fixture / "target"))
     binary = target_dir / args.target / "debug" / "docker-cross-c"
     verdict = is_elf_amd64(binary)
     report = (

@@ -33,6 +33,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 CHUNK_SIZE = 64 * 1024
 VALID_PRIORITIES = ("high", "normal", "low")
 DEFAULT_PRIORITY = "normal"
@@ -172,21 +176,21 @@ class PurgePrefixResult:
 
 def _default_daemon_url() -> str | None:
     return (
-        os.environ.get("FORGE_ARTIFACT_UPLOADER_URL")
-        or os.environ.get("FORGE_ARTIFACT_DAEMON_URL")
+        _env.get(EnvKey.FORGE_ARTIFACT_UPLOADER_URL)
+        or _env.get(EnvKey.FORGE_ARTIFACT_DAEMON_URL)
         or None
     )
 
 
 def _default_use_oidc() -> bool:
-    raw = os.environ.get("FORGE_ARTIFACT_USE_OIDC", "").strip().lower()
+    raw = _env.get(EnvKey.FORGE_ARTIFACT_USE_OIDC, "").strip().lower()
     return raw in ("1", "true", "yes")
 
 
 def _oidc_env_available() -> bool:
     return bool(
-        _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
-        and _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+        _optional_str(_env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL))
+        and _optional_str(_env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_TOKEN))
     )
 
 
@@ -320,8 +324,8 @@ def exchange_github_oidc_token(
     timeout_s: float = OIDC_TIMEOUT_SECS,
 ) -> str:
     """Exchange a GitHub Actions OIDC JWT for a run-scoped `fo1.*` bearer token."""
-    req_url = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
-    req_token = _optional_str(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+    req_url = _optional_str(_env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL))
+    req_token = _optional_str(_env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_TOKEN))
     if not req_url or not req_token:
         raise RuntimeError(
             "GitHub Actions OIDC environment variables "
@@ -1574,8 +1578,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Forge CI streaming artifact cache client"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    default_cache_url = os.environ.get(
-        "FORGE_ARTIFACT_CACHE_URL", "https://artifacts.forge-ci.com"
+    default_cache_url = _env.get(
+        EnvKey.FORGE_ARTIFACT_CACHE_URL, "https://artifacts.forge-ci.com"
     )
 
     p_ho = sub.add_parser("handoff")
@@ -1584,7 +1588,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--base-dir")
     p_ho.add_argument("--daemon-url", default=_default_daemon_url())
     p_ho.add_argument("--cache-url", default=default_cache_url)
-    p_ho.add_argument("--token", default=os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN"))
+    p_ho.add_argument("--token", default=_env.get(EnvKey.FORGE_ARTIFACT_UPLOAD_TOKEN))
     p_ho.add_argument("--oidc", action="store_true")
     p_ho.add_argument("--ttl-secs", type=int, default=86400)
     p_ho.add_argument(
@@ -1605,9 +1609,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fe.add_argument("--extract", action="store_true")
     p_fe.add_argument("--daemon-url", default=_default_daemon_url())
     p_fe.add_argument("--cache-url", default=default_cache_url)
-    p_fe.add_argument(
-        "--token", default=os.environ.get("FORGE_ARTIFACT_DOWNLOAD_TOKEN")
-    )
+    p_fe.add_argument("--token", default=_env.get(EnvKey.FORGE_ARTIFACT_DOWNLOAD_TOKEN))
     p_fe.add_argument("--oidc", action="store_true")
     p_fe.add_argument("--wait-secs", type=int, default=90)
     p_fe.add_argument("--force-python", action="store_true")
@@ -1623,8 +1625,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_purge.add_argument(
         "--token",
         default=(
-            os.environ.get("FORGE_ARTIFACT_PURGE_TOKEN")
-            or os.environ.get("FORGE_ARTIFACT_UPLOAD_TOKEN")
+            _env.get(EnvKey.FORGE_ARTIFACT_PURGE_TOKEN)
+            or _env.get(EnvKey.FORGE_ARTIFACT_UPLOAD_TOKEN)
         ),
     )
     p_purge.add_argument("--oidc", action="store_true")

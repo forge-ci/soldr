@@ -46,6 +46,10 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "soldr-cook-dev"
 DOCKERFILE = REPO_ROOT / "docker" / "cook-shared-cache" / "Dockerfile"
@@ -909,7 +913,7 @@ def format_duration(seconds: float) -> str:
 
 def write_step_summary(markdown: str) -> None:
     """Append to the Actions job summary; a no-op off Actions."""
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if not path:
         return
     try:
@@ -920,7 +924,7 @@ def write_step_summary(markdown: str) -> None:
 
 
 def on_github_actions() -> bool:
-    return os.environ.get("GITHUB_ACTIONS") == "true"
+    return _env.get(EnvKey.GITHUB_ACTIONS) == "true"
 
 
 def docker_available() -> bool:

@@ -38,6 +38,11 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TARGET = "x86_64-pc-windows-gnu"
 TOOLCHAIN = "nightly-2026-08-15"
@@ -102,7 +107,7 @@ def _write_fixture(root: str) -> str:
 def _output_exe(crate: str, target: str) -> str:
     # CI leaves CARGO_TARGET_DIR unset -> per-crate `target/`. Some dev
     # containers export a shared one; honor it so the smoke works in both.
-    base = os.environ.get("CARGO_TARGET_DIR") or os.path.join(crate, "target")
+    base = _env.get(EnvKey.CARGO_TARGET_DIR) or os.path.join(crate, "target")
     return os.path.join(base, target, "debug", "wg_smoke.exe")
 
 

@@ -18,6 +18,10 @@ from crate_graph import changed_paths
 from cross_dylint import reaches_rust_compile, skip_reason
 from local_gate import run_captured
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -100,7 +104,7 @@ def select_checks(
     Host Clippy, all cross-target Clippy passes, and host Dylint always run.
     """
     checks = tuple(rust_lint_commands(targets, host))
-    if os.environ.get("SOLDR_PUSH_RUST_LINT_NO_SKIP", "").strip() in {
+    if _env.get(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP, "").strip() in {
         "1",
         "true",
         "yes",
@@ -135,7 +139,7 @@ def select_checks(
 def resolve_parallelism(check_count: int) -> int:
     if check_count <= 1:
         return max(check_count, 1)
-    raw = os.environ.get("SOLDR_LINT_PARALLELISM", "").strip()
+    raw = _env.get(EnvKey.SOLDR_LINT_PARALLELISM, "").strip()
     if raw.isdigit() and int(raw) > 0:
         return min(int(raw), check_count)
     cpus = os.cpu_count() or 4
@@ -284,11 +288,11 @@ def _drain_ready_checks(
 
 def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     workers = resolve_parallelism(len(checks))
-    base_target_raw = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    base_target_raw = _env.get(EnvKey.CARGO_TARGET_DIR, "").strip()
     base_target_dir = (
         Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
     )
-    base_env = dict(os.environ)
+    base_env = _env.snapshot()
     cancel = threading.Event()
     print_lock = threading.Lock()
     offline = base_env.get("CARGO_NET_OFFLINE", "").strip().lower() in {
@@ -423,7 +427,7 @@ def run_rust_lint() -> int:
         return 0
     checks = plan.checks
     base_target_dir = Path(
-        os.environ.get("CARGO_TARGET_DIR", "").strip() or "target"
+        _env.get(EnvKey.CARGO_TARGET_DIR, "").strip() or "target"
     ).resolve()
     global _PREPARE_SOLDR_BIN
     _PREPARE_SOLDR_BIN = "soldr"
@@ -439,7 +443,7 @@ def run_rust_lint() -> int:
         isolated = isolated_cache_root(os.environ, base_target_dir)
         if isolated is not None:
             isolated.mkdir(parents=True, exist_ok=True)
-            os.environ["SOLDR_CACHE_DIR"] = str(isolated)
+            _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(isolated))
         checks = tuple(
             replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
         )

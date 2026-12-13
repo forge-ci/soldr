@@ -72,6 +72,14 @@ def test_reads_match_os_environ(monkeypatch):
     assert _env.require(KEY) == "1"
 
 
+def test_get_accepts_any_default_like_os_environ(monkeypatch):
+    # os.environ.get returns a non-str default untouched (e.g. a Path).
+    fallback = Path("/nonexistent/default")
+    assert _env.get(KEY, fallback) is fallback
+    monkeypatch.setenv(KEY.value, "set")
+    assert _env.get(KEY, fallback) == "set"
+
+
 def test_writes_match_os_environ(monkeypatch):
     monkeypatch.setenv(KEY.value, "seed")
     monkeypatch.delenv(KEY.value)

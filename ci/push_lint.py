@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -16,6 +15,10 @@ from pathlib import Path
 
 import local_gate
 from push_rust_lint import run_rust_lint
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 @dataclass(frozen=True)
@@ -192,19 +195,19 @@ def run_lint(
     run_py_tests = (
         with_python_tests
         if with_python_tests is not None
-        else os.environ.get("SOLDR_PUSH_PYTHON_TESTS", "").strip()
+        else _env.get(EnvKey.SOLDR_PUSH_PYTHON_TESTS, "").strip()
         in {"1", "true", "yes"}
     )
     use_remote_only = (
         remote_only
         if remote_only is not None
-        else os.environ.get("SOLDR_REMOTE_ONLY", "").strip() in {"1", "true", "yes"}
+        else _env.get(EnvKey.SOLDR_REMOTE_ONLY, "").strip() in {"1", "true", "yes"}
     )
-    if os.environ.get("SOLDR_PUSH_LEGACY_FANOUT", "").strip() in {"1", "true", "yes"}:
+    if _env.get(EnvKey.SOLDR_PUSH_LEGACY_FANOUT, "").strip() in {"1", "true", "yes"}:
         return _run_legacy_fanout(base, python_changed, run_py_tests)
 
-    require_plan = use_remote_only or os.environ.get(
-        "SOLDR_PUSH_REQUIRE_ATTEST_PLAN", ""
+    require_plan = use_remote_only or _env.get(
+        EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN, ""
     ).strip() in {"1", "true", "yes"}
     if not require_plan and not soldr_supports_attest_plan(repo_root):
         print(
@@ -264,8 +267,8 @@ def main() -> int:
     if not repo.git.is_clean():
         raise ValueError("commit the working tree before running the push lint lane")
     head = repo.commit()
-    remote = os.environ.get("SOLDR_PUSH_REMOTE", "origin")
-    branch = os.environ.get("SOLDR_PUSH_BASE") or runner.default_base(repo, remote)
+    remote = _env.get(EnvKey.SOLDR_PUSH_REMOTE, "origin")
+    branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or runner.default_base(repo, remote)
     base = fetch_base(remote, branch)
     changed = rule.python_changed(Path.cwd(), base, head.sha)
     start = time.monotonic()
