@@ -375,6 +375,9 @@ test-group = 'soldr-cargo-cold-builds'
 # on a fresh SOLDR_CACHE_DIR, so its first compile pays a broker spawn plus a
 # daemon bring-up. Two of them failed soldr#3625 (`cli_cargo_zccache_mode`,
 # `cli_maturin`), and `cli_rust_analyzer` was a contender in the third.
+# The `cli_wrapper` compiler-identity tests each bootstrap a broker and daemon
+# in a fresh root and compile under a 30 s bound; six of them cold-starting at
+# once in a full host run all timed out together (each passes alone in ~13 s).
 # `tests/test_nextest_cold_start_group.py` derived this list from the sources
 # and fails when a module with the shape is missing from every cold-start
 # group, or when a name below stops being a real module.
@@ -385,12 +388,12 @@ test-group = 'soldr-cargo-cold-builds'
 # they join the one-thread `soldr-cargo-cold-builds` group they share a shape
 # with.
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/))'
+filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/)) + (binary(cargo_front_door) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/))'
+filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/)) + (binary(cargo_front_door) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
 test-group = 'soldr-cargo-cold-builds'
 
 # The run-wrapper is the native `soldr-nextest-wrapper`
