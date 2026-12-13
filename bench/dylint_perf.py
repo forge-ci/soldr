@@ -61,7 +61,6 @@ from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes
 from soldr import _env  # noqa: E402
 
 # pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = Path(__file__).resolve().parent / "dylint_fixture"
