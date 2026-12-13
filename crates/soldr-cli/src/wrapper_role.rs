@@ -244,7 +244,10 @@ mod tests {
             )
             .env_key(crate::core::EnvKey::InSoldrRole, "front-door")
             .env_key(crate::core::EnvKey::RustcWrapper, "cargo-llvm-cov")
-            .env(crate::wrapper_identity::LLVM_COV_PRE_EXISTING_ENV, &source)
+            .env_key(
+                crate::core::EnvKey::CargoLlvmCovRustcWrapperPreExisting,
+                &source,
+            )
             .env_key(crate::core::EnvKey::SoldrEffectiveRustcWrapper, &source)
             .env_key(
                 crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,

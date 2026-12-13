@@ -608,4 +608,5 @@ env_keys! {
     ZccacheStagingDir = "ZCCACHE_STAGING_DIR": Path, owned, internal, "Soldr internal variable `ZCCACHE_STAGING_DIR` (tests and child plumbing).";
     ZccacheWorktreeRoot = "ZCCACHE_WORKTREE_ROOT": Path, owned, public, "Soldr configuration variable `ZCCACHE_WORKTREE_ROOT`.";
     Zig = "ZIG": String, foreign, public, "Foreign variable `ZIG` read from or set for child tools.";
+    CargoLlvmCovRustcWrapperPreExisting = "__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING": String, foreign, public, "Foreign variable `__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING` read from or set for child tools.";
 }
