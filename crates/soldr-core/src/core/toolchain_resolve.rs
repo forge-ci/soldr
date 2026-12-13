@@ -142,10 +142,19 @@ fn find_in_ancestors(start_dir: Option<&Path>, relative_path: &str) -> Option<Pa
 /// (`.cargo/config.toml`), never a home. Exporting it as `CARGO_HOME` made
 /// Cargo download a full crates.io registry cache into the repository
 /// (`<repo>/.cargo/registry`). Such a directory is skipped and the walk
-/// continues upward, so a home above it is still found.
+/// continues upward, so a home above it is still found -- but never to or
+/// above the user's home: `~/.cargo` is Cargo's own default, not a
+/// repository's (the same rule as `repo_local_rustup_home`, soldr#4855).
 fn find_cargo_home_in_ancestors(start_dir: Option<&Path>) -> Option<PathBuf> {
+    let user_home = super::home_dir().ok();
     let mut current = start_dir?.to_path_buf();
     loop {
+        if user_home
+            .as_deref()
+            .is_some_and(|home| home.starts_with(&current))
+        {
+            return None;
+        }
         let candidate = current.join(".cargo");
         if candidate.join("bin").is_dir() {
             return Some(candidate);
@@ -295,19 +304,6 @@ fn find_executable_in_dir(dir: &Path, tool: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_dir_in_ancestors(start_dir: Option<&Path>, relative_path: &str) -> Option<PathBuf> {
-    let mut current = start_dir?.to_path_buf();
-    loop {
-        let candidate = current.join(relative_path);
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-        if !current.pop() {
-            return None;
-        }
-    }
-}
-
 pub fn apply_implicit_toolchain_homes(command: &mut Command, start_dir: Option<&Path>) {
     ImplicitToolchainHomes::detect(start_dir).apply_to_command(command);
 }
@@ -329,7 +325,11 @@ fn implicit_rustup_home(start_dir: Option<&Path>, explicit: Option<&OsStr>) -> O
     if explicit.is_some() {
         return None;
     }
-    find_dir_in_ancestors(start_dir, ".rustup")
+    // One rule for "repo-local" (soldr#4855): stop below the user's home, so
+    // the standard `~/.rustup` is never mistaken for a repository's home.
+    let user_home = super::home_dir().ok();
+    super::toolchain_homes::repo_local_rustup_home(start_dir, user_home.as_deref())
+        .map(|home| home.value)
 }
 
 pub fn suppress_windows_console_window(command: &mut Command) {

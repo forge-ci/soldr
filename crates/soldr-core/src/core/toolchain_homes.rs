@@ -151,7 +151,8 @@ impl ToolchainHomes {
     }
 
     /// The rustup home a bare rustup child would use from `start_dir`: with
-    /// `RUSTUP_HOME` unset, the nearest ancestor `.rustup` directory; else the
+    /// `RUSTUP_HOME` unset, the nearest ancestor `.rustup` directory below the
+    /// user's home (see [`repo_local_rustup_home`]); else the
     /// non-empty `RUSTUP_HOME`; else `<user_home>/.rustup`. A `RUSTUP_HOME`
     /// that is set but empty suppresses the `.rustup` search and falls to the
     /// user default, as rustup itself reads an empty value.
@@ -162,16 +163,8 @@ impl ToolchainHomes {
         user_home: Option<&Path>,
     ) -> Option<Resolved<PathBuf>> {
         if env.rustup_home.is_none() {
-            let mut current = start_dir.map(Path::to_path_buf);
-            while let Some(dir) = current {
-                let candidate = dir.join(".rustup");
-                if candidate.is_dir() {
-                    return Some(Resolved {
-                        value: candidate,
-                        origin: HomeOrigin::RepoLocal,
-                    });
-                }
-                current = dir.parent().map(Path::to_path_buf);
+            if let Some(home) = repo_local_rustup_home(start_dir, user_home) {
+                return Some(home);
             }
         }
         if let Some(value) = env.explicit_rustup_home() {
@@ -200,7 +193,7 @@ fn absolutize(path: PathBuf, base: Option<&Path>) -> PathBuf {
 /// The nearest `.rustup` directory in `start_dir` or an ancestor, stopping
 /// below the user's home: `~/.rustup` is the standard home, not a
 /// repository's, and nothing at or above the home directory is either.
-fn repo_local_rustup_home(
+pub(crate) fn repo_local_rustup_home(
     start_dir: Option<&Path>,
     user_home: Option<&Path>,
 ) -> Option<Resolved<PathBuf>> {

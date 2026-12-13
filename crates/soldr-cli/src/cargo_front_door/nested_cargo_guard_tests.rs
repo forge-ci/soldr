@@ -528,3 +528,14 @@ fn a_tick_runs_every_host_probe_with_the_state_lock_released() {
     assert!(tree.nodes.contains_key(&200) && tree.nodes.contains_key(&300));
     assert!(state.handled.contains(&300));
 }
+
+/// Cargo's build-dir layout names the compiled script `build_script_build`
+/// under `build/<pkg>/<hash>/out/`; it is the same lock-held phase.
+#[test]
+fn a_build_dir_layout_build_script_is_a_build_script() {
+    let exe = format!("{TARGET}/debug/build/outer/0123456789abcdef/out/build_script_build");
+    assert!(matches!(
+        Role::of(&[exe.clone()]),
+        Role::BuildScript { evidence: Some(path) } if path == PathBuf::from(&exe)
+    ));
+}
