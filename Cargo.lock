@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-agent"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "prost",
@@ -4285,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cache"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "prost",
@@ -4302,7 +4302,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "clap",
  "kernal-api",
@@ -4333,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli-build"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "semver",
@@ -4347,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli-diagnostics"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "serde",
@@ -4361,7 +4361,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-cli-remote"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "clap",
  "kernal-api",
@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-core"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4395,7 +4395,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-daemon"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "libc",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-fetch"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "base64 0.22.1",
  "kernal-api",
@@ -4436,7 +4436,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-nextest-wrapper"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "soldr-core",
@@ -4445,7 +4445,7 @@ dependencies = [
 
 [[package]]
 name = "soldr-platform"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "kernal-api",
  "libc",
