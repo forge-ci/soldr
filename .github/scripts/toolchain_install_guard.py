@@ -115,9 +115,17 @@ def count_installs(text: str) -> int:
     )
 
 
-def install_counts(root: Path = REPO_ROOT) -> dict[str, int]:
-    """Repo-relative path -> matching line count, for files with any."""
-    counts: dict[str, int] = {}
+@dataclass(frozen=True)
+class InstallCount:
+    """One scanned file: repo-relative path and its matching line count."""
+
+    path: str
+    count: int
+
+
+def install_counts(root: Path = REPO_ROOT) -> list[InstallCount]:
+    """One record per scanned file that has any matching line."""
+    counts: list[InstallCount] = []
     for scan_root in SCAN_ROOTS:
         base = root / scan_root
         if not base.is_dir():
@@ -130,17 +138,18 @@ def install_counts(root: Path = REPO_ROOT) -> dict[str, int]:
             except UnicodeDecodeError:
                 continue
             if found:
-                counts[path.relative_to(root).as_posix()] = found
+                counts.append(InstallCount(path.relative_to(root).as_posix(), found))
     return counts
 
 
 def violations(
-    counts: dict[str, int], allowlist: tuple[Allowed, ...] = ALLOWLIST
+    counts: list[InstallCount], allowlist: tuple[Allowed, ...] = ALLOWLIST
 ) -> list[str]:
     """Human-readable problems; empty when the tree matches the allowlist."""
     allowed = {entry.path: entry for entry in allowlist}
     problems = []
-    for path, found in sorted(counts.items()):
+    for record in sorted(counts, key=lambda item: item.path):
+        path, found = record.path, record.count
         entry = allowed.get(path)
         if entry is None:
             problems.append(
@@ -153,7 +162,7 @@ def violations(
                 f"{path}: {found} toolchain install line(s), allowlist says "
                 f"{entry.count}. Review the change and update the entry."
             )
-    for path in sorted(set(allowed) - set(counts)):
+    for path in sorted(set(allowed) - {record.path for record in counts}):
         problems.append(
             f"{path}: allowlisted but no longer installs a toolchain; drop the entry."
         )
