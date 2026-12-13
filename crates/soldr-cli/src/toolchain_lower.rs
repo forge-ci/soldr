@@ -67,6 +67,109 @@ fn lower_toolchain_add(
     )))
 }
 
+/// soldr#4851: make room for a writable `channel` toolchain in `home` when
+/// the one there is a link into the read-only `lower_root`.
+///
+/// Returns `Ok(true)` when the link was removed: the caller then installs
+/// the toolchain into `home` and adds `what` to it. The lower is never
+/// written. `Ok(false)` means `home`'s toolchain is not lower-backed.
+///
+/// The typed read-only error is kept in two cases: `strict`
+/// (`SOLDR_TOOLCHAIN_LOWER_STRICT`), and a lower entry named `<channel>`
+/// without the host. rustup installs to `<channel>-<host>`, so a bare
+/// `<channel>` link would be mounted again and shadow the writable copy.
+pub(crate) fn detach_lower_link(
+    home: &Path,
+    channel: &str,
+    host: &str,
+    lower_root: &Path,
+    strict: bool,
+    what: &str,
+) -> Result<bool, SoldrError> {
+    let Some(lower_dir) = crate::core::scope::lower_toolchain_dir_in(lower_root, channel, host)
+    else {
+        return Ok(false);
+    };
+    let read_only = || {
+        SoldrError::ToolchainLowerReadOnly(crate::core::ReadOnlyLowerError {
+            what: what.to_string(),
+            channel: channel.to_string(),
+            lower: lower_root.display().to_string(),
+        })
+    };
+    let qualified = format!("{channel}-{host}");
+    for name in [channel, qualified.as_str()] {
+        let link = home.join("toolchains").join(name);
+        let is_link = std::fs::symlink_metadata(&link)
+            .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta));
+        if !is_link || !same_canonical_dir(&link, &lower_dir) {
+            continue;
+        }
+        if strict || name == channel {
+            return Err(read_only());
+        }
+        crate::platform::fs::links::remove_if_exists(&link)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// soldr#4851: when `home`'s `channel` toolchain is the read-only lower and
+/// it lacks `what`, replace the link with a writable install so the caller's
+/// `rustup target add` / `component add` can succeed. A no-op without a
+/// lower, or when `home` already has its own toolchain. The caller holds
+/// the home lock.
+pub(crate) fn provision_writable_on_lower_miss(
+    home: &Path,
+    cargo_home: &Path,
+    channel: &str,
+    what: &str,
+) -> Result<(), SoldrError> {
+    let Some(lower_root) = crate::core::toolchain_lower() else {
+        return Ok(());
+    };
+    let host = crate::pyo3_detect::host_triple();
+    let strict = std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
+        .is_ok_and(|value| crate::core::flag_value(&value));
+    if !detach_lower_link(home, channel, host, &lower_root, strict, what)? {
+        return Ok(());
+    }
+    eprintln!(
+        "soldr: the read-only toolchain lower {} has {channel} but not {what}; installing a \
+         writable {channel} in {} (the lower is left untouched). Add {what} to the lower image \
+         to avoid this download, or set SOLDR_TOOLCHAIN_LOWER_STRICT=1 to fail instead.",
+        lower_root.display(),
+        home.display(),
+    );
+    let context = format!("rustup toolchain install {channel}");
+    crate::core::forbid_toolchain_install_tripwire(&context)?;
+    let mut command = std::process::Command::new(rustup_binary());
+    command.args([
+        "toolchain",
+        "install",
+        channel,
+        "--profile",
+        "minimal",
+        "--no-self-update",
+    ]);
+    command.env(crate::core::CARGO_HOME_ENV_VAR, cargo_home);
+    command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+    suppress_windows_console_window(&mut command);
+    let status = crate::exit_guard::run_child_command(
+        &mut command,
+        &context,
+        "toolchain-install",
+        crate::core::InstallerWatchdogConfig::from_env(
+            crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+        ),
+    )?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(SoldrError::Other(format!("{context} exited with {status}")))
+    }
+}
+
 fn effective_rustup_home_for_lower() -> Option<PathBuf> {
     if let Some(explicit) = crate::core::toolchain_homes::ToolchainEnv::from_process()
         .rustup_home
@@ -340,5 +443,95 @@ mod tests {
             channel,
             &lower_dir
         ));
+    }
+
+    /// A lower holding a stamped host-qualified toolchain, and a home whose
+    /// toolchain is a link to it.
+    fn lower_backed_home(root: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let lower = root.join("lower");
+        let lower_dir = lower.join("toolchains").join(name);
+        write_stub_toolchain(&lower_dir);
+        std::fs::write(
+            lower_dir.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+            "",
+        )
+        .unwrap();
+        let home = root.join("home");
+        link_lower_into_rustup_home(&home, &lower_dir).unwrap();
+        (lower, home, lower_dir)
+    }
+
+    fn listing(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().filter_map(Result::ok) {
+                if entry.path().is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    files.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// soldr#4851: a miss on a host-qualified lower toolchain removes only
+    /// the home's link; the lower is byte-identical afterwards.
+    #[test]
+    fn a_lower_miss_detaches_the_link_and_leaves_the_lower_untouched() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let (channel, host) = ("nightly-2026-08-15", "x86_64-unknown-linux-gnu");
+        let name = format!("{channel}-{host}");
+        let (lower, home, lower_dir) = lower_backed_home(root.path(), &name);
+        let before = listing(&lower);
+
+        let detached = detach_lower_link(&home, channel, host, &lower, false, "target wasm32");
+        assert!(detached.unwrap());
+        assert!(std::fs::symlink_metadata(home.join("toolchains").join(&name)).is_err());
+        assert!(lower_dir.is_dir());
+        assert_eq!(listing(&lower), before);
+        // Nothing left to detach.
+        assert!(!detach_lower_link(&home, channel, host, &lower, false, "x").unwrap());
+    }
+
+    #[test]
+    fn strict_and_bare_named_lowers_keep_the_typed_error_and_the_link() {
+        let (channel, host) = ("nightly-2026-08-15", "x86_64-unknown-linux-gnu");
+        for (name, strict) in [
+            (format!("{channel}-{host}"), true),
+            (channel.to_string(), false),
+        ] {
+            let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let (lower, home, _) = lower_backed_home(root.path(), &name);
+            let error = detach_lower_link(&home, channel, host, &lower, strict, "target wasm32")
+                .unwrap_err();
+            assert!(
+                matches!(&error, SoldrError::ToolchainLowerReadOnly(e) if e.what == "target wasm32"),
+                "{error:?}"
+            );
+            assert!(std::fs::symlink_metadata(home.join("toolchains").join(&name)).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_home_with_its_own_toolchain_is_not_lower_backed() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let (channel, host) = ("nightly-2026-08-15", "x86_64-unknown-linux-gnu");
+        let name = format!("{channel}-{host}");
+        let lower = root.path().join("lower");
+        let lower_dir = lower.join("toolchains").join(&name);
+        write_stub_toolchain(&lower_dir);
+        std::fs::write(
+            lower_dir.join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+            "",
+        )
+        .unwrap();
+        let home = root.path().join("home");
+        write_stub_toolchain(&home.join("toolchains").join(&name));
+        assert!(!detach_lower_link(&home, channel, host, &lower, true, "x").unwrap());
+        // No lower entry for the channel at all.
+        assert!(!detach_lower_link(&home, "1.90.0", host, &lower, true, "x").unwrap());
     }
 }
