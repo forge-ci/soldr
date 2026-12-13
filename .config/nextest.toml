@@ -467,6 +467,13 @@ slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 filter = 'test(=cli_broker_resurrection::issue_2476_sigstop_owner_is_fenced_after_lease_expiry)'
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 
+# soldr#4918: eight concurrent cold front doors wait up to 90 s for the known-bad
+# broker's retirement (45 s was missed once under a loaded full host run), so
+# the default 120 s budget would cut the wait plus the incumbent's 15 s exit.
+[[profile.default.overrides]]
+filter = 'test(=cli_broker_resurrection::issue_2920_concurrent_newer_clients_retire_one_known_bad_broker)'
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
+
 # 240s: two complete isolated-HOME soldr runs back to back (the cargo-fmt and
 # bare-fmt labels), each paying a cold broker+daemon start. When this budget
 # was set that included a full executable image hash per start (soldr#2517);

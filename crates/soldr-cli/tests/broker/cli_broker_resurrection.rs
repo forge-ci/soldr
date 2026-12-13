@@ -407,7 +407,9 @@ fn issue_2920_concurrent_newer_clients_retire_one_known_bad_broker() {
                 .expect("spawn retirement contender")
         })
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(45);
+    // Eight cold front doors at once: under a loaded full host run one needed
+    // longer than 45 s (soldr#4918); a real wedge still fails at 90 s.
+    let deadline = Instant::now() + Duration::from_secs(90);
     let mut failures = Vec::new();
     for child in &mut children {
         match wait_for_child(child, deadline) {
@@ -724,8 +726,11 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
     let mut replacement = front_door(&home)
         .spawn()
         .expect("spawn replacement contender");
+    // The lease expiry is wall-clock, but the replacement's cold broker
+    // bring-up is CPU/IO-bound: in a full host run it bound its endpoint just
+    // after a 30 s window while unrelated tests were also running 40-50 s.
     let replacement_status =
-        wait_for_child(&mut replacement, Instant::now() + Duration::from_secs(30));
+        wait_for_child(&mut replacement, Instant::now() + Duration::from_secs(60));
 
     let _ = Command::new("kill").args(["-CONT", &pid]).status();
     let resumed_status =
