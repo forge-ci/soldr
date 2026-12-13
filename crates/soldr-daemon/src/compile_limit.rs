@@ -70,6 +70,8 @@ pub(crate) fn resolve_and_announce(
         logical,
         config.adaptive_ceiling,
     );
+    target = target
+        .capped_to_cpu_quota(crate::platform::host::pressure::PressureSampler::cpu_quota_cpus());
     let memory_bytes = |name| {
         std::env::var(name)
             .ok()

@@ -9,6 +9,11 @@ const GIB: u64 = 1024 * 1024 * 1024;
 // Total codegen-equivalent slots each need about 1 GiB above the reserve.
 const PER_SLOT_BYTES: u64 = GIB;
 
+/// soldr#4937: share of the job cgroup's CFS periods throttled since the last
+/// tick. At 10% the quota is the bottleneck (shrink); above 2% do not grow.
+const CPU_THROTTLED_SHRINK: f64 = 0.10;
+const CPU_THROTTLED_GROW: f64 = 0.02;
+
 pub(crate) mod capacity;
 #[cfg(test)]
 mod tests;
@@ -61,6 +66,22 @@ impl Target {
             memory: MemoryBudget::default(),
             logical_cpus: logical,
         }
+    }
+
+    /// soldr#4937: inside a CPU-quota cgroup (a CI job container) the quota, not
+    /// the host, bounds what can run at once. Growth stops at the quota plus
+    /// two (the same SMT-style slack as the default floor); the floor and a
+    /// host without a quota are unchanged.
+    #[must_use]
+    pub(crate) fn capped_to_cpu_quota(mut self, quota_cpus: Option<f64>) -> Self {
+        let Some(quota) = quota_cpus.filter(|quota| quota.is_finite() && *quota > 0.0) else {
+            return self;
+        };
+        let cap = (quota.ceil() as usize).saturating_add(2);
+        if cap < self.ceiling {
+            self.ceiling = cap.max(self.floor);
+        }
+        self
     }
 
     pub(crate) fn adaptive(self) -> bool {
@@ -186,6 +207,11 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         Some("host memory PSI")
     } else if signals.io.at_least(12.0, 3.0) {
         Some("I/O pressure")
+    } else if signals
+        .cpu_throttled
+        .is_some_and(|share| share >= CPU_THROTTLED_SHRINK)
+    {
+        Some("CPU quota throttling")
     } else if signals.cpu.at_least(30.0, 3.0) || signals.cpu_busy >= 90.0 {
         Some("CPU saturation")
     } else {
@@ -208,6 +234,9 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         && !signals.cpu.at_least(15.0, 1.0)
         && !signals.memory.at_least(1.0, 0.25)
         && !signals.io.at_least(5.0, 1.0)
+        && !signals
+            .cpu_throttled
+            .is_some_and(|share| share > CPU_THROTTLED_GROW)
     {
         if available < growth_min {
             return memory_constrained(slots);

@@ -24,6 +24,7 @@ fn idle() -> HostPressure {
         available_bytes: Some(128 * GIB),
         effective_memory_limit_bytes: None,
         available_is_cgroup: false,
+        cpu_throttled: None,
     }
 }
 
@@ -553,4 +554,46 @@ fn every_branch_lifts_a_below_floor_limit_when_memory_allows() {
             }
         }
     }
+}
+
+/// soldr#4937: a 7-CPU job quota on a 32-core host sizes the ceiling to about
+/// 7 + 2, not 4 x the host; no quota leaves the target alone.
+#[test]
+fn a_cpu_quota_caps_the_ceiling_at_quota_plus_two() {
+    let resolved = soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, 6);
+    let host = Target::new(resolved, true, true, 32, None);
+    assert_eq!(host.ceiling, 128);
+    assert_eq!(host.capped_to_cpu_quota(None).ceiling, 128);
+    assert_eq!(host.capped_to_cpu_quota(Some(7.0)).ceiling, 9);
+    assert_eq!(host.capped_to_cpu_quota(Some(6.5)).ceiling, 9);
+    assert_eq!(host.capped_to_cpu_quota(Some(7.0)).floor, 6);
+    // Never below the floor, and a quota larger than the ceiling is a no-op.
+    assert_eq!(host.capped_to_cpu_quota(Some(1.0)).ceiling, 6);
+    assert_eq!(host.capped_to_cpu_quota(Some(500.0)).ceiling, 128);
+    assert_eq!(host.capped_to_cpu_quota(Some(f64::NAN)).ceiling, 128);
+    // The capped target stops growing at 9 slots.
+    let capped = host.capped_to_cpu_quota(Some(7.0));
+    assert_eq!(decide(capped, Some(idle()), 9, 5).slots, 9);
+    assert_eq!(decide(capped, Some(idle()), 7, 5).slots, 8);
+    assert_eq!(decide(capped, Some(idle()), 8, 5).slots, 9);
+}
+
+/// soldr#4937: rising `nr_throttled` is a saturation signal like PSI: it
+/// shrinks toward the floor (never below) and blocks growth.
+#[test]
+fn cfs_throttling_shrinks_toward_the_floor_and_blocks_growth() {
+    let throttled = |share| HostPressure {
+        cpu_throttled: Some(share),
+        ..idle()
+    };
+    // 24% of periods throttled (the failing CI-full job): shrink.
+    assert_eq!(decide(target(), Some(throttled(0.24)), 20, 5).slots, 15);
+    assert_eq!(decide(target(), Some(throttled(0.24)), 10, 5).slots, 10);
+    let reason = decide(target(), Some(throttled(0.24)), 20, 5).reason;
+    assert!(reason.contains("throttling"), "{reason}");
+    // Mild throttling: hold, do not grow.
+    assert_eq!(decide(target(), Some(throttled(0.05)), 12, 5).slots, 12);
+    // None and ~0 keep the idle growth.
+    assert!(decide(target(), Some(throttled(0.0)), 12, 5).slots > 12);
+    assert!(decide(target(), Some(idle()), 12, 5).slots > 12);
 }

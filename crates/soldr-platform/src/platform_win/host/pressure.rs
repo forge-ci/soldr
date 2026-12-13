@@ -32,6 +32,16 @@ pub(crate) fn read_cpu_ticks() -> Option<CpuTicks> {
 
 /// No PSI on this platform (soldr#4902): callers fall back to a fixed deadline.
 /// No PSI on this platform (soldr#4902).
+/// No CFS quota on this platform (soldr#4937).
+pub(crate) fn read_cpu_quota_cpus() -> Option<f64> {
+    None
+}
+
+/// No CFS throttling counters on this platform (soldr#4937).
+pub(crate) fn read_cpu_throttle_counters() -> Option<(u64, u64)> {
+    None
+}
+
 pub(crate) fn read_cpu_pressure() -> Option<Pressure> {
     None
 }
@@ -58,6 +68,7 @@ pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPress
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
         available_is_cgroup: false,
+        cpu_throttled: None,
     })
 }
 

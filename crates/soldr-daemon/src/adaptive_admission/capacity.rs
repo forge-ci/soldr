@@ -302,6 +302,7 @@ mod tests {
             available_bytes: Some(512 * 1024 * 1024),
             effective_memory_limit_bytes: Some(8 * 1024 * 1024 * 1024),
             available_is_cgroup: true,
+            cpu_throttled: None,
         };
         capacity.update(Some(critical));
         assert_eq!(capacity.status().unwrap().limit, 3);

@@ -693,6 +693,7 @@ fn a_silent_broker_under_cpu_pressure_gets_the_extended_first_response_deadline(
                         some: 41.0,
                         full: 6.0,
                     }),
+                    cpu_throttled: None,
                 }
             },
         )
@@ -722,6 +723,7 @@ fn pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
                     full: 3.0,
                 }),
                 cpu: None,
+                cpu_throttled: None,
             }
         })
         .await
