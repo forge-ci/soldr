@@ -281,6 +281,17 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
                  );
                  CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
             )?;
+            // Read the columns first: an ALTER takes the write lock even when
+            // it only fails with "duplicate column name", so running all of
+            // them on every open serialized concurrent openers past the busy
+            // budget (`database is locked` under load).
+            let existing = {
+                let mut statement = database.prepare("PRAGMA table_info(completions)")?;
+                let names = statement
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+                names
+            };
             for (column, ty) in [
                 ("lock_ms", "INTEGER"),
                 ("preparation_ms", "INTEGER"),
@@ -290,6 +301,9 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
                 ("commit_sha", "TEXT"),
                 ("outcome_kind", "TEXT"),
             ] {
+                if existing.contains(column) {
+                    continue;
+                }
                 let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
                 if let Err(error) = database.execute(&sql, []) {
                     if !error.to_string().contains("duplicate column name") {
