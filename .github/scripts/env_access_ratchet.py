@@ -145,7 +145,9 @@ class Growth:
     after: int
 
     def describe(self) -> str:
-        origin = "" if self.base_path in (None, self.path) else f" (from {self.base_path})"
+        origin = (
+            "" if self.base_path in (None, self.path) else f" (from {self.base_path})"
+        )
         return (
             f"{self.path}{origin}: raw env access {self.before} -> {self.after}. "
             "Use EnvKey (`EnvKey::X.get_os()`, `.get::<T>()`, `cmd.env_key(..)`, "
@@ -198,7 +200,9 @@ def evaluate(base_ref: str, base_sha: str | None = None) -> tuple[list[Growth], 
     files = changed_files(base)
     for path, base_path in files:
         after = count(path, read_worktree(path))
-        before = 0 if base_path is None else count(base_path, read_at_ref(base, base_path))
+        before = (
+            0 if base_path is None else count(base_path, read_at_ref(base, base_path))
+        )
         if after > before:
             growth.append(Growth(path, base_path, before, after))
     return growth, len(files)
@@ -228,7 +232,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_all:
         rows = inventory()
-        print(f"env_access_ratchet: {sum(n for _, n in rows)} raw sites in {len(rows)} files")
+        print(
+            f"env_access_ratchet: {sum(n for _, n in rows)} raw sites in {len(rows)} files"
+        )
         for path, found in rows:
             print(f"  {found:5d} {path}")
         return 0

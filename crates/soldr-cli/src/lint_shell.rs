@@ -89,18 +89,15 @@ pub(crate) fn shell_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output()
-        .ok()?;
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]);
+    let out = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
     out.status.success().then(|| {
         out.stdout
             .split(|byte| *byte == 0)

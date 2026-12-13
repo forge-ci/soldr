@@ -13,11 +13,18 @@ import pytest
 from conftest import commit_all, git, load_script_module
 
 SCRIPT = (
-    Path(__file__).resolve().parents[1] / ".github" / "scripts" / "env_access_ratchet.py"
+    Path(__file__).resolve().parents[1]
+    / ".github"
+    / "scripts"
+    / "env_access_ratchet.py"
 )
 
-RAW_RUST = 'fn f() -> Option<std::ffi::OsString> { std::env::var_os("SOLDR_CACHE_ENABLED") }\n'
-TYPED_RUST = "fn f() -> Option<std::ffi::OsString> { EnvKey::SoldrCacheEnabled.get_os() }\n"
+RAW_RUST = (
+    'fn f() -> Option<std::ffi::OsString> { std::env::var_os("SOLDR_CACHE_ENABLED") }\n'
+)
+TYPED_RUST = (
+    "fn f() -> Option<std::ffi::OsString> { EnvKey::SoldrCacheEnabled.get_os() }\n"
+)
 
 
 @pytest.fixture(scope="module")
@@ -52,11 +59,11 @@ def _branch(repo: Path, base: dict[str, str], head: dict[str, str]) -> None:
 
 def test_rust_counts_process_and_child_env_but_not_typed_or_comments(mod):
     source = (
-        "// std::env::var(\"X\") in a comment\n"
+        '// std::env::var("X") in a comment\n'
         'let s = "env::var(";\n'
         'std::env::var("A"); env::set_var("B", "1"); env::remove_var("C");\n'
         'cmd.env("D", "1").env_remove("E").envs(map).env_clear();\n'
-        "cmd.env_key(EnvKey::Ci, \"1\").env_remove_key(EnvKey::Ci);\n"
+        'cmd.env_key(EnvKey::Ci, "1").env_remove_key(EnvKey::Ci);\n'
         "EnvKey::Ci.get_os();\n"
     )
     assert mod.rust_count(source) == 7

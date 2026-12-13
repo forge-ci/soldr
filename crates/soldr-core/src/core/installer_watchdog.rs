@@ -5,10 +5,10 @@
 //! child has stopped making observable progress, while retaining a large,
 //! configurable safety ceiling for genuinely runaway commands.
 
+use soldr_platform::sync::Mutex;
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
-use soldr_platform::sync::Mutex;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
