@@ -27,7 +27,7 @@ use super::{
     bind_session_listener, handoff_endpoint_path, private_control_endpoint_from_session,
     serve_handoff_endpoint_with_readiness, serve_session_connection,
     serve_session_endpoint_with_readiness, soldr_session_endpoint_mux, spawn_handoff_control_plane,
-    CompileServiceReadiness,
+    spawn_session_control_plane, CompileServiceReadiness, SessionControlListener,
 };
 use crate::core::SoldrPaths;
 use crate::zccache_embedded::SoldrZccacheService;
@@ -542,6 +542,109 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
     assert!(
         latency < DEFAULT_HANDOFF_ACK_DEADLINE / 2,
         "ACK latency {latency:?} must not track the compile runtime stall"
+    );
+
+    control_plane.abort();
+    drop(parked);
+    compile_runtime.shutdown_background();
+}
+
+/// Dial `socket` with a blocking client, send one `BackendHandle` probe and
+/// report whether a probe reply arrives inside `budget` -- the broker's
+/// readiness probe (soldr#4902).
+#[cfg(unix)]
+fn session_probe_answered_within(socket: &str, budget: std::time::Duration) -> bool {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+    stream.set_read_timeout(Some(budget)).unwrap();
+    let probe = Frame::request(
+        BACKEND_HANDLE_PROBE_PAYLOAD_PROTOCOL,
+        vec![5u8; PROBE_NONCE_BYTES],
+    )
+    .with_request_id(9);
+    stream
+        .write_all(&encode_framed(&probe).expect("encode probe"))
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if try_decode_framed(&buf).expect("decode").is_some() {
+            return true;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// soldr#4902: the broker's readiness probe dials the SESSION endpoint with a
+/// 500 ms budget. With every compile-runtime worker parked, an accept loop on
+/// that runtime never answers (and abandoned probe connections pile into the
+/// listen backlog until `connect` itself blocks). The SESSION control plane
+/// must answer probes while the compile runtime stays parked.
+///
+/// Negative control first: the pre-fix arrangement, served on the compile
+/// runtime, gets no reply.
+#[cfg(unix)]
+#[test]
+fn session_probe_does_not_wait_for_a_saturated_compile_runtime() {
+    const WORKERS: usize = 2;
+    let probe_budget = std::time::Duration::from_secs(2);
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let (readiness, _publisher) = CompileServiceReadiness::pending_without_events();
+    let mux = Arc::new(soldr_session_endpoint_mux(test_daemon_identity()));
+    let compile_runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKERS)
+        .enable_all()
+        .build()
+        .expect("compile runtime");
+
+    let shared = temp
+        .path()
+        .join("shared.session.sock")
+        .display()
+        .to_string();
+    let shared_listener = compile_runtime
+        .block_on(async { bind_session_listener(&shared) })
+        .expect("bind shared-runtime SESSION endpoint");
+    let _shared_task = compile_runtime.spawn(serve_session_endpoint_with_readiness(
+        shared_listener,
+        readiness.clone(),
+        paths.clone(),
+        Arc::clone(&mux),
+    ));
+    let parked = saturate_runtime_workers(&compile_runtime, WORKERS);
+    assert!(
+        !session_probe_answered_within(&shared, probe_budget),
+        "control: a SESSION endpoint served on the saturated compile runtime must not answer"
+    );
+
+    let isolated = temp
+        .path()
+        .join("isolated.session.sock")
+        .display()
+        .to_string();
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("control-plane runtime");
+    let listener = {
+        let _enter = runtime.enter();
+        bind_session_listener(&isolated).expect("bind control-plane SESSION endpoint")
+    };
+    let control_plane = spawn_session_control_plane(
+        SessionControlListener { runtime, listener },
+        readiness,
+        paths,
+        mux,
+        compile_runtime.handle().clone(),
+    )
+    .expect("start SESSION control plane");
+    assert!(
+        session_probe_answered_within(&isolated, probe_budget),
+        "the SESSION control plane must answer the probe while the compile runtime is parked"
     );
 
     control_plane.abort();
