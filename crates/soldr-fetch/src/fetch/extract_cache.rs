@@ -654,6 +654,19 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
         // tolerating concurrent sibling removals (`NotFound`) and matching
         // link creations (`AlreadyExists`, soldr#4686 / soldr#4694).
         match fs::symlink_metadata(&target) {
+            // A matching symlink is already the desired result. Leaving it in
+            // place (rather than unlinking and re-creating it) keeps
+            // concurrent overlays from flipping the entry between absent and
+            // present until a bounded `create_idempotent` retry gives up.
+            Ok(existing)
+                if source_link
+                    && links::is_link_or_reparse(&existing)
+                    && fs::read_link(&target).is_ok_and(|current| {
+                        fs::read_link(source).is_ok_and(|wanted| current == wanted)
+                    }) =>
+            {
+                return Ok(());
+            }
             Ok(existing) if links::is_link_or_reparse(&existing) => {
                 links::remove_if_exists(&target)?;
             }
@@ -688,21 +701,7 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
             copy_into_dest(source, &target)?;
             copied = true;
         } else {
-            match fs::hard_link(source, &target) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // A concurrent sibling already placed `target`. Never fall
-                    // through to `fs::copy(source, target)` because truncating
-                    // a hardlink to `source` would corrupt the cached file.
-                    if !fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file()) {
-                        return Err(error.into());
-                    }
-                }
-                Err(_) => {
-                    copy_into_dest(source, &target)?;
-                    copied = true;
-                }
-            }
+            copied |= place_hard_link(source, &target)?;
         }
         Ok(())
     })?;
@@ -710,6 +709,41 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
         eprintln!("soldr: copied extracted-tree files into {}", dest.display());
     }
     Ok(())
+}
+
+/// Hard-link `source` at `target`, falling back to a copy when linking is
+/// unavailable. Returns whether a copy was made.
+///
+/// A concurrent sibling overlay removes and re-places `target`, so it can
+/// vanish between our `AlreadyExists` and the follow-up check; place it again
+/// instead of failing the overlay.
+fn place_hard_link(source: &Path, target: &Path) -> Result<bool, SoldrError> {
+    const PLACE_ATTEMPTS: usize = 64;
+    for attempt in 0..PLACE_ATTEMPTS {
+        match fs::hard_link(source, target) {
+            Ok(()) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // A concurrent sibling already placed `target`. Never fall
+                // through to `fs::copy(source, target)` because truncating a
+                // hardlink to `source` would corrupt the cached file.
+                match fs::symlink_metadata(target) {
+                    Ok(meta) if meta.is_file() => return Ok(false),
+                    Err(gone)
+                        if gone.kind() == io::ErrorKind::NotFound
+                            && attempt + 1 < PLACE_ATTEMPTS =>
+                    {
+                        std::thread::yield_now();
+                    }
+                    _ => return Err(error.into()),
+                }
+            }
+            Err(_) => {
+                copy_into_dest(source, target)?;
+                return Ok(true);
+            }
+        }
+    }
+    unreachable!("the final attempt returns")
 }
 
 fn copy_into_dest(source: &Path, target: &Path) -> io::Result<()> {

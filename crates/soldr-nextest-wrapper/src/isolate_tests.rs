@@ -74,6 +74,8 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
     // re-entries; a test's nested soldr must decide caching for itself.
     command.env("SOLDR_CACHE_ENABLED", "0");
     command.env("SOLDR_GLOBAL_DELEGATING", "1");
+    // A runner image's read-only toolchain lower is outer state too.
+    command.env("SOLDR_TOOLCHAIN_LOWER", "/opt/runner/soldr-lower");
     apply(&mut command, base.path()).expect("apply");
     for name in OUTER_SESSION_ENVS {
         assert!(
@@ -94,6 +96,19 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
             .get_envs()
             .any(|(key, value)| key == "SOLDR_GLOBAL_DELEGATING" && value.is_none()),
         "a test starts a fresh invocation even when CI delegated to a newer Soldr"
+    );
+}
+
+#[test]
+fn tests_never_delegate_to_a_global_soldr() {
+    let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
+    let mut command = Command::new("true");
+    apply(&mut command, base.path()).expect("apply");
+    assert!(
+        command.get_envs().any(|(key, value)| {
+            key == "SOLDR_NO_GLOBAL_DELEGATION" && value == Some(std::ffi::OsStr::new("1"))
+        }),
+        "a test's soldr is the build under test, not the runner's global one"
     );
 }
 

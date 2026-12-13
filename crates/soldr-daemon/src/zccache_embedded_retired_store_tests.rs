@@ -70,6 +70,38 @@ pub(crate) struct HostShapedStores {
     pub bookkeeping_bytes: u64,
 }
 
+/// Can the volume under `dir` prove that removing a last hard link frees its
+/// blocks? The retired-store sweep credits `bytes_reclaimed` only then
+/// (`Unknown` sharing never counts). A runner workspace is an overlay mount
+/// (gh-runner#935), which answers `Unknown`, so byte accounting assertions
+/// hold only where this is true; the sweep's removals are asserted everywhere.
+pub(crate) fn volume_proves_exclusive_extents(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".extent-probe");
+    let proven = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&probe, [1_u8; 4096]))
+        .is_ok()
+        && matches!(
+            kernal_api::platform::fs::extent_sharing(&probe),
+            Ok(kernal_api::platform::fs::ExtentSharing::Exclusive)
+        );
+    let _ = std::fs::remove_file(&probe);
+    proven
+}
+
+/// Inclusive `bytes_reclaimed` range the sweep must report for `fixture`:
+/// the unlinked artifacts (plus bookkeeping) where the volume proves block
+/// ownership, else nothing.
+fn expected_reclaim_range(dir: &std::path::Path, fixture: &HostShapedStores) -> (u64, u64) {
+    if volume_proves_exclusive_extents(dir) {
+        (
+            fixture.unlinked_artifact_bytes,
+            fixture.unlinked_artifact_bytes + fixture.bookkeeping_bytes,
+        )
+    } else {
+        (0, 0)
+    }
+}
+
 fn hours(count: f64) -> Duration {
     Duration::from_secs_f64(count * 3600.0)
 }
@@ -357,14 +389,13 @@ fn host_shaped_retired_store_purges_unlinked_files_and_ages_out_linked_ones() {
 
     assert_eq!(report.failed, 0, "report={report:?}");
     assert_eq!(report.live_retained, 0, "report={report:?}");
+    let (low, high) = expected_reclaim_range(temp.path(), &fixture);
     assert!(
-        report.bytes_reclaimed >= fixture.unlinked_artifact_bytes
-            && report.bytes_reclaimed
-                <= fixture.unlinked_artifact_bytes + fixture.bookkeeping_bytes,
+        (low..=high).contains(&report.bytes_reclaimed),
         "expected bytes_reclaimed in [{}, {}] (unlinked artifact bytes, plus at most the \
          nlink==1 bookkeeping bytes; never the linked artifacts' {} bytes), got {}: report={report:?}",
-        fixture.unlinked_artifact_bytes,
-        fixture.unlinked_artifact_bytes + fixture.bookkeeping_bytes,
+        low,
+        high,
         fixture.linked_artifact_bytes,
         report.bytes_reclaimed,
     );
@@ -794,8 +825,13 @@ fn bytes_reclaimed_counts_only_last_links() {
 
     let report = sweep_legacy_cache_roots(&paths, now, crate::cache_lib::gc_policy::STALENESS_GATE);
 
+    let expected_bytes = if volume_proves_exclusive_extents(temp.path()) {
+        40_960
+    } else {
+        0
+    };
     assert_eq!(
-        report.bytes_reclaimed, 40_960,
+        report.bytes_reclaimed, expected_bytes,
         "expected exactly the 10 last-link (nlink==1) files' bytes (10 * 4096), none of the 10 \
          still-linked files' bytes: report={report:?}"
     );

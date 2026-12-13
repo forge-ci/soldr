@@ -39,6 +39,9 @@ use std::process::Command;
 /// under it (or `CI=true`), so a nested run cannot bypass the isolation.
 pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 
+/// Opts every test out of the global-soldr delegation probe (soldr#2785).
+const NO_GLOBAL_DELEGATION_ENV: &str = "SOLDR_NO_GLOBAL_DELEGATION";
+
 /// What an outer `soldr cargo` front door exports to Cargo, which Nextest
 /// hands on to every test: the outer build's route, session and wrapper
 /// shim. Each names state in the *caller's* root (the shim lives under the
@@ -54,7 +57,11 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// The outer CLI may also have delegated to a newer installed Soldr.
 /// Inheriting its marker would skip delegation and exempt unrelated test
 /// invocations from reentrancy checks.
-const OUTER_SESSION_ENVS: [&str; 10] = [
+/// A runner's read-only toolchain lower (`SOLDR_TOOLCHAIN_LOWER`, with its
+/// `_STRICT` switch) is the same kind of outer state: a test that builds its
+/// own private toolchain root must not have lookups served from, or installs
+/// refused by, the runner's image.
+const OUTER_SESSION_ENVS: [&str; 12] = [
     "FORGE_NODE_CACHE",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_BUILD_SESSION_ID",
@@ -64,6 +71,8 @@ const OUTER_SESSION_ENVS: [&str; 10] = [
     "SOLDR_EXTRACT_CACHE_DIR",
     "SOLDR_GLOBAL_DELEGATING",
     "SOLDR_SHARED_TOOLS_DIR",
+    "SOLDR_TOOLCHAIN_LOWER",
+    "SOLDR_TOOLCHAIN_LOWER_STRICT",
     "RUSTC_WRAPPER",
 ];
 
@@ -213,6 +222,14 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
         command.env(name, path);
     }
     command.env(ISOLATED_ENV, "1");
+    // A test's `soldr` is the build under test. A runner's globally installed
+    // soldr on PATH (a patched `+dell.<sha>` build of an older commit) compares
+    // as "newer" by semver build metadata and would take over the invocation,
+    // so `soldr version`, `env list`, nested-Cargo guards and the rest would
+    // exercise the wrong binary. The disable switch is not the delegation
+    // marker, so the re-entrancy guard still applies; `cli_global_upgrade`
+    // removes it to test delegation itself.
+    command.env(NO_GLOBAL_DELEGATION_ENV, "1");
     Ok(())
 }
 
