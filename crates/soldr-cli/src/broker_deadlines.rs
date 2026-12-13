@@ -43,6 +43,11 @@ const MEMORY_PSI_FULL: f64 = 1.0;
 const CPU_PSI_SOME: f64 = 15.0;
 const CPU_PSI_FULL: f64 = 3.0;
 
+/// Share of CFS periods the job cgroup has been throttled for that explains a
+/// silent broker: the kernel freezes every task in a throttled cgroup at once
+/// (soldr#4937).
+const CPU_THROTTLED_SHARE: f64 = 0.10;
+
 type Psi = soldr_platform::host::pressure::Pressure;
 
 /// What the client saw of its own cgroup (falling back to the host) when the
@@ -51,6 +56,15 @@ type Psi = soldr_platform::host::pressure::Pressure;
 pub(crate) struct PressureReading {
     pub(crate) memory: Option<Psi>,
     pub(crate) cpu: Option<Psi>,
+    /// Cumulative throttled share of CFS periods (`cpu.stat`), if a quota exists.
+    pub(crate) cpu_throttled: Option<f64>,
+}
+
+/// Why a silent broker is considered slow rather than hung.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cause {
+    pub(crate) kind: &'static str,
+    pub(crate) detail: String,
 }
 
 impl PressureReading {
@@ -59,18 +73,37 @@ impl PressureReading {
         Self {
             memory: PressureSampler::sample_memory_pressure(),
             cpu: PressureSampler::sample_cpu_pressure(),
+            cpu_throttled: PressureSampler::sample_cpu_throttle_share(),
         }
     }
 
-    /// The pressure that explains the silence, memory first.
-    fn explaining(self) -> Option<(&'static str, Psi)> {
-        self.memory
+    /// The pressure that explains the silence: memory, then CPU PSI, then
+    /// CFS quota throttling.
+    fn explaining(self) -> Option<Cause> {
+        let psi_detail = |psi: Psi| format!("some={:.1} full={:.1}", psi.some, psi.full);
+        if let Some(psi) = self
+            .memory
             .filter(|psi| psi.at_least(MEMORY_PSI_SOME, MEMORY_PSI_FULL))
-            .map(|psi| ("memory", psi))
-            .or_else(|| {
-                self.cpu
-                    .filter(|psi| psi.at_least(CPU_PSI_SOME, CPU_PSI_FULL))
-                    .map(|psi| ("CPU", psi))
+        {
+            return Some(Cause {
+                kind: "memory",
+                detail: psi_detail(psi),
+            });
+        }
+        if let Some(psi) = self
+            .cpu
+            .filter(|psi| psi.at_least(CPU_PSI_SOME, CPU_PSI_FULL))
+        {
+            return Some(Cause {
+                kind: "CPU",
+                detail: psi_detail(psi),
+            });
+        }
+        self.cpu_throttled
+            .filter(|share| *share >= CPU_THROTTLED_SHARE)
+            .map(|share| Cause {
+                kind: "CPU quota throttling",
+                detail: format!("throttled={:.0}% of periods", share * 100.0),
             })
     }
 }
@@ -80,14 +113,14 @@ impl PressureReading {
 pub(crate) fn pressure_first_response(
     deadlines: &BrokerDeadlines,
     reading: PressureReading,
-) -> Option<(Duration, &'static str, Psi)> {
-    let (kind, psi) = reading.explaining()?;
+) -> Option<(Duration, Cause)> {
+    let cause = reading.explaining()?;
     let extended = Duration::from_millis(PRESSURE_FIRST_RESPONSE_MS).min(
         deadlines
             .route_ceiling
             .saturating_sub(Duration::from_millis(1)),
     );
-    (extended > deadlines.first_response).then_some((extended, kind, psi))
+    (extended > deadlines.first_response).then_some((extended, cause))
 }
 
 /// Stretch a silent broker's first-response deadline under memory or CPU
@@ -98,12 +131,12 @@ pub(crate) fn stretch_first_response(
     reading: PressureReading,
     context: &str,
 ) -> Option<Duration> {
-    let (extended, kind, psi) = pressure_first_response(deadlines, reading)?;
+    let (extended, cause) = pressure_first_response(deadlines, reading)?;
     eprintln!(
-        "soldr: broker silent for {}ms under {kind} pressure (some={:.1} full={:.1}); extending the first-response deadline to {}ms ({context})",
+        "soldr: broker silent for {}ms under {} ({}); extending the first-response deadline to {}ms ({context})",
         deadlines.first_response.as_millis(),
-        psi.some,
-        psi.full,
+        cause.kind,
+        cause.detail,
         extended.as_millis()
     );
     Some(extended)
@@ -292,14 +325,14 @@ mod tests {
     fn memory(some: f64, full: f64) -> PressureReading {
         PressureReading {
             memory: Some(psi(some, full)),
-            cpu: None,
+            ..PressureReading::default()
         }
     }
 
     fn cpu(some: f64, full: f64) -> PressureReading {
         PressureReading {
-            memory: None,
             cpu: Some(psi(some, full)),
+            ..PressureReading::default()
         }
     }
 
@@ -314,9 +347,9 @@ mod tests {
             (cpu(0.0, 3.0), "CPU"),
             (cpu(80.0, 30.0), "CPU"),
         ] {
-            let (extended, seen_kind, _) = pressure_first_response(&d, reading).unwrap();
+            let (extended, cause) = pressure_first_response(&d, reading).unwrap();
             assert_eq!(extended, Duration::from_secs(60));
-            assert_eq!(seen_kind, kind);
+            assert_eq!(cause.kind, kind);
             assert!(extended < d.route_ceiling);
         }
         assert!(pressure_first_response(&d, memory(3.9, 0.9)).is_none());
@@ -326,8 +359,18 @@ mod tests {
         let both = PressureReading {
             memory: Some(psi(9.0, 0.0)),
             cpu: Some(psi(90.0, 9.0)),
+            cpu_throttled: Some(0.5),
         };
-        assert_eq!(pressure_first_response(&d, both).unwrap().1, "memory");
+        assert_eq!(pressure_first_response(&d, both).unwrap().1.kind, "memory");
+        // CFS throttling alone (the CI-full 49145981873 job: 797/3372 = 24%).
+        let throttled = |share| PressureReading {
+            cpu_throttled: Some(share),
+            ..PressureReading::default()
+        };
+        let (_, cause) = pressure_first_response(&d, throttled(797.0 / 3372.0)).unwrap();
+        assert_eq!(cause.kind, "CPU quota throttling");
+        assert_eq!(cause.detail, "throttled=24% of periods");
+        assert!(pressure_first_response(&d, throttled(0.099)).is_none());
         // A lower route ceiling still bounds the stretch; an operator budget
         // already above it is left alone.
         let tight = BrokerDeadlines {

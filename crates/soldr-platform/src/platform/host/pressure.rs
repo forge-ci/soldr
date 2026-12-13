@@ -56,6 +56,10 @@ pub struct HostPressure {
     pub effective_memory_limit_bytes: Option<u64>,
     /// Whether the cgroup is the tighter memory boundary.
     pub available_is_cgroup: bool,
+    /// soldr#4937: share of the job cgroup's CFS periods that were throttled
+    /// since the previous sample (0.0..=1.0). `None` without a quota or on the
+    /// first sample. A throttled cgroup freezes every task in it at once.
+    pub cpu_throttled: Option<f64>,
 }
 
 pub(crate) type CpuTicks = (u64, u64);
@@ -64,6 +68,7 @@ pub(crate) type CpuTicks = (u64, u64);
 #[derive(Default)]
 pub struct PressureSampler {
     previous: Option<CpuTicks>,
+    previous_throttle: Option<(u64, u64)>,
 }
 
 impl PressureSampler {
@@ -78,6 +83,7 @@ impl PressureSampler {
     pub fn primed() -> Self {
         Self {
             previous: crate::platform_imp::host::read_cpu_ticks(),
+            previous_throttle: crate::platform_imp::host::read_cpu_throttle_counters(),
         }
     }
 
@@ -105,6 +111,50 @@ impl PressureSampler {
     /// Sample host utilization and pressure. The first reading sets the CPU
     /// baseline, and incomplete or unavailable readings return `None`.
     pub fn sample(&mut self) -> Option<HostPressure> {
-        crate::platform_imp::host::read_pressure(&mut self.previous)
+        let mut sample = crate::platform_imp::host::read_pressure(&mut self.previous)?;
+        let now = crate::platform_imp::host::read_cpu_throttle_counters();
+        let before = std::mem::replace(&mut self.previous_throttle, now);
+        sample.cpu_throttled = throttled_share(before, now);
+        Some(sample)
+    }
+
+    /// Cumulative share of CFS periods the caller's cgroup hierarchy has been
+    /// throttled for (soldr#4937). `None` without a CPU quota.
+    #[must_use]
+    pub fn sample_cpu_throttle_share() -> Option<f64> {
+        let (periods, throttled) = crate::platform_imp::host::read_cpu_throttle_counters()?;
+        throttled_share(Some((0, 0)), Some((periods, throttled)))
+    }
+
+    /// The tightest CPU quota (in CPUs) of the caller's cgroup hierarchy, or
+    /// `None` when none is set (soldr#4937).
+    #[must_use]
+    pub fn cpu_quota_cpus() -> Option<f64> {
+        crate::platform_imp::host::read_cpu_quota_cpus()
+    }
+}
+
+/// Share of periods throttled between two cumulative `(periods, throttled)`
+/// readings. `None` when either is missing or no period elapsed.
+fn throttled_share(before: Option<(u64, u64)>, now: Option<(u64, u64)>) -> Option<f64> {
+    let ((p0, t0), (p1, t1)) = (before?, now?);
+    let periods = p1.checked_sub(p0).filter(|periods| *periods > 0)?;
+    let throttled = t1.saturating_sub(t0).min(periods);
+    Some(throttled as f64 / periods as f64)
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::throttled_share;
+
+    #[test]
+    fn share_is_the_delta_of_throttled_over_elapsed_periods() {
+        assert_eq!(
+            throttled_share(Some((100, 10)), Some((200, 35))),
+            Some(0.25)
+        );
+        assert_eq!(throttled_share(Some((100, 10)), Some((100, 10))), None);
+        assert_eq!(throttled_share(None, Some((1, 1))), None);
+        assert_eq!(throttled_share(Some((5, 0)), Some((3, 0))), None);
     }
 }

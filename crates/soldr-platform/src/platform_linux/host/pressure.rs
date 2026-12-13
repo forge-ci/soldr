@@ -31,6 +31,60 @@ pub(crate) fn read_cpu_pressure() -> Option<Pressure> {
     cpu_pressure_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
 }
 
+/// Cumulative `(nr_periods, nr_throttled)` of the most-throttled cgroup in the
+/// caller's hierarchy (soldr#4937): a child without a quota never throttles
+/// itself, its quota-bearing ancestor does.
+pub(crate) fn read_cpu_throttle_counters() -> Option<(u64, u64)> {
+    cpu_throttle_counters_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+/// The tightest `cpu.max` quota, in CPUs, anywhere in the caller's hierarchy.
+pub(crate) fn read_cpu_quota_cpus() -> Option<f64> {
+    cpu_quota_cpus_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+fn own_cgroup(proc: &Path, cgroup_root: &Path) -> Option<std::path::PathBuf> {
+    fs::read_to_string(proc.join("self/cgroup"))
+        .ok()
+        .and_then(|membership| cgroup_v2_dir_from(&membership, cgroup_root))
+}
+
+fn cpu_throttle_counters_at(proc: &Path, cgroup_root: &Path) -> Option<(u64, u64)> {
+    let cgroup = own_cgroup(proc, cgroup_root)?;
+    cgroup
+        .ancestors()
+        .take_while(|path| path.starts_with(cgroup_root))
+        .filter_map(|dir| parse_cpu_stat_throttle(&fs::read_to_string(dir.join("cpu.stat")).ok()?))
+        .filter(|(periods, _)| *periods > 0)
+        .max_by(|a, b| {
+            let share = |(periods, throttled): &(u64, u64)| *throttled as f64 / *periods as f64;
+            share(a).total_cmp(&share(b))
+        })
+}
+
+fn parse_cpu_stat_throttle(stat: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| {
+        stat.lines()
+            .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
+    };
+    Some((field("nr_periods ")?, field("nr_throttled ")?))
+}
+
+fn cpu_quota_cpus_at(proc: &Path, cgroup_root: &Path) -> Option<f64> {
+    let cgroup = own_cgroup(proc, cgroup_root)?;
+    cgroup
+        .ancestors()
+        .take_while(|path| path.starts_with(cgroup_root))
+        .filter_map(|dir| {
+            let raw = fs::read_to_string(dir.join("cpu.max")).ok()?;
+            let mut parts = raw.split_whitespace();
+            let quota: f64 = parts.next()?.parse().ok()?;
+            let period: f64 = parts.next()?.parse().ok()?;
+            (quota > 0.0 && period > 0.0).then_some(quota / period)
+        })
+        .min_by(f64::total_cmp)
+}
+
 fn cpu_pressure_at(proc: &Path, cgroup_root: &Path) -> Option<Pressure> {
     let cgroup = fs::read_to_string(proc.join("self/cgroup"))
         .ok()
@@ -127,6 +181,7 @@ fn sample_at(cpu_busy: f64, proc: &Path, cgroup_root: &Path) -> Option<HostPress
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
         available_is_cgroup: headroom.available_is_cgroup,
+        cpu_throttled: None,
     })
 }
 
@@ -283,6 +338,31 @@ mod cgroup_tests {
         assert_eq!((host.some, host.full), (1.0, 0.0));
         fs::remove_file(proc.join("pressure/cpu")).unwrap();
         assert!(cpu_pressure_at(&proc, &root).is_none());
+    }
+
+    #[test]
+    fn a_job_quota_and_its_throttling_are_read_from_the_cgroup_hierarchy() {
+        let (_fixture, proc, root) = setup_fixture();
+        assert_eq!(cpu_quota_cpus_at(&proc, &root), None);
+        assert_eq!(cpu_throttle_counters_at(&proc, &root), None);
+        // The quota sits on the lane slice; the job cgroup below has none.
+        fs::write(root.join("slice/cpu.max"), "700000 100000\n").unwrap();
+        fs::write(root.join("slice/job/cpu.max"), "max 100000\n").unwrap();
+        assert_eq!(cpu_quota_cpus_at(&proc, &root), Some(7.0));
+        // A tighter quota below wins.
+        fs::write(root.join("slice/job/cpu.max"), "250000 100000\n").unwrap();
+        assert_eq!(cpu_quota_cpus_at(&proc, &root), Some(2.5));
+        fs::write(
+            root.join("slice/cpu.stat"),
+            "usage_usec 5\nnr_periods 3372\nnr_throttled 797\nthrottled_usec 360000000\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("slice/job/cpu.stat"),
+            "usage_usec 5\nnr_periods 10\nnr_throttled 0\n",
+        )
+        .unwrap();
+        assert_eq!(cpu_throttle_counters_at(&proc, &root), Some((3372, 797)));
     }
 
     #[test]
