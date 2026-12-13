@@ -432,6 +432,7 @@ pub(crate) mod toolchain_lower;
 mod toolchain_lower_cache;
 pub(crate) mod toolchain_plugins;
 pub(crate) mod toolchain_prepare;
+mod toolchain_preseed;
 pub mod toolchain_readiness;
 mod toolchain_run;
 pub(crate) mod toolchain_std_libs;

@@ -100,6 +100,7 @@ fn install_requirements(
     manifest: &crate::core::RustToolchainManifest,
     summary: &mut PrepareSummary,
 ) -> Result<i32, SoldrError> {
+    crate::toolchain_preseed::preseed_declared(channel, manifest);
     let install_code = rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
     if install_code != 0 {
         return Ok(install_code);

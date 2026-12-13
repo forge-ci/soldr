@@ -42,6 +42,7 @@ fn provision(
         .and_then(|output| super::installed_toolchain_name(&output.stdout, channel));
     let installed_name = crate::toolchain_readiness::discard_partial_listed(installed_name)?;
     if installed_name.is_none() {
+        crate::toolchain_preseed::preseed_declared(channel, manifest);
         crate::system_toolchain_pin::with_mismatch_note(channel, || {
             match super::rustup_toolchain_install_with_profile(
                 channel,
