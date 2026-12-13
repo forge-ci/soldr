@@ -417,41 +417,14 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR, RUSTUP_TOOLCHAIN_ENV_VAR};
+
     use super::*;
     use kernal_api::fs::TemporaryDirectory;
-    use std::{ffi::OsString, fs};
+    use std::fs;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(value) = &self.previous {
-                std::env::set_var(self.key, value);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
+    type EnvVarGuard = crate::test_util::ScopedEnv;
 
     fn is_windows_test_host() -> bool {
         crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
@@ -768,10 +741,13 @@ mod tests {
         write_fake_script(&rustc, &fake_rustc_script("x86_64-unknown-linux-gnu"));
         write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-        let _path = EnvVarGuard::set("PATH", std::env::join_paths([&tool_dir]).unwrap());
-        let _cargo_home = EnvVarGuard::remove(CARGO_HOME_ENV_VAR);
-        let _rustup_home = EnvVarGuard::remove(RUSTUP_HOME_ENV_VAR);
-        let _rustup_toolchain = EnvVarGuard::remove(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let _path = EnvVarGuard::set(
+            crate::core::EnvKey::Path,
+            std::env::join_paths([&tool_dir]).unwrap(),
+        );
+        let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
+        let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+        let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
 
         assert_eq!(resolve_runtime_rustc(None), Some(rustc));
         assert_rustup_not_invoked(&log_path);
@@ -835,10 +811,10 @@ mod tests {
         let rustup = fake_script_path(&tool_dir, "rustup");
         write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-        let _path = EnvVarGuard::set("PATH", OsStr::new(""));
-        let _cargo_home = EnvVarGuard::remove(CARGO_HOME_ENV_VAR);
-        let _rustup_home = EnvVarGuard::set(RUSTUP_HOME_ENV_VAR, &explicit_rustup_home);
-        let _rustup_toolchain = EnvVarGuard::remove(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let _path = EnvVarGuard::set(crate::core::EnvKey::Path, OsStr::new(""));
+        let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
+        let _rustup_home = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &explicit_rustup_home);
+        let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
 
         assert_eq!(resolve_runtime_rustc(None), Some(rustc));
         assert_rustup_not_invoked(&log_path);
@@ -862,10 +838,10 @@ mod tests {
         fs::create_dir_all(rustc.parent().unwrap()).unwrap();
         write_fake_script(&rustc, &fake_rustc_script("x86_64-pc-windows-msvc"));
 
-        let _path = EnvVarGuard::set("PATH", OsStr::new(""));
-        let _cargo_home = EnvVarGuard::remove(CARGO_HOME_ENV_VAR);
-        let _rustup_home = EnvVarGuard::remove(RUSTUP_HOME_ENV_VAR);
-        let _rustup_toolchain = EnvVarGuard::remove(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let _path = EnvVarGuard::set(crate::core::EnvKey::Path, OsStr::new(""));
+        let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
+        let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+        let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
 
         assert_eq!(resolve_runtime_rustc(Some(&nested)), Some(rustc));
     }
@@ -902,10 +878,13 @@ mod tests {
         let rustup = fake_script_path(&tool_dir, "rustup");
         write_fake_script(&rustup, &fake_failing_rustup_script(&log_path));
 
-        let _path = EnvVarGuard::set("PATH", std::env::join_paths([&tool_dir]).unwrap());
-        let _cargo_home = EnvVarGuard::set(CARGO_HOME_ENV_VAR, &explicit_cargo_home);
-        let _rustup_home = EnvVarGuard::remove(RUSTUP_HOME_ENV_VAR);
-        let _rustup_toolchain = EnvVarGuard::remove(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let _path = EnvVarGuard::set(
+            crate::core::EnvKey::Path,
+            std::env::join_paths([&tool_dir]).unwrap(),
+        );
+        let _cargo_home = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &explicit_cargo_home);
+        let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+        let _rustup_toolchain = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
 
         assert_eq!(resolve_runtime_rustc(Some(&nested)), Some(repo_local_rustc));
         assert_rustup_not_invoked(&log_path);

@@ -53,9 +53,9 @@ mod tests {
         let _env = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _cmake = crate::EnvVarGuard::remove("CMAKE");
-        let _generator = crate::EnvVarGuard::remove("CMAKE_GENERATOR");
-        let _system = crate::EnvVarGuard::remove(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR);
+        let _cmake = crate::EnvVarGuard::remove(crate::core::EnvKey::Cmake);
+        let _generator = crate::EnvVarGuard::remove(crate::core::EnvKey::CmakeGenerator);
+        let _system = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrUseSystemCmake);
 
         let host = crate::fetch::cmake_tools::current_host_triple();
         let Some(slug) = crate::fetch::cmake_tools::host_slug_for(host) else {

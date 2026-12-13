@@ -7,59 +7,27 @@ use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        unsafe {
-            std::env::remove_var(key);
-        }
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 #[test]
 fn toolchain_command_timeout_is_an_explicit_safety_ceiling() {
     let _lock = ENV_LOCK.lock().expect("env lock");
     {
-        let _guard = EnvVarGuard::set(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR, "23");
+        let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrToolchainCommandTimeoutSecs, "23");
         assert_eq!(
             InstallerWatchdogConfig::from_env(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR).safety_timeout,
             Duration::from_secs(23)
         );
     }
     for value in ["", "0", "-1", "abc"] {
-        let _guard = EnvVarGuard::set(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR, value);
+        let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrToolchainCommandTimeoutSecs, value);
         assert_eq!(
             InstallerWatchdogConfig::from_env(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR).safety_timeout,
             Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS),
             "invalid override {value:?} should use default"
         );
     }
-    let _guard = EnvVarGuard::remove(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR);
+    let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainCommandTimeoutSecs);
     assert_eq!(
         InstallerWatchdogConfig::from_env(TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR).safety_timeout,
         Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS)

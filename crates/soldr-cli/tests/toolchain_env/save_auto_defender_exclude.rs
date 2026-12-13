@@ -15,34 +15,10 @@ use std::sync::Mutex;
 use soldr_cli::cache_lib::save::{
     load, save, LoadOptions, SaveOptions, SaveProfile, DEFAULT_ZSTD_LEVEL,
 };
-use soldr_cli::defender::{
-    SOLDR_TEST_ASSUME_ADMIN_ENV, SOLDR_TEST_DEFENDER_EXISTING_ENV, SOLDR_TEST_DEFENDER_LOG_ENV,
-};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.previous {
-            std::env::set_var(self.key, value);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 fn write(path: &Path, content: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -91,9 +67,12 @@ fn load_auto_defender_exclude_adds_then_removes_on_drop() {
     let existing_path = dir.path().join("existing.txt");
     write(&existing_path, b"");
 
-    let _admin = EnvVarGuard::set(SOLDR_TEST_ASSUME_ADMIN_ENV, "1");
-    let _log = EnvVarGuard::set(SOLDR_TEST_DEFENDER_LOG_ENV, &defender_log);
-    let _existing = EnvVarGuard::set(SOLDR_TEST_DEFENDER_EXISTING_ENV, &existing_path);
+    let _admin = EnvVarGuard::set(soldr_cli::core::EnvKey::SoldrTestAssumeAdmin, "1");
+    let _log = EnvVarGuard::set(soldr_cli::core::EnvKey::SoldrTestDefenderLog, &defender_log);
+    let _existing = EnvVarGuard::set(
+        soldr_cli::core::EnvKey::SoldrTestDefenderExisting,
+        &existing_path,
+    );
 
     load(&LoadOptions {
         archive: &archive,

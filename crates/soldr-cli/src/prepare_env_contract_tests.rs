@@ -67,7 +67,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
 
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
@@ -112,10 +112,13 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     let fake_rustup = fake_bin.join("rustup");
     write_executable(&fake_rustup, "#!/bin/sh\nexit 0\n");
 
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
     // soldr#2874: this fixture seeds a FAKE bundle and asserts the env
     // contract, so it must reach the catalogue path on every host. Both
     // branches above are deliberately a cross, and on a native ARM64 runner
@@ -123,16 +126,16 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     // refuses it, which is the fix working. The seam says "this host is
     // pretending it can run the Linux bundle", which is exactly what a fake
     // bundle made of `#!/bin/sh` stubs is doing.
-    let _cross_guard = EnvVarGuard::set("SOLDR_WINDOWS_LINUX_CROSS_GUARD", "off");
-    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-    let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    let _manifest = EnvVarGuard::set("SOLDR_MANIFEST_DISABLE", "1");
-    let _path = EnvVarGuard::set("PATH", "/usr/bin:/bin");
-    let _ambient_cc = EnvVarGuard::set("CC", "ambient-cc");
-    let _ambient_cxx = EnvVarGuard::set("CXX", "ambient-cxx");
-    let _ambient_ar = EnvVarGuard::set("AR", "ambient-ar");
-    let _ambient_ranlib = EnvVarGuard::set("RANLIB", "ambient-ranlib");
+    let _cross_guard = EnvVarGuard::set(crate::core::EnvKey::SoldrWindowsLinuxCrossGuard, "off");
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
+    let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
+    let _ambient_cc = EnvVarGuard::set(crate::core::EnvKey::Cc, "ambient-cc");
+    let _ambient_cxx = EnvVarGuard::set(crate::core::EnvKey::Cxx, "ambient-cxx");
+    let _ambient_ar = EnvVarGuard::set(crate::core::EnvKey::Ar, "ambient-ar");
+    let _ambient_ranlib = EnvVarGuard::set(crate::core::EnvKey::Ranlib, "ambient-ranlib");
     // soldr#2309: the stdlib pin is setdefault — an ambient value through any
     // spelling in cc-rs's lookup chain suppresses it, so the whole chain must
     // be cleared for the injection half of this test. Deduplicated: guarding
@@ -209,7 +212,10 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         );
     }
     assert_eq!(
-        std::env::var(format!("CC_{target_u}")).expect("C compiler"),
+        crate::core::EnvFamily::Cc
+            .with_segment(&target_u)
+            .var()
+            .expect("C compiler"),
         managed_bin
             .join(format!("{target_prefix}-gcc"))
             .to_string_lossy()
@@ -223,7 +229,10 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     // soldr#2309: both spellings of the C++ stdlib pin point at libstdc++ —
     // the only C++ runtime the catalogue GNU driver ships.
     assert_eq!(
-        std::env::var(format!("CXXSTDLIB_{target_u}")).expect("target-scoped stdlib pin"),
+        crate::core::EnvFamily::Cxxstdlib
+            .with_segment(&target_u)
+            .var()
+            .expect("target-scoped stdlib pin"),
         "stdc++"
     );
     assert_eq!(
@@ -280,7 +289,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
 
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
@@ -323,15 +332,18 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     let fake_rustup = fake_bin.join("rustup");
     write_executable(&fake_rustup, "#!/bin/sh\nexit 0\n");
 
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
-    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-    let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    let _manifest = EnvVarGuard::set("SOLDR_MANIFEST_DISABLE", "1");
-    let _path = EnvVarGuard::set("PATH", "/usr/bin:/bin");
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
+    let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
     let _output_guards: Vec<_> = output_keys
         .iter()
         .cloned()
@@ -395,7 +407,10 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
             .any(|line| line == format!("{key}={process_value}")));
     }
     assert_eq!(
-        std::env::var(format!("CC_{target_u}")).expect("C compiler"),
+        crate::core::EnvFamily::Cc
+            .with_segment(&target_u)
+            .var()
+            .expect("C compiler"),
         managed_bin
             .join(format!("{target_prefix}-gcc"))
             .to_string_lossy()
@@ -436,15 +451,18 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
     let msvc = "x86_64-pc-windows-msvc";
     let gnu = "x86_64-unknown-linux-gnu";
-    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-    let _legacy_sys = EnvVarGuard::remove(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR);
-    let _flags: Vec<_> = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]
-        .into_iter()
-        .map(EnvVarGuard::remove)
-        .collect();
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::remove(crate::core::EnvKey::SoldrUseLegacyVendoredSys);
+    let _flags: Vec<_> = [
+        crate::core::EnvKey::Rustflags,
+        crate::core::EnvKey::CargoEncodedRustflags,
+    ]
+    .into_iter()
+    .map(EnvVarGuard::remove)
+    .collect();
     let _output_guards: Vec<_> = [msvc, gnu]
         .into_iter()
         .flat_map(|triple| {
@@ -572,11 +590,12 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
-    let target_key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
-    let _target = EnvVarGuard::set(target_key, "-C link-arg=advapi32.lib");
-    let _global = EnvVarGuard::set("RUSTFLAGS", "-Dwarnings");
-    let _encoded = EnvVarGuard::remove("CARGO_ENCODED_RUSTFLAGS");
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let target_env = crate::core::EnvFamily::CargoTargetRustflags.target("x86_64-pc-windows-msvc");
+    let target_key = target_env.name();
+    let _target = EnvVarGuard::set(&target_env, "-C link-arg=advapi32.lib");
+    let _global = EnvVarGuard::set(crate::core::EnvKey::Rustflags, "-Dwarnings");
+    let _encoded = EnvVarGuard::remove(crate::core::EnvKey::CargoEncodedRustflags);
 
     let mut prep = BlessedPrep::default();
     prep.env.push((
@@ -669,7 +688,7 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
     let (target, target_prefix, slug) = if crate::platform::host::facts::arch()
         == crate::platform::host::facts::HostArch::Aarch64
     {
@@ -691,15 +710,18 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let fake_rustup = dir.path().join("rustup");
     write_executable(&fake_rustup, "#!/bin/sh\nexit 0\n");
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
-    let _cross_guard = EnvVarGuard::set("SOLDR_WINDOWS_LINUX_CROSS_GUARD", "off");
-    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-    let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    let _manifest = EnvVarGuard::set("SOLDR_MANIFEST_DISABLE", "1");
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
+    let _cross_guard = EnvVarGuard::set(crate::core::EnvKey::SoldrWindowsLinuxCrossGuard, "off");
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
+    let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
     let _ambient_flags: Vec<_> = [
         "RUSTFLAGS".to_string(),
         "CARGO_ENCODED_RUSTFLAGS".to_string(),
@@ -764,7 +786,7 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
-    let _lower = EnvVarGuard::remove(crate::core::SOLDR_TOOLCHAIN_LOWER_ENV_VAR);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
     let host = crate::system_toolchain_pin::toolchain_host_triple()
         .unwrap_or_else(crate::pyo3_detect::host_triple);
     let Some(slug) = crate::fetch::openssl_sysroot::catalogue_slug_for(host) else {
@@ -790,14 +812,14 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         .collect();
     // soldr#4407: the caller's host search path (glib-2.0.pc on NixOS) must
     // survive behind the managed OpenSSL dir.
-    let _caller_pkg_config = EnvVarGuard::set("PKG_CONFIG_PATH", "/a:/b");
-    let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-    let _legacy_sys = EnvVarGuard::remove(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR);
+    let _caller_pkg_config = EnvVarGuard::set(crate::core::EnvKey::PkgConfigPath, "/a:/b");
+    let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+    let _legacy_sys = EnvVarGuard::remove(crate::core::EnvKey::SoldrUseLegacyVendoredSys);
 
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let root = dir.path().join("soldr");
     let _cache_dir = EnvVarGuard::set(
-        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        crate::core::EnvKey::SoldrCacheDir,
         root.to_str().expect("utf-8 tempdir"),
     );
     let paths = crate::core::SoldrPaths::new().expect("paths");
@@ -862,7 +884,10 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
 fn assert_caller_pkg_config_path_kept(host: &str, package: &std::path::Path) {
     let managed_pc = package.join("lib").join("pkgconfig");
     assert_eq!(
-        std::env::var(format!("PKG_CONFIG_PATH_{host}")).ok(),
+        crate::core::EnvFamily::PkgConfigPath
+            .target(host)
+            .var()
+            .ok(),
         Some(format!(
             "{}{}/a:/b",
             managed_pc.display(),
@@ -881,7 +906,7 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
     let _lock = TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    let _global_sysroot = EnvVarGuard::set("CMAKE_SYSROOT", "/caller/sysroot");
+    let _global_sysroot = EnvVarGuard::set(crate::core::EnvKey::CmakeSysroot, "/caller/sysroot");
     let _encoded = DynamicEnvVarGuard::remove("CARGO_ENCODED_RUSTFLAGS".into());
     let _flags = DynamicEnvVarGuard::remove("RUSTFLAGS".into());
     let targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];

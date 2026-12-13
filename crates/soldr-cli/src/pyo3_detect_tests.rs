@@ -9,28 +9,7 @@ use super::*;
 // another module.
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: &Path) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 #[test]
 fn target_aware_policy_matrix() {
@@ -288,7 +267,7 @@ fn cargo_metadata_probe_captures_child_stdout() {
         .permissions();
     crate::platform::fs::permissions::make_executable_from(&cargo, &permissions)
         .expect("chmod fake cargo");
-    let _cargo_guard = EnvVarGuard::set(crate::TEST_CARGO_BIN_ENV_VAR, &cargo);
+    let _cargo_guard = EnvVarGuard::set(crate::core::EnvKey::SoldrTestCargoBin, &cargo);
 
     let detected = detect_workspace_pyo3(workspace.path(), &[], host_triple(), None)
         .expect("metadata probe should capture and parse cargo stdout")

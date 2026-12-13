@@ -578,37 +578,10 @@ fn validate_archive_path(path: &Path) -> Result<(), SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::{OsStr, OsString};
 
     static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
+    type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
     #[test]
     fn env_var_overrides_when_pointing_at_real_dir() {
@@ -618,7 +591,7 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let fake_sdk = tmp.path().join("FakeMacOSX.sdk");
         std::fs::create_dir_all(&fake_sdk).expect("mk");
-        let _guard = EnvVarGuard::set(SDKROOT_ENV_VAR, &fake_sdk);
+        let _guard = EnvVarGuard::set(soldr_core::core::EnvKey::Sdkroot, &fake_sdk);
         let resolved = sdk_from_env_var();
         assert_eq!(resolved.as_deref(), Some(fake_sdk.as_path()));
     }
@@ -628,7 +601,10 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _guard = EnvVarGuard::set(SDKROOT_ENV_VAR, "/definitely/not/a/real/path/3819237");
+        let _guard = EnvVarGuard::set(
+            soldr_core::core::EnvKey::Sdkroot,
+            "/definitely/not/a/real/path/3819237",
+        );
         let resolved = sdk_from_env_var();
         assert!(
             resolved.is_none(),
@@ -698,8 +674,8 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(APPLE_SDK_SHAPE_ENV_VAR);
-        let _version = EnvVarGuard::remove(APPLE_SDK_VERSION_ENV_VAR);
+        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
+        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
 
         assert_eq!(
             resolve_apple_sdk_selection(Some("x86_64-apple-darwin")),
@@ -722,8 +698,8 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(APPLE_SDK_SHAPE_ENV_VAR);
-        let _version = EnvVarGuard::remove(APPLE_SDK_VERSION_ENV_VAR);
+        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
+        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
 
@@ -733,7 +709,7 @@ mod tests {
                 || x86.ends_with("apple-sdk\\14.5\\darwin-x86_64\\MacOSX14.5.sdk")
         );
 
-        let _version_113 = EnvVarGuard::set(APPLE_SDK_VERSION_ENV_VAR, "11.3");
+        let _version_113 = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "11.3");
         let legacy = sdk_dir_for_target(&paths, Some("x86_64-apple-darwin"));
         assert!(
             legacy.ends_with("apple-sdk/11.3/darwin-universal2/MacOSX11.3.sdk")
@@ -747,8 +723,8 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(APPLE_SDK_SHAPE_ENV_VAR);
-        let _version = EnvVarGuard::remove(APPLE_SDK_VERSION_ENV_VAR);
+        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
+        let _version = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkVersion);
 
         assert_eq!(
             resolve_apple_sdk_shape(Some("x86_64-apple-darwin")),
@@ -776,7 +752,8 @@ mod tests {
             ("Universal2", AppleSdkShape::Universal2),
             ("thin_x86_64", AppleSdkShape::ThinX86_64),
         ] {
-            let _shape_override = EnvVarGuard::set(APPLE_SDK_SHAPE_ENV_VAR, env_value);
+            let _shape_override =
+                EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkShape, env_value);
             assert_eq!(
                 resolve_apple_sdk_shape(Some("aarch64-apple-darwin")),
                 expected,
@@ -784,17 +761,18 @@ mod tests {
             );
         }
 
-        let _auto = EnvVarGuard::set(APPLE_SDK_SHAPE_ENV_VAR, "auto");
+        let _auto = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkShape, "auto");
         assert_eq!(
             resolve_apple_sdk_shape(Some("x86_64-apple-darwin")),
             AppleSdkShape::ThinX86_64
         );
 
-        let _version_145 = EnvVarGuard::set(APPLE_SDK_VERSION_ENV_VAR, "14.5");
+        let _version_145 = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "14.5");
         assert_eq!(resolve_apple_sdk_version(), "14.5");
         drop(_version_145);
 
-        let _version_bad = EnvVarGuard::set(APPLE_SDK_VERSION_ENV_VAR, "99.99");
+        let _version_bad =
+            EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "99.99");
         assert_eq!(
             resolve_apple_sdk_version(),
             MANAGED_APPLE_SDK_VERSION,
@@ -810,8 +788,8 @@ mod tests {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _shape = EnvVarGuard::remove(APPLE_SDK_SHAPE_ENV_VAR);
-        let _version = EnvVarGuard::set(APPLE_SDK_VERSION_ENV_VAR, "11.3");
+        let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
+        let _version = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "11.3");
 
         assert_eq!(
             resolve_apple_sdk_selection(Some("x86_64-apple-darwin")),

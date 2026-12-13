@@ -11,34 +11,7 @@ use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.previous {
-            std::env::set_var(self.key, value);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     ENV_LOCK
@@ -51,24 +24,24 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 fn ci_detection_returns_none_when_no_env_set() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::remove("CI");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::remove(crate::core::EnvKey::Ci);
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), None);
 }
 
 #[test]
 fn ci_detection_prefers_github_actions() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::set("GITHUB_ACTIONS", "true");
-    let _b = EnvVarGuard::set("CI", "true");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::set(crate::core::EnvKey::GithubActions, "true");
+    let _b = EnvVarGuard::set(crate::core::EnvKey::Ci, "true");
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), Some("github_actions"));
 }
 
@@ -76,72 +49,72 @@ fn ci_detection_prefers_github_actions() {
 fn ci_detection_picks_up_each_label() {
     let _lock = lock_env();
     // Generic CI
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::set("CI", "true");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::set(crate::core::EnvKey::Ci, "true");
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), Some("ci"));
 }
 
 #[test]
 fn ci_detection_picks_up_buildkite() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::remove("CI");
-    let _c = EnvVarGuard::set("BUILDKITE", "true");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::remove(crate::core::EnvKey::Ci);
+    let _c = EnvVarGuard::set(crate::core::EnvKey::Buildkite, "true");
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), Some("buildkite"));
 }
 
 #[test]
 fn ci_detection_picks_up_circleci() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::remove("CI");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::set("CIRCLECI", "true");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::remove(crate::core::EnvKey::Ci);
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::set(crate::core::EnvKey::Circleci, "true");
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), Some("circleci"));
 }
 
 #[test]
 fn ci_detection_picks_up_travis() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::remove("CI");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::set("TRAVIS", "true");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::remove(crate::core::EnvKey::Ci);
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::set(crate::core::EnvKey::Travis, "true");
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), Some("travis"));
 }
 
 #[test]
 fn ci_detection_picks_up_jenkins_via_non_empty_url() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::remove("GITHUB_ACTIONS");
-    let _b = EnvVarGuard::remove("CI");
-    let _c = EnvVarGuard::remove("BUILDKITE");
-    let _d = EnvVarGuard::remove("CIRCLECI");
-    let _e = EnvVarGuard::remove("TRAVIS");
-    let _f = EnvVarGuard::set("JENKINS_URL", "http://example.com/");
+    let _a = EnvVarGuard::remove(crate::core::EnvKey::GithubActions);
+    let _b = EnvVarGuard::remove(crate::core::EnvKey::Ci);
+    let _c = EnvVarGuard::remove(crate::core::EnvKey::Buildkite);
+    let _d = EnvVarGuard::remove(crate::core::EnvKey::Circleci);
+    let _e = EnvVarGuard::remove(crate::core::EnvKey::Travis);
+    let _f = EnvVarGuard::set(crate::core::EnvKey::JenkinsUrl, "http://example.com/");
     assert_eq!(detect_ci(), Some("jenkins"));
 }
 
 #[test]
 fn ci_detection_ignores_falsy_values() {
     let _lock = lock_env();
-    let _a = EnvVarGuard::set("GITHUB_ACTIONS", "false");
-    let _b = EnvVarGuard::set("CI", "0");
-    let _c = EnvVarGuard::set("BUILDKITE", "");
-    let _d = EnvVarGuard::set("CIRCLECI", "no");
-    let _e = EnvVarGuard::set("TRAVIS", "off");
-    let _f = EnvVarGuard::remove("JENKINS_URL");
+    let _a = EnvVarGuard::set(crate::core::EnvKey::GithubActions, "false");
+    let _b = EnvVarGuard::set(crate::core::EnvKey::Ci, "0");
+    let _c = EnvVarGuard::set(crate::core::EnvKey::Buildkite, "");
+    let _d = EnvVarGuard::set(crate::core::EnvKey::Circleci, "no");
+    let _e = EnvVarGuard::set(crate::core::EnvKey::Travis, "off");
+    let _f = EnvVarGuard::remove(crate::core::EnvKey::JenkinsUrl);
     assert_eq!(detect_ci(), None);
 }
 

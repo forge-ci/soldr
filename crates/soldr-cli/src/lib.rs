@@ -76,46 +76,8 @@ pub(crate) use soldr_platform as platform;
 #[cfg(test)]
 pub(crate) use soldr_core::test_util::TEST_PROCESS_ENV_LOCK;
 
-/// RAII guard that sets or removes an environment variable for the duration
-/// of a test and restores the previous value on drop.
-///
-/// soldr#1663 wants restoration to be panic-safe: a test that snapshots a
-/// variable, mutates it, and restores inline leaves the process environment
-/// rewritten for every later test in the binary if it panics in between.
-/// `Drop` runs during unwinding, so this cannot leak that way.
-///
-/// Take [`TEST_PROCESS_ENV_LOCK`] for the guard's whole lifetime — this type
-/// makes restoration safe, not the mutation atomic.
 #[cfg(test)]
-pub(crate) struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-#[cfg(test)]
-impl EnvVarGuard {
-    pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    pub(crate) fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-#[cfg(test)]
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
+pub(crate) type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 /// RAII guard that changes the process working directory for the duration of
 /// a test and restores it on drop.

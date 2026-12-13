@@ -247,8 +247,8 @@ fn no_llvm_fetch_when_rustc_supplies_lld_and_a_system_clang_exists() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let clang = fake_system_clang_without_lld(temp.path());
-    let _path = crate::EnvVarGuard::set("PATH", clang.parent().unwrap());
-    let _llvm_dir = crate::EnvVarGuard::remove("SOLDR_LLVM_DIR");
+    let _path = crate::EnvVarGuard::set(crate::core::EnvKey::Path, clang.parent().unwrap());
+    let _llvm_dir = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrLlvmDir);
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
     let resolved = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
@@ -309,8 +309,8 @@ fn the_shim_is_identical_whether_the_fetch_is_pending_or_complete() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let empty_path = temp.path().join("empty-path");
     std::fs::create_dir_all(&empty_path).unwrap();
-    let _path = crate::EnvVarGuard::set("PATH", &empty_path);
-    let _llvm_dir = crate::EnvVarGuard::remove("SOLDR_LLVM_DIR");
+    let _path = crate::EnvVarGuard::set(crate::core::EnvKey::Path, &empty_path);
+    let _llvm_dir = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrLlvmDir);
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
     let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     let shim_for = |clang: &Path| {

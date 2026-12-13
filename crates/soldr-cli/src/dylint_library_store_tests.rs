@@ -233,11 +233,18 @@ fn closure_fingerprint_ignores_target_specific_env_vars() {
     let libraries = vec![library];
     let before = closure_fingerprint(root, &libraries).expect("fingerprint");
 
-    let _linker =
-        crate::EnvVarGuard::set("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "/bin/ld");
-    let _rustflags =
-        crate::EnvVarGuard::set("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static");
-    let _target = crate::EnvVarGuard::set("CARGO_BUILD_TARGET", "aarch64-unknown-linux-gnu");
+    let _linker = crate::EnvVarGuard::set(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+        "/bin/ld",
+    );
+    let _rustflags = crate::EnvVarGuard::set(
+        crate::core::EnvKey::CargoEncodedRustflags,
+        "-Ctarget-feature=+crt-static",
+    );
+    let _target = crate::EnvVarGuard::set(
+        crate::core::EnvKey::CargoBuildTarget,
+        "aarch64-unknown-linux-gnu",
+    );
     let after = closure_fingerprint(root, &libraries).expect("fingerprint");
 
     assert_eq!(before, after);

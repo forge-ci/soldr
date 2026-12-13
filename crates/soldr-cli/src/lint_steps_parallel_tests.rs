@@ -176,7 +176,7 @@ fn per_step_build_jobs_divides_host_cpus_without_starving_workers() {
 #[test]
 fn find_base_target_dir_prefers_workspace_root_manifest() {
     let _env_lock = crate::TEST_PROCESS_ENV_LOCK.lock().expect("env lock");
-    let _clear = crate::EnvVarGuard::remove("CARGO_TARGET_DIR");
+    let _clear = crate::EnvVarGuard::remove(crate::core::EnvKey::CargoTargetDir);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let nested = tmp.path().join("crates/member");
     std::fs::create_dir_all(&nested).expect("mkdir");

@@ -177,9 +177,9 @@ fn channel_scoped_lookup_uses_the_installer_watchdog_not_generic_silence() {
     .expect("fake manager script");
     crate::platform::fs::permissions::make_executable(&manager).expect("make manager executable");
 
-    let _manager = EnvVarGuard::set(TEST_RUSTUP_BIN_ENV_VAR, &manager);
-    let _timeout = EnvVarGuard::set(crate::core::COMMAND_OUTPUT_TIMEOUT_ENV_VAR, "1");
-    let _cache = EnvVarGuard::set(TOOLCHAIN_BIN_CACHE_ENV_VAR, "off");
+    let _manager = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &manager);
+    let _timeout = EnvVarGuard::set(crate::core::EnvKey::SoldrCommandOutputTimeoutSecs, "1");
+    let _cache = EnvVarGuard::set(crate::core::EnvKey::SoldrToolchainBinCache, "off");
     let result = resolve_toolchain_binary_with_optional_channel(
         "rustc",
         Some("nightly-manager-lock-test"),
@@ -471,10 +471,10 @@ fn toolchain_bin_cache_scope_keys_on_the_home_the_lookup_runs_under() {
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let managed = root.path().join("rustup");
     std::fs::create_dir_all(&managed).expect("managed rustup home");
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, root.path());
     // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
-    let _managed = EnvVarGuard::set(crate::core::SOLDR_RUSTUP_HOME_ENV_VAR, &managed);
-    let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
+    let _managed = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupHome, &managed);
+    let _home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
 
     let mut lookup = std::process::Command::new("rustup");
     apply_implicit_toolchain_homes(&mut lookup);
@@ -586,7 +586,7 @@ fn managed_toolchain_keeps_its_library_path_and_the_callers_entries() {
     let nix_library_dir = temp.path().join("nix-libs");
     let caller_library_dir = temp.path().join("caller-libs");
     let _nix_library_path = EnvVarGuard::set(
-        "NIX_LD_LIBRARY_PATH",
+        crate::core::EnvKey::NixLdLibraryPath,
         std::env::join_paths([nix_library_dir.as_path()]).expect("path"),
     );
     let mut command = std::process::Command::new("cargo");
@@ -750,12 +750,12 @@ impl CargoHomeFixture {
         std::fs::create_dir_all(crate::fetch::managed_cargo_home(&paths)).expect("managed home");
         std::fs::create_dir_all(home.join(".cargo/bin")).expect("host Cargo bin");
         let env = vec![
-            EnvVarGuard::set("HOME", &home),
-            EnvVarGuard::set("USERPROFILE", &home),
-            EnvVarGuard::set("SOLDR_CACHE_DIR", &state),
-            EnvVarGuard::remove("CARGO_HOME"),
-            EnvVarGuard::remove("RUSTUP_HOME"),
-            EnvVarGuard::remove("SOLDR_SCOPE"),
+            EnvVarGuard::set(crate::core::EnvKey::Home, &home),
+            EnvVarGuard::set(crate::core::EnvKey::Userprofile, &home),
+            EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &state),
+            EnvVarGuard::remove(crate::core::EnvKey::CargoHome),
+            EnvVarGuard::remove(crate::core::EnvKey::RustupHome),
+            EnvVarGuard::remove(crate::core::EnvKey::SoldrScope),
         ];
         Self {
             _temp: temp,
@@ -831,20 +831,20 @@ fn cargo_home_is_independent_of_checkout() {
 fn explicit_cargo_home_wins() {
     let fixture = CargoHomeFixture::new();
     let custom = fixture.checkout("custom");
-    let _explicit = EnvVarGuard::set("CARGO_HOME", &custom);
+    let _explicit = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &custom);
     for binary in [&fixture.managed, &fixture.host] {
         assert_eq!(
             CargoHomeFixture::command_home(binary, &fixture.home),
             Some(custom.clone()),
         );
     }
-    let _empty = EnvVarGuard::set("CARGO_HOME", "");
+    let _empty = EnvVarGuard::set(crate::core::EnvKey::CargoHome, "");
     assert_eq!(
         CargoHomeFixture::command_home(&fixture.managed, &fixture.home),
         Some(PathBuf::new()),
     );
     let relative = PathBuf::from("relative-cargo");
-    let _relative = EnvVarGuard::set("CARGO_HOME", &relative);
+    let _relative = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &relative);
     assert_eq!(
         CargoHomeFixture::command_home(&fixture.managed, &fixture.home),
         Some(relative),
@@ -856,15 +856,15 @@ fn scoped_build_uses_its_own_cargo_home_unless_explicit() {
     let fixture = CargoHomeFixture::new();
     let checkout = fixture.checkout("workspace");
     for scope in ["tenant-a", "tenant-b"] {
-        let _scope = EnvVarGuard::set("SOLDR_SCOPE", scope);
+        let _scope = EnvVarGuard::set(crate::core::EnvKey::SoldrScope, scope);
         assert_eq!(
             CargoHomeFixture::command_home(&fixture.host, &checkout),
             Some(fixture.home.join(".soldr/scopes").join(scope).join("cargo")),
         );
     }
-    let _scope = EnvVarGuard::set("SOLDR_SCOPE", "tenant-a");
+    let _scope = EnvVarGuard::set(crate::core::EnvKey::SoldrScope, "tenant-a");
     let custom = fixture.checkout("explicit");
-    let _explicit = EnvVarGuard::set("CARGO_HOME", &custom);
+    let _explicit = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &custom);
     assert_eq!(
         CargoHomeFixture::command_home(&fixture.host, &checkout),
         Some(custom),
@@ -877,7 +877,7 @@ fn headless_build_with_a_soldr_root_keeps_a_cargo_home() {
         return;
     }
     let fixture = CargoHomeFixture::new();
-    let _home = EnvVarGuard::remove("HOME");
+    let _home = EnvVarGuard::remove(crate::core::EnvKey::Home);
     assert_eq!(
         build_cargo_home(None),
         Some((fixture.home.join(".soldr/cargo"), "managed")),
@@ -938,9 +938,9 @@ xtask = 'run'
 fn worker_env_and_interactive_env_agree() {
     let fixture = CargoHomeFixture::new();
     let checkout = fixture.checkout("project");
-    let _interactive = EnvVarGuard::remove("SOLDR_FORGE_WORKER_BUILD");
+    let _interactive = EnvVarGuard::remove(crate::core::EnvKey::SoldrForgeWorkerBuild);
     let interactive = CargoHomeFixture::command_home(&fixture.host, &checkout);
-    let _worker = EnvVarGuard::set("SOLDR_FORGE_WORKER_BUILD", "1");
+    let _worker = EnvVarGuard::set(crate::core::EnvKey::SoldrForgeWorkerBuild, "1");
     assert_eq!(
         CargoHomeFixture::command_home(&fixture.managed, &checkout),
         interactive,
@@ -953,7 +953,7 @@ fn local_gate_home_does_not_fork_cargo_home() {
     let checkout = fixture.checkout("project");
     let host_home = fixture.home.join(".cargo");
     let _gate = EnvVarGuard::set(
-        "SOLDR_CACHE_DIR",
+        crate::core::EnvKey::SoldrCacheDir,
         fixture
             .home
             .join(".cache/soldr-local-gate/abcdef/home/.soldr"),
@@ -966,9 +966,9 @@ fn local_gate_home_does_not_fork_cargo_home() {
     // ci/workspace_test.py supplies the caller's Cargo home when it changes
     // HOME to isolate the daemon.
     let gate_home = fixture.checkout(".cache/soldr-local-gate/abcdef/home");
-    let _home = EnvVarGuard::set("HOME", &gate_home);
-    let _profile = EnvVarGuard::set("USERPROFILE", &gate_home);
-    let _explicit = EnvVarGuard::set("CARGO_HOME", &host_home);
+    let _home = EnvVarGuard::set(crate::core::EnvKey::Home, &gate_home);
+    let _profile = EnvVarGuard::set(crate::core::EnvKey::Userprofile, &gate_home);
+    let _explicit = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &host_home);
     assert_eq!(
         CargoHomeFixture::command_home(&fixture.host, &checkout),
         Some(host_home)

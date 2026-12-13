@@ -8,33 +8,7 @@ use std::sync::Mutex;
 /// crate (`main_tests.rs`, `cargo_front_door_tests.rs`).
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(v) = &self.previous {
-            std::env::set_var(self.key, v);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvGuard = soldr_core::test_util::ScopedEnv;
 
 /// Expected `wrap_compiler_env` output: `<wrapper> <abs-compiler>` where
 /// the compiler is resolved via the same PATH lookup the code uses
@@ -119,7 +93,7 @@ fn handles_empty_and_whitespace_values() {
 #[test]
 fn wraps_default_compiler_when_env_unset() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::remove("SOLDR_TEST_FAKE_CC");
+    let _g = EnvGuard::remove(soldr_core::core::EnvKey::SoldrTestFakeCc);
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, true).unwrap();
     assert_eq!(wrapped, expect_wrapped("/tmp/zccache", "cc"));
@@ -128,7 +102,7 @@ fn wraps_default_compiler_when_env_unset() {
 #[test]
 fn wraps_user_supplied_compiler() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set("SOLDR_TEST_FAKE_CC", "clang -O2");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrTestFakeCc, "clang -O2");
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, true).unwrap();
     assert_eq!(wrapped, expect_wrapped("/tmp/zccache", "clang -O2"));
@@ -137,7 +111,7 @@ fn wraps_user_supplied_compiler() {
 #[test]
 fn does_not_double_wrap_existing_known_wrapper() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set("SOLDR_TEST_FAKE_CC", "sccache clang");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrTestFakeCc, "sccache clang");
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, true);
     assert!(
@@ -149,7 +123,10 @@ fn does_not_double_wrap_existing_known_wrapper() {
 #[test]
 fn does_not_double_wrap_self() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set("SOLDR_TEST_FAKE_CC", "/opt/zccache clang");
+    let _g = EnvGuard::set(
+        soldr_core::core::EnvKey::SoldrTestFakeCc,
+        "/opt/zccache clang",
+    );
     let wrapper = OsString::from("/tmp/zccache");
     assert!(wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, true).is_none());
 }
@@ -157,7 +134,7 @@ fn does_not_double_wrap_self() {
 #[test]
 fn empty_env_value_falls_back_to_default() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set("SOLDR_TEST_FAKE_CC", "   ");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrTestFakeCc, "   ");
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "c++", &wrapper, true).unwrap();
     assert_eq!(wrapped, expect_wrapped("/tmp/zccache", "c++"));
@@ -169,7 +146,7 @@ fn unset_var_with_synthesize_disabled_returns_none() {
     // synthesize_default is false, the function must leave the var
     // alone so cc-rs's own discovery still works.
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::remove("SOLDR_TEST_FAKE_CC");
+    let _g = EnvGuard::remove(soldr_core::core::EnvKey::SoldrTestFakeCc);
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, false);
     assert!(wrapped.is_none());
@@ -180,7 +157,7 @@ fn set_var_with_synthesize_disabled_still_wraps() {
     // InjectExistingOnly: explicit user value gets wrapped regardless
     // of the synthesize flag — that's the whole point of the mode.
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set("SOLDR_TEST_FAKE_CC", "clang");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrTestFakeCc, "clang");
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env("SOLDR_TEST_FAKE_CC", "cc", &wrapper, false).unwrap();
     assert_eq!(wrapped, expect_wrapped("/tmp/zccache", "clang"));
@@ -209,7 +186,8 @@ fn musl_targets_default_to_musl_compilers() {
 #[test]
 fn wraps_musl_target_default_with_musl_gcc() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::remove("CC_x86_64_unknown_linux_musl");
+    let _g =
+        EnvGuard::remove(soldr_core::core::EnvFamily::Cc.with_segment("x86_64_unknown_linux_musl"));
     let wrapper = OsString::from("/tmp/zccache");
     let wrapped = wrap_compiler_env(
         "CC_x86_64_unknown_linux_musl",
@@ -228,7 +206,7 @@ fn wraps_musl_target_default_with_musl_gcc() {
 #[test]
 fn decision_respects_user_opt_out() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set(NATIVE_CACHE_ENV_VAR, "0");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrNativeCache, "0");
     // User opt-out wins on every platform — the env-var check runs
     // before the platform branch in `native_cache_decision`.
     assert_eq!(native_cache_decision(), NativeCacheDecision::UserDisabled);
@@ -237,7 +215,7 @@ fn decision_respects_user_opt_out() {
 #[test]
 fn decision_default_on_for_non_windows_when_env_unset() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::remove(NATIVE_CACHE_ENV_VAR);
+    let _g = EnvGuard::remove(soldr_core::core::EnvKey::SoldrNativeCache);
     let decision = native_cache_decision();
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         assert_eq!(decision, NativeCacheDecision::InjectExistingOnly);
@@ -249,7 +227,7 @@ fn decision_default_on_for_non_windows_when_env_unset() {
 #[test]
 fn decision_truthy_env_value_keeps_default_on() {
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set(NATIVE_CACHE_ENV_VAR, "1");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrNativeCache, "1");
     let decision = native_cache_decision();
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         assert_eq!(decision, NativeCacheDecision::InjectExistingOnly);
@@ -268,10 +246,10 @@ fn inject_sets_cc_cxx_and_known_wrapper_when_default_on() {
         return;
     }
     let _lock = ENV_LOCK.lock().unwrap();
-    let _gn = EnvGuard::remove(NATIVE_CACHE_ENV_VAR);
-    let _gcc = EnvGuard::remove("CC");
-    let _gcxx = EnvGuard::remove("CXX");
-    let _gkw = EnvGuard::remove(CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR);
+    let _gn = EnvGuard::remove(soldr_core::core::EnvKey::SoldrNativeCache);
+    let _gcc = EnvGuard::remove(soldr_core::core::EnvKey::Cc);
+    let _gcxx = EnvGuard::remove(soldr_core::core::EnvKey::Cxx);
+    let _gkw = EnvGuard::remove(soldr_core::core::EnvKey::CcKnownWrapperCustom);
 
     let wrapper = std::path::PathBuf::from("/tmp/zccache");
     let mut cmd = std::process::Command::new("echo");
@@ -292,7 +270,7 @@ fn inject_no_op_when_user_disabled() {
         return;
     }
     let _lock = ENV_LOCK.lock().unwrap();
-    let _g = EnvGuard::set(NATIVE_CACHE_ENV_VAR, "0");
+    let _g = EnvGuard::set(soldr_core::core::EnvKey::SoldrNativeCache, "0");
 
     let wrapper = std::path::PathBuf::from("/tmp/zccache");
     let mut cmd = std::process::Command::new("echo");
@@ -307,13 +285,13 @@ fn inject_wraps_target_specific_when_user_set_them() {
         return;
     }
     let _lock = ENV_LOCK.lock().unwrap();
-    let _gn = EnvGuard::remove(NATIVE_CACHE_ENV_VAR);
+    let _gn = EnvGuard::remove(soldr_core::core::EnvKey::SoldrNativeCache);
     let triple = "x86_64-unknown-linux-gnu";
-    let snake = triple.replace('-', "_");
-    let cc_var: &'static str = Box::leak(format!("CC_{snake}").into_boxed_str());
-    let cxx_var: &'static str = Box::leak(format!("CXX_{snake}").into_boxed_str());
-    let _gcc = EnvGuard::set(cc_var, "clang");
-    let _gcxx = EnvGuard::set(cxx_var, "clang++");
+    let cc_key = soldr_core::core::EnvFamily::Cc.target_underscored(triple);
+    let cxx_key = soldr_core::core::EnvFamily::Cxx.target_underscored(triple);
+    let (cc_var, cxx_var) = (cc_key.name(), cxx_key.name());
+    let _gcc = EnvGuard::set(&cc_key, "clang");
+    let _gcxx = EnvGuard::set(&cxx_key, "clang++");
     // Make sure the function reads them as set.
     let wrapper = OsString::from("/tmp/zccache");
     let cc_wrapped = wrap_compiler_env(cc_var, "cc", &wrapper, true).unwrap();
@@ -326,11 +304,11 @@ fn inject_wraps_target_specific_when_user_set_them() {
 fn target_wrapper_mirrors_snake_env_to_cc_rs_dash_key() {
     let _lock = ENV_LOCK.lock().unwrap();
     let triple = "x86_64-apple-darwin";
-    let dashed: &'static str = Box::leak(format!("CC_{triple}").into_boxed_str());
-    let snake: &'static str =
-        Box::leak(format!("CC_{}", triple.replace('-', "_")).into_boxed_str());
-    let _gd = EnvGuard::remove(dashed);
-    let _gs = EnvGuard::set(snake, "clang --target=x86_64-apple-darwin");
+    let dashed_key = soldr_core::core::EnvFamily::Cc.target(triple);
+    let snake_key = soldr_core::core::EnvFamily::Cc.target_underscored(triple);
+    let (dashed, snake) = (dashed_key.name(), snake_key.name());
+    let _gd = EnvGuard::remove(&dashed_key);
+    let _gs = EnvGuard::set(&snake_key, "clang --target=x86_64-apple-darwin");
 
     let mut cmd = std::process::Command::new("echo");
     let wrapper = OsString::from("/tmp/zccache");
@@ -350,11 +328,11 @@ fn target_wrapper_mirrors_snake_env_to_cc_rs_dash_key() {
 fn target_wrapper_honors_command_level_snake_override() {
     let _lock = ENV_LOCK.lock().unwrap();
     let triple = "aarch64-pc-windows-msvc";
-    let dashed: &'static str = Box::leak(format!("CC_{triple}").into_boxed_str());
-    let snake: &'static str =
-        Box::leak(format!("CC_{}", triple.replace('-', "_")).into_boxed_str());
-    let _gd = EnvGuard::remove(dashed);
-    let _gs = EnvGuard::remove(snake);
+    let dashed_key = soldr_core::core::EnvFamily::Cc.target(triple);
+    let snake_key = soldr_core::core::EnvFamily::Cc.target_underscored(triple);
+    let (dashed, snake) = (dashed_key.name(), snake_key.name());
+    let _gd = EnvGuard::remove(&dashed_key);
+    let _gs = EnvGuard::remove(&snake_key);
 
     let mut cmd = std::process::Command::new("echo");
     cmd.env(snake, "clang-cl");
@@ -382,10 +360,10 @@ fn inject_uses_shim_wrapper_and_absolute_compiler() {
     }
     use std::ffi::OsStr;
     let _lock = ENV_LOCK.lock().unwrap();
-    let _gn = EnvGuard::remove(NATIVE_CACHE_ENV_VAR);
-    let _gcc = EnvGuard::remove("CC");
-    let _gcxx = EnvGuard::remove("CXX");
-    let _gkw = EnvGuard::remove(CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR);
+    let _gn = EnvGuard::remove(soldr_core::core::EnvKey::SoldrNativeCache);
+    let _gcc = EnvGuard::remove(soldr_core::core::EnvKey::Cc);
+    let _gcxx = EnvGuard::remove(soldr_core::core::EnvKey::Cxx);
+    let _gkw = EnvGuard::remove(soldr_core::core::EnvKey::CcKnownWrapperCustom);
 
     // The shim must exist for `inject_native_cache_env` to inject
     // (soldr#1377): the precheck now falls back cleanly when the shim

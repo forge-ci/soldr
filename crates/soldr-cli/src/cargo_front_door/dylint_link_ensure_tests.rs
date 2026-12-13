@@ -76,9 +76,10 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let _toolchain_env = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _force_managed =
+        EnvVarGuard::remove(crate::core::EnvKey::SoldrForceManagedCargoSubcommands);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     write_lint_crate_config(&project);
@@ -88,8 +89,11 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
     // shape from the issue (no setup-soldr-exported tool dirs).
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set("PATH", &bare);
-    let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let _cargo_home = EnvVarGuard::set(
+        crate::core::EnvKey::CargoHome,
+        tmp.path().join("cargo-home"),
+    );
     let _cwd = crate::CwdGuard::enter(&project);
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
@@ -123,9 +127,10 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let _toolchain_env = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _force_managed =
+        EnvVarGuard::remove(crate::core::EnvKey::SoldrForceManagedCargoSubcommands);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(project.join(".cargo")).expect("mkdir .cargo");
@@ -138,8 +143,11 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
     seed_cached_dylint_link(&paths);
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set("PATH", &bare);
-    let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let _cargo_home = EnvVarGuard::set(
+        crate::core::EnvKey::CargoHome,
+        tmp.path().join("cargo-home"),
+    );
     let _cwd = crate::CwdGuard::enter(&project);
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
@@ -166,9 +174,10 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let _toolchain_env = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _force_managed =
+        EnvVarGuard::remove(crate::core::EnvKey::SoldrForceManagedCargoSubcommands);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(project.join(".cargo")).expect("mkdir .cargo");
@@ -181,8 +190,11 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
     seed_cached_dylint_link(&paths);
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set("PATH", &bare);
-    let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let _cargo_home = EnvVarGuard::set(
+        crate::core::EnvKey::CargoHome,
+        tmp.path().join("cargo-home"),
+    );
     let _cwd = crate::CwdGuard::enter(&project);
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
@@ -209,9 +221,10 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let _toolchain_env = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _force_managed =
+        EnvVarGuard::remove(crate::core::EnvKey::SoldrForceManagedCargoSubcommands);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     write_lint_crate_config(&project);
@@ -222,8 +235,11 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
     let fake = with_tool.join("dylint-link");
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").expect("write fake dylint-link");
     crate::platform::fs::permissions::make_executable(&fake).expect("chmod fake dylint-link");
-    let _path = EnvVarGuard::set("PATH", &with_tool);
-    let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &with_tool);
+    let _cargo_home = EnvVarGuard::set(
+        crate::core::EnvKey::CargoHome,
+        tmp.path().join("cargo-home"),
+    );
     let _cwd = crate::CwdGuard::enter(&project);
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
@@ -252,9 +268,10 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
         return;
     }
     let _lock = ENV_LOCK.lock();
-    let _toolchain_env = EnvVarGuard::remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _force_managed = EnvVarGuard::remove(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let _toolchain_env = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _force_managed =
+        EnvVarGuard::remove(crate::core::EnvKey::SoldrForceManagedCargoSubcommands);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).expect("mkdir project");
@@ -272,8 +289,11 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
     )
     .expect("write fake cargo-dylint");
     crate::platform::fs::permissions::make_executable(&fake).expect("chmod fake cargo-dylint");
-    let _path = EnvVarGuard::set("PATH", &with_cargo_dylint);
-    let _cargo_home = EnvVarGuard::set("CARGO_HOME", tmp.path().join("cargo-home"));
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &with_cargo_dylint);
+    let _cargo_home = EnvVarGuard::set(
+        crate::core::EnvKey::CargoHome,
+        tmp.path().join("cargo-home"),
+    );
     let _cwd = crate::CwdGuard::enter(&project);
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()

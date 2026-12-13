@@ -7,10 +7,10 @@ fn disabled_values_are_recognized() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for value in ["0", "false", "no", "off", "", "  "] {
-        let _guard = crate::EnvVarGuard::set(DEBUG_TRACE_ENV_VAR, value);
+        let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDebugTrace, value);
         assert!(!enabled(), "{value:?} must not enable tracing");
     }
-    let _guard = crate::EnvVarGuard::remove(DEBUG_TRACE_ENV_VAR);
+    let _guard = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDebugTrace);
     assert!(!enabled(), "unset must not enable tracing");
 }
 
@@ -20,7 +20,7 @@ fn truthy_values_enable_tracing() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for value in ["1", "true", "on", "yes"] {
-        let _guard = crate::EnvVarGuard::set(DEBUG_TRACE_ENV_VAR, value);
+        let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDebugTrace, value);
         assert!(enabled(), "{value:?} must enable tracing");
     }
 }
@@ -51,7 +51,7 @@ fn spawn_traced_without_the_flag_only_spawns() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _guard = crate::EnvVarGuard::remove(DEBUG_TRACE_ENV_VAR);
+    let _guard = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDebugTrace);
     let mut command =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             let mut command = std::process::Command::new("cmd");
@@ -85,7 +85,7 @@ fn observed_spawn_round_trips_non_unicode_argv() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _guard = crate::EnvVarGuard::set(DEBUG_TRACE_ENV_VAR, "1");
+    let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDebugTrace, "1");
 
     let dir = std::env::temp_dir().join(format!(
         "non-unicode-argv-{}-{:?}",
@@ -154,7 +154,7 @@ fn observed_spawn_round_trips_non_unicode_env() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _guard = crate::EnvVarGuard::set(DEBUG_TRACE_ENV_VAR, "1");
+    let _guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDebugTrace, "1");
 
     let dir = std::env::temp_dir().join(format!(
         "non-unicode-env-{}-{:?}",

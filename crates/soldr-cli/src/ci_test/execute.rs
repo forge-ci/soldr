@@ -5,6 +5,7 @@ use super::execute_report::{
 use super::model::{CiTestPlan, Stage};
 use super::nextest_resident_lease;
 use crate::core::CommandEnvExt as _;
+use crate::core::CommandTargetEnvExt as _;
 use crate::core::SoldrError;
 
 #[path = "execute_branches.rs"]
@@ -876,8 +877,10 @@ fn configure_nextest_test_cargo_runner(
             runner.display()
         )));
     }
-    let target = host_triple.to_ascii_uppercase().replace('-', "_");
-    command.env(format!("CARGO_TARGET_{target}_RUNNER"), runner);
+    command.env_target(
+        &crate::core::EnvFamily::CargoTargetRunner.target(host_triple),
+        runner,
+    );
     Ok(())
 }
 

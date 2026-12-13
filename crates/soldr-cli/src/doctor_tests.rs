@@ -10,28 +10,7 @@ use std::sync::Mutex;
 /// `core::toolchain_resolve`).
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-/// RAII env-var override that restores the previous value on drop.
-struct EnvGuard {
-    key: &'static str,
-    prior: Option<std::ffi::OsString>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &std::ffi::OsStr) -> Self {
-        let prior = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, prior }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        match self.prior.take() {
-            Some(v) => std::env::set_var(self.key, v),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
+type EnvGuard = soldr_core::test_util::ScopedEnv;
 
 // soldr#1467: a stale per-launch daemon copy under
 // `<root>/<version>/runtime-binaries/` is reported; unrelated files
@@ -77,7 +56,10 @@ fn stale_runtime_binaries_env_seam_overrides_root() {
     let daemon_copy = rb.join("zccache-daemon.772359644.exe");
     std::fs::write(&daemon_copy, b"stub").expect("write daemon copy");
 
-    let _guard = EnvGuard::set(SOLDR_TEST_ZCCACHE_SCAN_ROOT_ENV, root.path().as_os_str());
+    let _guard = EnvGuard::set(
+        crate::core::EnvKey::SoldrTestZccacheScanRoot,
+        root.path().as_os_str(),
+    );
     assert_eq!(
         scan_stale_runtime_binaries(),
         vec![daemon_copy.display().to_string()]
@@ -97,7 +79,10 @@ fn process_list_seam_reports_daemon_rows() {
     )
     .expect("write process list");
 
-    let _guard = EnvGuard::set(SOLDR_TEST_PROCESS_LIST_FILE_ENV, list.as_os_str());
+    let _guard = EnvGuard::set(
+        crate::core::EnvKey::SoldrTestProcessListFile,
+        list.as_os_str(),
+    );
     assert_eq!(
         scan_standalone_daemon_processes(),
         vec![
@@ -116,8 +101,14 @@ fn standalone_zccache_probe_clean_baseline_is_empty() {
     let list = root.path().join("procs.txt");
     std::fs::write(&list, "").expect("write empty process list");
 
-    let _root_guard = EnvGuard::set(SOLDR_TEST_ZCCACHE_SCAN_ROOT_ENV, root.path().as_os_str());
-    let _list_guard = EnvGuard::set(SOLDR_TEST_PROCESS_LIST_FILE_ENV, list.as_os_str());
+    let _root_guard = EnvGuard::set(
+        crate::core::EnvKey::SoldrTestZccacheScanRoot,
+        root.path().as_os_str(),
+    );
+    let _list_guard = EnvGuard::set(
+        crate::core::EnvKey::SoldrTestProcessListFile,
+        list.as_os_str(),
+    );
     assert!(scan_stale_runtime_binaries().is_empty());
     assert!(scan_standalone_daemon_processes().is_empty());
 }

@@ -320,7 +320,9 @@ mod tests {
         prefixed
             .into_iter()
             .chain(CALLER_OWNED_SUFFIXES)
-            .map(EnvVarGuard::remove)
+            .map(|name| {
+                EnvVarGuard::remove(crate::core::EnvName::parse(name).expect("openssl-sys input"))
+            })
             .collect()
     }
 
@@ -396,7 +398,7 @@ mod tests {
         let _lock = TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
+        let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
         let _inputs = clear_openssl_inputs(MSVC_INPUTS);
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
@@ -463,7 +465,7 @@ mod tests {
         let _lock = TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
+        let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
         let _inputs = clear_openssl_inputs([
             "AARCH64_PC_WINDOWS_MSVC_OPENSSL_DIR",
             "AARCH64_PC_WINDOWS_MSVC_OPENSSL_LIB_DIR",
@@ -500,7 +502,7 @@ mod tests {
         let _lock = TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
+        let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
         let _inputs = clear_openssl_inputs(MSVC_INPUTS);
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
@@ -509,7 +511,10 @@ mod tests {
         let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         for key in ["OPENSSL_DIR", "X86_64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR"] {
-            let _caller = EnvVarGuard::set(key, "/opt/caller-openssl");
+            let _caller = EnvVarGuard::set(
+                crate::core::EnvName::parse(key).expect("openssl-sys input"),
+                "/opt/caller-openssl",
+            );
             let mut prep = BlessedPrep::default();
             runtime.block_on(inject_for_provider(&paths, MSVC, &provider, &mut prep));
             assert!(prep.env.is_empty(), "{key} must suppress: {:?}", prep.env);
@@ -522,8 +527,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let triple = "x86_64-unknown-linux-gnu";
-        let _no_network = EnvVarGuard::set("SOLDR_TEST_NO_NETWORK", "1");
-        let _cmake = EnvVarGuard::set(super::super::USE_SYSTEM_CMAKE_ENV_VAR, "1");
+        let _no_network = EnvVarGuard::set(crate::core::EnvKey::SoldrTestNoNetwork, "1");
+        let _cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
         let _inputs = clear_openssl_inputs([
             "X86_64_UNKNOWN_LINUX_GNU_OPENSSL_DIR",
             "X86_64_UNKNOWN_LINUX_GNU_OPENSSL_LIB_DIR",
@@ -545,7 +550,7 @@ mod tests {
         let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         let prep = {
-            let _opt_out = EnvVarGuard::remove(super::super::USE_LEGACY_VENDORED_SYS_ENV_VAR);
+            let _opt_out = EnvVarGuard::remove(crate::core::EnvKey::SoldrUseLegacyVendoredSys);
             runtime
                 .block_on(super::super::prepare(&paths, triple, &[]))
                 .expect("prepare")
@@ -575,7 +580,7 @@ mod tests {
         );
 
         let opted_out = {
-            let _opt_out = EnvVarGuard::set(super::super::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
+            let _opt_out = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
             runtime
                 .block_on(super::super::prepare(&paths, triple, &[]))
                 .expect("prepare")

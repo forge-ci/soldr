@@ -94,16 +94,16 @@ fn dylint_child_runs_under_the_home_its_targets_are_provisioned_in() {
     // `~/.rustup`. Run from the fixture root, which has no such ancestor.
     let _cwd = crate::CwdGuard::enter(fixture._root.path());
     let _root = EnvVarGuard::set(
-        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        crate::core::EnvKey::SoldrCacheDir,
         fixture.managed_rustup.parent().expect("soldr root"),
     );
     // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
     let _managed = EnvVarGuard::set(
-        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        crate::core::EnvKey::SoldrRustupHome,
         &fixture.managed_rustup,
     );
-    let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
-    let _driver = EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
+    let _driver = EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
 
     let provisioned = crate::dylint_rustup_home::dylint_rustup_home().expect("Dylint home");
     assert_eq!(provisioned, fixture.managed_rustup);
@@ -139,15 +139,15 @@ fn ordinary_cargo_child_keeps_the_callers_homes() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fixture = fixture();
     let _root = EnvVarGuard::set(
-        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        crate::core::EnvKey::SoldrCacheDir,
         fixture.managed_rustup.parent().expect("soldr root"),
     );
     // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
     let _managed = EnvVarGuard::set(
-        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        crate::core::EnvKey::SoldrRustupHome,
         &fixture.managed_rustup,
     );
-    let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
+    let _home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
 
     // soldr#1799/#1768: a host Cargo outside Dylint scope never inherits the
     // default-less managed home. It keeps the caller's homes, which
@@ -170,16 +170,16 @@ fn an_explicit_caller_home_is_the_dylint_home() {
     let caller = fixture.managed_rustup.with_file_name("caller-rustup");
     std::fs::create_dir_all(&caller).expect("caller rustup home");
     let _root = EnvVarGuard::set(
-        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        crate::core::EnvKey::SoldrCacheDir,
         fixture.managed_rustup.parent().expect("soldr root"),
     );
     // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
     let _managed = EnvVarGuard::set(
-        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        crate::core::EnvKey::SoldrRustupHome,
         &fixture.managed_rustup,
     );
-    let _home = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &caller);
-    let _driver = EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _home = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &caller);
+    let _driver = EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
 
     assert_eq!(
         crate::dylint_rustup_home::dylint_rustup_home().expect("Dylint home"),

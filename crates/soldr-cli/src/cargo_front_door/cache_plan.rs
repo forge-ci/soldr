@@ -251,34 +251,7 @@ mod tests {
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct EnvGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            if let Some(value) = &self.previous {
-                std::env::set_var(self.key, value);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
+    type EnvGuard = soldr_core::test_util::ScopedEnv;
 
     fn command_env_override(
         command: &std::process::Command,
@@ -320,7 +293,7 @@ mod tests {
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _native = EnvGuard::set(native_cc::NATIVE_CACHE_ENV_VAR, "0");
+        let _native = EnvGuard::set(crate::core::EnvKey::SoldrNativeCache, "0");
         let mut command = std::process::Command::new("cargo");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,
@@ -377,9 +350,9 @@ mod tests {
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _native = EnvGuard::set(native_cc::NATIVE_CACHE_ENV_VAR, "0");
-        let _cc = EnvGuard::remove("CC");
-        let _cxx = EnvGuard::remove("CXX");
+        let _native = EnvGuard::set(crate::core::EnvKey::SoldrNativeCache, "0");
+        let _cc = EnvGuard::remove(crate::core::EnvKey::Cc);
+        let _cxx = EnvGuard::remove(crate::core::EnvKey::Cxx);
         let mut command = std::process::Command::new("cargo");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,
@@ -398,10 +371,13 @@ mod tests {
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _native = EnvGuard::set(native_cc::NATIVE_CACHE_ENV_VAR, "0");
-        let _cc = EnvGuard::set("CC_x86_64_pc_windows_gnu", "C:\\soldr\\mingw\\bin\\gcc.exe");
+        let _native = EnvGuard::set(crate::core::EnvKey::SoldrNativeCache, "0");
+        let _cc = EnvGuard::set(
+            crate::core::EnvFamily::Cc.with_segment("x86_64_pc_windows_gnu"),
+            "C:\\soldr\\mingw\\bin\\gcc.exe",
+        );
         let _cxx = EnvGuard::set(
-            "CXX_x86_64_pc_windows_gnu",
+            crate::core::EnvFamily::Cxx.with_segment("x86_64_pc_windows_gnu"),
             "C:\\soldr\\mingw\\bin\\g++.exe",
         );
         let mut command = std::process::Command::new("cargo");
@@ -504,9 +480,12 @@ mod tests {
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _cc = EnvGuard::set("CC_x86_64_pc_windows_gnu", "C:\\soldr\\mingw\\bin\\gcc.exe");
+        let _cc = EnvGuard::set(
+            crate::core::EnvFamily::Cc.with_segment("x86_64_pc_windows_gnu"),
+            "C:\\soldr\\mingw\\bin\\gcc.exe",
+        );
         let _cxx = EnvGuard::set(
-            "CXX_x86_64_pc_windows_gnu",
+            crate::core::EnvFamily::Cxx.with_segment("x86_64_pc_windows_gnu"),
             "C:\\soldr\\mingw\\bin\\g++.exe",
         );
         let mut command = std::process::Command::new("cargo");
