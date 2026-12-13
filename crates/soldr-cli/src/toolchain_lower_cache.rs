@@ -26,7 +26,7 @@ pub(crate) fn prepare(
     ) else {
         return Ok(None);
     };
-    if home != paths.root.join("rustup") {
+    if home != paths.managed_rustup_home() {
         return Ok(None);
     }
     let host = crate::fetch::rustup_init::rustup_init_host_triple()?;

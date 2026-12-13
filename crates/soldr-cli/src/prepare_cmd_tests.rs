@@ -509,9 +509,10 @@ fn rustup_add_target_uses_soldr_managed_rustup_state() {
     assert!(
         body.contains(&format!(
             "RUSTUP_HOME={}",
-            crate::fetch::managed_rustup_home(&SoldrPaths::with_root(soldr_root)).display()
+            tmp.path().join("no-user-home/.soldr/rustup").display()
         )),
-        "fake rustup should receive managed RUSTUP_HOME, got: {body}"
+        "soldr#4850: the managed RUSTUP_HOME is the shared ~/.soldr/rustup, not \
+         <SOLDR_CACHE_DIR>/rustup, got: {body}"
     );
 
     let explicit_cargo = tmp.path().join("action-cargo");

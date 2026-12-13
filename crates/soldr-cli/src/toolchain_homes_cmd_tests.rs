@@ -37,6 +37,7 @@ fn json_fields_are_pinned() {
             "dist_server",
             "errors",
             "lower",
+            "managed_rustup_home",
             "rustup_install",
             "rustup_search",
             "schema_version",
@@ -45,6 +46,7 @@ fn json_fields_are_pinned() {
             "warnings",
         ]
     );
+    assert_eq!(value["managed_rustup_home"], "root");
     assert_eq!(value["schema_version"], 1);
     assert_eq!(value["command"], "homes");
     let home = value["rustup_install"].as_object().unwrap();

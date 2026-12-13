@@ -1189,9 +1189,16 @@ def scope_version(env: Mapping[str, str], workspace: Path) -> None:
     slot = re.sub(r"[^A-Za-z0-9._-]", "_", env.get("RUNNER_NAME", "")) or "local"
     scoped = root / f"soldr-v{version}-{slot}"
     scoped.mkdir(parents=True, exist_ok=True)
+    entries = [EnvEntry("SOLDR_CACHE_DIR", str(scoped))]
+    # soldr#4850: the rustup home sits above the per-version subroot, so every
+    # soldr version and runner slot on the node reuses one set of installed
+    # toolchains (installs are serialized by the home lock). A caller's own
+    # SOLDR_RUSTUP_HOME is left alone.
+    if not env.get("SOLDR_RUSTUP_HOME"):
+        entries.append(EnvEntry("SOLDR_RUSTUP_HOME", str(root / "rustup")))
     output = env.get("GITHUB_ENV")
     if output:
-        _write_kv_file(Path(output), (EnvEntry("SOLDR_CACHE_DIR", str(scoped)),))
+        _write_kv_file(Path(output), tuple(entries))
     print(f"forge_env: SOLDR_CACHE_DIR scoped to {scoped}")
 
 

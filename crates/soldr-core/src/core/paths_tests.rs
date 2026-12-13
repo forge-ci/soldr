@@ -781,3 +781,82 @@ fn prune_config_defaults_and_custom_values_parse() {
     assert!(!custom.prune.enabled);
     assert_eq!(custom.prune.idle_secs, 1800);
 }
+
+/// soldr#4850: two different `SOLDR_CACHE_DIR` roots resolve one managed
+/// rustup home, so the second installs nothing. Before, each root had its
+/// own `<root>/rustup` and downloaded every toolchain again.
+#[test]
+fn private_roots_share_one_managed_rustup_home() {
+    let home = PathBuf::from("/home/user/.soldr");
+    let resolve = |root: &str| {
+        SoldrPaths::from_env_root_and_home_with_store(
+            Some(PathBuf::from(root)),
+            Ok(home.clone()),
+            None,
+        )
+        .unwrap()
+    };
+    let (a, b) = (resolve("/scratch/root-a"), resolve("/scratch/root-b"));
+    assert_ne!(a.root, b.root);
+    assert_eq!(a.managed_rustup_home(), home.join("rustup"));
+    assert_eq!(a.managed_rustup_home(), b.managed_rustup_home());
+    assert_eq!(a.rustup_home_anchor(), RustupHomeAnchor::Shared);
+    // The cargo home still follows the root.
+    assert_eq!(
+        a.managed_cargo_home(),
+        PathBuf::from("/scratch/root-a/cargo")
+    );
+
+    // `SOLDR_RUSTUP_HOME` wins; an empty value means unset.
+    let explicit =
+        resolve("/scratch/root-a").with_rustup_home_env(Some(OsStr::new("/fleet/rustup")), None);
+    assert_eq!(
+        explicit.managed_rustup_home(),
+        PathBuf::from("/fleet/rustup")
+    );
+    assert_eq!(explicit.rustup_home_anchor(), RustupHomeAnchor::Override);
+    let empty = resolve("/scratch/root-a").with_rustup_home_env(Some(OsStr::new("")), None);
+    assert_eq!(empty.rustup_home_anchor(), RustupHomeAnchor::Shared);
+
+    // A lower-backed run keeps a private home: its toolchain links are per root.
+    let lower = resolve("/scratch/root-a").with_rustup_home_env(None, Some(OsStr::new("/lower")));
+    assert_eq!(
+        lower.managed_rustup_home(),
+        PathBuf::from("/scratch/root-a/rustup")
+    );
+    assert_eq!(lower.rustup_home_anchor(), RustupHomeAnchor::Root);
+}
+
+/// soldr#4850: isolated instances never resolve the shared home, with or
+/// without the override. Tests and scopes must not touch `~/.soldr/rustup`.
+#[test]
+fn synthetic_and_scoped_roots_keep_a_private_rustup_home() {
+    let synthetic = SoldrPaths::with_root(PathBuf::from("/tmp/synthetic"));
+    assert_eq!(
+        synthetic.managed_rustup_home(),
+        PathBuf::from("/tmp/synthetic/rustup")
+    );
+    assert_eq!(synthetic.rustup_home_anchor(), RustupHomeAnchor::Root);
+
+    let scope = crate::core::scope::ScopeId::sanitize("job-1").unwrap();
+    let base = SoldrPaths::from_env_root_and_home_with_store(
+        Some(PathBuf::from("/scratch/root-a")),
+        Ok(PathBuf::from("/home/user/.soldr")),
+        None,
+    )
+    .unwrap();
+    let scoped = base
+        .scoped(&scope)
+        .with_rustup_home_env(Some(OsStr::new("/fleet/rustup")), None);
+    assert_eq!(scoped.managed_rustup_home(), scoped.root.join("rustup"));
+    assert_eq!(scoped.rustup_home_anchor(), RustupHomeAnchor::Root);
+
+    // No home directory: fall back to the root.
+    let homeless = SoldrPaths::from_env_root_and_home_with_store(
+        Some(PathBuf::from("/scratch/root-a")),
+        Err(SoldrError::NoHomeDir),
+        None,
+    )
+    .unwrap();
+    assert_eq!(homeless.rustup_home_anchor(), RustupHomeAnchor::Root);
+}
