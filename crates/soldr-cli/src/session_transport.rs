@@ -529,7 +529,7 @@ where
         stream,
         expected_request_id,
         deadlines,
-        soldr_platform::host::pressure::PressureSampler::sample_memory_pressure,
+        crate::broker_deadlines::PressureReading::sample,
     )
     .await
 }
@@ -539,7 +539,7 @@ async fn read_negotiated_with_pressure<S>(
     stream: &mut S,
     expected_request_id: u64,
     deadlines: crate::broker_deadlines::BrokerDeadlines,
-    memory_pressure: impl Fn() -> Option<soldr_platform::host::pressure::Pressure>,
+    pressure: impl Fn() -> crate::broker_deadlines::PressureReading,
 ) -> io::Result<ReadyRoute>
 where
     S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
@@ -732,7 +732,7 @@ where
                     .then(|| {
                         crate::broker_deadlines::stretch_first_response(
                             &deadlines,
-                            memory_pressure(),
+                            pressure(),
                             &context(),
                         )
                     })

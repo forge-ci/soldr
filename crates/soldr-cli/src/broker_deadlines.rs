@@ -24,10 +24,11 @@ const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= 4_000);
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= DEFAULT_PROGRESS_SILENCE_MS);
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS < DEFAULT_ROUTE_CEILING_MS);
 
-/// soldr#4902: while the kernel throttles the broker's cgroup
-/// (`memory.high`), it cannot write its first progress frame, so a silent
-/// broker under memory pressure is slow, not hung. The first-response deadline
-/// is stretched to this once, still inside the route ceiling.
+/// soldr#4902: a broker whose cgroup the kernel is throttling (`memory.high`,
+/// or CFS quota exhaustion on a CPU-starved job container) cannot write its
+/// first progress frame, so a silent broker under memory or CPU pressure is
+/// slow, not hung. The first-response deadline is stretched to this once,
+/// still inside the route ceiling.
 const PRESSURE_FIRST_RESPONSE_MS: u64 = 60_000;
 
 /// Memory PSI at or above these (`some`, `full` avg10) matches the adaptive
@@ -35,31 +36,71 @@ const PRESSURE_FIRST_RESPONSE_MS: u64 = 60_000;
 const MEMORY_PSI_SOME: f64 = 4.0;
 const MEMORY_PSI_FULL: f64 = 1.0;
 
-/// The longer first-response budget to grant a silent broker, if memory
+/// CPU PSI that explains a silent broker. Lower than admission's shrink
+/// threshold (30/3): this only buys a hung broker more waiting, it never
+/// admits more work. A 7-CPU job container throttled in 24% of periods
+/// (soldr CI-full 49145981873) is the case it exists for.
+const CPU_PSI_SOME: f64 = 15.0;
+const CPU_PSI_FULL: f64 = 3.0;
+
+type Psi = soldr_platform::host::pressure::Pressure;
+
+/// What the client saw of its own cgroup (falling back to the host) when the
+/// first-response deadline expired.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PressureReading {
+    pub(crate) memory: Option<Psi>,
+    pub(crate) cpu: Option<Psi>,
+}
+
+impl PressureReading {
+    pub(crate) fn sample() -> Self {
+        use soldr_platform::host::pressure::PressureSampler;
+        Self {
+            memory: PressureSampler::sample_memory_pressure(),
+            cpu: PressureSampler::sample_cpu_pressure(),
+        }
+    }
+
+    /// The pressure that explains the silence, memory first.
+    fn explaining(self) -> Option<(&'static str, Psi)> {
+        self.memory
+            .filter(|psi| psi.at_least(MEMORY_PSI_SOME, MEMORY_PSI_FULL))
+            .map(|psi| ("memory", psi))
+            .or_else(|| {
+                self.cpu
+                    .filter(|psi| psi.at_least(CPU_PSI_SOME, CPU_PSI_FULL))
+                    .map(|psi| ("CPU", psi))
+            })
+    }
+}
+
+/// The longer first-response budget to grant a silent broker, if memory or CPU
 /// pressure explains the silence. `None` keeps the plain deadline.
 pub(crate) fn pressure_first_response(
     deadlines: &BrokerDeadlines,
-    memory: Option<soldr_platform::host::pressure::Pressure>,
-) -> Option<(Duration, soldr_platform::host::pressure::Pressure)> {
-    let memory = memory.filter(|psi| psi.at_least(MEMORY_PSI_SOME, MEMORY_PSI_FULL))?;
+    reading: PressureReading,
+) -> Option<(Duration, &'static str, Psi)> {
+    let (kind, psi) = reading.explaining()?;
     let extended = Duration::from_millis(PRESSURE_FIRST_RESPONSE_MS).min(
         deadlines
             .route_ceiling
             .saturating_sub(Duration::from_millis(1)),
     );
-    (extended > deadlines.first_response).then_some((extended, memory))
+    (extended > deadlines.first_response).then_some((extended, kind, psi))
 }
 
-/// Stretch a silent broker's first-response deadline under memory pressure and
-/// log why (once: the caller only asks while the plain deadline is in force).
+/// Stretch a silent broker's first-response deadline under memory or CPU
+/// pressure and log why (once: the caller only asks while the plain deadline
+/// is in force).
 pub(crate) fn stretch_first_response(
     deadlines: &BrokerDeadlines,
-    memory: Option<soldr_platform::host::pressure::Pressure>,
+    reading: PressureReading,
     context: &str,
 ) -> Option<Duration> {
-    let (extended, psi) = pressure_first_response(deadlines, memory)?;
+    let (extended, kind, psi) = pressure_first_response(deadlines, reading)?;
     eprintln!(
-        "soldr: broker silent for {}ms under memory pressure (some={:.1} full={:.1}); extending the first-response deadline to {}ms ({context})",
+        "soldr: broker silent for {}ms under {kind} pressure (some={:.1} full={:.1}); extending the first-response deadline to {}ms ({context})",
         deadlines.first_response.as_millis(),
         psi.some,
         psi.full,
@@ -244,21 +285,49 @@ pub(crate) fn handshake_context(
 mod tests {
     use super::*;
 
-    fn psi(some: f64, full: f64) -> soldr_platform::host::pressure::Pressure {
-        soldr_platform::host::pressure::Pressure { some, full }
+    fn psi(some: f64, full: f64) -> Psi {
+        Psi { some, full }
+    }
+
+    fn memory(some: f64, full: f64) -> PressureReading {
+        PressureReading {
+            memory: Some(psi(some, full)),
+            cpu: None,
+        }
+    }
+
+    fn cpu(some: f64, full: f64) -> PressureReading {
+        PressureReading {
+            memory: None,
+            cpu: Some(psi(some, full)),
+        }
     }
 
     #[test]
-    fn memory_pressure_stretches_the_first_response_deadline_inside_the_ceiling() {
+    fn pressure_stretches_the_first_response_deadline_inside_the_ceiling() {
         let d = BrokerDeadlines::defaults();
-        for (some, full) in [(4.0, 0.0), (0.0, 1.0), (50.0, 20.0)] {
-            let (extended, seen) = pressure_first_response(&d, Some(psi(some, full))).unwrap();
+        for (reading, kind) in [
+            (memory(4.0, 0.0), "memory"),
+            (memory(0.0, 1.0), "memory"),
+            (memory(50.0, 20.0), "memory"),
+            (cpu(15.0, 0.0), "CPU"),
+            (cpu(0.0, 3.0), "CPU"),
+            (cpu(80.0, 30.0), "CPU"),
+        ] {
+            let (extended, seen_kind, _) = pressure_first_response(&d, reading).unwrap();
             assert_eq!(extended, Duration::from_secs(60));
-            assert_eq!((seen.some, seen.full), (some, full));
+            assert_eq!(seen_kind, kind);
             assert!(extended < d.route_ceiling);
         }
-        assert!(pressure_first_response(&d, Some(psi(3.9, 0.9))).is_none());
-        assert!(pressure_first_response(&d, None).is_none());
+        assert!(pressure_first_response(&d, memory(3.9, 0.9)).is_none());
+        assert!(pressure_first_response(&d, cpu(14.9, 2.9)).is_none());
+        assert!(pressure_first_response(&d, PressureReading::default()).is_none());
+        // Memory is named first when both are pressured.
+        let both = PressureReading {
+            memory: Some(psi(9.0, 0.0)),
+            cpu: Some(psi(90.0, 9.0)),
+        };
+        assert_eq!(pressure_first_response(&d, both).unwrap().1, "memory");
         // A lower route ceiling still bounds the stretch; an operator budget
         // already above it is left alone.
         let tight = BrokerDeadlines {
@@ -266,16 +335,14 @@ mod tests {
             ..d
         };
         assert_eq!(
-            pressure_first_response(&tight, Some(psi(9.0, 0.0)))
-                .unwrap()
-                .0,
+            pressure_first_response(&tight, cpu(90.0, 0.0)).unwrap().0,
             Duration::from_millis(29_999)
         );
         let generous = BrokerDeadlines {
             first_response: Duration::from_secs(90),
             ..d
         };
-        assert!(pressure_first_response(&generous, Some(psi(9.0, 0.0))).is_none());
+        assert!(pressure_first_response(&generous, cpu(90.0, 0.0)).is_none());
     }
 
     #[test]

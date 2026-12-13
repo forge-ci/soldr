@@ -94,6 +94,14 @@ impl PressureSampler {
         crate::platform_imp::host::read_memory_pressure()
     }
 
+    /// CPU PSI right now, preferring the caller's own cgroup hierarchy (where
+    /// CFS quota throttling shows up as stall time) and falling back to the
+    /// host. `None` where PSI is unavailable.
+    #[must_use]
+    pub fn sample_cpu_pressure() -> Option<Pressure> {
+        crate::platform_imp::host::read_cpu_pressure()
+    }
+
     /// Sample host utilization and pressure. The first reading sets the CPU
     /// baseline, and incomplete or unavailable readings return `None`.
     pub fn sample(&mut self) -> Option<HostPressure> {
