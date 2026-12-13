@@ -101,7 +101,7 @@ jobs:
           submodules: recursive
 
       - name: Set up Soldr for source bootstrap
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
+        uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
           toolchain: nightly-2026-08-15
           cook-delta: false
