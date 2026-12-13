@@ -514,6 +514,10 @@ fn run_porcelain_lint(
         .args(extra)
         .current_dir(&workspace)
         .env_remove("CI")
+        // The fixture runs outside CI mode, where a build volume under 5 GiB
+        // free blocks the build; a runner's small workspace pool must not
+        // decide what a lint-output test sees.
+        .env("SOLDR_TARGET_BLOCK_FREE_GB", "0")
         .env("SOLDR_PORCELAIN", "1")
         .env("SOLDR_CACHE_DIR", root.join("cache"))
         .env("CARGO_TARGET_DIR", root.join("target"))

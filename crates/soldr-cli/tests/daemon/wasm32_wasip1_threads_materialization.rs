@@ -211,18 +211,27 @@ fn assert_wasm_output(target_dir: &Path) {
         !release.join(BIN).exists(),
         "the extensionless native-output assumption must not create a sibling"
     );
-    let deps = release.join("deps");
-    for entry in fs::read_dir(&deps).expect("read Wasm deps output") {
-        let path = entry.expect("read deps entry").path();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        assert!(
-            !(path.is_file() && name.starts_with(BIN) && path.extension().is_none()),
-            "zccache must not request an extensionless Wasm dependency output: {}",
-            path.display()
-        );
+    // Cargo's classic layout keeps dependency outputs in `release/deps`; the
+    // build-dir layout keeps them under `release/build/<pkg>/<hash>/`. Scan
+    // the whole profile directory so either layout is covered.
+    let mut pending = vec![release];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).expect("read Wasm dependency output") {
+            let path = entry.expect("read dependency entry").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            assert!(
+                !(path.is_file() && name.starts_with(BIN) && path.extension().is_none()),
+                "zccache must not request an extensionless Wasm dependency output: {}",
+                path.display()
+            );
+        }
     }
 }
 
