@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn custom_wrapper_plan_sets_wrapper_and_clears_managed_zccache_env() {
         let mut command = std::process::Command::new("cargo");
-        command.env_key(crate::core::EnvKey::SoldrZccacheBin, "/old/zccache");
+        command.env(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR, "/old/zccache");
         command.env_key(
             crate::core::EnvKey::SoldrManagedZccacheCacheDir,
             "/old/cache",
@@ -453,7 +453,7 @@ mod tests {
     fn disabled_wrapper_plan_removes_wrapper_and_managed_zccache_env() {
         let mut command = std::process::Command::new("cargo");
         command.env_key(crate::core::EnvKey::RustcWrapper, "old-wrapper");
-        command.env_key(crate::core::EnvKey::SoldrZccacheBin, "/old/zccache");
+        command.env(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR, "/old/zccache");
         command.env_key(crate::core::EnvKey::ZccacheSessionId, "old-session");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,

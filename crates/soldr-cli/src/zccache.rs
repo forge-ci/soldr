@@ -475,7 +475,7 @@ impl RustcWrapperPlan {
 }
 
 fn remove_managed_zccache_env(cargo: &mut std::process::Command) {
-    cargo.env_remove_key(crate::core::EnvKey::SoldrZccacheBin);
+    cargo.env_remove(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR);
     cargo.env_remove_key(crate::core::EnvKey::SoldrManagedZccacheCacheDir);
     cargo.env_remove_key(crate::core::EnvKey::ZccacheSessionId);
 }

@@ -135,7 +135,7 @@ fn write_vendored(vendor: &Path, name: &str, lib: &str) {
     fs::write(
         dir.join("build.rs"),
         r#"fn main() {
-    let out = soldr_cli::core::EnvKey::OutDir.var().expect("cargo sets OUT_DIR");
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     std::fs::write(
         std::path::Path::new(&out).join("generated.rs"),
         "pub const GENERATED: u32 = 7;\n",

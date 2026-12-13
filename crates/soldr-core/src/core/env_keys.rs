@@ -552,8 +552,6 @@ env_keys! {
     SoldrWindowsSdkRoot = "SOLDR_WINDOWS_SDK_ROOT": Path, owned, internal, "Soldr configuration variable `SOLDR_WINDOWS_SDK_ROOT`.";
     SoldrWinvmContainer = "SOLDR_WINVM_CONTAINER": String, owned, internal, "Soldr internal variable `SOLDR_WINVM_CONTAINER` (tests and child plumbing).";
     SoldrWinvmSshKey = "SOLDR_WINVM_SSH_KEY": String, owned, internal, "Soldr internal variable `SOLDR_WINVM_SSH_KEY` (tests and child plumbing).";
-    SoldrX = "SOLDR_X": String, owned, internal, "Soldr internal variable `SOLDR_X` (tests and child plumbing).";
-    SoldrZccacheBin = "SOLDR_ZCCACHE_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_ZCCACHE_BIN` (tests and child plumbing).";
     SoldrZccacheMode = "SOLDR_ZCCACHE_MODE": Enum, owned, public, "Cache hit materialization mode (auto, link, copy, reflink).";
     SoldrZccachePrivate = "SOLDR_ZCCACHE_PRIVATE": Bool, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_PRIVATE`.";
     SoldrZccacheSessionDir = "SOLDR_ZCCACHE_SESSION_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_SESSION_DIR`.";

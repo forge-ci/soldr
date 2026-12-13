@@ -1,6 +1,6 @@
 //! soldr#3609: a `SOLDR_*` switch must be read through `crate::core::flag`.
 //!
-//! `soldr_cli::core::EnvKey::SoldrX.get_os().is_some()` turns the switch ON for `X=0` and
+//! `std::env::var_os("SOLDR_X").is_some()` turns the switch ON for `X=0` and
 //! `X=false`. The ban is on the *string-literal* spelling only: a named
 //! constant (an internal marker, or a path-valued override whose presence is
 //! the meaning) is legitimate and is what this lint steers callers toward.
