@@ -959,9 +959,12 @@ mod subcommands;
 pub use subcommands::TrimProfileArg;
 pub(crate) use subcommands::{
     CacheSnapshotArgs, CacheSnapshotSubcommand, CacheSubcommand, DaemonBuildsSubcommand,
-    DaemonSubcommand, DefenderExclusionsSubcommand, GcCargoArgs, GcListKind, GcSubcommand,
-    GcSweepArgs, GcTargetArgs, LogsSubcommand, ToolchainSubcommand,
+    DaemonSubcommand, DefenderExclusionsSubcommand, LogsSubcommand, ToolchainSubcommand,
 };
+
+#[path = "cli_args_gc.rs"]
+mod gc;
+pub(crate) use gc::{GcCargoArgs, GcListKind, GcSubcommand, GcSweepArgs, GcTargetArgs};
 
 #[cfg(test)]
 #[path = "cli_args_tests.rs"]
