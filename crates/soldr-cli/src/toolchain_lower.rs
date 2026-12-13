@@ -72,6 +72,12 @@ fn lower_toolchain_add(
 /// lower without one is not worth a failed job (or a writable copy of the whole
 /// toolchain, 2.4 GB per slot on the Dells). Anything else, and everything under
 /// `SOLDR_TOOLCHAIN_LOWER_STRICT`, still fails with the typed read-only error.
+/// `SOLDR_TOOLCHAIN_LOWER_STRICT`: a lower miss fails instead of being tolerated.
+fn lower_is_strict() -> bool {
+    std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
+        .is_ok_and(|value| crate::core::flag_value(&value))
+}
+
 const OPTIONAL_DOC_COMPONENTS: [&str; 4] = [
     "rust-docs",
     "rust-docs-json",
@@ -166,8 +172,7 @@ pub(crate) fn provision_writable_on_lower_miss(
         return Ok(());
     };
     let host = crate::pyo3_detect::host_triple();
-    let strict = std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
-        .is_ok_and(|value| crate::core::flag_value(&value));
+    let strict = lower_is_strict();
     if !detach_lower_link(home, channel, host, &lower_root, strict, what)? {
         return Ok(());
     }
@@ -280,8 +285,7 @@ fn rustup_component_add_at(
         !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
     });
     if let Some(lower_dir) = &use_lower {
-        let strict = std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
-            .is_ok_and(|value| crate::core::flag_value(&value));
+        let strict = lower_is_strict();
         if skip_optional_component_missing_from_lower(
             lower_dir,
             crate::pyo3_detect::host_triple(),
