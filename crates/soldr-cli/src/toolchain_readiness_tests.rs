@@ -207,10 +207,12 @@ fn listed_toolchain_without_channel_manifest_is_not_trusted() {
 /// soldr#4835: N concurrent provisioners of one home run rustup one at a time,
 /// install once, and never uninstall a toolchain a sibling is installing.
 /// Threads contend on the lock file exactly as separate processes do.
-#[cfg(unix)]
 #[test]
 fn concurrent_pinned_installs_are_serialized_and_install_once() {
-    use std::os::unix::fs::PermissionsExt;
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
 
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let home = temp.path().join("rustup");
@@ -246,7 +248,7 @@ fn concurrent_pinned_installs_are_serialized_and_install_once() {
     );
     let fake = temp.path().join("fake-rustup");
     std::fs::write(&fake, script).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::platform::fs::permissions::make_executable(&fake).unwrap();
     // Nextest runs each test in its own process, so this is not shared.
     std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
 
@@ -313,9 +315,12 @@ fn rustup_shaped_toolchain(home: &Path, name: &str, host: &str) -> PathBuf {
 /// soldr#4840: the half-installs that used to read as Ready are defects, and
 /// `classify_toolchain_dir` and `listed_toolchain_needs_reinstall` agree on
 /// every fixture (they used to disagree, which defeated the provision memo).
-#[cfg(unix)]
 #[test]
 fn half_installs_are_not_ready_and_the_predicates_agree() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     let host = crate::pyo3_detect::host_triple();
     let name = format!("1.50.0-{host}");
     type Damage = fn(&Path, &str);
@@ -374,9 +379,7 @@ fn half_installs_are_not_ready_and_the_predicates_agree() {
 
 /// A stub rustup that logs its argv; `install` is the shell body run for
 /// `toolchain install`, and `toolchain uninstall` removes the directory.
-#[cfg(unix)]
 fn stub_rustup(temp: &Path, toolchain: &Path, install: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = format!(
         "#!/bin/sh\necho \"RUN $*\" >> '{log}'\n\
          case \"$1 $2\" in\n\
@@ -388,12 +391,11 @@ fn stub_rustup(temp: &Path, toolchain: &Path, install: &str) -> PathBuf {
     );
     let fake = temp.join("fake-rustup");
     std::fs::write(&fake, script).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::platform::fs::permissions::make_executable(&fake).unwrap();
     fake
 }
 
 /// Shell that builds the same complete tree as [`rustup_shaped_toolchain`].
-#[cfg(unix)]
 fn install_complete(toolchain: &Path, host: &str) -> String {
     let lib = format!("lib/rustlib/{host}/lib");
     format!(
@@ -413,9 +415,12 @@ fn install_complete(toolchain: &Path, host: &str) -> String {
 /// soldr#4841: a defective toolchain in a home Soldr owns is uninstalled and
 /// reinstalled, and ends Ready at deep depth; one in a caller-selected home
 /// is reported with the named defect and nothing is run.
-#[cfg(unix)]
 #[test]
 fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
     let name = format!("{channel}-{host}");
@@ -458,9 +463,12 @@ fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
 
 /// soldr#4841: a transient rustup failure is retried once; any other failure
 /// is not retried.
-#[cfg(unix)]
 #[test]
 fn a_transient_install_failure_is_retried_once_and_others_are_not() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
     std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
@@ -502,7 +510,6 @@ fn a_transient_install_failure_is_retried_once_and_others_are_not() {
     ));
 }
 
-#[cfg(unix)]
 fn search_of(
     candidates: &[(&Path, crate::core::toolchain_homes::HomeOrigin)],
     install: usize,
@@ -523,9 +530,12 @@ fn search_of(
 /// soldr#4855: a complete toolchain in the standard home is used where it
 /// is; nothing is installed into the empty managed home. A defective one is
 /// passed over, left untouched, and the managed home is installed into.
-#[cfg(unix)]
 #[test]
 fn an_installed_toolchain_is_found_before_anything_is_fetched() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     use crate::core::toolchain_homes::HomeOrigin;
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
@@ -576,9 +586,12 @@ fn an_installed_toolchain_is_found_before_anything_is_fetched() {
 
 /// soldr#4855: with an explicit home, soldr looks only there. An empty
 /// override gets the install even though another home has the toolchain.
-#[cfg(unix)]
 #[test]
 fn an_explicit_home_is_the_only_home_searched() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
     use crate::core::toolchain_homes::HomeOrigin;
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
