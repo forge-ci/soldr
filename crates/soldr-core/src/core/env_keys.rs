@@ -229,12 +229,12 @@ env_keys! {
     SoldrRunnerCpus = "SOLDR_RUNNER_CPUS": Int, owned, internal, "Soldr configuration variable `SOLDR_RUNNER_CPUS`.";
     SoldrRustcWrapper = "SOLDR_RUSTC_WRAPPER": Path, owned, public, "Override the compiler wrapper binary passed to Cargo.";
     SoldrRustfmtAdmissionTrace = "SOLDR_RUSTFMT_ADMISSION_TRACE": Bool, owned, public, "Soldr configuration variable `SOLDR_RUSTFMT_ADMISSION_TRACE`.";
-    SoldrRustupHome = "SOLDR_RUSTUP_HOME": Path, owned, public, "Location of the soldr-managed rustup home; default ~/.soldr/rustup, shared by every SOLDR_CACHE_DIR root.";
     SoldrRustupArchiveCacheMaxMb = "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB": Int, owned, public, "Byte bound, in MiB, of soldr's store of verified toolchain archives; default 4096, 0 disables the store.";
-    SoldrRustupPreseed = "SOLDR_RUSTUP_PRESEED": Bool, owned, public, "Set to off to stop soldr fetching toolchain archives into rustup's download cache before an install; rustup then downloads them itself.";
+    SoldrRustupHome = "SOLDR_RUSTUP_HOME": Path, owned, public, "Location of the soldr-managed rustup home; default ~/.soldr/rustup, shared by every SOLDR_CACHE_DIR root.";
     SoldrRustupInitTimeoutSecs = "SOLDR_RUSTUP_INIT_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_RUSTUP_INIT_TIMEOUT_SECS`.";
     SoldrRustupInitTripleOverride = "SOLDR_RUSTUP_INIT_TRIPLE_OVERRIDE": String, owned, internal, "Soldr configuration variable `SOLDR_RUSTUP_INIT_TRIPLE_OVERRIDE`.";
     SoldrRustupInitUrlOverride = "SOLDR_RUSTUP_INIT_URL_OVERRIDE": String, owned, internal, "Soldr configuration variable `SOLDR_RUSTUP_INIT_URL_OVERRIDE`.";
+    SoldrRustupPreseed = "SOLDR_RUSTUP_PRESEED": Bool, owned, public, "Set to off to stop soldr fetching toolchain archives into rustup's download cache before an install; rustup then downloads them itself.";
     SoldrRustupTargetAddTimeoutSecs = "SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS`.";
     SoldrRustPlanForceRestore = "SOLDR_RUST_PLAN_FORCE_RESTORE": String, owned, internal, "Soldr configuration variable `SOLDR_RUST_PLAN_FORCE_RESTORE`.";
     SoldrRustPlanSkipWarmRestore = "SOLDR_RUST_PLAN_SKIP_WARM_RESTORE": String, owned, internal, "Soldr configuration variable `SOLDR_RUST_PLAN_SKIP_WARM_RESTORE`.";
