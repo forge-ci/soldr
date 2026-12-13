@@ -3,7 +3,7 @@
 //! soldr owns the build UX and cache policy, while zccache provides the actual
 //! compiler-cache engine and daemon.
 
-use crate::core::SoldrPaths;
+use crate::core::{EnvKey, SoldrPaths};
 use serde::Deserialize;
 use std::{
     ffi::OsStr,
@@ -169,17 +169,17 @@ pub fn cache_enabled_from_env_var(value: Option<&OsStr>) -> bool {
 }
 
 pub fn cache_enabled_in_current_process() -> bool {
-    cache_enabled_from_env_var(std::env::var_os(CACHE_ENABLED_ENV_VAR).as_deref())
+    cache_enabled_from_env_var(EnvKey::SoldrCacheEnabled.get_os().as_deref())
 }
 
 /// Resolve a Forge runner's existing, user-owned, writable zccache mount.
 /// Verify writability with a probe so read-only mounts and ACLs are respected.
 pub fn forge_node_zccache_dir() -> Option<PathBuf> {
-    if std::env::var_os(FORGE_NODE_CACHE_ENV_VAR).as_deref() != Some(OsStr::new("1")) {
+    if EnvKey::ForgeNodeCache.get_os().as_deref() != Some(OsStr::new("1")) {
         return None;
     }
-    let inherited = std::env::var_os(ZCCACHE_CACHE_DIR_ENV_VAR)?;
-    if std::env::var_os(MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR).as_ref() == Some(&inherited) {
+    let inherited = EnvKey::ZccacheCacheDir.get_os()?;
+    if EnvKey::SoldrManagedZccacheCacheDir.get_os().as_ref() == Some(&inherited) {
         return None;
     }
     validate_forge_node_zccache_dir(Path::new(&inherited))
