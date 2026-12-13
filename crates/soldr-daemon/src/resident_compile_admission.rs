@@ -206,14 +206,17 @@ impl ResidentCompileAdmission {
     ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
         let units = compile_cost(weight, metadata, self.capacity.target.adaptive(), codegen);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
-        let mut permit = self.capacity.acquire(units, false).await;
-        let host_slot = match &self.host_pool {
-            Some(pool) => Some(
-                pool.acquire(|| self.capacity.current_limit(), priority)
-                    .await,
-            ),
-            None => None,
-        };
+        let (mut permit, host_slot) = acquire_budget_then_host(
+            &self.capacity,
+            units,
+            |limit| {
+                self.host_pool
+                    .as_ref()
+                    .map_or(Some(None), |pool| pool.poll_slot(limit, priority).map(Some))
+            },
+            HostSlotPool::poll_interval(priority),
+        )
+        .await;
         permit.request = crate::admission_progress::acquired(
             permit.units,
             self.capacity.units_per_slot(),
@@ -333,9 +336,151 @@ pub(crate) enum ResidentCapacityError {
     ExhaustsCompilerCapacity { requested: u32, max: usize },
 }
 
+/// Take the daemon-local budget, then a host slot, without ever parking
+/// budget behind the host pool (soldr#4858).
+///
+/// The budget permit is an RAII guard, so it is returned on every exit path:
+/// completion, error, panic, and the future being dropped by cancellation or
+/// a timeout. While the host pool is saturated the permit is dropped before
+/// sleeping and re-queued afterwards, so "compile budget in use" only counts
+/// requests that can actually start, and a request waiting on other daemons
+/// cannot pin the whole (possibly 1-slot) local budget.
+async fn acquire_budget_then_host<H>(
+    capacity: &Arc<Capacity>,
+    units: usize,
+    mut poll_host: impl FnMut(usize) -> Option<H>,
+    (min_poll, max_poll): (std::time::Duration, std::time::Duration),
+) -> (Permit, H) {
+    let mut backoff = min_poll;
+    loop {
+        let permit = capacity.acquire(units, false).await;
+        if let Some(host) = poll_host(capacity.current_limit()) {
+            return (permit, host);
+        }
+        drop(permit);
+        kernal_api::rt::tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(max_poll);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // soldr#4858: budget release on every exit path of the host-wait step,
+    // driven by a paused (fake) clock.
+    mod budget_release {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        fn capacity() -> Arc<Capacity> {
+            Arc::new(Capacity::new(Target {
+                floor: 1,
+                ceiling: 2,
+                memory: Default::default(),
+                logical_cpus: 4,
+            }))
+        }
+
+        const POLL: (Duration, Duration) = (Duration::from_millis(10), Duration::from_millis(80));
+
+        fn held(capacity: &Capacity) -> u32 {
+            capacity.status().map_or(0, |s| s.held_units)
+        }
+
+        #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
+        async fn host_busy_does_not_pin_budget_and_success_releases_it() {
+            let capacity = capacity();
+            let free = Arc::new(AtomicBool::new(false));
+            let probe = free.clone();
+            let task = kernal_api::rt::tokio::spawn({
+                let capacity = capacity.clone();
+                async move {
+                    let (permit, ()) = acquire_budget_then_host(
+                        &capacity,
+                        2,
+                        |_| probe.load(Ordering::SeqCst).then_some(()),
+                        POLL,
+                    )
+                    .await;
+                    drop(permit);
+                }
+            });
+            // Host pool saturated: the request waits on the clock while the
+            // local budget stays at zero.
+            for _ in 0..5 {
+                kernal_api::rt::tokio::time::sleep(Duration::from_millis(500)).await;
+                assert_eq!(held(&capacity), 0, "budget pinned behind host pool");
+            }
+            assert!(!task.is_finished());
+            free.store(true, Ordering::SeqCst);
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(1)).await;
+            task.await.unwrap();
+            assert_eq!(held(&capacity), 0);
+        }
+
+        #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
+        async fn cancel_and_timeout_release_budget_at_every_await_point() {
+            let capacity = capacity();
+            // Timeout while the host pool never frees up.
+            let timed_out = kernal_api::rt::tokio::time::timeout(
+                Duration::from_secs(30),
+                acquire_budget_then_host(&capacity, 2, |_| None::<()>, POLL),
+            )
+            .await;
+            assert!(timed_out.is_err());
+            assert_eq!(held(&capacity), 0);
+
+            // Cancel (abort) while queued behind a running holder.
+            let holder = capacity.acquire(2, false).await;
+            assert_eq!(held(&capacity), 2);
+            let queued = kernal_api::rt::tokio::spawn({
+                let capacity = capacity.clone();
+                async move {
+                    acquire_budget_then_host(&capacity, 2, |_| Some(()), POLL)
+                        .await
+                        .0
+                }
+            });
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(held(&capacity), 2);
+            queued.abort();
+            assert!(queued.await.unwrap_err().is_cancelled());
+            assert_eq!(held(&capacity), 2);
+            drop(holder);
+            assert_eq!(held(&capacity), 0);
+
+            // Panic after the permit is taken (guard unwinds).
+            let panicked = kernal_api::rt::tokio::spawn({
+                let capacity = capacity.clone();
+                async move {
+                    let _guard = acquire_budget_then_host(&capacity, 2, |_| Some(()), POLL).await;
+                    panic!("compile failed");
+                }
+            })
+            .await;
+            assert!(panicked.is_err());
+            assert_eq!(held(&capacity), 0);
+
+            // Normal completion and a held-then-errored request both end at 0,
+            // and a queued request is admitted as soon as the holder drops.
+            let first = acquire_budget_then_host(&capacity, 2, |_| Some(()), POLL).await;
+            let next = kernal_api::rt::tokio::spawn({
+                let capacity = capacity.clone();
+                async move {
+                    acquire_budget_then_host(&capacity, 2, |_| Some(()), POLL)
+                        .await
+                        .0
+                }
+            });
+            kernal_api::rt::tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!next.is_finished());
+            drop(first);
+            drop(next.await.unwrap());
+            assert_eq!(held(&capacity), 0);
+        }
+    }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn no_reservation_allows_full_compiler_concurrency() {

@@ -92,7 +92,7 @@ fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_th
         assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
     }
 
-    // Memory PSI must be able to throttle below the CPU topology floor down to 1.
+    // soldr#4858: memory PSI shrinks toward the floor but never below it.
     for signals in [
         HostPressure {
             memory: Pressure {
@@ -111,9 +111,70 @@ fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_th
     ] {
         assert_eq!(decide(target(), Some(signals), 20, 2).slots, 20);
         assert_eq!(decide(target(), Some(signals), 20, 5).slots, 15);
-        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 8);
-        assert_eq!(decide(target(), Some(signals), 2, 5).slots, 1);
-        assert_eq!(decide(target(), Some(signals), 1, 5).slots, 1);
+        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+        // A limit already stuck below the floor recovers to it.
+        assert_eq!(decide(target(), Some(signals), 2, 5).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 1, 5).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 1, 0).slots, 10);
+    }
+}
+
+/// soldr#4858 decision table: whatever the PSI, with ample memory headroom the
+/// limit stays within `floor..=ceiling`.
+#[test]
+fn limit_stays_between_floor_and_ceiling_for_every_psi_combination() {
+    let levels = [0.0, 0.5, 3.9, 4.0, 5.0, 20.0, 100.0];
+    let t = target();
+    for mem_some in levels {
+        for mem_full in [0.0, 0.99, 1.0, 3.0, 100.0] {
+            for cgroup in [false, true] {
+                for (io, cpu_busy) in [(0.0, 10.0), (15.0, 10.0), (0.0, 95.0)] {
+                    let p = Pressure {
+                        some: mem_some,
+                        full: mem_full,
+                    };
+                    let signals = HostPressure {
+                        cpu_busy,
+                        memory: p,
+                        cgroup_memory: cgroup.then_some(p),
+                        io: Pressure {
+                            some: io,
+                            full: 0.0,
+                        },
+                        ..idle()
+                    };
+                    for start in [1, 2, 9, 10, 11, 32, 64] {
+                        for dwell in [0, 4, 5, 600] {
+                            let slots = decide(t, Some(signals), start, dwell).slots;
+                            assert!(
+                                (t.floor..=t.ceiling).contains(&slots),
+                                "start={start} dwell={dwell} mem={mem_some}/{mem_full} \
+                                 cgroup={cgroup} io={io} cpu={cpu_busy} -> {slots}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The fresh-idle-daemon report: starts at the floor, host PSI about 4%/3%.
+#[test]
+fn a_fresh_idle_daemon_under_low_host_psi_never_leaves_the_floor() {
+    let psi = Pressure {
+        some: 4.0,
+        full: 3.0,
+    };
+    let signals = HostPressure {
+        memory: psi,
+        cgroup_memory: Some(psi),
+        ..idle()
+    };
+    let mut slots = target().startup_floor();
+    for _ in 0..600 {
+        slots = decide(target(), Some(signals), slots, 5).slots;
+        assert!(slots >= 10, "limit fell to {slots}");
     }
 }
 

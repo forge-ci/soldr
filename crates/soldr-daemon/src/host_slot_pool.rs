@@ -187,6 +187,37 @@ impl HostSlotPool {
     /// Degrades gracefully (returns an unbacked permit after logging a warning)
     /// if the pool directory cannot be accessed, so a read-only temp dir or
     /// container restriction never breaks builds.
+    /// One non-blocking attempt for a host slot. `None` means every slot is
+    /// busy; a pool that cannot be opened yields an unbacked permit so builds
+    /// proceed on daemon-local admission alone.
+    pub(crate) fn poll_slot(
+        &self,
+        daemon_limit: usize,
+        priority: AdmissionPriority,
+    ) -> Option<HostSlotPermit> {
+        match self.try_acquire(self.effective_slots(daemon_limit, priority)) {
+            Ok(permit) => permit,
+            Err(error) => {
+                kernal_api::log::tracing::warn!(
+                    dir = %self.dir.display(),
+                    %error,
+                    "host slot pool unavailable; proceeding with daemon-local admission"
+                );
+                Some(HostSlotPermit {
+                    _lock: None,
+                    slot_index: None,
+                })
+            }
+        }
+    }
+
+    /// Poll interval bounds (min, max) for retrying a busy pool.
+    pub(crate) fn poll_interval(priority: AdmissionPriority) -> (Duration, Duration) {
+        let (min_ms, max_ms) = priority.poll_bounds();
+        (Duration::from_millis(min_ms), Duration::from_millis(max_ms))
+    }
+
+    #[cfg(test)]
     pub(crate) async fn acquire(
         &self,
         daemon_limit_fn: impl Fn() -> usize,
