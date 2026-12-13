@@ -134,6 +134,9 @@ pub(crate) fn client_host_attestation() -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// A first progress frame later than this after accept is logged (soldr#4902).
+const SLOW_FIRST_PROGRESS: Duration = Duration::from_secs(1);
+
 fn route_progress_heartbeat_interval(progress_silence: Duration) -> Duration {
     (progress_silence / 3)
         .max(Duration::from_millis(1))
@@ -176,6 +179,36 @@ impl BrokerState {
             .with_spawn_coordinator(&self.spawn_coordinator)
             .with_backend_launcher(&self.launcher);
         router.handle_frame(frame, peer)
+    }
+
+    /// soldr#4902: the registry is a std mutex that route work and the reaper
+    /// take; locking it on a tokio worker parks that worker for as long as the
+    /// holder runs. Enough parked workers and the accept loop, the first
+    /// progress frame and every other connection stall together, which the
+    /// client reports as `first-response deadline ... [no progress received]`.
+    /// Anything async that needs the registry goes through these.
+    async fn snapshot_off_worker(self: &Arc<Self>) -> io::Result<AdminSnapshot> {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || state.snapshot())
+            .await
+            .map_err(|error| io::Error::other(format!("admin snapshot worker failed: {error}")))
+    }
+
+    async fn instance_for_route_off_worker(
+        self: &Arc<Self>,
+        service_name: &str,
+        service_version: &str,
+        backend_pipe: &str,
+    ) -> io::Result<Option<BrokerInstanceKey>> {
+        let state = Arc::clone(self);
+        let (name, version, pipe) = (
+            service_name.to_string(),
+            service_version.to_string(),
+            backend_pipe.to_string(),
+        );
+        tokio::task::spawn_blocking(move || state.instance_for_route(&name, &version, &pipe))
+            .await
+            .map_err(|error| io::Error::other(format!("route lookup worker failed: {error}")))
     }
 
     fn snapshot(&self) -> AdminSnapshot {
@@ -456,12 +489,13 @@ async fn serve_loop(
                     eprintln!("soldr broker: rejected foreign peer pid={}", peer.pid);
                     continue;
                 }
+                let accepted_at = Instant::now();
                 state.connections_open.fetch_add(1, Ordering::Relaxed);
                 let state = Arc::clone(&state);
                 let shutdown = Arc::clone(&shutdown);
                 connections.spawn(async move {
                     let _open = OpenConnection(Arc::clone(&state));
-                    if let Err(error) = handle_connection(stream, peer, state, shutdown).await {
+                    if let Err(error) = handle_connection(stream, peer, state, shutdown, accepted_at).await {
                         eprintln!("soldr broker: connection ended: {error}");
                     }
                 });
@@ -503,6 +537,7 @@ async fn handle_connection(
     peer: running_process::broker::server::PeerIdentity,
     state: Arc<BrokerState>,
     shutdown: Arc<crate::daemon::shutdown_signal::ShutdownSignal>,
+    accepted_at: Instant,
 ) -> io::Result<()> {
     let deadlines = BrokerDeadlines::from_env();
     let body = tokio::time::timeout(deadlines.first_response, read_frame_async(&mut stream))
@@ -523,8 +558,9 @@ async fn handle_connection(
     if request.payload_protocol == ADMIN_PAYLOAD_PROTOCOL {
         let admin = AdminRequest::decode(request.payload.as_slice())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let snapshot = state.snapshot_off_worker().await?;
         let response =
-            running_process::broker::server::admin::handle_admin_frame(request, &state.snapshot())
+            running_process::broker::server::admin::handle_admin_frame(request, &snapshot)
                 .map_err(io::Error::other)?;
         write_frame_async(&mut stream, &response).await?;
         if AdminVerb::try_from(admin.verb) == Ok(AdminVerb::Shutdown) {
@@ -575,6 +611,19 @@ async fn handle_connection(
         },
     )
     .await?;
+    // soldr#4902: a client that waited seconds for its first progress frame
+    // was blocked before this point, on a starved runtime or an unscheduled
+    // broker. Name it in the broker log so the next report carries evidence.
+    let first_progress_after = accepted_at.elapsed();
+    if first_progress_after >= SLOW_FIRST_PROGRESS {
+        eprintln!(
+            "soldr broker: route {} waited {} ms from accept to its first progress frame \
+             (connections open: {}; soldr#4902)",
+            hello.service_name,
+            first_progress_after.as_millis(),
+            state.connections_open.load(Ordering::Relaxed),
+        );
+    }
     // soldr#3054: record who asked, before the route is acquired rather than
     // after, so a caller that dies mid-acquisition still leaves the route
     // attributable and therefore reapable.
@@ -857,11 +906,14 @@ async fn try_direct_handoff(
     if crate::core::flag(crate::broker_debug::TEST_DISABLE_HANDOFF_ENV_VAR) {
         return Ok(false);
     }
-    let Some(instance) = state.instance_for_route(
-        service_name,
-        &negotiated.daemon_version,
-        &negotiated.backend_pipe,
-    ) else {
+    let Some(instance) = state
+        .instance_for_route_off_worker(
+            service_name,
+            &negotiated.daemon_version,
+            &negotiated.backend_pipe,
+        )
+        .await?
+    else {
         return Ok(false);
     };
     let Ok(mut handoff_client) = duplicate_handoff_stream(stream) else {

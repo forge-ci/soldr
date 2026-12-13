@@ -292,3 +292,70 @@ fn wait_for_dead_or_zombie_route_prune_waits_for_reap_and_bounds_on_budget() {
     assert!(checks >= 2);
     assert!(started.elapsed() >= Duration::from_millis(35));
 }
+
+fn test_broker_state() -> Arc<BrokerState> {
+    Arc::new(BrokerState {
+        instance_id: "test-instance".into(),
+        loader: CombinedServiceDefinitionLoader::new(std::env::temp_dir()),
+        registry: Arc::new(Mutex::new(BackendRegistry::new())),
+        spawn_coordinator: Mutex::new(SpawnCoordinator::new()),
+        launcher: crate::broker_launcher::SoldrBackendLauncher::new(),
+        started_at: Instant::now(),
+        connections_open: AtomicU64::new(0),
+        fd_guard: FdPressureGuard::default(),
+        route_owners: Arc::new(crate::platform::sync::Mutex::new(
+            crate::broker_reaper::RouteOwnership::new(),
+        )),
+    })
+}
+
+/// soldr#4902: while a route/reaper thread holds the registry lock, admin and
+/// handoff lookups must wait on the blocking pool, not park the runtime's
+/// workers. With only two workers, four parked lookups used to leave nothing
+/// to accept a connection or write a progress frame, and the client timed out
+/// with `[no progress received]`.
+#[test]
+fn registry_waiters_never_park_every_runtime_worker() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let state = test_broker_state();
+    let held = Arc::clone(&state.registry);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = held.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let outcome = runtime.block_on(async {
+        let mut waiters = Vec::new();
+        for index in 0..4 {
+            let state = Arc::clone(&state);
+            waiters.push(tokio::spawn(async move {
+                if index % 2 == 0 {
+                    state.snapshot_off_worker().await.map(|_| ())
+                } else {
+                    state
+                        .instance_for_route_off_worker("svc", "1", "pipe")
+                        .await
+                        .map(|_| ())
+                }
+            }));
+        }
+        // Stands in for the accept loop and a first progress frame: it must
+        // still run while all four lookups are blocked on the registry.
+        let probe = tokio::time::timeout(Duration::from_secs(2), tokio::spawn(async { 7 })).await;
+        release_tx.send(()).unwrap();
+        for waiter in waiters {
+            waiter.await.expect("join").expect("lookup");
+        }
+        probe
+    });
+    holder.join().unwrap();
+    assert_eq!(outcome.expect("workers stayed free").unwrap(), 7);
+}
