@@ -552,11 +552,11 @@ fn handoff_ack_does_not_wait_for_a_saturated_compile_runtime() {
 /// Dial `socket` with a blocking client, send one `BackendHandle` probe and
 /// report whether a probe reply arrives inside `budget` -- the broker's
 /// readiness probe (soldr#4902).
-#[cfg(unix)]
 fn session_probe_answered_within(socket: &str, budget: std::time::Duration) -> bool {
     use std::io::{Read, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
-    stream.set_read_timeout(Some(budget)).unwrap();
+    let mut stream =
+        crate::platform::ipc::connect::connect_unix(std::path::Path::new(socket), budget, budget)
+            .expect("connect");
     let probe = Frame::request(
         BACKEND_HANDLE_PROBE_PAYLOAD_PROTOCOL,
         vec![5u8; PROBE_NONCE_BYTES],
@@ -586,11 +586,22 @@ fn session_probe_answered_within(socket: &str, budget: std::time::Duration) -> b
 ///
 /// Negative control first: the pre-fix arrangement, served on the compile
 /// runtime, gets no reply.
-#[cfg(unix)]
 #[test]
 fn session_probe_does_not_wait_for_a_saturated_compile_runtime() {
     const WORKERS: usize = 2;
     let probe_budget = std::time::Duration::from_secs(2);
+    // Windows has no synchronous Unix-stream client; the probe cannot be driven.
+    if matches!(
+        crate::platform::ipc::connect::connect_unix(
+            std::path::Path::new("session-probe-capability"),
+            probe_budget,
+            probe_budget,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported
+    ) {
+        eprintln!("skipping: no synchronous Unix-stream client on this host");
+        return;
+    }
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let (readiness, _publisher) = CompileServiceReadiness::pending_without_events();
