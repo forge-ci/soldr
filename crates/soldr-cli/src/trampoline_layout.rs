@@ -62,7 +62,7 @@ pub(crate) fn resolve_target_dir(parsed: &ParsedRunArgs, manifest_dir: &Path) ->
     if let Some(explicit) = parsed.target_dir.as_ref() {
         return absolutize(explicit.clone(), manifest_dir);
     }
-    if let Some(env_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+    if let Some(env_dir) = crate::core::EnvKey::CargoTargetDir.get_os() {
         if !env_dir.is_empty() {
             return absolutize(PathBuf::from(env_dir), manifest_dir);
         }
@@ -81,7 +81,7 @@ pub(crate) fn effective_target_triple(parsed: &ParsedRunArgs) -> Option<String> 
     if let Some(t) = parsed.target.as_deref() {
         return Some(t.to_string());
     }
-    if let Some(v) = std::env::var_os("CARGO_BUILD_TARGET") {
+    if let Some(v) = crate::core::EnvKey::CargoBuildTarget.get_os() {
         if let Some(s) = v.to_str() {
             let s = s.trim();
             if !s.is_empty() {

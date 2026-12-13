@@ -250,7 +250,7 @@ fn concurrent_pinned_installs_are_serialized_and_install_once() {
     std::fs::write(&fake, script).unwrap();
     crate::platform::fs::permissions::make_executable(&fake).unwrap();
     // Nextest runs each test in its own process, so this is not shared.
-    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
 
     let workers: Vec<_> = (0..6)
         .map(|_| {
@@ -431,9 +431,9 @@ fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
     let log = temp.path().join("rustup.log");
     let fake = stub_rustup(temp.path(), &dir, &install_complete(&dir, host));
     // Nextest runs each test in its own process, so this is not shared.
-    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
 
-    std::env::set_var(crate::core::RUSTUP_HOME_ENV_VAR, &home);
+    crate::core::EnvKey::RustupHome.set_var(&home);
     let error = ensure_toolchain_installed_at(&home, channel, host).unwrap_err();
     assert!(
         error.to_string().contains("multirust-config.toml"),
@@ -442,7 +442,7 @@ fn a_defective_toolchain_is_reinstalled_only_in_a_home_soldr_owns() {
     assert!(error.to_string().contains("caller-selected"), "{error}");
     assert!(!log.exists(), "a caller-selected home is never mutated");
 
-    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    crate::core::EnvKey::RustupHome.remove_var();
     ensure_toolchain_installed_at(&home, channel, host).unwrap();
     let recorded = std::fs::read_to_string(&log).unwrap();
     let runs: Vec<&str> = recorded.lines().collect();
@@ -471,7 +471,7 @@ fn a_transient_install_failure_is_retried_once_and_others_are_not() {
     }
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
-    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    crate::core::EnvKey::RustupHome.remove_var();
     for (stderr, expected_runs, succeeds) in [
         (
             "error: could not rename downloaded file from 'a' to 'b'",
@@ -491,7 +491,7 @@ fn a_transient_install_failure_is_retried_once_and_others_are_not() {
             ok = install_complete(&dir, host),
         );
         let fake = stub_rustup(temp.path(), &dir, &install);
-        std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+        crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
 
         let result = ensure_toolchain_installed_at(&home, channel, host);
         assert_eq!(result.is_ok(), succeeds, "{stderr}: {result:?}");
@@ -540,7 +540,7 @@ fn an_installed_toolchain_is_found_before_anything_is_fetched() {
     let host = crate::pyo3_detect::host_triple();
     let channel = "1.50.0";
     let name = format!("{channel}-{host}");
-    std::env::remove_var(crate::core::RUSTUP_HOME_ENV_VAR);
+    crate::core::EnvKey::RustupHome.remove_var();
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let managed = temp.path().join("managed");
     let standard = temp.path().join("standard");
@@ -551,7 +551,7 @@ fn an_installed_toolchain_is_found_before_anything_is_fetched() {
         &managed_dir,
         &install_complete(&managed_dir, host),
     );
-    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
+    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
     let search = search_of(
         &[
             (&managed, HomeOrigin::Managed),
@@ -606,8 +606,8 @@ fn an_explicit_home_is_the_only_home_searched() {
         &explicit_dir,
         &install_complete(&explicit_dir, host),
     );
-    std::env::set_var(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake);
-    std::env::set_var(crate::core::RUSTUP_HOME_ENV_VAR, &explicit);
+    crate::core::EnvKey::SoldrTestRustupBin.set_var(&fake);
+    crate::core::EnvKey::RustupHome.set_var(&explicit);
 
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let search = RustupHomeSearch::resolve(

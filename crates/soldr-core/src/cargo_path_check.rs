@@ -109,7 +109,7 @@ impl CargoClassification {
 /// Probe PATH for the first `cargo` binary and classify it. Returns
 /// `None` when no `cargo` is anywhere on PATH.
 pub fn detect_cargo_on_path() -> Option<CargoOnPathFinding> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     let exts: &[&str] =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             &["", ".exe"]
@@ -311,12 +311,12 @@ mod tests {
         let _env = crate::test_util::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prior = std::env::var_os("PATH");
-        std::env::set_var("PATH", &bin);
+        let prior = crate::core::EnvKey::Path.get_os();
+        crate::core::EnvKey::Path.set_var(&bin);
         let found = detect_cargo_on_path();
         match prior {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
+            Some(v) => crate::core::EnvKey::Path.set_var(v),
+            None => crate::core::EnvKey::Path.remove_var(),
         }
         let found = found.expect("detector should find the fake cargo");
         assert_eq!(found.classification, CargoClassification::Scoop);

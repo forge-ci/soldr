@@ -330,10 +330,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         &parsed,
     ));
     if let Some(triple) = parsed.target.as_deref() {
-        std::env::set_var(
-            crate::cargo_front_door::cook_hydrate::SOLDR_COOK_HYDRATE_TARGET_ENV,
-            triple,
-        );
+        crate::core::EnvKey::SoldrCookHydrateTarget.set_var(triple);
     }
 
     // Same environment `soldr build --target` applies, before any phase runs,
@@ -546,7 +543,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     // `~/.soldr/cache/cook/` (issue #577, meta #579). Best-effort;
     // any failure here surfaces as a warning but never fails the
     // user's cook command — the local `target/` is still valid.
-    let index_env = std::env::var(COOK_INDEX_ENV_VAR).ok();
+    let index_env = crate::core::EnvKey::SoldrCookIndex.var().ok();
     if !cook_index_wanted(parsed.no_index, index_env.as_deref()) {
         eprintln!(
             "soldr cook: cook-index pack skipped (--no-index / {COOK_INDEX_ENV_VAR}=0, soldr#3499)"

@@ -102,7 +102,11 @@ pub(crate) fn parse_mirror(raw: &str) -> Result<Option<String>, String> {
 /// The configured mirror, validated. An invalid value is an error, never a
 /// silent direct download.
 pub(crate) fn configured_mirror() -> Result<Option<String>, String> {
-    parse_mirror(&std::env::var(MIRROR_ENV_VAR).unwrap_or_default())
+    parse_mirror(
+        &soldr_core::core::EnvKey::SoldrDownloadMirror
+            .var()
+            .unwrap_or_default(),
+    )
 }
 
 pub(crate) fn store_read_through() -> bool {

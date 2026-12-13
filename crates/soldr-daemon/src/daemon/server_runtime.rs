@@ -16,7 +16,7 @@ pub const TOKIO_CONSOLE_PUBLISH_INTERVAL_MS_ENV_VAR: &str =
     "SOLDR_DAEMON_TOKIO_CONSOLE_PUBLISH_INTERVAL_MS";
 
 fn tokio_console_requested() -> bool {
-    std::env::var(TOKIO_CONSOLE_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDaemonTokioConsole.var()
         .map(|v| crate::core::flag_value(&v))
         .unwrap_or(false)
 }
@@ -29,7 +29,7 @@ fn parse_tokio_console_publish_interval(raw: Option<&str>) -> Option<Duration> {
 
 fn tokio_console_publish_interval() -> Option<Duration> {
     parse_tokio_console_publish_interval(
-        std::env::var(TOKIO_CONSOLE_PUBLISH_INTERVAL_MS_ENV_VAR)
+        soldr_core::core::EnvKey::SoldrDaemonTokioConsolePublishIntervalMs.var()
             .ok()
             .as_deref(),
     )
@@ -56,7 +56,7 @@ fn maybe_init_tokio_console() {
         use kernal_api::log::console_subscriber;
 
         let mut builder = console_subscriber::Builder::default().with_default_env();
-        if let Some(path) = std::env::var_os(TOKIO_CONSOLE_RECORD_PATH_ENV_VAR) {
+        if let Some(path) = soldr_core::core::EnvKey::SoldrDaemonTokioConsoleRecordPath.get_os() {
             builder = builder.recording_path(path);
         }
         if let Some(interval) = tokio_console_publish_interval() {
@@ -247,7 +247,7 @@ async fn run_async_recording(
     let mut session_identity = daemon_identity.clone();
     session_identity.ipc_endpoint.path =
         crate::daemon::session_endpoint::resolved_session_endpoint_path(&paths)?;
-    if let Ok(namespace_id) = std::env::var("RUNNING_PROCESS_BROKER_V1_BACKEND_NAMESPACE") {
+    if let Ok(namespace_id) = soldr_core::core::EnvKey::RunningProcessBrokerV1BackendNamespace.var() {
         if !namespace_id.is_empty() {
             session_identity.ipc_endpoint.namespace_id = namespace_id;
         }
@@ -709,7 +709,7 @@ pub const SHUTDOWN_WATCHDOG_ENV_VAR: &str = "SOLDR_SHUTDOWN_WATCHDOG_SECS";
 pub const SHUTDOWN_WATCHDOG_GRACE: Duration = Duration::from_secs(240);
 
 pub(crate) fn shutdown_watchdog_grace() -> Option<Duration> {
-    parse_watchdog_grace(std::env::var(SHUTDOWN_WATCHDOG_ENV_VAR).ok().as_deref())
+    parse_watchdog_grace(soldr_core::core::EnvKey::SoldrShutdownWatchdogSecs.var().ok().as_deref())
 }
 
 /// Always returns `Some`. Zero, empty, or malformed overrides fall back to the

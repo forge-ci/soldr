@@ -54,6 +54,7 @@
 //! spawn: the post-hoc attach used by the capture modes observes nothing there
 //! and its events carry no parent pid, so the guard is not armed on Windows.
 
+use crate::core::CommandEnvExt as _;
 use crate::platform::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -133,9 +134,9 @@ static CONSUMED_MODE_ENV: std::sync::OnceLock<Option<String>> = std::sync::OnceL
 /// mode. An unrecognized value warns and enforces.
 pub(crate) fn consume_mode_env() -> GuardMode {
     let raw = CONSUMED_MODE_ENV.get_or_init(|| {
-        let raw = std::env::var(NESTED_CARGO_ENV_VAR).ok();
+        let raw = crate::core::EnvKey::SoldrNestedCargo.var().ok();
         if raw.is_some() {
-            std::env::remove_var(NESTED_CARGO_ENV_VAR);
+            crate::core::EnvKey::SoldrNestedCargo.remove_var();
         }
         raw
     });
@@ -150,7 +151,7 @@ pub(crate) fn consume_mode_env() -> GuardMode {
 /// (the `-Zthreads` and no-cache retries), which is still that run's scope.
 pub(crate) fn forward_mode_to_front_door_retry(command: &mut std::process::Command) {
     if let Some(Some(raw)) = CONSUMED_MODE_ENV.get() {
-        command.env(NESTED_CARGO_ENV_VAR, raw);
+        command.env_key(crate::core::EnvKey::SoldrNestedCargo, raw);
     }
 }
 

@@ -273,14 +273,14 @@ fn opt_out_recognizes_common_spellings_default_is_enabled() {
         "unset must leave segmentation enabled (default-on posture)"
     );
     for falsy in ["off", "0", "false", "no", "OFF", "False", " off "] {
-        std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, falsy);
+        soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var(falsy);
         assert!(
             opted_out(SEGMENTED_DOWNLOAD_ENV_VAR),
             "{falsy:?} must opt out"
         );
     }
     for other in ["1", "true", "yes", "on", "garbage"] {
-        std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, other);
+        soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var(other);
         assert!(
             !opted_out(SEGMENTED_DOWNLOAD_ENV_VAR),
             "{other:?} must NOT opt out -- only the documented falsy spellings do"
@@ -308,21 +308,21 @@ fn segment_count_env_override_is_clamped_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
 
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("1");
     assert_eq!(
         parse_segment_count(),
         DEFAULT_SEGMENT_COUNT,
         "below-minimum falls back to default"
     );
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "4");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
     assert_eq!(parse_segment_count(), 4);
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "9999");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("9999");
     assert_eq!(
         parse_segment_count(),
         MAX_SEGMENTS,
         "above-maximum clamps to MAX_SEGMENTS"
     );
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "not-a-number");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("not-a-number");
     assert_eq!(
         parse_segment_count(),
         DEFAULT_SEGMENT_COUNT,
@@ -342,15 +342,15 @@ fn connect_timeout_defaults_to_ten_seconds_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_connect_timeout(), Duration::from_secs(10));
 
-    std::env::set_var(CONNECT_TIMEOUT_ENV_VAR, "3");
+    soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs.set_var("3");
     assert_eq!(parse_connect_timeout(), Duration::from_secs(3));
-    std::env::set_var(CONNECT_TIMEOUT_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs.set_var("0");
     assert_eq!(
         parse_connect_timeout(),
         Duration::from_secs(10),
         "0 is not meaningful -- fails safe to default"
     );
-    std::env::set_var(CONNECT_TIMEOUT_ENV_VAR, "nope");
+    soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs.set_var("nope");
     assert_eq!(parse_connect_timeout(), Duration::from_secs(10));
     clear_segmented_env();
 }
@@ -361,15 +361,15 @@ fn stall_timeout_defaults_to_thirty_seconds_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_stall_timeout(), Duration::from_secs(30));
 
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "5");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("5");
     assert_eq!(parse_stall_timeout(), Duration::from_secs(5));
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("0");
     assert_eq!(
         parse_stall_timeout(),
         Duration::from_secs(30),
         "an explicit 0 is not a meaningful watchdog -- fails safe to default"
     );
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "banana");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("banana");
     assert_eq!(parse_stall_timeout(), Duration::from_secs(30));
     clear_segmented_env();
 }
@@ -380,15 +380,15 @@ fn segment_retries_defaults_to_three_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_segment_retries(), 3);
 
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("0");
     assert_eq!(
         parse_segment_retries(),
         0,
         "0 is a legitimate 'no retries' value, not junk"
     );
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "9999");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("9999");
     assert_eq!(parse_segment_retries(), MAX_SEGMENT_RETRIES);
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "nope");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("nope");
     assert_eq!(parse_segment_retries(), 3);
     clear_segmented_env();
 }
@@ -399,11 +399,11 @@ fn global_timeout_disabled_by_default_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_global_timeout(), None, "disabled by default");
 
-    std::env::set_var(GLOBAL_TIMEOUT_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("0");
     assert_eq!(parse_global_timeout(), None, "0 fails safe to disabled");
-    std::env::set_var(GLOBAL_TIMEOUT_ENV_VAR, "junk");
+    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("junk");
     assert_eq!(parse_global_timeout(), None, "junk fails safe to disabled");
-    std::env::set_var(GLOBAL_TIMEOUT_ENV_VAR, "45");
+    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("45");
     assert_eq!(parse_global_timeout(), Some(Duration::from_secs(45)));
     clear_segmented_env();
 }
@@ -414,11 +414,11 @@ fn max_sockets_defaults_to_sixteen_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_max_sockets(), Some(16));
 
-    std::env::set_var(MAX_SOCKETS_ENV_VAR, "4");
+    soldr_core::core::EnvKey::SoldrDownloadMaxSockets.set_var("4");
     assert_eq!(parse_max_sockets(), Some(4));
-    std::env::set_var(MAX_SOCKETS_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadMaxSockets.set_var("0");
     assert_eq!(parse_max_sockets(), None, "0 disables the Bulk pool cap");
-    std::env::set_var(MAX_SOCKETS_ENV_VAR, "banana");
+    soldr_core::core::EnvKey::SoldrDownloadMaxSockets.set_var("banana");
     assert_eq!(parse_max_sockets(), Some(16));
     clear_segmented_env();
 }
@@ -429,15 +429,15 @@ fn quick_pool_size_defaults_to_four_and_fails_safe() {
     clear_segmented_env();
     assert_eq!(parse_quick_pool_size(), Some(4));
 
-    std::env::set_var(QUICK_POOL_ENV_VAR, "8");
+    soldr_core::core::EnvKey::SoldrDownloadQuickPool.set_var("8");
     assert_eq!(parse_quick_pool_size(), Some(8));
-    std::env::set_var(QUICK_POOL_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadQuickPool.set_var("0");
     assert_eq!(
         parse_quick_pool_size(),
         None,
         "0 disables the Quick pool cap"
     );
-    std::env::set_var(QUICK_POOL_ENV_VAR, "nope");
+    soldr_core::core::EnvKey::SoldrDownloadQuickPool.set_var("nope");
     assert_eq!(parse_quick_pool_size(), Some(4));
     clear_segmented_env();
 }
@@ -449,15 +449,15 @@ fn quick_threshold_defaults_and_fails_safe() {
     // cfg(test) default is intentionally small -- see the constant's docs.
     assert_eq!(parse_quick_threshold(), DEFAULT_QUICK_THRESHOLD_BYTES);
 
-    std::env::set_var(QUICK_THRESHOLD_ENV_VAR, "1024");
+    soldr_core::core::EnvKey::SoldrDownloadQuickThresholdBytes.set_var("1024");
     assert_eq!(parse_quick_threshold(), 1024);
-    std::env::set_var(QUICK_THRESHOLD_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrDownloadQuickThresholdBytes.set_var("0");
     assert_eq!(
         parse_quick_threshold(),
         DEFAULT_QUICK_THRESHOLD_BYTES,
         "0 fails safe to default"
     );
-    std::env::set_var(QUICK_THRESHOLD_ENV_VAR, "not-a-number");
+    soldr_core::core::EnvKey::SoldrDownloadQuickThresholdBytes.set_var("not-a-number");
     assert_eq!(parse_quick_threshold(), DEFAULT_QUICK_THRESHOLD_BYTES);
     clear_segmented_env();
 }
@@ -565,10 +565,10 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
 fn stalling_segment_trips_watchdog_recovers_and_resumes_from_offset() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "2");
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "1");
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "2");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("1");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("2");
 
     runtime().block_on(async {
         let body: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
@@ -649,10 +649,10 @@ async fn serve_range_always_failing(body: Vec<u8>) -> String {
 fn segment_retry_exhaustion_falls_back_to_single_stream() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "2");
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "1");
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "2");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("1");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("2");
 
     runtime().block_on(async {
         let body: Vec<u8> = (0..1024u32).map(|i| (i % 191) as u8).collect();
@@ -708,10 +708,10 @@ async fn serve_range_ignored_returns_200_full_body(body: Vec<u8>) -> String {
 fn range_ignoring_server_returning_200_never_corrupts_the_file() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "4");
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "1");
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "2");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("1");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("2");
 
     runtime().block_on(async {
         let body: Vec<u8> = (0..2048u32).map(|i| (i % 193) as u8).collect();
@@ -743,13 +743,13 @@ fn range_ignoring_server_returning_200_never_corrupts_the_file() {
 fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "2");
-    std::env::set_var(STALL_TIMEOUT_ENV_VAR, "30");
-    std::env::set_var(SEGMENT_RETRIES_ENV_VAR, "0");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("30");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("0");
     // Smaller than MEANINGFUL_FALLBACK_MIN (5s), so expiry must
     // surface the hard timeout error, not attempt a fallback.
-    std::env::set_var(GLOBAL_TIMEOUT_ENV_VAR, "1");
+    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("1");
 
     runtime().block_on(async {
                 // Every segment stalls forever (server never responds to
@@ -805,7 +805,7 @@ fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
 fn segmentation_never_attempted_when_response_lacks_accept_ranges() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
 
     runtime().block_on(async {
         // Reuses the plain `serve_chunks` helper, whose response has
@@ -964,8 +964,8 @@ pub(super) async fn serve_range_tracking_concurrency(
 fn pool_bounds_concurrent_segment_connections() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "4");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
 
     runtime().block_on(async {
         let body: Vec<u8> = (0..4096u32).map(|i| (i % 233) as u8).collect();
@@ -998,8 +998,8 @@ fn pool_bounds_concurrent_segment_connections() {
 fn two_concurrent_downloads_share_one_pool() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(SEGMENTED_DOWNLOAD_ENV_VAR, "1");
-    std::env::set_var(SEGMENTED_DOWNLOAD_N_ENV_VAR, "2");
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
 
     runtime().block_on(async {
         let body_a: Vec<u8> = (0..2048u32).map(|i| (i % 197) as u8).collect();
@@ -1242,7 +1242,7 @@ fn redirect_hop_resets_connect_clock() {
 fn cross_origin_redirect_does_not_forward_bearer_token() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_segmented_env();
-    std::env::set_var(AUTH_TOKEN_ENV_VAR, "secret-token");
+    soldr_core::core::EnvKey::SoldrToolchainAuthToken.set_var("secret-token");
     runtime().block_on(async {
             let listener_b = TcpListener::bind("127.0.0.1:0").await.expect("bind b");
             let address_b = listener_b.local_addr().expect("addr b");

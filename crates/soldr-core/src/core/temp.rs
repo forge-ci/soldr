@@ -52,7 +52,7 @@ const TEMP_DIR_NAME: &str = "tmp";
 /// as unset — an exported-but-blank variable means "I did not configure
 /// this", not "use the current directory".
 fn temp_root_override() -> Option<PathBuf> {
-    let raw = std::env::var_os(SOLDR_TMPDIR_ENV_VAR)?;
+    let raw = crate::core::EnvKey::SoldrTmpdir.get_os()?;
     if raw.to_string_lossy().trim().is_empty() {
         return None;
     }

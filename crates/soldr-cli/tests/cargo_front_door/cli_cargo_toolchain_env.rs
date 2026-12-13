@@ -3,6 +3,7 @@
 //! caller already set it.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::Path;
 
@@ -93,22 +94,25 @@ fn front_door_run(
     command
         .args(["--no-cache", "cargo", verb])
         .current_dir(&cwd)
-        .env("SOLDR_CACHE_DIR", &soldr_root)
-        .env_remove("SOLDR_ROOT")
-        .env("RUSTUP_HOME", &rustup_home)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("CARGO_TARGET_DIR", workspace.join("target"))
-        .env("PATH", isolated_test_path())
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_root)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRoot)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            workspace.join("target"),
+        )
+        .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
         // soldr#3823: the fake toolchain links nothing, and its fake rustc
         // cannot prove it ships lld, so the default fast linker would demand a
         // clang driver that a clang-less runner without the live catalogue
         // cannot provide. This test is about RUSTUP_TOOLCHAIN, not linking.
-        .env("SOLDR_LINKER", "default")
-        .env_remove("RUSTUP_TOOLCHAIN");
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain);
     if let Some(value) = caller_value {
-        command.env("RUSTUP_TOOLCHAIN", value);
+        command.env_key(soldr_cli::core::EnvKey::RustupToolchain, value);
     }
     let output = command.output().expect("run soldr cargo front door");
     assert!(
@@ -184,15 +188,21 @@ fn absolute_toolchain_uses_its_binaries_without_rustup() {
     command
         .args(["--no-cache", "cargo", "test"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", workspace.join("soldr-root"))
-        .env("RUSTUP_HOME", &rustup_home)
-        .env("RUSTUP_TOOLCHAIN", &toolchain)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-        .env("CARGO_TARGET_DIR", workspace.join("target"))
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("SOLDR_AUTO_GC_DISABLED", "1")
-        .env("PATH", path)
-        .env("SOLDR_LINKER", "default");
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            workspace.join("soldr-root"),
+        )
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
+        .env_key(soldr_cli::core::EnvKey::RustupToolchain, &toolchain)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            workspace.join("target"),
+        )
+        .env_key(soldr_cli::core::EnvKey::CargoNetOffline, "true")
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
+        .env_key(soldr_cli::core::EnvKey::Path, path)
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default");
     let output = command
         .output()
         .expect("run soldr cargo with path toolchain");
@@ -217,7 +227,7 @@ fn absolute_toolchain_uses_its_binaries_without_rustup() {
 
     let missing = workspace.join("missing-toolchain");
     let output = command
-        .env("RUSTUP_TOOLCHAIN", &missing)
+        .env_key(soldr_cli::core::EnvKey::RustupToolchain, &missing)
         .output()
         .expect("run soldr cargo with a missing path toolchain");
     assert!(!output.status.success());
@@ -268,15 +278,18 @@ fn a_target_whose_std_files_vanish_defeats_the_memo_and_fails_closed() {
         isolated_soldr_command()
             .args(["--no-cache", "cargo", "--version"])
             .current_dir(&workspace)
-            .env("SOLDR_CACHE_DIR", &soldr_root)
-            .env_remove("SOLDR_ROOT")
-            .env("RUSTUP_HOME", &rustup_home)
-            .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-            .env("CARGO_TARGET_DIR", workspace.join("target"))
-            .env("PATH", isolated_test_path())
-            .env_remove("RUSTUP_TOOLCHAIN")
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_root)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrRoot)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_key(
+                soldr_cli::core::EnvKey::CargoTargetDir,
+                workspace.join("target"),
+            )
+            .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
             .output()
             .expect("run soldr cargo front door")
     };
@@ -355,7 +368,7 @@ fn a_nested_cargo_on_the_child_search_path_still_sees_the_toolchain_after_env_u(
 
     fs::remove_file(&recorded).expect("clear the recorded value");
     let status = std::process::Command::new(&shim)
-        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
         .arg("build")
         .status()
         .expect("run the shim");

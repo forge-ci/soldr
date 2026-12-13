@@ -10,6 +10,7 @@
 //! script.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_cli::fetch::MANAGED_MATURIN_VERSION;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +101,9 @@ fn host_is_linux_gnu() -> bool {
 /// color on by design, so the tests must not inherit it.
 fn wheel_command() -> std::process::Command {
     let mut command = isolated_soldr_command();
-    command.env_remove("GITHUB_ACTIONS").env_remove("NO_COLOR");
+    command
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::NoColor);
     command
 }
 
@@ -128,14 +131,14 @@ fn soldr_wheel_resolves_the_alias_and_tags_the_wheel() {
 
     let output = wheel_command()
         .args(&args)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO")
-        .env_remove("RUSTC")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::Cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr wheel");
 
@@ -196,12 +199,12 @@ fn soldr_wheel_forwards_extra_arguments_to_maturin() {
         // A dev wheel: this is about passthrough, and a host-target release
         // gnu wheel would prepare the catalogue bundle (soldr#3432).
         .args(["wheel", "--target", &alias, "--out", "dist"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr wheel");
 
@@ -241,14 +244,14 @@ fn soldr_wheel_defaults_to_a_dev_host_wheel_with_no_floor_claim() {
 
     let output = wheel_command()
         .args(["wheel"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO")
-        .env_remove("RUSTC")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::Cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr wheel");
 
@@ -295,8 +298,8 @@ fn soldr_wheel_rejects_an_unknown_target_with_a_suggestion() {
 
     let output = wheel_command()
         .args(["wheel", "--release", "--target", "linux-arm65"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr wheel");
 
@@ -329,8 +332,8 @@ fn soldr_wheel_refuses_host_glibc_with_a_cross_target() {
 
     let output = wheel_command()
         .args(["wheel", "--release", "--host-glibc", "--target", cross])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr wheel");
 
@@ -410,25 +413,25 @@ fn soldr_wheel_release_prepares_the_host_target_against_glibc_2_17() {
 
     let output = wheel_command()
         .args(["wheel", "--release"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         // Keep target preparation offline and hermetic (same seams as
         // `cli_build_fetch_overlap`): no *-sys catalogue probes, no managed
         // cmake, no toolchain catalogue, and any new fetch path fails loudly.
-        .env("SOLDR_USE_LEGACY_VENDORED_SYS", "1")
-        .env("SOLDR_USE_SYSTEM_CMAKE", "1")
-        .env("SOLDR_MANIFEST_DISABLE", "1")
-        .env("SOLDR_TEST_NO_NETWORK", "1")
-        .env("SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS", "20")
-        .env_remove("CARGO")
-        .env_remove("RUSTC")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrUseLegacyVendoredSys, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestNoNetwork, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCommandOutputTimeoutSecs, "20")
+        .env_remove_key(soldr_cli::core::EnvKey::Cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .env_remove("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER")
-        .env_remove("SOLDR_GNU_LINUX_SYSROOT")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrGnuLinuxSysroot)
         .output()
         .expect("failed to run soldr wheel");
 

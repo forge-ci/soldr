@@ -586,7 +586,8 @@ fn wrapper_identity(cache_enabled: bool) -> String {
     if !cache_enabled {
         return "disabled (--no-cache)".into();
     }
-    std::env::var("SOLDR_RUSTC_WRAPPER")
+    crate::core::EnvKey::SoldrRustcWrapper
+        .var()
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "soldr-managed-zccache".into())
@@ -696,7 +697,10 @@ pub(crate) fn canonical_channel(channel: &str, host: &str) -> String {
 }
 
 fn reject_non_host_target(root: &Path) -> Result<(), SoldrError> {
-    if let Some(value) = std::env::var_os("CARGO_BUILD_TARGET").filter(|value| !value.is_empty()) {
+    if let Some(value) = crate::core::EnvKey::CargoBuildTarget
+        .get_os()
+        .filter(|value| !value.is_empty())
+    {
         return Err(SoldrError::Other(format!(
             "soldr ci-test: CARGO_BUILD_TARGET={} creates a non-host compile domain; unset it or use `soldr cargo ...` explicitly",
             PathBuf::from(value).display()

@@ -1,6 +1,7 @@
 //! Soldr's CLI must explain an already-bound broker endpoint and exit with
 //! the supervisor-retryable status without adding the silent-failure marker.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -16,8 +17,8 @@ fn spawn_broker(home: &Path) -> TrackedChild {
     let mut command = common::isolated_soldr_command();
     command
         .args(["broker", "serve"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null());
     common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr broker serve")
 }

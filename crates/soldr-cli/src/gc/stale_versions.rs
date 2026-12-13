@@ -41,7 +41,8 @@ pub(super) struct StaleVersionReport {
 
 /// Unused window from `SOLDR_VERSION_GC_DAYS`; `0` disables the sweep.
 pub(super) fn max_unused_from_env() -> Option<Duration> {
-    let days = std::env::var(MAX_UNUSED_DAYS_ENV)
+    let days = crate::core::EnvKey::SoldrVersionGcDays
+        .var()
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MAX_UNUSED_DAYS);

@@ -9,6 +9,7 @@
 //! Linux, Job Object IOCP on Windows, kqueue EVFILT_PROC on macOS).
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::fs;
@@ -65,9 +66,9 @@ fn debug_build_records_the_direct_child_and_a_descendant() {
     let output = isolated_soldr_command()
         .args(["--debug", "cargo", "build"])
         .current_dir(&cache_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("ZCCACHE_DISABLE", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .output()
         .expect("failed to run soldr --debug cargo build with the fake cargo");
 
@@ -164,9 +165,9 @@ fn without_debug_the_observed_path_is_not_used() {
     let output = isolated_soldr_command()
         .args(["cargo", "build"])
         .current_dir(&cache_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("ZCCACHE_DISABLE", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .output()
         .expect("failed to run plain soldr cargo build with the fake cargo");
 
@@ -208,10 +209,13 @@ fn debug_cached_capture_mode_records_descendants() {
     let output = isolated_soldr_command()
         .args(["--debug", "cargo", "check"])
         .current_dir(&crate_dir)
-        .env("SOLDR_CACHE_DIR", &cache_dir)
-        .env("HOME", &home_dir)
-        .env("USERPROFILE", &home_dir)
-        .env("CARGO_TARGET_DIR", workdir.join("target"))
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_dir)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_dir)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_dir)
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            workdir.join("target"),
+        )
         .output()
         .expect("run soldr --debug cargo check");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -219,9 +223,9 @@ fn debug_cached_capture_mode_records_descendants() {
     // Stop the fixture daemon before asserting so a panic cannot leak it.
     let _ = isolated_soldr_command()
         .args(["daemon", "stop"])
-        .env("SOLDR_CACHE_DIR", &cache_dir)
-        .env("HOME", &home_dir)
-        .env("USERPROFILE", &home_dir)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_dir)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_dir)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_dir)
         .output();
 
     if !output.status.success()

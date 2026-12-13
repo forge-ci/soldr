@@ -1,5 +1,6 @@
 //! Windows replay reports the child failure without inventing a Soldr fault.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::Command;
 
 use crate::common;
@@ -21,9 +22,9 @@ fn windows_replay_preserves_child_failure_without_claiming_a_soldr_fault() {
     .expect("write runner");
     let output = Command::new(common::soldr_bin())
         .current_dir(tmp.path())
-        .env_remove("IN_SOLDR_PID")
-        .env_remove("IN_SOLDR_ROLE")
-        .env_remove("SOLDR_AS")
+        .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
+        .env_remove_key(soldr_cli::core::EnvKey::InSoldrRole)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrAs)
         .args(["replay-nextest", "--runner"])
         .arg(&runner)
         .args(["--", "nextest", "--version"])

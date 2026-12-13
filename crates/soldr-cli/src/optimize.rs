@@ -286,9 +286,10 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
 
     let paths = SoldrPaths::new()?;
     let zccache_path = zccache_dir(&paths);
-    let zccache_overridden = std::env::var_os(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR)
-        .is_some()
-        && std::env::var_os(crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR).is_none();
+    let zccache_overridden = crate::core::EnvKey::ZccacheCacheDir.get_os().is_some()
+        && crate::core::EnvKey::SoldrManagedZccacheCacheDir
+            .get_os()
+            .is_none();
 
     // CI auto-skip.
     if let Some(label) = ci_label {
@@ -366,7 +367,7 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
                 crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR,
             ));
         }
-        if std::env::var_os(SOLDR_CACHE_DIR_ENV_VAR).is_some() {
+        if crate::core::EnvKey::SoldrCacheDir.get_os().is_some() {
             warnings.push(format!(
                 "{} is set; soldr's root resolved to {} — exclusions follow accordingly.",
                 SOLDR_CACHE_DIR_ENV_VAR,

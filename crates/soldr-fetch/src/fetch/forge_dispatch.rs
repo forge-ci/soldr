@@ -146,7 +146,7 @@ impl From<ForgeError> for SoldrError {
 /// Read [`FORGE_TOKEN_ENV_VAR`] and refuse with [`ForgeError::MissingToken`]
 /// when unset / empty / whitespace-only.
 pub fn read_token() -> Result<String, ForgeError> {
-    match std::env::var(FORGE_TOKEN_ENV_VAR) {
+    match soldr_core::core::EnvKey::SoldrForgeToken.var() {
         Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_string()),
         _ => Err(ForgeError::MissingToken {
             repo: read_dispatch_repo(),
@@ -157,7 +157,7 @@ pub fn read_token() -> Result<String, ForgeError> {
 /// Read [`FORGE_DISPATCH_REPO_ENV_VAR`] (default
 /// [`DEFAULT_FORGE_DISPATCH_REPO`]).
 pub fn read_dispatch_repo() -> String {
-    match std::env::var(FORGE_DISPATCH_REPO_ENV_VAR) {
+    match soldr_core::core::EnvKey::SoldrForgeDispatchRepo.var() {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => DEFAULT_FORGE_DISPATCH_REPO.to_string(),
     }
@@ -166,7 +166,7 @@ pub fn read_dispatch_repo() -> String {
 /// Read [`FORGE_DISPATCH_WORKFLOW_ENV_VAR`] (default
 /// [`DEFAULT_FORGE_DISPATCH_WORKFLOW`]).
 pub fn read_dispatch_workflow() -> String {
-    match std::env::var(FORGE_DISPATCH_WORKFLOW_ENV_VAR) {
+    match soldr_core::core::EnvKey::SoldrForgeDispatchWorkflow.var() {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => DEFAULT_FORGE_DISPATCH_WORKFLOW.to_string(),
     }
@@ -175,7 +175,7 @@ pub fn read_dispatch_workflow() -> String {
 /// Read [`FORGE_DISPATCH_REF_ENV_VAR`] (default
 /// [`DEFAULT_FORGE_DISPATCH_REF`]).
 pub fn read_dispatch_ref() -> String {
-    match std::env::var(FORGE_DISPATCH_REF_ENV_VAR) {
+    match soldr_core::core::EnvKey::SoldrForgeDispatchRef.var() {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => DEFAULT_FORGE_DISPATCH_REF.to_string(),
     }
@@ -185,7 +185,8 @@ pub fn read_dispatch_ref() -> String {
 /// [`DEFAULT_FORGE_TIMEOUT_SECS`]). Invalid values silently fall back
 /// to the default — diagnostic env vars must never wedge the build.
 pub fn read_timeout_secs() -> u64 {
-    std::env::var(FORGE_TIMEOUT_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrForgeTimeoutSecs
+        .var()
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -425,7 +426,7 @@ mod tests {
     fn read_token_refuses_when_unset() {
         // Avoid env-races with other tests by setting + removing
         // inside the test body.
-        std::env::remove_var(FORGE_TOKEN_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeToken.remove_var();
         match read_token() {
             Err(ForgeError::MissingToken { repo }) => {
                 assert!(
@@ -439,37 +440,37 @@ mod tests {
 
     #[test]
     fn read_dispatch_repo_defaults_to_soldr_toolchain() {
-        std::env::remove_var(FORGE_DISPATCH_REPO_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeDispatchRepo.remove_var();
         assert_eq!(read_dispatch_repo(), DEFAULT_FORGE_DISPATCH_REPO);
     }
 
     #[test]
     fn read_dispatch_workflow_defaults_to_forge_build() {
-        std::env::remove_var(FORGE_DISPATCH_WORKFLOW_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeDispatchWorkflow.remove_var();
         assert_eq!(read_dispatch_workflow(), DEFAULT_FORGE_DISPATCH_WORKFLOW);
     }
 
     #[test]
     fn read_dispatch_ref_defaults_to_main() {
-        std::env::remove_var(FORGE_DISPATCH_REF_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeDispatchRef.remove_var();
         assert_eq!(read_dispatch_ref(), "main");
     }
 
     #[test]
     fn read_timeout_secs_defaults_and_rejects_zero() {
-        std::env::remove_var(FORGE_TIMEOUT_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.remove_var();
         assert_eq!(read_timeout_secs(), DEFAULT_FORGE_TIMEOUT_SECS);
-        std::env::set_var(FORGE_TIMEOUT_ENV_VAR, "0");
+        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.set_var("0");
         assert_eq!(
             read_timeout_secs(),
             DEFAULT_FORGE_TIMEOUT_SECS,
             "0 (falsy + invalid as a ceiling) falls back to default"
         );
-        std::env::set_var(FORGE_TIMEOUT_ENV_VAR, "garbage");
+        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.set_var("garbage");
         assert_eq!(read_timeout_secs(), DEFAULT_FORGE_TIMEOUT_SECS);
-        std::env::set_var(FORGE_TIMEOUT_ENV_VAR, "300");
+        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.set_var("300");
         assert_eq!(read_timeout_secs(), 300);
-        std::env::remove_var(FORGE_TIMEOUT_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrForgeTimeoutSecs.remove_var();
     }
 
     #[test]

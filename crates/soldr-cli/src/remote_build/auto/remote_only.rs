@@ -195,7 +195,8 @@ pub(crate) fn validate_remote_only_result(
         )));
     }
     // Verify the envelope's self-consistent signature and pinned key if configured.
-    let expected_key = std::env::var("SOLDR_REMOTE_WORKER_PUBLIC_KEY")
+    let expected_key = crate::core::EnvKey::SoldrRemoteWorkerPublicKey
+        .var()
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| envelope.statement.signer.public_key_hex.clone());

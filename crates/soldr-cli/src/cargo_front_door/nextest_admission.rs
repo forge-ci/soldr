@@ -17,6 +17,7 @@ use super::{debug_trace, first_nextest_verb_index};
 use crate::ci_test::test_admission::{
     self, AdmissionInputs, TestAdmission, NEXTEST_TEST_THREADS_ENV,
 };
+use crate::core::CommandEnvExt as _;
 
 /// Apply automatic `NEXTEST_TEST_THREADS` admission to a child `cargo nextest run`
 /// command unless the caller explicitly specified test concurrency.
@@ -37,7 +38,10 @@ fn apply_with_inputs(
         return None;
     }
     let admission = test_admission::resolve(&inputs);
-    command.env(NEXTEST_TEST_THREADS_ENV, &admission.effective_test_threads);
+    command.env_key(
+        crate::core::EnvKey::NextestTestThreads,
+        &admission.effective_test_threads,
+    );
     if debug_trace::enabled() {
         eprintln!(
             "soldr: automatic nextest admission: {}",

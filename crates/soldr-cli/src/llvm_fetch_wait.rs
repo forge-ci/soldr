@@ -132,7 +132,7 @@ fn record_failure(paths: &SoldrPaths, build_id: Option<u64>, message: &str) {
 /// Wait (when needed) for the front door's background LLVM fetch before this
 /// compile is dispatched. `Err` carries the message the compile fails with.
 pub(crate) fn gate_linking_compile(rustc_argv: &[String]) -> Result<(), String> {
-    let Some(pending) = std::env::var_os(crate::cache_lib::SOLDR_LLVM_FETCH_PENDING_ENV_VAR) else {
+    let Some(pending) = crate::core::EnvKey::SoldrLlvmFetchPendingDir.get_os() else {
         return Ok(());
     };
     let paths = SoldrPaths::new().ok();

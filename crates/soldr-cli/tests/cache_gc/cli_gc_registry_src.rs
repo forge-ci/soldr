@@ -6,6 +6,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -50,8 +51,8 @@ fn gc_list_json_walks_cargo_registry_src_under_cargo_home() {
 
     let output = common::isolated_soldr_command()
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc list --json");
 
@@ -137,8 +138,8 @@ fn gc_list_json_kind_filter_narrows_to_cargo_target() {
 
     let output = common::isolated_soldr_command()
         .args(["gc", "list", "--json", "--kind", "cargo_target"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc list --json --kind cargo_target");
 
@@ -172,8 +173,8 @@ fn gc_list_json_kind_filter_narrows_to_cargo_registry_src() {
 
     let output = common::isolated_soldr_command()
         .args(["gc", "list", "--json", "--kind", "cargo_registry_src"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc list --json --kind cargo_registry_src");
 
@@ -204,7 +205,7 @@ fn gc_list_unknown_kind_value_is_rejected() {
     let cache_root = unique_temp_dir("gc-list-bogus-kind");
     let output = common::isolated_soldr_command()
         .args(["gc", "list", "--json", "--kind", "bogus"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc list --kind bogus");
 
@@ -228,8 +229,8 @@ fn gc_purge_registry_src_all_deletes_walked_dirs() {
 
     let output = common::isolated_soldr_command()
         .args(["gc", "purge", "--registry-src", "--all", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc purge --registry-src --all");
 
@@ -267,8 +268,8 @@ fn gc_purge_without_kind_does_not_touch_registry_src() {
             "1B",
             "--json",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc purge --all (default)");
 

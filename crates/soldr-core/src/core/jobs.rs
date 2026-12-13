@@ -173,8 +173,8 @@ pub fn resolve_compile_jobs_from(
 /// [`resolve_compile_jobs_from`] against the live environment and the
 /// caller's parsed config.
 pub fn resolve_compile_jobs(config: Option<usize>) -> ResolvedJobs {
-    let soldr = std::env::var(SOLDR_JOBS_ENV_VAR).ok();
-    let zccache = std::env::var(ZCCACHE_MAX_PARALLEL_COMPILES_ENV_VAR).ok();
+    let soldr = crate::core::EnvKey::SoldrJobs.var().ok();
+    let zccache = crate::core::EnvKey::ZccacheMaxParallelCompiles.var().ok();
     resolve_compile_jobs_from(
         soldr.as_deref(),
         config,

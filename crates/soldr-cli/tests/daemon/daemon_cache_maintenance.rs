@@ -4,6 +4,7 @@
 #![allow(clippy::print_stdout)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use serde_json::Value;
 use soldr_cli::core::SoldrPaths;
@@ -28,11 +29,11 @@ fn daemon_bin() -> PathBuf {
 fn command_env(command: &mut Command, root: &Path, home: &Path) {
     common::isolated_daemon::configure_isolated_daemon_client(command, &daemon_bin(), root);
     command
-        .env("SOLDR_CACHE_DIR", root)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("SOLDR_TEST_DIRECT_DAEMON_CONTROL", "1")
-        .env_remove("RUSTC_WRAPPER");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
 }
 
 fn run_soldr(root: &Path, home: &Path, args: &[&str]) -> std::process::Output {
@@ -246,9 +247,9 @@ fn delegated_pep517_pipe_lease_defers_maintenance_and_releases_on_eof() {
     let _broker = common::BrokerHomeGuard::new(&root, &home);
     let mut child = Command::new(common::soldr_bin())
         .args(["gc", "hold-build-lease"])
-        .env("SOLDR_CACHE_DIR", &root)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // soldr#3197: nothing reads stderr, so it must not be an undrained pipe.

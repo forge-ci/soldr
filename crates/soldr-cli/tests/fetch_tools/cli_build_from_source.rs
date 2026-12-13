@@ -1,4 +1,5 @@
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 fn fake_build_from_source_cargo_script(log_path: &Path) -> String {
@@ -59,10 +60,13 @@ fn build_from_source_replaces_inherited_rustc_wrappers() {
             "--version",
             "1.2.3",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("RUSTC_WRAPPER", "/tmp/outer-wrapper")
-        .env("RUSTC_WORKSPACE_WRAPPER", "/tmp/outer-workspace-wrapper")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::RustcWrapper, "/tmp/outer-wrapper")
+        .env_key(
+            soldr_cli::core::EnvKey::RustcWorkspaceWrapper,
+            "/tmp/outer-workspace-wrapper",
+        )
         .output()
         .expect("failed to run soldr build-from-source");
 
@@ -128,11 +132,14 @@ fn build_from_source_cache_kill_switch_scrubs_every_wrapper() {
             "--version",
             "1.2.3",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_SOURCE_BUILD_CACHE", "off")
-        .env("RUSTC_WRAPPER", "/tmp/outer-wrapper")
-        .env("RUSTC_WORKSPACE_WRAPPER", "/tmp/outer-workspace-wrapper")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrSourceBuildCache, "off")
+        .env_key(soldr_cli::core::EnvKey::RustcWrapper, "/tmp/outer-wrapper")
+        .env_key(
+            soldr_cli::core::EnvKey::RustcWorkspaceWrapper,
+            "/tmp/outer-workspace-wrapper",
+        )
         .output()
         .expect("failed to run soldr build-from-source");
 

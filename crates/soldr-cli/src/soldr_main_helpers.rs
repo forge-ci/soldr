@@ -424,9 +424,7 @@ fn register_daemon_service(
                 daemon.display()
             ))
         })?;
-    std::env::set_var(
-        crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
-        &installed.definition.service_name,
+    crate::core::EnvKey::SoldrBrokerService.set_var(&installed.definition.service_name,
     );
     Ok(installed)
 }

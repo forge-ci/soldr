@@ -8,6 +8,7 @@
 //! `SOLDR_TEST_FORBID_TARGET_CONTAINING` tripwire refuses such a build; these
 //! are the two ways out of it.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -24,6 +25,6 @@ pub(crate) fn isolated_soldr_command_in(dir: &Path) -> Command {
 /// scrub, which removes an inherited `CARGO_TARGET_DIR`.
 pub(crate) fn isolated_soldr_command_with_target(target_dir: &Path) -> Command {
     let mut command = super::isolated_soldr_command();
-    command.env("CARGO_TARGET_DIR", target_dir);
+    command.env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir);
     command
 }

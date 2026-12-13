@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 
 fn test_stage(name: &str) -> Stage {
@@ -27,10 +28,7 @@ fn shell_child(script: &str, fixture_dir: Option<&std::path::Path>) -> Child {
     }
     crate::cargo_front_door::configure_cargo_child_for_timeout(&mut command);
     command
-        .env(
-            crate::cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV,
-            "1",
-        )
+        .env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1")
         .spawn()
         .expect("spawn process fixture")
 }
@@ -117,8 +115,8 @@ fn dylint_tool_path_keeps_the_exact_toolchain_path() {
     let tool_bin = PathBuf::from("managed-dylint-bin");
     let nightly_bin = PathBuf::from("exact-nightly-bin");
     let mut command = Command::new("unused");
-    command.env(
-        "PATH",
+    command.env_key(
+        crate::core::EnvKey::Path,
         std::env::join_paths([nightly_bin.as_path()]).expect("nightly path"),
     );
 
@@ -136,11 +134,8 @@ fn dylint_tool_path_keeps_the_exact_toolchain_path() {
 #[test]
 fn stage_children_cannot_checkpoint_the_shared_ci_test_daemon() {
     let mut command = Command::new("unused");
-    command.env(crate::zccache::SOLDR_CACHE_LIFECYCLE_ENV_VAR, "command");
-    command.env(
-        crate::zccache::SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR,
-        "30",
-    );
+    command.env_key(crate::core::EnvKey::SoldrCacheLifecycle, "command");
+    command.env_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs, "30");
 
     configure_stage_cache_lifecycle(&mut command);
 

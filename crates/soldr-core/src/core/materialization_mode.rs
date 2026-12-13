@@ -293,8 +293,8 @@ pub fn resolve_zccache_mode_from(
 pub fn resolve_zccache_mode(
     config: Option<&str>,
 ) -> Result<Option<ResolvedZccacheMode>, InvalidZccacheMode> {
-    let soldr = std::env::var(SOLDR_ZCCACHE_MODE_ENV_VAR).ok();
-    let zccache = std::env::var(ZCCACHE_MODE_ENV_VAR).ok();
+    let soldr = crate::core::EnvKey::SoldrZccacheMode.var().ok();
+    let zccache = crate::core::EnvKey::ZccacheMode.var().ok();
     resolve_zccache_mode_from(soldr.as_deref(), config, zccache.as_deref())
 }
 

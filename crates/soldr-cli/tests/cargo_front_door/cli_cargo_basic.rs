@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -17,7 +18,7 @@ fn cargo_front_door_runs_real_cargo() {
     let cache_root = unique_temp_dir("cargo-version");
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "--version"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cargo --version");
 
@@ -40,7 +41,7 @@ fn cargo_front_door_consumes_no_cache_flag() {
     let cache_root = unique_temp_dir("cargo-no-cache");
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "--version"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr --no-cache cargo --version");
 
@@ -93,9 +94,9 @@ fn cargo_front_door_preserves_live_target_hash_families() {
         let output = common::isolated_soldr_command()
             .args(["--no-cache", "cargo", "check"])
             .current_dir(&workspace)
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("ZCCACHE_DISABLE", "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
             .output()
             .expect("run soldr cargo check");
 
@@ -166,7 +167,7 @@ fn zthreads_retry_failure_stops_after_one_retry() {
     write_fake_script(&cargo, &fake_zthreads_retry_cargo_script(&log_path));
 
     let output = zthreads_retry_command(&cargo, &cache_root)
-        .env("SOLDR_TEST_ZTHREADS_RETRY_FAIL", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestZthreadsRetryFail, "1")
         .output()
         .expect("run failing stable-rustc fallback probe");
 
@@ -229,14 +230,17 @@ fn cargo_front_door_maps_plus_toolchain_to_rustup_toolchain_env() {
             "--manifest-path",
             "dylints/ban_manual_slash_normalize/Cargo.toml",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         // soldr#3203: the relative `--manifest-path` resolves under this crate,
         // whose workspace target is the suite's own `target/`.
-        .env("CARGO_TARGET_DIR", cache_root.join("target"))
-        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.join("target"),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
         .output()
         .expect("failed to run soldr cargo +toolchain test");
 
@@ -293,12 +297,12 @@ fn cargo_multicall_shim_routes_rustc_through_cargo_front_door() {
             "--message-format",
             "json-render-diagnostics",
         ])
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
         // soldr#3203: from this crate Cargo's target is the repository's own
         // `target/`, which the running suite lives in.
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env("ZCCACHE_DISABLE", "1")
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .output()
         .expect("run cargo multicall shim");
 
@@ -425,20 +429,23 @@ fn zthreads_retry_command(cargo: &Path, cache_root: &Path) -> Command {
             "--no-gc-target",
             "--no-trampoline",
         ])
-        .env("SOLDR_TEST_CARGO_BIN", cargo)
-        .env("SOLDR_CACHE_DIR", cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         // soldr#3203: keep the no-cache retry out of the suite's own `target/`.
-        .env("CARGO_TARGET_DIR", cache_root.with_file_name("target"))
-        .env("SOLDR_TARGET_CACHE_MODE", "inherited")
-        .env(
-            "SOLDR_TEST_ZTHREADS_ATTEMPT_MARKER",
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.with_file_name("target"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode, "inherited")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestZthreadsAttemptMarker,
             cache_root.join("fake-cargo-attempted"),
         )
-        .env("RUSTFLAGS", "-Zthreads=8")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("RUSTC_BOOTSTRAP")
-        .env_remove("SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED")
-        .env_remove("SOLDR_TEST_ZTHREADS_RETRY_FAIL");
+        .env_key(soldr_cli::core::EnvKey::Rustflags, "-Zthreads=8")
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcBootstrap)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalZthreadsFallbackAttempted)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTestZthreadsRetryFail);
     command
 }
 
@@ -640,7 +647,7 @@ fn fake_long_running_cargo_script_propagates_failures() {
     );
     let runtime_failure = Command::new(&cargo)
         .arg("build")
-        .env("PATH", "")
+        .env_key(soldr_cli::core::EnvKey::Path, "")
         .output()
         .expect("run fake cargo without sleep on PATH");
     assert!(
@@ -676,9 +683,9 @@ fn cargo_without_timeout_allows_progress_cpu_and_lock_waits() {
         let output = common::isolated_soldr_command()
             .args(["--no-cache", "cargo", "build"])
             .current_dir(&workspace)
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env_remove("SOLDR_CARGO_WAIT_TIMEOUT_SECS")
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs)
             .output()
             .unwrap_or_else(|err| panic!("run fake {mode} cargo child: {err}"));
 
@@ -718,9 +725,12 @@ fn cargo_invalid_timeout_fails_before_spawning_cargo() {
     for value in ["", "invalid", "-1", "18446744073709551616"] {
         let output = common::isolated_soldr_command()
             .args(["--no-cache", "cargo", "build"])
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_CACHE_DIR", root.join("soldr-cache"))
-            .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", value)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrCacheDir,
+                root.join("soldr-cache"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, value)
             .output()
             .unwrap_or_else(|err| panic!("run invalid timeout {value:?}: {err}"));
         assert!(!output.status.success(), "{value:?} must be rejected");
@@ -757,9 +767,9 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("soldr cargo build with descendant");
     assert!(!output.status.success(), "explicit timeout must fail");
@@ -801,9 +811,9 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let first = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("first soldr cargo build");
 
@@ -864,9 +874,9 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let second = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("second soldr cargo build");
 
@@ -915,11 +925,11 @@ fn cargo_timeout_retries_once_without_cache() {
     let output = common::isolated_soldr_command()
         .args(["cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("soldr cargo build with timeout retry");
 
@@ -1003,12 +1013,12 @@ fn cargo_timeout_during_no_cache_retry_does_not_recurse() {
     command
         .args(["cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "4")
-        .env("SOLDR_STARTUP_TRACE", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env_remove("ZCCACHE_DISABLE");
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "4")
+        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
     let output = wait_for_timeout_test_completion(
         common::tracked_child::spawn_tracked(&mut command)
             .expect("spawn soldr cargo build with retry timeout"),
@@ -1074,13 +1084,13 @@ fn cargo_explicit_timeout_retry_can_be_disabled() {
     command
         .args(["cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "4")
-        .env("SOLDR_NO_CARGO_TIMEOUT_RETRY", "1")
-        .env("SOLDR_STARTUP_TRACE", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env_remove("ZCCACHE_DISABLE");
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "4")
+        .env_key(soldr_cli::core::EnvKey::SoldrNoCargoTimeoutRetry, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable);
     let output = wait_for_timeout_test_completion(
         common::tracked_child::spawn_tracked(&mut command)
             .expect("spawn soldr cargo build with retry disabled"),
@@ -1127,13 +1137,19 @@ fn cargo_build_warns_when_disk_space_is_low() {
 
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_FREE_DISK_BYTES", "1500000000")
-        .env("CARGO_TARGET_DIR", cache_root.join("target"))
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestFreeDiskBytes,
+            "1500000000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.join("target"),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run soldr cargo build with low-disk override");
 
@@ -1186,16 +1202,19 @@ fn cargo_build_warns_in_yellow_when_git_autocrlf_is_true() {
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&repo)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
         .env("SOLDR_TEST_ZCCACHE_BIN", &zccache)
-        .env("SOLDR_TEST_FREE_DISK_BYTES", "100000000000")
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env("GITHUB_ACTIONS", "true")
-        .env_remove("NO_COLOR")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestFreeDiskBytes,
+            "100000000000",
+        )
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::GithubActions, "true")
+        .env_remove_key(soldr_cli::core::EnvKey::NoColor)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("soldr cargo build");
 
@@ -1222,13 +1241,16 @@ fn cargo_build_ignores_disk_space_detection_failures() {
 
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_FREE_DISK_BYTES", "error")
-        .env("CARGO_TARGET_DIR", cache_root.join("target"))
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestFreeDiskBytes, "error")
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.join("target"),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run soldr cargo build with disk-probe error");
 
@@ -1251,7 +1273,7 @@ fn cargo_subcommand_rejects_no_cache_flag() {
     let cache_root = unique_temp_dir("cargo-subcommand-no-cache");
     let output = common::isolated_soldr_command()
         .args(["cargo", "--no-cache", "--version"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cargo --no-cache --version");
 
@@ -1286,11 +1308,11 @@ fn windows_worktree_copy_relocates_wrapper_and_original_dir_can_be_removed() {
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let output = Command::new(&copied_soldr)
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         // Strip any relocation guard the parent process might be carrying
         // (it inherits these when the test suite itself is run via
         // `soldr cargo test`, because the outer soldr self-relocates and
@@ -1299,8 +1321,8 @@ fn windows_worktree_copy_relocates_wrapper_and_original_dir_can_be_removed() {
         // the copied soldr, so RUSTC_WRAPPER would point at the worktree copy
         // instead of the cache-root/version/shims compiler identity asserted
         // below.
-        .env_remove("SOLDR_RELOCATED_EXE")
-        .env_remove("SOLDR_ORIGINAL_EXE")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRelocatedExe)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrOriginalExe)
         .output()
         .expect("failed to run copied soldr exe");
 
@@ -1365,14 +1387,14 @@ fn cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo() {
     let first = common::isolated_soldr_command()
         .args(["cargo", "build"])
         .current_dir(&repo)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO_PROFILE_DEV_DEBUG")
-        .env_remove("CARGO_PROFILE_TEST_DEBUG")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run first soldr cargo build");
     assert!(
@@ -1385,14 +1407,14 @@ fn cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo() {
     let second = common::isolated_soldr_command()
         .args(["cargo", "build"])
         .current_dir(&repo)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO_PROFILE_DEV_DEBUG")
-        .env_remove("CARGO_PROFILE_TEST_DEBUG")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run second soldr cargo build");
     assert!(
@@ -1442,14 +1464,17 @@ fn cargo_front_door_respects_dev_debug_in_cargo_config_toml() {
     let output = common::isolated_soldr_command()
         .args(["cargo", "build"])
         .current_dir(&repo)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", cache_root.join("cargo-home"))
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO_PROFILE_DEV_DEBUG")
-        .env_remove("CARGO_PROFILE_TEST_DEBUG")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(
+            soldr_cli::core::EnvKey::CargoHome,
+            cache_root.join("cargo-home"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run soldr cargo build with explicit config debug");
 

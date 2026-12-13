@@ -1,3 +1,4 @@
+use soldr_core::core::CommandEnvExt as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -6,21 +7,19 @@ use std::time::{Duration, Instant};
 
 use soldr_fetch::fetch::RemoteBuildHttpClient;
 
-use super::live::{sanitize_origin, LiveTracker, LIVE_SNAPSHOT_ENV};
+use super::live::{sanitize_origin, LiveTracker};
 use super::{unix_ms, Completion, OutcomeKind, Timing, ACK_HEADER};
 
 const MAX_PENDING: usize = 4096;
 const DIRECTORY: &str = "attestation-stats-outbox";
-const ORIGIN: &str = "SOLDR_ATTESTATION_STATS_ORIGIN";
-const TOKEN: &str = "SOLDR_ATTESTATION_WRITE_TOKEN";
 const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 pub fn remove_service_credentials(command: &mut std::process::Command) {
     command
-        .env_remove(ORIGIN)
-        .env_remove(TOKEN)
-        .env_remove("SOLDR_ATTESTATION_READ_TOKEN")
-        .env_remove(LIVE_SNAPSHOT_ENV);
+        .env_remove_key(soldr_core::core::EnvKey::SoldrAttestationStatsOrigin)
+        .env_remove_key(soldr_core::core::EnvKey::SoldrAttestationWriteToken)
+        .env_remove_key(soldr_core::core::EnvKey::SoldrAttestationReadToken)
+        .env_remove_key(soldr_core::core::EnvKey::SoldrAttestationLiveSnapshot);
 }
 
 pub fn start(root: &Path, tracker: Arc<LiveTracker>) {
@@ -34,7 +33,7 @@ pub fn start(root: &Path, tracker: Arc<LiveTracker>) {
 }
 
 fn start_sender(root: &Path, tracker: Arc<LiveTracker>) -> io::Result<()> {
-    let Ok(origin) = std::env::var(ORIGIN) else {
+    let Ok(origin) = soldr_core::core::EnvKey::SoldrAttestationStatsOrigin.var() else {
         tracker.update_pipeline(|pipeline| {
             pipeline.stats_configured = false;
             pipeline.stats_origin = None;
@@ -44,7 +43,9 @@ fn start_sender(root: &Path, tracker: Arc<LiveTracker>) -> io::Result<()> {
         return Ok(());
     };
     let origin_display = sanitize_origin(&origin);
-    let token = std::env::var(TOKEN).map_err(io::Error::other)?;
+    let token = soldr_core::core::EnvKey::SoldrAttestationWriteToken
+        .var()
+        .map_err(io::Error::other)?;
     if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(io::Error::other("invalid attestation write token"));
     }
@@ -119,7 +120,10 @@ pub struct CompletionRecord<'a> {
 }
 
 pub fn record(root: &Path, item: CompletionRecord<'_>, tracker: &LiveTracker) {
-    if std::env::var_os(ORIGIN).is_none() {
+    if soldr_core::core::EnvKey::SoldrAttestationStatsOrigin
+        .get_os()
+        .is_none()
+    {
         return;
     }
     let candidate = soldr_core::cargo_args::cargo_target_triple(item.args, "");

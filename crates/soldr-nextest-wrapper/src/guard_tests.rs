@@ -58,7 +58,7 @@ fn statuses_name_their_signal() {
 
 #[test]
 fn identity_falls_back_to_the_program_and_first_positional() {
-    if std::env::var_os("NEXTEST_TEST_NAME").is_some() {
+    if soldr_core::core::EnvKey::NextestTestName.get_os().is_some() {
         return; // running under Nextest: identity comes from its env.
     }
     let command = ["/x/bin/test-binary", "--exact", "module::case"].map(String::from);

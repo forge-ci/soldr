@@ -7,6 +7,7 @@
 //! project's own `[build] rustflags` (soldr#3277) -- plus the reld-specific
 //! path substitution that runs just before a shim is materialized.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
@@ -121,14 +122,14 @@ pub(crate) fn prepend_command_path(
         .get_envs()
         .find(|(key, _)| *key == std::ffi::OsStr::new("PATH"))
         .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-        .unwrap_or_else(|| std::env::var_os("PATH"));
+        .unwrap_or_else(|| crate::core::EnvKey::Path.get_os());
     let mut entries = vec![dir.to_path_buf()];
     if let Some(existing) = existing {
         entries.extend(std::env::split_paths(&existing));
     }
     let joined = std::env::join_paths(entries)
         .map_err(|error| SoldrError::Other(format!("invalid PATH: {error}")))?;
-    command.env("PATH", joined);
+    command.env_key(crate::core::EnvKey::Path, joined);
     Ok(())
 }
 
@@ -190,7 +191,7 @@ pub async fn materialize_linker_driver_shim_resolving(
         mode,
     )
     .await?;
-    let search = std::env::var_os("PATH");
+    let search = crate::core::EnvKey::Path.get_os();
     let on_path = |name: &str| {
         search
             .as_deref()
@@ -228,10 +229,7 @@ pub async fn materialize_linker_driver_shim_resolving(
 /// Export the pending-fetch marker on the cargo child so linking wrappers
 /// know to wait on `install_dir`.
 pub(crate) fn export_pending_fetch(command: &mut std::process::Command, install_dir: &Path) {
-    command.env(
-        crate::cache_lib::SOLDR_LLVM_FETCH_PENDING_ENV_VAR,
-        install_dir,
-    );
+    command.env_key(crate::core::EnvKey::SoldrLlvmFetchPendingDir, install_dir);
 }
 
 /// The host `cc` that should drive a native Linux link instead of `clang`,
@@ -439,14 +437,14 @@ async fn resolve_driver_clang(
 ) -> Result<ResolvedClang, SoldrError> {
     // The one canonical install path (it carries the bundle revision, soldr#3810).
     let managed_complete = crate::fetch::managed_llvm_install_dir(paths).join(".complete");
-    let search = std::env::var_os("PATH");
+    let search = crate::core::EnvKey::Path.get_os();
     let system_clang = search
         .as_deref()
         .and_then(|search| crate::exec_cmd::find_on_path("clang", search));
     let usable_system_clang = usable_system_clang(system_clang.as_ref(), need, search.as_deref());
     if managed_complete.is_file()
         || crate::fetch::managed_llvm_lower_dir(paths).is_some()
-        || std::env::var_os(LLVM_DIR_ENV_VAR).is_some()
+        || crate::core::EnvKey::SoldrLlvmDir.get_os().is_some()
     {
         if let Ok(bin) = crate::fetch::ensure_llvm_toolchain(paths).await {
             if let Some(clang) = clang_in(&bin) {

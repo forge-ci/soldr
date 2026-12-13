@@ -12,6 +12,7 @@
 //! `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` removes only the opened
 //! directory entry without changing the shared file attributes.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{command_output_with_timeout, suppress_windows_console_window, SoldrError};
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use serde::Deserialize;
@@ -55,8 +56,8 @@ fn resolve_target_directory(
     args: &[String],
     child_command: &std::process::Command,
 ) -> Result<PathBuf, SoldrError> {
-    let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR");
-    let test_cargo_bin = std::env::var_os(crate::TEST_CARGO_BIN_ENV_VAR);
+    let cargo_target_dir = crate::core::EnvKey::CargoTargetDir.get_os();
+    let test_cargo_bin = crate::core::EnvKey::SoldrTestCargoBin.get_os();
     resolve_target_directory_with_env(
         tool,
         args,
@@ -100,8 +101,8 @@ fn resolve_target_directory_with_env(
     probe.args(cargo_metadata_passthrough_args(args));
     crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
     suppress_windows_console_window(&mut probe);
-    probe.env_remove("MAKEFLAGS");
-    probe.env_remove("CARGO_MAKEFLAGS");
+    probe.env_remove_key(crate::core::EnvKey::Makeflags);
+    probe.env_remove_key(crate::core::EnvKey::CargoMakeflags);
 
     // Match the already-prepared child environment. This carries the selected
     // toolchain, SDK variables, and explicit removals without forwarding the

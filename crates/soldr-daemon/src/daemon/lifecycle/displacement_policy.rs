@@ -10,7 +10,8 @@ pub const DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR: &str = "SOLDR_DISPLACEMENT_DRAIN_T
 const DEFAULT_DISPLACEMENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn displacement_drain_timeout() -> Duration {
-    std::env::var(DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDisplacementDrainTimeoutSecs
+        .var()
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|seconds| *seconds > 0)
@@ -33,7 +34,8 @@ pub(crate) fn exe_path_is_ephemeral(path: &str) -> bool {
 }
 
 pub(crate) fn ephemeral_displacement_blocked() -> bool {
-    if std::env::var(ALLOW_EPHEMERAL_DISPLACE_ENV_VAR)
+    if soldr_core::core::EnvKey::SoldrAllowEphemeralDisplace
+        .var()
         .map(|value| crate::core::flag_value(&value))
         .unwrap_or(false)
     {

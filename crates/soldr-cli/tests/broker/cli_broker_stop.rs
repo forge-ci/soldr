@@ -2,6 +2,7 @@
 //! PID (never a process-name sweep). Daemon routes remain alive for re-adoption;
 //! with no broker bound the command prints "not running" and exits 0.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -20,8 +21,8 @@ fn spawn_broker(home: &Path) -> TrackedChild {
     let mut command = common::isolated_soldr_command();
     command
         .args(["broker", "serve"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null());
     common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr broker serve")
 }
@@ -29,8 +30,8 @@ fn spawn_broker(home: &Path) -> TrackedChild {
 fn run_broker(verb: &str, home: &Path) -> (String, i32) {
     let out = common::isolated_soldr_command()
         .args(["broker", verb])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|e| panic!("run soldr broker {verb}: {e}"));
@@ -164,10 +165,10 @@ fn broker_stop_drains_cooperatively_without_hitting_the_deadline() {
     let started = Instant::now();
     let out = common::isolated_soldr_command()
         .args(["broker", "stop"])
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env(
-            "SOLDR_BROKER_DRAIN_DEADLINE_MS",
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrBrokerDrainDeadlineMs,
             DRAIN_DEADLINE_MS.to_string(),
         )
         .stdin(Stdio::null())

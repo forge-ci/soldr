@@ -2,6 +2,7 @@
 
 use crate::common;
 use crate::common::tracked_child::TrackedChild;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -53,8 +54,8 @@ fn front_door_capturing_stderr(home: &Path) -> Command {
     common::scrub_outer_soldr_env(&mut command);
     command
         .arg("version")
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     command
@@ -131,8 +132,8 @@ fn broker_status(home: &Path) -> String {
     common::scrub_outer_soldr_env(&mut command);
     let output = command
         .args(["broker", "status"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output()
         .expect("query broker status");
@@ -148,8 +149,8 @@ fn stop_broker(home: &Path) {
     common::scrub_outer_soldr_env(&mut command);
     let _ = command
         .args(["broker", "stop"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output();
 }
@@ -159,8 +160,8 @@ fn stop_broker_and_confirm_absent(home: &Path) -> Result<(), String> {
     common::scrub_outer_soldr_env(&mut command);
     let output = command
         .args(["broker", "stop"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("run broker stop: {error}"))?;
@@ -218,8 +219,8 @@ fn remove_broker(home: &Path) -> std::process::Output {
     common::scrub_outer_soldr_env(&mut command);
     command
         .args(["broker", "remove"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output()
         .expect("run broker remove")
@@ -234,9 +235,12 @@ fn spawn_simulated_old_image_broker(home: &Path, instance: &str) -> Child {
     common::scrub_outer_soldr_env(&mut incumbent_command);
     incumbent_command
         .args(["broker", "serve"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("SOLDR_INTERNAL_BROKER_INSTANCE_ID", instance)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalBrokerInstanceId,
+            instance,
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -403,7 +407,9 @@ fn issue_2920_concurrent_newer_clients_retire_one_known_bad_broker() {
                 .expect("spawn retirement contender")
         })
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(45);
+    // Eight cold front doors at once: under a loaded full host run one needed
+    // longer than 45 s (soldr#4918); a real wedge still fails at 90 s.
+    let deadline = Instant::now() + Duration::from_secs(90);
     let mut failures = Vec::new();
     for child in &mut children {
         match wait_for_child(child, deadline) {
@@ -465,10 +471,16 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
 
     let mut stale_owner = front_door_capturing_stderr(&home);
     stale_owner
-        .env("SOLDR_TEST_KNOWN_BAD_STOP_PAUSE_MS", "30000")
-        .env("SOLDR_TEST_KNOWN_BAD_STOP_READY_FILE", &stopped)
-        .env(
-            "SOLDR_TEST_KNOWN_BAD_STOP_CONTINUE_FILE",
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestKnownBadStopPauseMs,
+            "30000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestKnownBadStopReadyFile,
+            &stopped,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestKnownBadStopContinueFile,
             &continue_stale_owner,
         );
     let mut stale_owner = common::tracked_child::spawn_tracked(&mut stale_owner)
@@ -481,8 +493,8 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
         // This is injected only into the contender that must prove its
         // replacement is genuinely STATUS-ready. The stale owner cannot
         // publish it while paused before cleanup.
-        .env(
-            "SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE",
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestKnownBadReplacementReadyFile,
             &replacement_ready,
         );
     let mut replacement_owner = common::tracked_child::spawn_tracked(&mut replacement_owner)
@@ -631,9 +643,9 @@ fn issue_2554_env_json_against_mismatched_broker_stays_parseable() {
             "--json",
             "--plan-only",
         ])
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("SOLDR_NO_BOOTSTRAP", "1")
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
+        .env_key(soldr_cli::core::EnvKey::SoldrNoBootstrap, "1")
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .output()
@@ -685,8 +697,11 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
         // Longer than the five-second lease, but short enough that the
         // resumed owner reaches its fence check promptly even when the OS
         // restarts an interrupted sleep with its remaining duration.
-        .env("SOLDR_TEST_BROKER_LEASE_PAUSE_MS", "6000")
-        .env("SOLDR_TEST_BROKER_LEASE_READY_FILE", &ready)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestBrokerLeasePauseMs, "6000")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerLeaseReadyFile,
+            &ready,
+        )
         .stderr(
             std::fs::File::create(&stopped_owner_stderr)
                 .expect("create stopped-owner diagnostic log"),
@@ -711,8 +726,11 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
     let mut replacement = front_door(&home)
         .spawn()
         .expect("spawn replacement contender");
+    // The lease expiry is wall-clock, but the replacement's cold broker
+    // bring-up is CPU/IO-bound: in a full host run it bound its endpoint just
+    // after a 30 s window while unrelated tests were also running 40-50 s.
     let replacement_status =
-        wait_for_child(&mut replacement, Instant::now() + Duration::from_secs(30));
+        wait_for_child(&mut replacement, Instant::now() + Duration::from_secs(60));
 
     let _ = Command::new("kill").args(["-CONT", &pid]).status();
     let resumed_status =
@@ -754,8 +772,8 @@ impl Drop for SlowStageBrokerCleanup {
         common::scrub_outer_soldr_env(&mut command);
         command
             .args(["broker", "stop"])
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0);
+            .env_key(soldr_cli::core::EnvKey::Home, &self.0)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &self.0);
         if let Ok(child) = common::tracked_child::spawn_tracked(&mut command) {
             let _ = child.wait_bounded(Duration::from_secs(15));
         }
@@ -769,8 +787,14 @@ fn broker_starts_after_uncontended_image_staging_outlives_lease() {
     let cleanup = SlowStageBrokerCleanup(home.clone());
     let marker = home.join("post-sync-delay-completed");
     let mut command = front_door_capturing_stderr(&home);
-    command.env("SOLDR_TEST_BROKER_POST_SYNC_PAUSE_MS", "6000");
-    command.env("SOLDR_TEST_BROKER_POST_SYNC_MARKER", &marker);
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncPauseMs,
+        "6000",
+    );
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncMarker,
+        &marker,
+    );
     let output = common::tracked_child::spawn_tracked(&mut command)
         .expect("spawn front door")
         .wait_bounded(Duration::from_secs(90));
@@ -834,10 +858,22 @@ fn stale_image_stager_does_not_replace_a_successor_after_lease_takeover() {
     let stale_published = home.join("stale-published");
     let mut first = front_door_capturing_stderr(&home);
     first
-        .env("SOLDR_TEST_BROKER_POST_SYNC_PAUSE_MS", "90000")
-        .env("SOLDR_TEST_BROKER_POST_SYNC_READY", &ready)
-        .env("SOLDR_TEST_BROKER_POST_SYNC_RESUME", &resume)
-        .env("SOLDR_TEST_BROKER_PUBLISHED_MARKER", &stale_published);
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncPauseMs,
+            "90000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncReady,
+            &ready,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPostSyncResume,
+            &resume,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerPublishedMarker,
+            &stale_published,
+        );
     let first = PausedStager {
         child: Some(common::tracked_child::spawn_tracked(&mut first).expect("spawn first owner")),
         resume,

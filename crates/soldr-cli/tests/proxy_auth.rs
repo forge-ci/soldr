@@ -1,5 +1,6 @@
 //! Authenticated downloads bypass the shared proxy cache (#4316).
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::{Child, Command};
 
 use kernal_api::rt::tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -76,7 +77,7 @@ async fn start_proxy(
     let log = std::fs::File::create(log_path).unwrap();
     let mut proxy = Proxy(
         Command::new(env!("CARGO_BIN_EXE_soldr"))
-            .env_remove("IN_SOLDR_PID")
+            .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
             .args([
                 "proxy",
                 "serve",

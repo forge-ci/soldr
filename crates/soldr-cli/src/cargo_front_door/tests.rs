@@ -4,6 +4,7 @@
 //! stays comfortably under the 1000-LOC ceiling.
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 
 /// Create a directory symlink, or return false when the platform/session
 /// cannot make one (Windows needs Developer Mode or elevation).
@@ -151,7 +152,7 @@ fn zthreads_fallback_removes_plain_rustflags_token() {
         zthreads_fallback::ATTEMPTED_ENV,
         "RUSTC_BOOTSTRAP",
     ]);
-    std::env::set_var("RUSTFLAGS", "-C debuginfo=1 -Zthreads=8");
+    crate::core::EnvKey::Rustflags.set_var("-C debuginfo=1 -Zthreads=8");
 
     let plan = zthreads_fallback::plan_from_environment().expect("plain flags are removable");
     assert_eq!(plan.value, "8");
@@ -171,10 +172,7 @@ fn zthreads_fallback_removes_encoded_and_target_tokens() {
         zthreads_fallback::ATTEMPTED_ENV,
         "RUSTC_BOOTSTRAP",
     ]);
-    std::env::set_var(
-        "CARGO_ENCODED_RUSTFLAGS",
-        "-C\x1fopt-level=2\x1f-Zthreads=4",
-    );
+    crate::core::EnvKey::CargoEncodedRustflags.set_var("-C\x1fopt-level=2\x1f-Zthreads=4");
     std::env::set_var(
         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
         "-C target-cpu=native -Zthreads=4",
@@ -203,11 +201,11 @@ fn zthreads_fallback_rejects_other_z_flags_and_bootstrap() {
         zthreads_fallback::ATTEMPTED_ENV,
         "RUSTC_BOOTSTRAP",
     ]);
-    std::env::set_var("RUSTFLAGS", "-Zthreads=8 -Zshare-generics=y");
+    crate::core::EnvKey::Rustflags.set_var("-Zthreads=8 -Zshare-generics=y");
     assert!(zthreads_fallback::plan_from_environment().is_none());
 
-    std::env::set_var("RUSTFLAGS", "-Zthreads=8");
-    std::env::set_var("RUSTC_BOOTSTRAP", "1");
+    crate::core::EnvKey::Rustflags.set_var("-Zthreads=8");
+    crate::core::EnvKey::RustcBootstrap.set_var("1");
     assert!(zthreads_fallback::plan_from_environment().is_none());
 }
 
@@ -582,8 +580,8 @@ fn aborted_build_cleanup_prunes_rmetas_and_incremental_dirs() {
 #[test]
 fn child_cargo_scrubs_soldr_cache_lifecycle_controls() {
     let mut command = std::process::Command::new("cargo");
-    command.env(SOLDR_CACHE_LIFECYCLE_ENV_VAR, "command");
-    command.env(SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR, "1");
+    command.env_key(crate::core::EnvKey::SoldrCacheLifecycle, "command");
+    command.env_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs, "1");
 
     scrub_soldr_cache_lifecycle_env_for_child_cargo(&mut command);
 
@@ -608,25 +606,27 @@ fn fresh_workspace_env_guard_removes_and_restores_soldr_workspace_state() {
     {
         let _guard = FreshSoldrWorkspaceEnvGuard::apply_unless_trusted(false);
 
-        assert!(std::env::var_os(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR).is_none());
-        assert!(std::env::var_os(crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR).is_none());
-        assert!(std::env::var_os("SETUP_SOLDR_WORKSPACE").is_none());
+        assert!(crate::core::EnvKey::ZccacheCacheDir.get_os().is_none());
+        assert!(crate::core::EnvKey::SoldrTargetCacheBundleDir
+            .get_os()
+            .is_none());
+        assert!(crate::core::EnvKey::SetupSoldrWorkspace.get_os().is_none());
         assert_eq!(
-            std::env::var_os("SOLDR_CACHE_DIR"),
+            crate::core::EnvKey::SoldrCacheDir.get_os(),
             Some(OsString::from("/intentional/cache"))
         );
     }
 
     assert_eq!(
-        std::env::var_os(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR),
+        crate::core::EnvKey::ZccacheCacheDir.get_os(),
         Some(OsString::from("/old/zccache"))
     );
     assert_eq!(
-        std::env::var_os(crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR),
+        crate::core::EnvKey::SoldrTargetCacheBundleDir.get_os(),
         Some(OsString::from("/old/bundle"))
     );
     assert_eq!(
-        std::env::var_os("SETUP_SOLDR_WORKSPACE"),
+        crate::core::EnvKey::SetupSoldrWorkspace.get_os(),
         Some(OsString::from("/old/workspace"))
     );
 }
@@ -639,7 +639,7 @@ fn trusted_workspace_env_guard_leaves_inherited_soldr_state_available() {
     let _guard = FreshSoldrWorkspaceEnvGuard::apply_unless_trusted(true);
 
     assert_eq!(
-        std::env::var_os(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR),
+        crate::core::EnvKey::ZccacheCacheDir.get_os(),
         Some(OsString::from("/old/zccache"))
     );
 }
@@ -649,8 +649,11 @@ fn child_cargo_scrubs_inherited_soldr_workspace_state() {
     let _lock = ENV_LOCK.lock();
     let _setup = EnvVarGuard::set("SETUP_SOLDR_WORKSPACE", "/old/workspace");
     let mut command = std::process::Command::new("cargo");
-    command.env(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, "/old/zccache");
-    command.env(crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR, "/old/bundle");
+    command.env_key(crate::core::EnvKey::ZccacheCacheDir, "/old/zccache");
+    command.env_key(
+        crate::core::EnvKey::SoldrTargetCacheBundleDir,
+        "/old/bundle",
+    );
 
     scrub_inherited_soldr_workspace_env_for_child_cargo(&mut command);
 
@@ -1251,63 +1254,47 @@ fn force_managed_cargo_subcommands_defaults_to_false_when_unset() {
     // Serialize on the env mutex used elsewhere in this file so we don't
     // race against other env-touching tests in the same binary.
     let _guard = ENV_LOCK.lock();
-    let prev = std::env::var_os(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let prev = crate::core::EnvKey::SoldrForceManagedCargoSubcommands.get_os();
     // SAFETY: the test acquires ENV_LOCK to serialize against any other
     // test that mutates process env.
-    unsafe {
-        std::env::remove_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-    }
+    crate::core::EnvKey::SoldrForceManagedCargoSubcommands.remove_var();
     assert!(!force_managed_cargo_subcommands());
     if let Some(value) = prev {
-        unsafe {
-            std::env::set_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR, value);
-        }
+        crate::core::EnvKey::SoldrForceManagedCargoSubcommands.set_var(value);
     }
 }
 
 #[test]
 fn force_managed_cargo_subcommands_parses_falsey_strings_as_false() {
     let _guard = ENV_LOCK.lock();
-    let prev = std::env::var_os(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let prev = crate::core::EnvKey::SoldrForceManagedCargoSubcommands.get_os();
     for falsey in ["", " ", "0", "false", "no", "off", "  off  "] {
-        unsafe {
-            std::env::set_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR, falsey);
-        }
+        crate::core::EnvKey::SoldrForceManagedCargoSubcommands.set_var(falsey);
         assert!(
             !force_managed_cargo_subcommands(),
             "value {falsey:?} should parse as false",
         );
     }
     match prev {
-        Some(value) => unsafe {
-            std::env::set_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR, value);
-        },
-        None => unsafe {
-            std::env::remove_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-        },
+        Some(value) => crate::core::EnvKey::SoldrForceManagedCargoSubcommands.set_var(value),
+        None => crate::core::EnvKey::SoldrForceManagedCargoSubcommands.remove_var(),
     }
 }
 
 #[test]
 fn force_managed_cargo_subcommands_parses_truthy_strings_as_true() {
     let _guard = ENV_LOCK.lock();
-    let prev = std::env::var_os(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
+    let prev = crate::core::EnvKey::SoldrForceManagedCargoSubcommands.get_os();
     for truthy in ["1", "true", "yes", "on", "TRUE", " on "] {
-        unsafe {
-            std::env::set_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR, truthy);
-        }
+        crate::core::EnvKey::SoldrForceManagedCargoSubcommands.set_var(truthy);
         assert!(
             force_managed_cargo_subcommands(),
             "value {truthy:?} should parse as true",
         );
     }
     match prev {
-        Some(value) => unsafe {
-            std::env::set_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR, value);
-        },
-        None => unsafe {
-            std::env::remove_var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR);
-        },
+        Some(value) => crate::core::EnvKey::SoldrForceManagedCargoSubcommands.set_var(value),
+        None => crate::core::EnvKey::SoldrForceManagedCargoSubcommands.remove_var(),
     }
 }
 
@@ -1358,23 +1345,19 @@ fn find_on_path_locates_executable_in_a_path_dir() {
     let source = std::fs::metadata(&exe_path).unwrap().permissions();
     crate::platform::fs::permissions::make_executable_from(&exe_path, &source).unwrap();
 
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let mut new_path = std::ffi::OsString::from(dir.path());
     if !prev_path.is_empty() {
         let sep = crate::platform::host::facts::path_list_separator();
         new_path.push(sep);
         new_path.push(&prev_path);
     }
-    unsafe {
-        std::env::set_var("PATH", &new_path);
-    }
+    crate::core::EnvKey::Path.set_var(&new_path);
 
     // The probe name is intentionally unsuffixed on both platforms — on
     // Windows the PATHEXT sweep in find_on_path picks up the `.exe`.
     let resolved = find_on_path("soldr-test-find-on-path-fixture");
-    unsafe {
-        std::env::set_var("PATH", &prev_path);
-    }
+    crate::core::EnvKey::Path.set_var(&prev_path);
 
     let resolved_path = resolved.expect("fixture must be found on PATH");
     assert!(
@@ -1395,15 +1378,11 @@ fn find_on_path_locates_executable_in_a_path_dir() {
 fn find_on_path_returns_none_when_missing() {
     let _guard = ENV_LOCK.lock();
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let new_path: std::ffi::OsString = dir.path().into();
-    unsafe {
-        std::env::set_var("PATH", &new_path);
-    }
+    crate::core::EnvKey::Path.set_var(&new_path);
     let resolved = find_on_path("definitely-not-on-path-soldr-test-816");
-    unsafe {
-        std::env::set_var("PATH", &prev_path);
-    }
+    crate::core::EnvKey::Path.set_var(&prev_path);
     assert_eq!(resolved, None);
 }
 

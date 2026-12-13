@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 // The pre-spawn phases of `run_cargo_front_door` (run.rs): toolchain and
 // Dylint resolution, the child cargo command and its environment, the cache
 // plan, and the build-like preflight checks.
@@ -67,7 +68,7 @@ async fn prepare_child_cargo(
         rustc,
         cargo_bin_dir,
     } = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
-    let existing_path = std::env::var_os("PATH");
+    let existing_path = crate::core::EnvKey::Path.get_os();
     // Build the embedded-cache session plan on a background Tokio task while
     // the rest of the front-door pipeline performs known-subcommand fetch,
     // environment scrubbing, session-id stamping, target-registry
@@ -211,7 +212,7 @@ fn prepared_library_toolchain_covers_manifest(
 ) -> bool {
     if explicit_toolchain.is_some()
         || first_cargo_subcommand(args) != Some("build")
-        || std::env::var("DYLINT_BUILDING_LIBRARIES").as_deref() != Ok("1")
+        || crate::core::EnvKey::DylintBuildingLibraries.var().as_deref() != Ok("1")
         || !crate::dylint_toolchain::prepared_scope_is_inherited()
     {
         return false;
@@ -222,7 +223,7 @@ fn prepared_library_toolchain_covers_manifest(
     let Ok(manifest) = crate::core::read_rust_toolchain_manifest_from_ancestors(&cwd) else {
         return false;
     };
-    let Ok(channel) = std::env::var(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR) else {
+    let Ok(channel) = crate::core::EnvKey::SoldrDylintToolchain.var() else {
         return false;
     };
     prepared_nightly_covers_library_manifest(&channel, &manifest)
@@ -441,7 +442,7 @@ fn build_child_cargo_command(
     // process. Letting Cargo inherit them leaks daemon lifecycle or retry
     // policy into build scripts and test binaries that may spawn nested Soldr.
     scrub_soldr_cache_lifecycle_env_for_child_cargo(&mut command);
-    command.env_remove(zthreads_fallback::ATTEMPTED_ENV);
+    command.env_remove_key(crate::core::EnvKey::SoldrInternalZthreadsFallbackAttempted);
     if !spec.trust_inherited_soldr_env {
         scrub_inherited_soldr_workspace_env_for_child_cargo(&mut command);
     }
@@ -449,10 +450,10 @@ fn build_child_cargo_command(
     // MAKEFLAGS/CARGO_MAKEFLAGS points at jobserver fds that aren't open in
     // our process. Stripping them lets cargo start a fresh jobserver instead
     // of printing the "failed to connect to jobserver" warning (see #283).
-    command.env_remove("MAKEFLAGS");
-    command.env_remove("CARGO_MAKEFLAGS");
+    command.env_remove_key(crate::core::EnvKey::Makeflags);
+    command.env_remove_key(crate::core::EnvKey::CargoMakeflags);
     quiet_library_backtraces_for_child_cargo(&mut command);
-    command.env("RUSTC", spec.rustc);
+    command.env_key(crate::core::EnvKey::Rustc, spec.rustc);
     // soldr#2878: Cargo performs fingerprinting and directory scans before a
     // rustc request can reach the daemon's compiler admission gate. Capture
     // cgroup/memory observations for a precise failure diagnostic, but leave
@@ -529,7 +530,7 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     // `soldr cargo fmt` / `clippy` still self-install via
     // `component_install::maybe_install_component_for_subcommand`.
     if let Some(toolchain) = spec.explicit_toolchain {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
+        command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
     } else if crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain.is_none() {
         crate::toolchain_dir_name::export_manifest_channel(command);
     }
@@ -540,7 +541,7 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     // driver's sysroot) need the installed directory name under a managed home.
     crate::toolchain_dir_name::apply_installed_toolchain_dir_name(command);
     if spec.dylint_dependency_cook {
-        command.env_remove("RUSTC_WORKSPACE_WRAPPER");
+        command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
             if text.starts_with("DYLINT_") || text == "ZCCACHE_DYLINT_CACHE_INPUT_HASH" {
@@ -645,7 +646,7 @@ async fn apply_child_path_and_target(
     let mut path_dirs: Vec<std::path::PathBuf> = Vec::with_capacity(2 + spec.extra_bin_dirs.len());
     if let Some(guard) = &dylint_shim_guard {
         path_dirs.push(guard.path.clone());
-        command.env(crate::shim_dir::SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR, "1");
+        command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
     }
     // soldr#3452: a nested `cargo` must still see RUSTUP_TOOLCHAIN.
     path_dirs.extend(crate::cargo_toolchain_shim::shim_dir_for(
@@ -653,15 +654,14 @@ async fn apply_child_path_and_target(
     )?);
     path_dirs.push(spec.cargo_bin_dir);
     path_dirs.extend(spec.extra_bin_dirs);
-    command.env(
-        "PATH",
+    command.env_key(crate::core::EnvKey::Path,
         disk::prepend_paths(&path_dirs, spec.existing_path.as_deref())?,
     );
     let rustfmt_shim_guard =
         maybe_apply_rustfmt_zccache_shim(command, args, spec.cache_enabled_for_cargo);
     let explicit_target = target::default_cargo_build_target(args, spec.dylint_requested)?;
     if let Some(target) = explicit_target.as_deref() {
-        command.env("CARGO_BUILD_TARGET", target);
+        command.env_key(crate::core::EnvKey::CargoBuildTarget, target);
     }
     let known_cargo_target = target::known_cargo_build_target(args, explicit_target.as_deref());
     // Applies the profile-debug default to `command`, and returns a warning
@@ -806,7 +806,7 @@ fn run_pre_spawn_checks(
     // a cache setting.
     let capture_cargo_artifacts = build_like_cargo
         && !cargo_args_have_message_format(args)
-        && std::env::var_os(crate::EMBED_PACKED_DWARF_ENV_VAR)
+        && crate::core::EnvKey::SoldrEmbedPackedDwarf.get_os()
             .map(|value| crate::core::flag_value(&value.to_string_lossy()))
             .unwrap_or(false);
     if capture_cargo_artifacts {

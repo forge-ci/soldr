@@ -18,6 +18,7 @@
 //!   5. A pre-existing `CC=<some wrapper> <compiler>` value is left
 //!      untouched (no double-wrap).
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -211,11 +212,11 @@ fn run_soldr_cargo_build(project: &Path, env_overrides: &[(&str, &str)]) -> std:
     remove_inherited_native_cache_env(&mut cmd);
     // Hermetic cache root per test. Cacheable work remains on Soldr's normal
     // embedded-daemon route; no external zccache test executable is used.
-    cmd.env("SOLDR_CACHE_DIR", unique_cache_dir());
-    cmd.env("SOLDR_CACHE_LIFECYCLE", "job");
-    cmd.env_remove("SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS");
-    cmd.env_remove("SOLDR_BUILD_CACHE_MODE");
-    cmd.env_remove("SOLDR_TARGET_CACHE_MODE");
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, unique_cache_dir());
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheLifecycle, "job");
+    cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
+    cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
+    cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode);
     for (k, v) in env_overrides {
         cmd.env(k, v);
     }
@@ -402,7 +403,7 @@ fn no_cache_global_disables_native_too() {
         let mut cmd = Command::new(soldr_bin());
         cmd.current_dir(&project);
         remove_inherited_native_cache_env(&mut cmd);
-        cmd.env("SOLDR_CACHE_DIR", unique_cache_dir());
+        cmd.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, unique_cache_dir());
         cmd.args(["--no-cache", "cargo", "build", "--no-trampoline"]);
         cmd.output().expect("spawn soldr --no-cache cargo build")
     };

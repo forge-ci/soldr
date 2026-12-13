@@ -123,7 +123,7 @@ pub(super) fn report(
     }
     // PATH as the user's shell sees it, not the child's (which carries
     // soldr's shim directories).
-    let path_var = std::env::var_os("PATH");
+    let path_var = crate::core::EnvKey::Path.get_os();
     let on_path = dir_on_path(&bin_dir, path_var.as_deref());
     for binary in &binaries {
         eprintln!("{}", notice_line(binary, on_path));

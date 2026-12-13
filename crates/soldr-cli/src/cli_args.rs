@@ -239,26 +239,20 @@ impl Cli {
         // nested soldr invocation (for example cargo-dylint re-entering via
         // the child cargo shim) preserves the caller's explicit no-cache choice.
         if self.no_cache {
-            std::env::set_var(
-                crate::cache_lib::CACHE_ENABLED_ENV_VAR,
-                crate::cache_lib::CACHE_DISABLED_VALUE,
-            );
+            crate::core::EnvKey::SoldrCacheEnabled.set_var(crate::cache_lib::CACHE_DISABLED_VALUE);
         }
         // soldr#1766.
         if self.allow_unpinned {
-            std::env::set_var(crate::toolchain::ALLOW_UNPINNED_ENV_VAR, "1");
+            crate::core::EnvKey::SoldrAllowUnpinned.set_var("1");
         }
         // soldr#1761.
         if let Some(jobs) = self.jobs {
-            std::env::set_var(soldr_core::core::jobs::SOLDR_JOBS_ENV_VAR, jobs.to_string());
+            crate::core::EnvKey::SoldrJobs.set_var(jobs.to_string());
         }
         // soldr#3407. Populate the top tier `core::materialization_mode`
         // resolves, like --jobs, rather than a second decision point.
         if let Some(mode) = self.zccache_mode {
-            std::env::set_var(
-                soldr_core::core::materialization_mode::SOLDR_ZCCACHE_MODE_ENV_VAR,
-                mode.into_mode().as_str(),
-            );
+            crate::core::EnvKey::SoldrZccacheMode.set_var(mode.into_mode().as_str());
         }
         // soldr#1802. Publishing the variable rather than threading a bool
         // keeps `should_timestamp` the single decision point, so the flag
@@ -267,31 +261,26 @@ impl Cli {
         // `conflicts_with` makes both-at-once a parse error, so at most one
         // arm runs and neither needs to defer to the other.
         if self.timestamp_lines || self.no_timestamp_lines {
-            std::env::set_var(
-                crate::cargo_front_door::timestamp_tee::TIMESTAMP_LINES_ENV_VAR,
-                if self.timestamp_lines { "1" } else { "0" },
-            );
+            crate::core::EnvKey::SoldrTimestampLines.set_var(if self.timestamp_lines {
+                "1"
+            } else {
+                "0"
+            });
         }
         // soldr#2302. Publish the env spelling `cache_states::enabled()` reads.
         if self.no_cache_states {
-            std::env::set_var(
-                crate::cargo_front_door::cache_states::NO_CACHE_STATES_ENV_VAR,
-                "1",
-            );
+            crate::core::EnvKey::SoldrNoCacheStates.set_var("1");
         }
         // Porcelain. Publish the env spelling `porcelain::enabled()` reads, so
         // nested soldr invocations (the zthreads/no-cache retries) inherit the
         // mode and emit the one JSON line themselves.
         if self.porcelain {
-            std::env::set_var(crate::cargo_front_door::porcelain::PORCELAIN_ENV_VAR, "1");
+            crate::core::EnvKey::SoldrPorcelain.set_var("1");
         }
         // soldr#2546. Publish the env spelling `debug_trace::enabled()` reads,
         // so nested soldr invocations (shims, lint children) inherit tracing.
         if self.debug {
-            std::env::set_var(
-                crate::cargo_front_door::debug_trace::DEBUG_TRACE_ENV_VAR,
-                "1",
-            );
+            crate::core::EnvKey::SoldrDebugTrace.set_var("1");
         }
     }
 }

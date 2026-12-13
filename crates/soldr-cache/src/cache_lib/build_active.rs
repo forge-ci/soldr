@@ -475,6 +475,7 @@ pub fn any_active(paths: &SoldrPaths) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soldr_core::core::CommandEnvExt as _;
 
     #[test]
     fn set_clear_round_trip() {
@@ -522,9 +523,15 @@ mod tests {
     #[test]
     #[ignore = "subprocess helper"]
     fn subprocess_probe_build_lease() {
-        let root = std::env::var_os("SOLDR_TEST_BUILD_LEASE_ROOT").expect("test root");
-        let ready = std::env::var_os("SOLDR_TEST_BUILD_LEASE_READY").expect("ready path");
-        let mode = std::env::var("SOLDR_TEST_BUILD_LEASE_MODE").expect("mode");
+        let root = soldr_core::core::EnvKey::SoldrTestBuildLeaseRoot
+            .get_os()
+            .expect("test root");
+        let ready = soldr_core::core::EnvKey::SoldrTestBuildLeaseReady
+            .get_os()
+            .expect("ready path");
+        let mode = soldr_core::core::EnvKey::SoldrTestBuildLeaseMode
+            .var()
+            .expect("mode");
         let paths = SoldrPaths::with_root(PathBuf::from(root));
         std::fs::write(&ready, b"waiting").unwrap();
         let lease = BuildActivityLease::acquire(&paths, std::process::id() as u64).unwrap();
@@ -563,9 +570,12 @@ mod tests {
                 "cache_lib::build_active::tests::subprocess_probe_build_lease",
                 "--nocapture",
             ])
-            .env("SOLDR_TEST_BUILD_LEASE_ROOT", &paths.root)
-            .env("SOLDR_TEST_BUILD_LEASE_READY", &ready)
-            .env("SOLDR_TEST_BUILD_LEASE_MODE", "normal")
+            .env_key(
+                soldr_core::core::EnvKey::SoldrTestBuildLeaseRoot,
+                &paths.root,
+            )
+            .env_key(soldr_core::core::EnvKey::SoldrTestBuildLeaseReady, &ready)
+            .env_key(soldr_core::core::EnvKey::SoldrTestBuildLeaseMode, "normal")
             .spawn()
             .unwrap();
         wait_for_file(&ready, b"waiting");
@@ -590,9 +600,12 @@ mod tests {
                 "cache_lib::build_active::tests::subprocess_probe_build_lease",
                 "--nocapture",
             ])
-            .env("SOLDR_TEST_BUILD_LEASE_ROOT", &paths.root)
-            .env("SOLDR_TEST_BUILD_LEASE_READY", &ready)
-            .env("SOLDR_TEST_BUILD_LEASE_MODE", "abrupt")
+            .env_key(
+                soldr_core::core::EnvKey::SoldrTestBuildLeaseRoot,
+                &paths.root,
+            )
+            .env_key(soldr_core::core::EnvKey::SoldrTestBuildLeaseReady, &ready)
+            .env_key(soldr_core::core::EnvKey::SoldrTestBuildLeaseMode, "abrupt")
             .status()
             .unwrap();
         assert!(status.success());

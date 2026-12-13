@@ -9,6 +9,7 @@
 //! Distinct from [`crate::trampoline`], which is the `soldr cargo run`
 //! binary trampoline (#342) and shares only the name.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{suppress_windows_console_window, SoldrError};
 use crate::fetch::VersionSpec;
 
@@ -17,7 +18,7 @@ use crate::fetch::VersionSpec;
 pub(crate) const SOLDR_TRAMPOLINING_ENV_VAR: &str = "SOLDR_TRAMPOLINING";
 
 pub(crate) async fn run(version: &str, args: &[String]) -> Result<i32, SoldrError> {
-    if let Ok(prior) = std::env::var(SOLDR_TRAMPOLINING_ENV_VAR) {
+    if let Ok(prior) = crate::core::EnvKey::SoldrTrampolining.var() {
         return Err(SoldrError::Other(format!(
             "refusing to trampoline again: this process was already reached via `--as` from soldr {prior}. Drop the inner --as flag."
         )));
@@ -45,9 +46,10 @@ pub(crate) async fn run(version: &str, args: &[String]) -> Result<i32, SoldrErro
     }
 
     let mut command = std::process::Command::new(&result.binary_path);
-    command
-        .args(args)
-        .env(SOLDR_TRAMPOLINING_ENV_VAR, env!("CARGO_PKG_VERSION"));
+    command.args(args).env_key(
+        crate::core::EnvKey::SoldrTrampolining,
+        env!("CARGO_PKG_VERSION"),
+    );
     suppress_windows_console_window(&mut command);
     // soldr#2024: the pinned soldr inherits our stdio and owns the
     // outcome; this process only relays its exit code.

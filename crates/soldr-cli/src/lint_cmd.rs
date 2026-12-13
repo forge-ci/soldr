@@ -7,6 +7,7 @@
 
 use crate::cargo_front_door;
 use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
+use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
@@ -902,7 +903,7 @@ fn run_dependency_steps(
         }
         command.arg("cargo").args(args);
         cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-        command.env(cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV, "1");
+        command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
         // soldr#2726: these children inherit soldr's stdio, so whatever they
         // report -- an advisory from `cargo audit`, a denied licence from
         // `cargo deny` -- reaches the user through our streams, and

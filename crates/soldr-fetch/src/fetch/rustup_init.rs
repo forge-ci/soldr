@@ -32,6 +32,7 @@ use super::stream_download::{
 };
 use super::trust::{verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome};
 use crate::core::{run_installer_command, InstallerWatchdogConfig, SoldrError, SoldrPaths};
+use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 /// Opt-out env var. When set to a truthy value (`1`, `true`, `yes`, `on`,
@@ -211,8 +212,8 @@ pub async fn bootstrap_rustup(paths: &SoldrPaths) -> Result<BootstrapReport, Sol
         "--profile",
         "minimal",
     ]);
-    command.env("CARGO_HOME", &cargo_home);
-    command.env("RUSTUP_HOME", &rustup_home);
+    command.env_key(soldr_core::core::EnvKey::CargoHome, &cargo_home);
+    command.env_key(soldr_core::core::EnvKey::RustupHome, &rustup_home);
     let status = run_rustup_init(&mut command, &installer)?;
     if !status.success() {
         return Err(SoldrError::Other(format!(
@@ -354,7 +355,7 @@ fn rustup_init_filename() -> &'static str {
 /// `SOLDR_RUSTUP_INIT_URL_OVERRIDE` and `SOLDR_RUSTUP_INIT_TRIPLE_OVERRIDE`
 /// env vars used by tests.
 pub fn rustup_init_download_url() -> Result<String, SoldrError> {
-    if let Ok(override_url) = std::env::var(RUSTUP_INIT_URL_ENV_VAR) {
+    if let Ok(override_url) = soldr_core::core::EnvKey::SoldrRustupInitUrlOverride.var() {
         let trimmed = override_url.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -377,7 +378,7 @@ pub fn rustup_init_download_url() -> Result<String, SoldrError> {
 /// `*-pc-windows-msvc`, not the abstract MSVC default soldr's `TargetTriple`
 /// resolves at build time.
 pub fn rustup_init_host_triple() -> Result<String, SoldrError> {
-    if let Ok(override_triple) = std::env::var(RUSTUP_INIT_TRIPLE_ENV_VAR) {
+    if let Ok(override_triple) = soldr_core::core::EnvKey::SoldrRustupInitTripleOverride.var() {
         let trimmed = override_triple.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -467,11 +468,13 @@ async fn download_rustup_init(cache_dir: &Path, url: &str) -> Result<PathBuf, So
 }
 
 fn which_on_path(tool: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
+    let paths = soldr_core::core::EnvKey::Path.get_os()?;
     let exe_names: Vec<String> =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             // PATHEXT controls which extensions PATH lookups try.
-            let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            let pathext = soldr_core::core::EnvKey::Pathext
+                .var()
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
             std::iter::once(tool.to_string())
                 .chain(
                     pathext
@@ -496,7 +499,7 @@ fn which_on_path(tool: &str) -> Option<PathBuf> {
 }
 
 fn no_bootstrap_opt_out() -> bool {
-    match std::env::var(NO_BOOTSTRAP_ENV_VAR) {
+    match soldr_core::core::EnvKey::SoldrNoBootstrap.var() {
         Ok(value) => crate::core::flag_value(&value),
         Err(_) => false,
     }

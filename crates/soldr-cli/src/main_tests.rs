@@ -3,6 +3,7 @@
 //! self-relocate gate. Lives in a sibling file referenced via
 //! `#[path]` so `main.rs` stays comfortably under the 1000-LOC ceiling.
 
+use crate::core::CommandEnvExt as _;
 use super::*;
 use clap::{CommandFactory, Parser};
 use std::ffi::{OsStr, OsString};
@@ -18,8 +19,8 @@ use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 #[test]
 #[ignore = "subprocess helper"]
 fn subprocess_maturin_build_lease_then_exit() {
-    let root = std::env::var_os("SOLDR_TEST_MATURIN_LEASE_ROOT").expect("root");
-    let ready = std::env::var_os("SOLDR_TEST_MATURIN_LEASE_READY").expect("ready");
+    let root = crate::core::EnvKey::SoldrTestMaturinLeaseRoot.get_os().expect("root");
+    let ready = crate::core::EnvKey::SoldrTestMaturinLeaseReady.get_os().expect("ready");
     let paths = SoldrPaths::with_root(std::path::PathBuf::from(root));
     let args = vec!["pep517".to_string(), "build-wheel".to_string()];
     let _lease = acquire_maturin_build_lease(&paths, &args)
@@ -55,8 +56,8 @@ fn maturin_build_lease_defers_gc_and_survives_abrupt_exit() {
             "soldr_main::tests::subprocess_maturin_build_lease_then_exit",
             "--nocapture",
         ])
-        .env("SOLDR_TEST_MATURIN_LEASE_ROOT", &paths.root)
-        .env("SOLDR_TEST_MATURIN_LEASE_READY", &ready)
+        .env_key(crate::core::EnvKey::SoldrTestMaturinLeaseRoot, &paths.root)
+        .env_key(crate::core::EnvKey::SoldrTestMaturinLeaseReady, &ready)
         .status()
         .unwrap();
     assert!(status.success());
@@ -107,7 +108,7 @@ fn prepend_path_dirs_preserves_declared_priority() {
     prepend_path_dirs_to_env(&[shim.clone(), llvm.clone()]);
 
     let actual =
-        std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).collect::<Vec<_>>();
+        std::env::split_paths(&crate::core::EnvKey::Path.get_os().expect("PATH")).collect::<Vec<_>>();
     assert_eq!(actual, vec![shim, llvm, inherited]);
 }
 

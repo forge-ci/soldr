@@ -79,7 +79,8 @@ pub(crate) fn disable_value_means_disabled(raw: &str) -> bool {
 
 impl EnvSnapshot {
     pub(crate) fn from_process() -> Self {
-        let disabled = std::env::var(DISABLE_ENV)
+        let disabled = crate::core::EnvKey::SoldrNoDockerCross
+            .var()
             .map(|v| disable_value_means_disabled(&v))
             .unwrap_or(false);
         EnvSnapshot { disabled }

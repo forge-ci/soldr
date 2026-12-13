@@ -95,7 +95,7 @@ pub(crate) async fn run_toolchain_ensure(
     // soldr's resolvers rank `RUSTUP_TOOLCHAIN` above `rust-toolchain.toml`,
     // so the installs, the std checks and the smoke verify all follow it.
     if let Some(channel) = overrides.channel.as_deref() {
-        std::env::set_var(crate::toolchain::RUSTUP_TOOLCHAIN_ENV_VAR, channel);
+        crate::core::EnvKey::RustupToolchain.set_var(channel);
     }
 
     // soldr#2892: in `--json` this process's stdout IS the payload, and the
@@ -111,7 +111,7 @@ pub(crate) async fn run_toolchain_ensure(
     // multi-minute first-time install. So the child's stdout moves to stderr
     // rather than being discarded.
     if json {
-        std::env::set_var(crate::core::quiet::PAYLOAD_STDOUT_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrInternalPayloadStdout.set_var("1");
     }
 
     // 1. Bootstrap rustup if missing. Auto-bootstrap respects
@@ -370,7 +370,10 @@ async fn bootstrap_rustup_if_missing() -> Result<bool, SoldrError> {
     // Honor the test-only `SOLDR_TEST_RUSTUP_BIN` override: when set, we
     // are inside an integration test that has already pre-provisioned a
     // fake rustup. Skip the bootstrap branch entirely.
-    if std::env::var_os(crate::TEST_RUSTUP_BIN_ENV_VAR).is_some_and(|v| !v.is_empty()) {
+    if crate::core::EnvKey::SoldrTestRustupBin
+        .get_os()
+        .is_some_and(|v| !v.is_empty())
+    {
         return Ok(false);
     }
 

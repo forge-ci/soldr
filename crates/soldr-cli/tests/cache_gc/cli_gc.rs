@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -61,7 +62,7 @@ fn gc_summary_surfaces_the_linked_worktree_total() {
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "--older-than", "1s", "--larger-than", "1B"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc");
     assert!(output.status.success());
@@ -94,7 +95,7 @@ fn gc_summary_is_non_destructive_and_lists_largest_candidates() {
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "--older-than", "1s", "--larger-than", "1B"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc");
 
@@ -132,7 +133,7 @@ fn gc_summary_json_reports_candidates_without_deleting() {
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "--json", "--older-than", "1s", "--larger-than", "1B"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc --json");
 
@@ -177,7 +178,7 @@ fn gc_purge_all_deletes_candidates_without_prompt() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc purge --all");
 
@@ -201,7 +202,7 @@ fn gc_purge_enter_accepts_candidate() {
 
     let mut child = soldr_command(&common::soldr_bin())
         .args(["gc", "purge", "--older-than", "1s", "--larger-than", "1B"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -255,7 +256,7 @@ fn gc_purge_all_json_reports_error_log_path_and_keeps_failed_row() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc purge --all --json");
 
@@ -485,22 +486,22 @@ fn gc_list_json_reports_built_project_target_dir() {
     let build = build_command
         .args(["build", "--quiet"])
         .current_dir(&project_dir)
-        .env("RUSTC_WRAPPER", &soldr_bin)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
-        .env_remove(soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR)
-        .env("ZCCACHE_DISABLE", "1")
-        .env("SOLDR_CACHE_ENABLED", "0")
-        .env_remove("CARGO_TARGET_DIR")
+        .env_key(soldr_cli::core::EnvKey::RustcWrapper, &soldr_bin)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0")
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
         // This fixture intentionally exercises soldr as a plain
         // RUSTC_WRAPPER, not as a child of the outer `soldr cargo test`
         // session that may be running this integration test.
-        .env_remove(soldr_cli::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR)
-        .env_remove(soldr_cli::wrapper_target::TARGET_REGISTRY_RECORDED_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildSessionId)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetRegistryRecorded)
         // Cache-disable keeps this registry fixture on direct rustc after the
         // wrapper records its target directory.
-        .env_remove("ZCCACHE_BINARY")
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheBinary)
         .output()
         .expect("failed to run cargo build through soldr wrapper");
 
@@ -539,18 +540,18 @@ fn gc_list_json_reports_built_project_target_dir() {
         let output = gc_command
             .current_dir(&project_dir)
             .args(["gc", "list", "--json"])
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("HOME", &home_root)
-            .env("USERPROFILE", &home_root)
-            .env_remove(soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR)
-            .env("CARGO_HOME", &sandbox_cargo_home)
-            .env("RUSTUP_HOME", &sandbox_rustup_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe)
+            .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
             // soldr#2624: the assertion below offers two diagnoses and could
             // not tell them apart. This trace is what separates them — it
             // breaks the poll's wall time into front-door phases. Free on the
             // passing path: the test asserts on stdout, and this only writes
             // stderr, which is captured either way.
-            .env(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
             .output()
             .expect("failed to run soldr gc list --json");
         last_child_wall = child_started.elapsed();
@@ -672,7 +673,7 @@ fn gc_list_json_reports_built_project_target_dir() {
     let stop = soldr_command(&soldr_bin)
         .current_dir(&project_dir)
         .args(["daemon", "stop"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("stop explicit daemon");
     assert!(
@@ -689,7 +690,7 @@ fn gc_list_json_entries_include_kind_and_purge_safety_defaults() {
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc list --json");
     assert!(output.status.success());
@@ -753,9 +754,9 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
 
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &sandbox_cargo_home)
-        .env("RUSTUP_HOME", &sandbox_rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
         .output()
         .expect("failed to run soldr gc list --json");
     assert!(
@@ -795,7 +796,10 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
 fn gc_flat_all_is_rejected_with_purge_hint() {
     let output = soldr_command(&common::soldr_bin())
         .args(["gc", "--all"])
-        .env("SOLDR_CACHE_DIR", unique_temp_dir("gc-flat-all"))
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            unique_temp_dir("gc-flat-all"),
+        )
         .output()
         .expect("failed to run soldr gc --all");
 

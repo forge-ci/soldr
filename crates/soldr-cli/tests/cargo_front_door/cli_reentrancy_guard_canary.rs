@@ -14,6 +14,7 @@
 //!    `decide()` unit tests that shipped with soldr#2580.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::process::Command;
 
@@ -29,7 +30,7 @@ use std::process::Command;
 /// this pins — in CI *and* locally, since the default now applies everywhere.
 #[test]
 fn no_lane_opts_out_of_the_reentrancy_guard() {
-    let raw = std::env::var("SOLDR_REENTRANCY_GUARD").ok();
+    let raw = soldr_cli::core::EnvKey::SoldrReentrancyGuard.var().ok();
     let Some(value) = raw else {
         return; // Unset is the enforcing default. Nothing to check.
     };
@@ -63,17 +64,17 @@ fn unsanctioned_nested_entry_exits_one_with_diagnostic() {
     let foreign_pid = std::process::id();
     let output = Command::new(&soldr)
         .arg("status")
-        .env("SOLDR_REENTRANCY_GUARD", "strict")
-        .env("IN_SOLDR_PID", foreign_pid.to_string())
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+        .env_key(soldr_cli::core::EnvKey::InSoldrPid, foreign_pid.to_string())
         // Scrub every sanctioned-edge variable a surrounding soldr (or this
         // suite's own harness) may have exported, so the entry is judged
         // purely as an unsanctioned re-entry.
-        .env_remove("SOLDR_INTERNAL_BROKER_INSTANCE_ID")
-        .env_remove("SOLDR_INTERNAL_DAEMON_EXE")
-        .env_remove("SOLDR_INTERNAL_DAEMON_REEXECED")
-        .env_remove("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP")
-        .env_remove("SOLDR_TRAMPOLINING")
-        .env_remove("SOLDR_GLOBAL_DELEGATING")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalBrokerInstanceId)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalDaemonReexeced)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTrampolining)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrGlobalDelegating)
         .output()
         .expect("spawn soldr status");
 
@@ -106,9 +107,12 @@ fn sanctioned_edge_still_enters_under_strict() {
     // exercising the sanctioned-edge path it exists to cover.
     let output = Command::new(&soldr)
         .arg("--version")
-        .env("SOLDR_REENTRANCY_GUARD", "strict")
-        .env("IN_SOLDR_PID", std::process::id().to_string())
-        .env("SOLDR_TRAMPOLINING", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+        .env_key(
+            soldr_cli::core::EnvKey::InSoldrPid,
+            std::process::id().to_string(),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTrampolining, "1")
         .output()
         .expect("spawn soldr --version");
     assert!(

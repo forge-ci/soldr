@@ -112,7 +112,7 @@ pub(super) fn apply(args: &[String], command: &mut std::process::Command) -> App
     let logical_jobs = std::thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(1);
-    let explicit_env = std::env::var("CARGO_BUILD_JOBS").ok();
+    let explicit_env = crate::core::EnvKey::CargoBuildJobs.var().ok();
     let observation = apply_from(
         args,
         command,

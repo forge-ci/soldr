@@ -833,7 +833,7 @@ fn resolve_gc_target_root(cli: Option<&std::path::Path>) -> Result<std::path::Pa
     if let Some(p) = cli {
         return Ok(p.to_path_buf());
     }
-    if let Some(raw) = std::env::var_os(SOLDR_GC_TARGET_ROOT_ENV_VAR) {
+    if let Some(raw) = crate::core::EnvKey::SoldrGcTargetRoot.get_os() {
         let s = raw.to_string_lossy();
         let trimmed = s.trim();
         if !trimmed.is_empty() {

@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -37,7 +38,7 @@ fn version_command_emits_versioned_json() {
     let root = temp.path().join("selected-root");
     let output = Command::new(common::soldr_bin())
         .args(["version", "--json"])
-        .env("SOLDR_CACHE_DIR", &root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
         .output()
         .expect("failed to run soldr version --json");
 

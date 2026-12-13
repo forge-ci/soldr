@@ -7,6 +7,7 @@
 //! command carries an explicit `RUSTUP_HOME`, its `RUSTUP_TOOLCHAIN` must name
 //! a directory that exists under `<home>/toolchains/`.
 
+use crate::core::CommandEnvExt as _;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,7 +72,7 @@ pub(crate) fn export_manifest_channel(command: &mut Command) {
     };
     let channel = manifest.channel.as_deref().map(str::trim).unwrap_or("");
     if !channel.is_empty() {
-        command.env("RUSTUP_TOOLCHAIN", channel);
+        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
 }
 
@@ -102,7 +103,7 @@ fn carry_toolchain_into_probe_with(
 ) {
     match caller_toolchain.filter(|value| !value.is_empty()) {
         Some(toolchain) => {
-            command.env("RUSTUP_TOOLCHAIN", toolchain);
+            command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
         }
         None => {
             if let Ok(manifest) =
@@ -110,7 +111,7 @@ fn carry_toolchain_into_probe_with(
             {
                 let channel = manifest.channel.as_deref().map(str::trim).unwrap_or("");
                 if !channel.is_empty() {
-                    command.env("RUSTUP_TOOLCHAIN", channel);
+                    command.env_key(crate::core::EnvKey::RustupToolchain, channel);
                 }
             }
         }
@@ -133,7 +134,7 @@ pub(crate) fn apply_installed_toolchain_dir_name(command: &mut Command) {
         return;
     };
     if let Some(installed) = installed_toolchain_dir_name(Path::new(&home), toolchain) {
-        command.env("RUSTUP_TOOLCHAIN", installed);
+        command.env_key(crate::core::EnvKey::RustupToolchain, installed);
     }
 }
 
@@ -193,8 +194,8 @@ mod tests {
     fn command_toolchain_is_rewritten_against_the_commands_own_home() {
         let home = home_with(&["nightly-2026-05-28-x86_64-unknown-linux-gnu"]);
         let mut command = Command::new("cargo");
-        command.env("RUSTUP_HOME", home.path());
-        command.env("RUSTUP_TOOLCHAIN", "nightly-2026-05-28");
+        command.env_key(crate::core::EnvKey::RustupHome, home.path());
+        command.env_key(crate::core::EnvKey::RustupToolchain, "nightly-2026-05-28");
         apply_installed_toolchain_dir_name(&mut command);
         let value = command
             .get_envs()
@@ -217,7 +218,7 @@ mod tests {
         let home = home_with(&["nightly-2026-05-28-x86_64-unknown-linux-gnu"]);
 
         let mut command = Command::new("cargo");
-        command.env("RUSTUP_HOME", home.path());
+        command.env_key(crate::core::EnvKey::RustupHome, home.path());
         carry_toolchain_into_probe_with(&mut command, &nested, None);
         let value = command
             .get_envs()

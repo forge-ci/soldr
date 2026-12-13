@@ -413,7 +413,8 @@ async fn run_session_compile_async(
 ) -> Result<SessionCompileOutcome, SessionError> {
     let setup_timeout = session_setup_timeout(
         crate::broker_deadlines::BrokerDeadlines::from_env().route_ceiling,
-        std::env::var(CONNECTION_LIVENESS_DEADLINE_ENV)
+        crate::core::EnvKey::SoldrConnectDeadlineSecs
+            .var()
             .ok()
             .as_deref(),
     );
@@ -989,7 +990,8 @@ mod tests;
 pub(crate) fn compile_liveness_deadline() -> std::time::Duration {
     session_setup_timeout(
         std::time::Duration::from_secs(30),
-        std::env::var(CONNECTION_LIVENESS_DEADLINE_ENV)
+        crate::core::EnvKey::SoldrConnectDeadlineSecs
+            .var()
             .ok()
             .as_deref(),
     )

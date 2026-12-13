@@ -1,4 +1,5 @@
 use super::reap_tmpdir_holders;
+use soldr_core::core::CommandEnvExt as _;
 use soldr_platform::process::test_child;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ fn reaps_a_detached_process_that_kept_the_private_tmpdir() {
     // neither our child nor in our process group.
     let status = Command::new("sh")
         .args(["-c", "setsid sleep 300 >/dev/null 2>&1 &"])
-        .env("TMPDIR", dir.path())
+        .env_key(soldr_core::core::EnvKey::Tmpdir, dir.path())
         .stdin(Stdio::null())
         .status()
         .expect("spawn detached sleep");
@@ -55,7 +56,7 @@ fn leaves_processes_with_another_tmpdir_alone() {
     let other = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let mut child = Command::new("sleep")
         .arg("300")
-        .env("TMPDIR", other.path())
+        .env_key(soldr_core::core::EnvKey::Tmpdir, other.path())
         .spawn()
         .expect("spawn sleep");
 

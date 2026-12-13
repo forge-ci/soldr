@@ -3,6 +3,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -45,9 +46,9 @@ fn gc_list_json_reports_primary_kinds_without_purge_eligibility() {
 
     let output = Command::new(common::soldr_bin())
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
         .output()
         .expect("failed to run soldr gc list --json");
 
@@ -109,9 +110,9 @@ fn gc_purge_report_only_kind_is_rejected_and_preserves_files() {
             "--all",
             "--json",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
         .output()
         .expect("failed to run soldr gc purge report-only kind");
 

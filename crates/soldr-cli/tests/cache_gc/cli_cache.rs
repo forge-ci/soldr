@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 #[test]
 fn isolated_commands_scrub_every_route_selector() {
@@ -56,10 +57,10 @@ fn status_reports_cache_control_defaults() {
     let output = common::isolated_soldr_command()
         .arg("status")
         .current_dir(&home_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
-        .env_remove("CARGO_HOME")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
         .output()
         .expect("failed to run soldr status");
 
@@ -113,9 +114,9 @@ fn status_json_reports_stable_machine_fields() {
     let home_root = unique_temp_dir("status-json-home");
     let output = common::isolated_soldr_command()
         .args(["status", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .output()
         .expect("failed to run soldr status --json");
 
@@ -220,7 +221,7 @@ fn cache_command_reports_managed_zccache_status() {
 
     let output = common::isolated_soldr_command()
         .arg("cache")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cache");
 
@@ -293,7 +294,7 @@ fn cache_json_reports_managed_zccache_status() {
 
     let output = common::isolated_soldr_command()
         .args(["cache", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cache --json");
 
@@ -343,7 +344,7 @@ fn cache_report_json_emits_stable_schema_when_files_missing() {
 
     let output = common::isolated_soldr_command()
         .args(["cache", "report", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cache report --json");
 
@@ -399,7 +400,7 @@ fn cache_report_json_surfaces_persisted_session_stats() {
 
     let output = common::isolated_soldr_command()
         .args(["cache", "report", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cache report --json");
 
@@ -444,7 +445,7 @@ fn cache_report_json_passes_through_unknown_session_stat_fields() {
 
     let output = common::isolated_soldr_command()
         .args(["cache", "report", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr cache report --json");
 
@@ -480,9 +481,9 @@ fn clean_clears_managed_zccache_and_state_dir() {
 
     let output = common::isolated_soldr_command()
         .arg("clean")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &user_home)
-        .env("USERPROFILE", &user_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &user_home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &user_home)
         .output()
         .expect("failed to run soldr clean");
 
@@ -523,7 +524,7 @@ fn purge_removes_soldr_artifact_dirs_and_keeps_config() {
 
     let output = common::isolated_soldr_command()
         .arg("purge")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr purge");
 
@@ -563,7 +564,7 @@ fn purge_reports_empty_cache_without_creating_dirs() {
 
     let output = common::isolated_soldr_command()
         .arg("purge")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr purge");
 
@@ -596,7 +597,7 @@ fn purge_removes_corrupt_artifact_paths() {
 
     let output = common::isolated_soldr_command()
         .arg("purge")
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr purge");
 
@@ -671,15 +672,15 @@ fn cache_flush_fails_when_embedded_daemon_is_unavailable() {
     let home_root = unique_temp_dir("cache-flush-home");
     let output = common::isolated_soldr_command()
         .args(["cache", "flush", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .output()
         .expect("failed to run soldr cache flush --json");
     let _ = common::isolated_soldr_command()
         .args(["broker", "stop"])
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .output();
     assert!(
         !output.status.success(),
@@ -714,10 +715,10 @@ fn cache_shutdown_reports_already_absent_truthfully() {
     let home_root = unique_temp_dir("cache-shutdown-home");
     let output = common::isolated_soldr_command()
         .args(["cache", "shutdown", "--json"])
-        .env("SOLDR_BROKER_AUTOSPAWN", "1")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .output()
         .expect("failed to run soldr cache shutdown --json");
     assert!(

@@ -1,3 +1,4 @@
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ fn explicit_rustup_run_prioritizes_the_requested_toolchain() {
     for bin in [&chosen_bin, &ambient_bin] {
         write_fake_script(&bin.join(compiler), "#!/bin/sh\nexit 0\n");
     }
-    let inherited = std::env::var_os("PATH").unwrap();
+    let inherited = soldr_cli::core::EnvKey::Path.get_os().unwrap();
     let path = std::env::join_paths(
         std::iter::once(ambient_bin.clone()).chain(std::env::split_paths(&inherited)),
     )
@@ -31,12 +32,12 @@ fn explicit_rustup_run_prioritizes_the_requested_toolchain() {
         soldr_platform::wait::output_for(
             isolated_soldr_command()
                 .args(args)
-                .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-                .env("SOLDR_BROKER_AUTOSPAWN", "0")
-                .env("SOLDR_CACHE_DIR", root.join("soldr"))
-                .env("RUSTUP_HOME", root.join("rustup"))
-                .env("CARGO_HOME", root.join("fresh-cargo"))
-                .env("PATH", &path),
+                .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+                .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+                .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("soldr"))
+                .env_key(soldr_cli::core::EnvKey::RustupHome, root.join("rustup"))
+                .env_key(soldr_cli::core::EnvKey::CargoHome, root.join("fresh-cargo"))
+                .env_key(soldr_cli::core::EnvKey::Path, &path),
             Duration::from_secs(15),
         )
         .unwrap()

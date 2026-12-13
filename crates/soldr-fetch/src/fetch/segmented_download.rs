@@ -89,13 +89,15 @@ fn opted_out(var: &str) -> bool {
 }
 
 fn auth_token() -> Option<String> {
-    std::env::var(AUTH_TOKEN_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrToolchainAuthToken
+        .var()
         .ok()
         .filter(|v| !v.trim().is_empty())
 }
 
 fn parse_segment_count() -> u32 {
-    std::env::var(SEGMENTED_DOWNLOAD_N_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
         .filter(|&n| n >= 2)
@@ -104,7 +106,8 @@ fn parse_segment_count() -> u32 {
 }
 
 fn parse_connect_timeout() -> Duration {
-    std::env::var(CONNECT_TIMEOUT_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n > 0)
@@ -113,7 +116,8 @@ fn parse_connect_timeout() -> Duration {
 }
 
 fn parse_stall_timeout() -> Duration {
-    std::env::var(STALL_TIMEOUT_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n > 0)
@@ -122,7 +126,8 @@ fn parse_stall_timeout() -> Duration {
 }
 
 fn parse_segment_retries() -> u32 {
-    std::env::var(SEGMENT_RETRIES_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
         .map(|n| n.min(MAX_SEGMENT_RETRIES))
@@ -132,7 +137,8 @@ fn parse_segment_retries() -> u32 {
 /// `None` (disabled) unless a valid positive integer is set -- junk values
 /// fail safe to disabled, never to some arbitrary enabled duration.
 fn parse_global_timeout() -> Option<Duration> {
-    std::env::var(GLOBAL_TIMEOUT_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n > 0)
@@ -164,7 +170,8 @@ fn parse_quick_pool_size() -> Option<usize> {
 }
 
 pub(crate) fn parse_quick_threshold() -> u64 {
-    std::env::var(QUICK_THRESHOLD_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrDownloadQuickThresholdBytes
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n > 0)

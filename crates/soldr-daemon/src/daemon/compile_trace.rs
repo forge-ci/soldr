@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static TRACE_FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 
 fn init() -> Option<Mutex<std::fs::File>> {
-    let path = std::env::var_os("SOLDR_DAEMON_TRACE")?;
+    let path = soldr_core::core::EnvKey::SoldrDaemonTrace.get_os()?;
     let path = PathBuf::from(path);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

@@ -433,18 +433,18 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
-        let previous_toolchain = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR);
-        std::env::set_var(ALLOW_UNPINNED_ENV_VAR, "0");
-        std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let previous = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
+        let previous_toolchain = crate::core::EnvKey::RustupToolchain.get_os();
+        crate::core::EnvKey::SoldrAllowUnpinned.set_var("0");
+        crate::core::EnvKey::RustupToolchain.remove_var();
         let out = body();
         match previous_toolchain {
-            Some(value) => std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, value),
-            None => std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR),
+            Some(value) => crate::core::EnvKey::RustupToolchain.set_var(value),
+            None => crate::core::EnvKey::RustupToolchain.remove_var(),
         }
         match previous {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         out
     }
@@ -457,21 +457,21 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
-        std::env::remove_var(ALLOW_UNPINNED_ENV_VAR);
+        let previous = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
+        crate::core::EnvKey::SoldrAllowUnpinned.remove_var();
         let absent = unpinned_allowed();
         let mut outcomes = Vec::new();
         for value in ["1", "true", "YES", "on", "", "disabled", "2"] {
-            std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value);
+            crate::core::EnvKey::SoldrAllowUnpinned.set_var(value);
             outcomes.push((value, true, unpinned_allowed()));
         }
         for value in ["0", "false", "NO", "off"] {
-            std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value);
+            crate::core::EnvKey::SoldrAllowUnpinned.set_var(value);
             outcomes.push((value, false, unpinned_allowed()));
         }
         match previous {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         assert!(absent, "an absent switch must allow an unpinned build");
         for (value, expected, actual) in outcomes {
@@ -520,12 +520,12 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
-        std::env::set_var(ALLOW_UNPINNED_ENV_VAR, "1");
+        let previous = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
+        crate::core::EnvKey::SoldrAllowUnpinned.set_var("1");
         let result = require_toolchain_pin(temp.path());
         match previous {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         result.expect("SOLDR_ALLOW_UNPINNED must permit an unpinned build");
     }
@@ -544,20 +544,20 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous_opt_out = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
-        let previous_toolchain = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR);
-        std::env::set_var(ALLOW_UNPINNED_ENV_VAR, "0");
-        std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, "1.94.1");
+        let previous_opt_out = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
+        let previous_toolchain = crate::core::EnvKey::RustupToolchain.get_os();
+        crate::core::EnvKey::SoldrAllowUnpinned.set_var("0");
+        crate::core::EnvKey::RustupToolchain.set_var("1.94.1");
 
         let result = require_toolchain_pin(temp.path());
 
         match previous_opt_out {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         match previous_toolchain {
-            Some(value) => std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, value),
-            None => std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR),
+            Some(value) => crate::core::EnvKey::RustupToolchain.set_var(value),
+            None => crate::core::EnvKey::RustupToolchain.remove_var(),
         }
         result.expect("an explicitly selected rustup toolchain is a pin");
     }
@@ -571,23 +571,23 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous_opt_out = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
-        let previous_toolchain = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR);
-        std::env::set_var(ALLOW_UNPINNED_ENV_VAR, "0");
+        let previous_opt_out = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
+        let previous_toolchain = crate::core::EnvKey::RustupToolchain.get_os();
+        crate::core::EnvKey::SoldrAllowUnpinned.set_var("0");
 
         let mut outcomes = Vec::new();
         for blank in ["", "   "] {
-            std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, blank);
+            crate::core::EnvKey::RustupToolchain.set_var(blank);
             outcomes.push((blank, require_toolchain_pin(temp.path()).is_err()));
         }
 
         match previous_opt_out {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         match previous_toolchain {
-            Some(value) => std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, value),
-            None => std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR),
+            Some(value) => crate::core::EnvKey::RustupToolchain.set_var(value),
+            None => crate::core::EnvKey::RustupToolchain.remove_var(),
         }
         for (blank, refused) in outcomes {
             assert!(
@@ -604,24 +604,24 @@ mod pin_requirement_tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os(ALLOW_UNPINNED_ENV_VAR);
+        let previous = crate::core::EnvKey::SoldrAllowUnpinned.get_os();
         // Also clear RUSTUP_TOOLCHAIN: it now satisfies the pin on its own, so
         // an ambient one would make these calls succeed and this test would
         // fail for a reason unrelated to the opt-out switch it is checking.
-        let previous_toolchain = std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR);
-        std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR);
+        let previous_toolchain = crate::core::EnvKey::RustupToolchain.get_os();
+        crate::core::EnvKey::RustupToolchain.remove_var();
         let mut outcomes = Vec::new();
         for disabled in ["0", "false", "no", "off"] {
-            std::env::set_var(ALLOW_UNPINNED_ENV_VAR, disabled);
+            crate::core::EnvKey::SoldrAllowUnpinned.set_var(disabled);
             outcomes.push((disabled, require_toolchain_pin(temp.path()).is_err()));
         }
         match previous {
-            Some(value) => std::env::set_var(ALLOW_UNPINNED_ENV_VAR, value),
-            None => std::env::remove_var(ALLOW_UNPINNED_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrAllowUnpinned.set_var(value),
+            None => crate::core::EnvKey::SoldrAllowUnpinned.remove_var(),
         }
         match previous_toolchain {
-            Some(value) => std::env::set_var(RUSTUP_TOOLCHAIN_ENV_VAR, value),
-            None => std::env::remove_var(RUSTUP_TOOLCHAIN_ENV_VAR),
+            Some(value) => crate::core::EnvKey::RustupToolchain.set_var(value),
+            None => crate::core::EnvKey::RustupToolchain.remove_var(),
         }
         for (disabled, refused) in outcomes {
             assert!(

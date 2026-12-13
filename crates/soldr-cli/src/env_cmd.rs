@@ -179,7 +179,7 @@ pub async fn run_env_command(
     // the preparation below may emit. The marker is process-internal;
     // eval callers of the shell formats keep normal progress on stderr.
     if json {
-        std::env::set_var(crate::core::quiet::QUIET_DIAGNOSTICS_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrInternalQuietDiagnostics.set_var("1");
     }
     let paths = SoldrPaths::new()?;
     let prep = crate::target_lifecycle::prepare_target(&paths, &resolved.rust_triple, &[]).await?;

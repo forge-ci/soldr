@@ -6,6 +6,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -46,8 +47,8 @@ fn gc_list_json_walks_cargo_git_checkouts_under_cargo_home() {
 
     let output = Command::new(common::soldr_bin())
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc list --json");
 
@@ -98,8 +99,8 @@ fn gc_list_json_kind_filter_narrows_to_cargo_git_checkouts() {
 
     let output = Command::new(common::soldr_bin())
         .args(["gc", "list", "--json", "--kind", "cargo_git_checkouts"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc list --json --kind cargo_git_checkouts");
 
@@ -125,8 +126,8 @@ fn gc_purge_git_checkouts_removes_checkout_directories() {
 
     let output = Command::new(common::soldr_bin())
         .args(["gc", "purge", "--git-checkouts", "--all", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .output()
         .expect("failed to run soldr gc purge --git-checkouts --all --json");
 
@@ -162,7 +163,7 @@ fn gc_purge_rejects_both_registry_src_and_git_checkouts() {
             "--all",
             "--json",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("failed to run soldr gc purge --registry-src --git-checkouts");
 

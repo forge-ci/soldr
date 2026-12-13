@@ -71,7 +71,12 @@ pub fn llvm_install_complete(install_dir: &Path) -> bool {
 /// positive integer, else [`DEFAULT_LLVM_FETCH_WAIT`].
 #[must_use]
 pub fn llvm_fetch_wait_from_env() -> Duration {
-    parse_wait_secs(std::env::var(LLVM_FETCH_WAIT_ENV_VAR).ok().as_deref())
+    parse_wait_secs(
+        soldr_core::core::EnvKey::SoldrLlvmFetchWaitSecs
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 fn parse_wait_secs(value: Option<&str>) -> Duration {

@@ -29,6 +29,7 @@
 //! `CARGO_TARGET_<triple>_LINKER`, ...): a test running one would re-enter
 //! the caller's soldr and dial the caller's broker.
 
+use soldr_core::core::CommandEnvExt as _;
 use soldr_platform::process::test_child;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -37,10 +38,9 @@ use std::process::Command;
 /// Exported to every isolated test: "this process runs in a wrapper-private
 /// soldr root". `nextest_wrapper.sh` trusts an override of this wrapper only
 /// under it (or `CI=true`), so a nested run cannot bypass the isolation.
+#[cfg(test)]
 pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 
-/// Opts every test out of the global-soldr delegation probe (soldr#2785).
-const NO_GLOBAL_DELEGATION_ENV: &str = "SOLDR_NO_GLOBAL_DELEGATION";
 
 /// What an outer `soldr cargo` front door exports to Cargo, which Nextest
 /// hands on to every test: the outer build's route, session and wrapper
@@ -206,7 +206,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // through PATH) -- would run the caller's soldr. Drop the variable; a
     // user's own setting, which names nothing in a soldr root, is kept.
     let roots = caller_soldr_roots();
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = soldr_core::core::EnvKey::Path.get_os().unwrap_or_default();
     for (name, value) in std::env::vars_os() {
         if name != "PATH" && names_program_under(&value, &path, &roots) {
             command.env_remove(name);
@@ -214,14 +214,14 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     }
     let stripped = strip_entries_under(&path, &roots)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    command.env("PATH", stripped);
+    command.env_key(soldr_core::core::EnvKey::Path, stripped);
     // The broker's runtime directory must be owner-only, like a real one.
     test_child::create_private_dir(&root.join("r"))?;
     for (name, path) in identity(root) {
         std::fs::create_dir_all(&path)?;
         command.env(name, path);
     }
-    command.env(ISOLATED_ENV, "1");
+    command.env_key(soldr_core::core::EnvKey::SoldrTestIsolated, "1");
     // A test's `soldr` is the build under test. A runner's globally installed
     // soldr on PATH (a patched `+dell.<sha>` build of an older commit) compares
     // as "newer" by semver build metadata and would take over the invocation,
@@ -229,7 +229,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // exercise the wrong binary. The disable switch is not the delegation
     // marker, so the re-entrancy guard still applies; `cli_global_upgrade`
     // removes it to test delegation itself.
-    command.env(NO_GLOBAL_DELEGATION_ENV, "1");
+    command.env_key(soldr_core::core::EnvKey::SoldrNoGlobalDelegation, "1");
     Ok(())
 }
 

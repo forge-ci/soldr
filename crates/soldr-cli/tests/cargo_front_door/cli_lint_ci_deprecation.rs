@@ -3,6 +3,7 @@
 //! forwards to the same scan with an unchanged report and exit code.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -37,8 +38,11 @@ fn soldr(root: &Path, args: &[&str]) -> Output {
     Command::new(common::soldr_bin())
         .args(args)
         .current_dir(root)
-        .env("SOLDR_CACHE_DIR", root.join(".soldr-cache"))
-        .env_remove("CI")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            root.join(".soldr-cache"),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
         .output()
         .expect("run soldr")
 }

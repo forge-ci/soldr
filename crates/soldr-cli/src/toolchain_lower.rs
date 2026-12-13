@@ -1,6 +1,7 @@
 //! soldr#4308: `rustup component add` / `target add`, made aware of the
 //! read-only `SOLDR_TOOLCHAIN_LOWER`. A provided toolchain is never mutated.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::apply_implicit_toolchain_homes;
@@ -152,8 +153,8 @@ pub(crate) fn provision_writable_on_lower_miss(
         "minimal",
         "--no-self-update",
     ]);
-    command.env(crate::core::CARGO_HOME_ENV_VAR, cargo_home);
-    command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+    command.env_key(crate::core::EnvKey::CargoHome, cargo_home);
+    command.env_key(crate::core::EnvKey::RustupHome, home);
     suppress_windows_console_window(&mut command);
     let status = crate::exit_guard::run_child_command(
         &mut command,
@@ -228,7 +229,7 @@ fn build_rustup_component_command(
     command.args(["component", verb, "--toolchain", channel, component]);
     apply_implicit_toolchain_homes(&mut command);
     if let Some(home) = home {
-        command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+        command.env_key(crate::core::EnvKey::RustupHome, home);
     }
     suppress_windows_console_window(&mut command);
     command
@@ -326,7 +327,7 @@ fn build_rustup_targets_add_command(
     command.args(targets);
     apply_implicit_toolchain_homes(&mut command);
     if let Some(home) = home {
-        command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+        command.env_key(crate::core::EnvKey::RustupHome, home);
     }
     suppress_windows_console_window(&mut command);
     command

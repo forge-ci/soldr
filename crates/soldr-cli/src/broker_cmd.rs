@@ -184,7 +184,8 @@ fn run_broker_routes(json: bool) -> Result<(), SoldrError> {
 /// cooperative `SHUTDOWN` request as `drain_deadline_ms`.
 fn broker_stop_deadline() -> std::time::Duration {
     const DEFAULT_MS: u64 = 10_000;
-    let ms = std::env::var("SOLDR_BROKER_DRAIN_DEADLINE_MS")
+    let ms = crate::core::EnvKey::SoldrBrokerDrainDeadlineMs
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MS)
@@ -655,18 +656,20 @@ fn maintain_retirement_lease(
 /// reads these variables.
 #[cfg(debug_assertions)]
 fn test_pause_after_known_bad_stop() {
-    let Some(milliseconds) = std::env::var("SOLDR_TEST_KNOWN_BAD_STOP_PAUSE_MS")
+    let Some(milliseconds) = crate::core::EnvKey::SoldrTestKnownBadStopPauseMs
+        .var()
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
     else {
         return;
     };
-    if let Some(path) = std::env::var_os("SOLDR_TEST_KNOWN_BAD_STOP_READY_FILE") {
+    if let Some(path) = crate::core::EnvKey::SoldrTestKnownBadStopReadyFile.get_os() {
         let _ = std::fs::write(path, b"stopped\n");
     }
-    let continue_file =
-        std::env::var_os("SOLDR_TEST_KNOWN_BAD_STOP_CONTINUE_FILE").map(std::path::PathBuf::from);
+    let continue_file = crate::core::EnvKey::SoldrTestKnownBadStopContinueFile
+        .get_os()
+        .map(std::path::PathBuf::from);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
     while std::time::Instant::now() < deadline {
         if continue_file.as_ref().is_none_or(|path| path.exists()) {

@@ -343,7 +343,7 @@ pub fn resolve_workspace_target_dir(rustc_args: &[String]) -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok();
     resolve_workspace_target_dir_with(
         rustc_args,
-        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        soldr_core::core::EnvKey::CargoTargetDir.get_os().as_deref(),
         cwd.as_deref(),
     )
 }

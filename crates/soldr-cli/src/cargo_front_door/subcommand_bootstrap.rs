@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 fn suggest_cargo_subcommand_typo(sub: &str) -> Option<String> {
     if crate::cli_args::is_cargo_builtin_verb(sub) {
         return None;
@@ -13,7 +14,7 @@ pub(crate) const FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR: &str =
     "SOLDR_FORCE_MANAGED_CARGO_SUBCOMMANDS";
 
 fn force_managed_cargo_subcommands() -> bool {
-    match std::env::var(FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR) {
+    match crate::core::EnvKey::SoldrForceManagedCargoSubcommands.var() {
         Ok(value) => crate::core::flag_value(&value),
         Err(_) => false,
     }
@@ -52,7 +53,7 @@ pub(crate) fn managed_subcommand_version(
 /// `PATHEXT` suffix sweep matches what the toolchain resolver does so
 /// `cargo-zigbuild.exe` is found even when the caller typed `cargo-zigbuild`.
 fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     for dir in std::env::split_paths(&path) {
         let candidate = dir.join(tool);
         if candidate.is_file() {
@@ -62,7 +63,7 @@ fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
             if std::path::Path::new(tool).extension().is_some() {
                 continue;
             }
-            let pathext = std::env::var_os("PATHEXT")
+            let pathext = crate::core::EnvKey::Pathext.get_os()
                 .and_then(|value| value.into_string().ok())
                 .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
             for suffix in pathext.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -541,7 +542,7 @@ fn validate_dylint_link_path_binary(
             // Identical to the string this branch set inline before
             // soldr#3274 (`nightly-<host triple>`), now sourced from the one
             // function that defines it.
-            command.env("RUSTUP_TOOLCHAIN", toolchain);
+            command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
         }
         suppress_windows_console_window(&mut command);
         // Bounded, output-capturing probe. `command_output_with_timeout_duration`

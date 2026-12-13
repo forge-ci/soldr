@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 #[derive(Debug, Clone)]
 enum DriftSignal {
     Drifted([u8; 32]),
@@ -654,8 +655,8 @@ fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
     let mut probe = std::process::Command::new(exe);
     probe
         .current_dir(manifest_dir)
-        .env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1")
-        .env_remove("SOLDR_PORCELAIN")
+        .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
+        .env_remove_key(crate::core::EnvKey::SoldrPorcelain)
         .args(["--no-cache", "cargo"]);
     probe.args(["metadata", "--format-version", "1", "--no-deps"]);
     crate::core::command_output_with_timeout(&mut probe, "cook workspace metadata")

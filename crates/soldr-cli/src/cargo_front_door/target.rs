@@ -44,8 +44,11 @@ pub(super) fn should_inject_windows_target(args: &[String], dylint_requested: bo
     should_inject_windows_target_inner(
         args,
         dylint_requested,
-        std::env::var_os("CARGO_BUILD_TARGET").is_some(),
-        std::env::var("DYLINT_BUILDING_LIBRARIES").as_deref() == Ok("1"),
+        crate::core::EnvKey::CargoBuildTarget.get_os().is_some(),
+        crate::core::EnvKey::DylintBuildingLibraries
+            .var()
+            .as_deref()
+            == Ok("1"),
     )
 }
 
@@ -73,7 +76,8 @@ pub(super) fn known_cargo_build_target(
     args: &[String],
     defaulted_target: Option<&str>,
 ) -> Option<String> {
-    let env_target = std::env::var_os("CARGO_BUILD_TARGET")
+    let env_target = crate::core::EnvKey::CargoBuildTarget
+        .get_os()
         .and_then(|target| target.to_str().map(str::to_string));
     known_cargo_build_target_inner(args, defaulted_target, env_target.as_deref())
 }
@@ -306,7 +310,7 @@ fn set_target_linker(
     } else if explicit {
         eprintln!(
             "soldr: warning: SOLDR_LINKER={} ignored for {target}: {linker_key} is already {}",
-            std::env::var(crate::LINKER_ENV_VAR).unwrap_or_default(),
+            crate::core::EnvKey::SoldrLinker.var().unwrap_or_default(),
             current.unwrap_or_default().to_string_lossy()
         );
     }
@@ -345,7 +349,8 @@ fn resolve_active_target_triple(
             return Ok(target.to_owned());
         }
     }
-    let env_target = std::env::var_os("CARGO_BUILD_TARGET")
+    let env_target = crate::core::EnvKey::CargoBuildTarget
+        .get_os()
         .and_then(|target| target.to_str().map(str::to_string));
     if let Some(target) =
         known_cargo_build_target_inner(args, explicit_target, env_target.as_deref())

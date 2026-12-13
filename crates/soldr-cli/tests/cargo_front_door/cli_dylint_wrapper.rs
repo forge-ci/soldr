@@ -1,4 +1,5 @@
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::{fake_script_path, isolated_soldr_command, prepend_to_path, unique_temp_dir};
 use std::fs;
@@ -149,23 +150,35 @@ fn dylint_command(root: &Path) -> std::process::Command {
     let mut command = isolated_soldr_command();
     command
         .current_dir(root)
-        .env("PATH", prepend_to_path(&root.join("tools")))
-        .env("SOLDR_HOME", root.join("soldr-home"))
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("SOLDR_TEST_CARGO_BIN", cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", rustc)
-        .env("DYLINT_DRIVER_PATH", driver_root)
-        .env("SOLDR_DYLINT_CONFIGURED_TOOLCHAIN", channel)
-        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE", "1.89.0-nightly")
-        .env(
-            "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH",
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&root.join("tools")),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrHome, root.join("soldr-home"))
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, rustc)
+        .env_key(soldr_cli::core::EnvKey::DylintDriverPath, driver_root)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredToolchain,
+            channel,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcRelease,
+            "1.89.0-nightly",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcCommitHash,
             "0123456789abcdef0123456789abcdef01234567",
         )
-        .env("SOLDR_DYLINT_PREPARED_IDENTITY", identity)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity,
+            identity,
+        )
         // soldr#2436 phase 1 (D9): every dylint containment test carries
         // the tripwire, so any surviving implicit source-build path fails
         // with a distinctive message instead of silently compiling.
-        .env("SOLDR_TEST_FORBID_SOURCE_BUILD", "1");
+        .env_key(soldr_cli::core::EnvKey::SoldrTestForbidSourceBuild, "1");
     command
 }
 
@@ -380,9 +393,9 @@ fn dylint_component_conflict_preserves_rustup_stderr_and_names_reset() {
     let rustup = install_conflicting_rustup(&root);
     let rustup_home = root.join("rustup-home");
     let output = dylint_command(&root)
-        .env_remove("SOLDR_DYLINT_PREPARED_IDENTITY")
-        .env("SOLDR_TEST_RUSTUP_BIN", rustup)
-        .env("RUSTUP_HOME", &rustup_home)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, rustup)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
         .args(["dylint", "--all"])
         .output()
         .expect("run soldr dylint with a conflicting rustup component");
@@ -445,7 +458,7 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
     // the real catalogue, and ran out the full 45 s retry budget against an
     // unreachable one. The behaviour under test is the refusal when no driver
     // is available, so keep the catalogue out of it.
-    command.env("SOLDR_MANIFEST_DISABLE", "1");
+    command.env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
     // soldr#3163: the same path also runs `rustup component add rustc-dev` and
     // `llvm-tools-preview` for the fixture's nightly. The fixture fakes cargo,
     // rustc and the driver but not rustup, so on any host without that exact
@@ -460,7 +473,7 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
             root.join("tool.log").display()
         ),
     );
-    command.env("SOLDR_TEST_RUSTUP_BIN", &fake_rustup);
+    command.env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
 
     let output = command
         .args(["dylint", "--all"])
@@ -504,7 +517,7 @@ fn hanging_driver_probe_is_killed_and_reaped() {
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
     let mut command = dylint_command(&root);
     // 1 s, then the 2 s retry, keeps the bounded-failure check fast.
-    command.env("SOLDR_DYLINT_PROBE_TIMEOUT_SECS", "1");
+    command.env_key(soldr_cli::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
     let channel = format!(
         "nightly-2026-05-26-{}",
         soldr_cli::pyo3_detect::host_triple()
@@ -582,7 +595,7 @@ fn inherited_dylint_scope_skips_the_driver_preflight() {
     );
 
     let output = command
-        .env("SOLDR_DYLINT_TOOLCHAIN", channel)
+        .env_key(soldr_cli::core::EnvKey::SoldrDylintToolchain, channel)
         .args(["cargo", "dylint", "--all"])
         .output()
         .expect("run recursive soldr cargo dylint with inherited scope");
@@ -671,9 +684,9 @@ fn shim_dispatch_failure_is_not_annotated_as_silent() {
         .arg("/no/such/rustc")
         .arg("--crate-name")
         .arg("probe")
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("HOME", root.join("home"))
-        .env("USERPROFILE", root.join("home"));
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::Home, root.join("home"))
+        .env_key(soldr_cli::core::EnvKey::Userprofile, root.join("home"));
     let output = command.output().expect("run soldr-dylint shim");
 
     assert!(
@@ -791,26 +804,35 @@ fn nested_dylint_cargo_preserves_explicit_no_cache() {
     let output = isolated_soldr_command()
         .current_dir(&project)
         .args(["--no-cache", "cargo", "dylint", "--all"])
-        .env("HOME", root.join("home"))
-        .env("USERPROFILE", root.join("home"))
-        .env("SOLDR_HOME", root.join("soldr-home"))
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("DYLINT_DRIVER_PATH", &driver_root)
-        .env("SOLDR_DYLINT_CONFIGURED_TOOLCHAIN", &channel)
-        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE", "1.89.0-nightly")
-        .env(
-            "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH",
+        .env_key(soldr_cli::core::EnvKey::Home, root.join("home"))
+        .env_key(soldr_cli::core::EnvKey::Userprofile, root.join("home"))
+        .env_key(soldr_cli::core::EnvKey::SoldrHome, root.join("soldr-home"))
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::DylintDriverPath, &driver_root)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredToolchain,
+            &channel,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcRelease,
+            "1.89.0-nightly",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcCommitHash,
             "0123456789abcdef0123456789abcdef01234567",
         )
-        .env("SOLDR_DYLINT_PREPARED_IDENTITY", &identity)
-        .env("SOLDR_TEST_FORBID_SOURCE_BUILD", "1")
-        .env("SOLDR_ALLOW_UNPINNED", "1")
-        .env("PATH", prepend_to_path(&tools))
-        .env_remove("ZCCACHE_DISABLE")
-        .env_remove("SOLDR_CACHE_ENABLED")
-        .env_remove("RUSTC_WRAPPER")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity,
+            &identity,
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTestForbidSourceBuild, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+        .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(&tools))
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrCacheEnabled)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
         .output()
         .expect("run soldr --no-cache cargo dylint");
 

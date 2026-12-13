@@ -5,6 +5,7 @@
 //! for `target_directory`, and asks `resolve_cargo_target_dir` the same question
 //! with the same working directory, arguments and environment.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -181,13 +182,13 @@ fn cargo_target_directory(root: &Path, cwd: &Path, case: &Case) -> Result<PathBu
             "--offline",
         ])
         .args(case.args)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR");
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTargetDir);
     if let Some(value) = case.target_dir_env {
-        command.env("CARGO_TARGET_DIR", value);
+        command.env_key(soldr_cli::core::EnvKey::CargoTargetDir, value);
     }
     if let Some(value) = case.build_target_dir_env {
-        command.env("CARGO_BUILD_TARGET_DIR", value);
+        command.env_key(soldr_cli::core::EnvKey::CargoBuildTargetDir, value);
     }
     let output = command.output().expect("run cargo metadata");
     if !output.status.success() {

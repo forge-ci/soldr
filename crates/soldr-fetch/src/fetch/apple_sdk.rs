@@ -88,7 +88,7 @@ enum ShapeEnv {
 }
 
 fn parse_shape_env() -> ShapeEnv {
-    let Ok(value) = std::env::var(APPLE_SDK_SHAPE_ENV_VAR) else {
+    let Ok(value) = soldr_core::core::EnvKey::SoldrAppleSdkShape.var() else {
         return ShapeEnv::Auto;
     };
     match value.trim().to_ascii_lowercase().as_str() {
@@ -130,7 +130,7 @@ pub fn resolve_apple_sdk_shape(target_triple: Option<&str>) -> AppleSdkShape {
 
 /// Resolve the Apple SDK version soldr should fetch.
 pub fn resolve_apple_sdk_version() -> String {
-    if let Ok(value) = std::env::var(APPLE_SDK_VERSION_ENV_VAR) {
+    if let Ok(value) = soldr_core::core::EnvKey::SoldrAppleSdkVersion.var() {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
             if SUPPORTED_APPLE_SDK_VERSIONS.contains(&trimmed) {
@@ -256,7 +256,7 @@ pub async fn ensure_apple_sdk(
 }
 
 fn sdk_from_env_var() -> Option<PathBuf> {
-    let value = std::env::var_os(SDKROOT_ENV_VAR)?;
+    let value = soldr_core::core::EnvKey::Sdkroot.get_os()?;
     let p = PathBuf::from(value);
     if p.is_dir() {
         Some(p)

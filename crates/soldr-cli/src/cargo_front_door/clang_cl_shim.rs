@@ -113,7 +113,7 @@ fn render_shim_body(real_clang: &Path) -> String {
 /// (otherwise the shim would invoke itself recursively when re-run after
 /// it's already on PATH). Returns the first hit.
 fn discover_real_clang(skip_dir: &Path) -> Result<PathBuf, SoldrError> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let exe_name = crate::platform::executable::name::native("clang");
     let skip_dir_canon = std::fs::canonicalize(skip_dir).unwrap_or_else(|_| skip_dir.to_path_buf());
     for dir in std::env::split_paths(&path) {

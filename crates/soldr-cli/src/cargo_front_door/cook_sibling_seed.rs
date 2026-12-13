@@ -207,7 +207,8 @@ pub(crate) fn run_cook_from_sibling(
     profile: &str,
 ) -> Result<SiblingSeedReport, SoldrError> {
     let (sibling_workspace, sibling_target) = resolve_sibling_paths(from_sibling)?;
-    let dest_target = std::env::var_os("CARGO_TARGET_DIR")
+    let dest_target = crate::core::EnvKey::CargoTargetDir
+        .get_os()
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("target"));
@@ -247,8 +248,9 @@ fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
     {
         return Ok(PathBuf::from(raw));
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    crate::core::EnvKey::Home
+        .get_os()
+        .or_else(|| crate::core::EnvKey::Userprofile.get_os())
         .filter(|v| !v.is_empty())
         .map(|h| PathBuf::from(h).join(".cargo"))
         .ok_or_else(|| SoldrError::Other("cannot resolve CARGO_HOME (HOME unset)".into()))

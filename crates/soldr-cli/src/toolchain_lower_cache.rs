@@ -1,5 +1,6 @@
 //! Reuse complete, Rustup-registered lower images for fresh scoped homes.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{scope, RustToolchainManifest, SoldrError, SoldrPaths};
 use crate::fetch::extract_cache::{self, rustup::RustupImage};
 use crate::toolchain::{effective_rustup_home, run_toolchain_command};
@@ -83,7 +84,7 @@ fn public_dist_origin() -> Option<String> {
         return Some(origin.to_owned());
     }
     // Opt into the same public distribution mirror as other Soldr downloads.
-    let mirror = std::env::var("SOLDR_DOWNLOAD_MIRROR").ok()?;
+    let mirror = crate::core::EnvKey::SoldrDownloadMirror.var().ok()?;
     let mirror = mirror.trim_end_matches('/');
     if !mirror.starts_with("http://") && !mirror.starts_with("https://")
         || mirror.contains(['@', '?', '#'])
@@ -116,7 +117,7 @@ fn install_image(
         command.arg("--target").arg(target);
     }
     crate::apply_implicit_toolchain_homes(&mut command);
-    command.env("RUSTUP_HOME", home);
+    command.env_key(crate::core::EnvKey::RustupHome, home);
     crate::core::suppress_windows_console_window(&mut command);
     let status =
         run_toolchain_command(&mut command, &format!("rustup toolchain install {channel}"))?;

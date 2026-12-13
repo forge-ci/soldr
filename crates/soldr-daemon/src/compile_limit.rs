@@ -60,7 +60,10 @@ pub(crate) fn resolve_and_announce(
     let mut target = crate::adaptive_admission::Target::new(
         resolved,
         crate::adaptive_admission::adaptive_enabled(
-            std::env::var("SOLDR_ADAPTIVE_ADMISSION").ok().as_deref(),
+            soldr_core::core::EnvKey::SoldrAdaptiveAdmission
+                .var()
+                .ok()
+                .as_deref(),
             config.adaptive,
         ),
         crate::platform::host::pressure::PressureSampler::supported(),

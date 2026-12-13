@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -135,7 +136,7 @@ async fn run_request(
         .kill_on_drop(true);
     test_runtime_env::apply(&mut command, root, request.package_environment)?;
     if request.merged_doctest {
-        command.env("RUSTDOC_DOCTEST_BIN_PATH", &executable);
+        command.env_key(crate::core::EnvKey::RustdocDoctestBinPath, &executable);
     }
     let output = command.output().await?;
     Ok(wire::TestRuntimeResult {

@@ -3,6 +3,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -75,9 +76,9 @@ fn gc_list_json_walks_target_subtree_kinds() {
 
     let output = common::isolated_soldr_command()
         .args(["gc", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
         .output()
         .expect("failed to run soldr gc list --json");
 
@@ -132,9 +133,9 @@ fn gc_purge_target_subtree_flags_delete_only_selected_kind() {
 
         let output = common::isolated_soldr_command()
             .args(["gc", "purge", flag, "--all", "--json"])
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("CARGO_HOME", &cargo_home)
-            .env("RUSTUP_HOME", &rustup_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
             .output()
             .expect("failed to run soldr gc purge subtree flag");
 

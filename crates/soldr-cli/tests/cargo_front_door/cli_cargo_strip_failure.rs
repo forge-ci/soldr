@@ -2,6 +2,7 @@
 //! turn that otherwise-zero Cargo invocation into an actionable failure.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 
 fn broken_rust_objcopy_cargo_script() -> String {
@@ -43,9 +44,9 @@ fn requested_strip_failure_overrides_cargos_success_exit_code() {
     let output = isolated_soldr_command()
         .args(["--no-cache", "cargo", "build", "--release"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("ZCCACHE_DISABLE", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         .output()
         .expect("run fake strip-failure cargo");
 

@@ -38,6 +38,7 @@
 
 use crate::core::toolchain_homes::{RustupHomeSearch, ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
+use crate::core::CommandEnvExt as _;
 use crate::core::{
     run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
@@ -611,14 +612,14 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
         }
     }
     command.args(&full_args);
-    command.env(
-        crate::core::CARGO_HOME_ENV_VAR,
+    command.env_key(
+        crate::core::EnvKey::CargoHome,
         ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
             .cargo_home
             .value,
     );
     // The probed and locked home, never a second derivation (soldr#4835).
-    command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);
+    command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
     crate::core::suppress_windows_console_window(&mut command);
     let context = format!("rustup {}", full_args.join(" "));
     let mut run = || {

@@ -250,7 +250,7 @@ fn legacy_readonly_hardlinked_deps_are_detached() {
 }
 
 fn is_root() -> bool {
-    std::env::var("USER").is_ok_and(|u| u == "root")
+    crate::core::EnvKey::User.var().is_ok_and(|u| u == "root")
 }
 
 #[test]

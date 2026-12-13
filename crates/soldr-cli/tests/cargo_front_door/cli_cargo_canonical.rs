@@ -1,5 +1,6 @@
 //! Canonical Cargo policy runs before the compiling child (soldr#4195).
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -72,23 +73,26 @@ impl Fixture {
         let mut command = isolated_soldr_command();
         command
             .current_dir(&root)
-            .env("SOLDR_CACHE_DIR", root.join("soldr-cache"))
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-            .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-            .env("RUSTUP_HOME", &rustup_home)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrCacheDir,
+                root.join("soldr-cache"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &rustup_home)
             .env("CANONICAL_METADATA", &metadata_path)
             .env("CANONICAL_LOG", &log)
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("PATH", path)
-            .env("SOLDR_LINKER", "default")
-            .env("NO_COLOR", "1")
-            .env_remove("SOLDR_ROOT")
-            .env_remove("SOLDR_CANONICAL")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("CARGO_RESOLVER_FEATURE_UNIFICATION");
+            .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
+            .env_key(soldr_cli::core::EnvKey::Path, path)
+            .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
+            .env_key(soldr_cli::core::EnvKey::NoColor, "1")
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrRoot)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrCanonical)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+            .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTarget)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoResolverFeatureUnification);
         Self { root, log, command }
     }
 
@@ -145,13 +149,17 @@ fn canonical_warn_spawns_original_selection_and_prints_header() {
 #[test]
 fn canonical_environment_override_off_spawns_and_refuse_blocks_shorthand() {
     let mut fixture = Fixture::new("refuse", "off", "1.98.1");
-    fixture.command.env("SOLDR_CANONICAL", "off");
+    fixture
+        .command
+        .env_key(soldr_cli::core::EnvKey::SoldrCanonical, "off");
     let output = fixture.run(&["cargo", "test", "-p", "a"]);
     assert!(output.status.success(), "{output:?}");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("off-profile"));
     assert!(fixture.log().contains("test -p a"));
     let mut fixture = Fixture::new("warn", "off", "1.98.1");
-    fixture.command.env("SOLDR_CANONICAL", "refuse");
+    fixture
+        .command
+        .env_key(soldr_cli::core::EnvKey::SoldrCanonical, "refuse");
     let output = fixture.run(&["test", "-p", "a"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(fixture.log().is_empty());
@@ -240,8 +248,8 @@ fn canonical_explicit_host_accepts_cargo_build_target_environment() {
         .unwrap()
         .replace("target = \"implicit\"", "target = \"explicit-host\"");
     fs::write(manifest, body).unwrap();
-    fixture.command.env(
-        "CARGO_BUILD_TARGET",
+    fixture.command.env_key(
+        soldr_cli::core::EnvKey::CargoBuildTarget,
         soldr_cli::core::TargetTriple::host().unwrap().triple(),
     );
     let output = fixture.run(&["cargo", "test", "--workspace"]);
@@ -255,7 +263,9 @@ fn canonical_explicit_host_accepts_cargo_build_target_environment() {
 #[test]
 fn canonical_empty_wrapper_bypasses_enforcement() {
     let mut fixture = Fixture::new("refuse", "off", "1.98.1");
-    fixture.command.env("RUSTC_WRAPPER", "");
+    fixture
+        .command
+        .env_key(soldr_cli::core::EnvKey::RustcWrapper, "");
     let output = fixture.run(&["cargo", "test", "-p", "a"]);
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -270,7 +280,9 @@ fn canonical_uncached_invocations_keep_the_profile_unification_mode() {
     for empty_wrapper in [false, true] {
         let mut fixture = Fixture::new("refuse", "auto", "nightly-2026-08-15");
         let args = if empty_wrapper {
-            fixture.command.env("RUSTC_WRAPPER", "");
+            fixture
+                .command
+                .env_key(soldr_cli::core::EnvKey::RustcWrapper, "");
             vec!["cargo", "test", "-p", "a"]
         } else {
             vec!["--no-cache", "cargo", "test", "-p", "a"]

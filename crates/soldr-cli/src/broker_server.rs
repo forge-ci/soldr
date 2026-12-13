@@ -59,7 +59,8 @@ fn broker_image_digest(
 }
 
 fn broker_server_instance_id() -> io::Result<String> {
-    if let Some(instance_id) = std::env::var(BROKER_INSTANCE_ID_ENV)
+    if let Some(instance_id) = crate::core::EnvKey::SoldrInternalBrokerInstanceId
+        .var()
         .ok()
         .filter(|value| !value.is_empty())
     {

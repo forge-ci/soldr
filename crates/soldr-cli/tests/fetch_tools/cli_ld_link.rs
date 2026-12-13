@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn should_run() -> bool {
-    if std::env::var_os("SOLDR_TEST_NETWORK").is_none() {
+    if soldr_cli::core::EnvKey::SoldrTestNetwork.get_os().is_none() {
         eprintln!("skipping: SOLDR_TEST_NETWORK not set");
         return false;
     }

@@ -16,6 +16,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::process::Command;
@@ -83,7 +84,7 @@ fn soldr_build_invokes_real_cargo_build() {
             "--manifest-path",
             "/nonexistent/path/to/Cargo.toml",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .current_dir(common::pin_free_working_dir())
         .output()
         .expect("failed to run soldr build");
@@ -96,7 +97,7 @@ fn soldr_build_invokes_real_cargo_build() {
             "--manifest-path",
             "/nonexistent/path/to/Cargo.toml",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .current_dir(common::pin_free_working_dir())
         .output()
         .expect("failed to run soldr cargo build");

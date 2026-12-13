@@ -20,6 +20,7 @@
 //! not actually exclude those readers (`env_lock_lint.rs`'s whole point).
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 fn sample_plan() -> DylintToolchainPlan {
@@ -354,7 +355,7 @@ fn driver_build_is_pinned_to_the_plan_nightly() {
     );
     let rustc = Path::new("/toolchains/nightly-2026-05-28/bin/rustc");
     let mut command = std::process::Command::new("cargo");
-    command.env("RUSTUP_TOOLCHAIN", "1.95.0");
+    command.env_key(crate::core::EnvKey::RustupToolchain, "1.95.0");
     pin_driver_build_toolchain(&mut command, &qualified, rustc);
     let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
     assert_eq!(

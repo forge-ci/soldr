@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -308,11 +309,11 @@ fn git(dir: &Path, args: &[&str]) {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t");
+        .env_key(crate::core::EnvKey::GitConfigNosystem, "1")
+        .env_key(crate::core::EnvKey::GitAuthorName, "t")
+        .env_key(crate::core::EnvKey::GitAuthorEmail, "t@t")
+        .env_key(crate::core::EnvKey::GitCommitterName, "t")
+        .env_key(crate::core::EnvKey::GitCommitterEmail, "t@t");
     let status = crate::core::command_output_with_timeout_duration(
         &mut command,
         "test git",

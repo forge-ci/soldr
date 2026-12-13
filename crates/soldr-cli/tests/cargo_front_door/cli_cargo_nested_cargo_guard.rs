@@ -12,6 +12,7 @@
 //! observes nothing there), so the fixtures are skipped on Windows.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -104,13 +105,13 @@ fn run_outer_build(workspace: &Path, cache_root: &Path, extra_env: &[(&str, &str
     command
         .args(["--no-cache", "cargo", "build"])
         .current_dir(workspace)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("ZCCACHE_DISABLE", "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
         // Backstop only: without the guard the nested Cargo waits forever,
         // and this makes the pre-fix run fail by deadline rather than hang
         // the suite. A guarded run finishes long before it.
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "45")
-        .env_remove(NESTED_CARGO_ENV);
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "45")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrNestedCargo);
     for (key, value) in extra_env {
         command.env(key, value);
     }

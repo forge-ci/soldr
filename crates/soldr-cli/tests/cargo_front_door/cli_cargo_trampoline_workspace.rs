@@ -4,6 +4,7 @@
 //! returning a false Fresh result from its former workspace sidecar.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::ffi::OsStr;
@@ -64,15 +65,21 @@ where
 {
     let mut command = Command::new(common::soldr_bin());
     command.current_dir(project).args(args);
-    command.env("SOLDR_CACHE_DIR", project.join(".soldr-cache"));
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrCacheDir,
+        project.join(".soldr-cache"),
+    );
     // This legacy test-only switch used to force the unsafe path. Keep it set
     // to prove no hidden opt-in can restore the retired freshness oracle.
-    command.env("SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE", "1");
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrTestForceWorkspaceTrampoline,
+        "1",
+    );
     // soldr#3466: skip the per-cache-root managed cmake + ninja download.
-    command.env(soldr_cli::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
-    command.env_remove("CARGO_TARGET_DIR");
-    command.env_remove("SOLDR_TARGET_CACHE_MODE");
-    command.env_remove("SOLDR_BUILD_CACHE_MODE");
+    command.env_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake, "1");
+    command.env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir);
+    command.env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode);
+    command.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
     for (name, value) in env {
         command.env(name, value);
     }

@@ -9,6 +9,7 @@
 //!   0 rustc invocations for the dependency)
 //! - `cook_gc::cook_evict_pass` deletes `cook/unpacked/<sha>/` alongside `<sha>.tar.zst`
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,7 +31,8 @@ const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
 
 fn cargo_bin() -> PathBuf {
-    std::env::var_os("CARGO")
+    soldr_cli::core::EnvKey::Cargo
+        .get_os()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("cargo"))
 }
@@ -232,11 +234,11 @@ fn cross_worktree_plane2_cook_hydrate_reflink_e2e_and_gc() {
     let out_a = Command::new(cargo_bin())
         .args(["check", "--offline", "-p", "cooked-dep"])
         .current_dir(&wt_a)
-        .env("CARGO_HOME", &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
         .env("COOK_HYDRATE_BUILD_RS_MARKER", &marker_a)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
         .output()
         .expect("cargo check wt-a");
     assert!(
@@ -297,14 +299,14 @@ fn cross_worktree_plane2_cook_hydrate_reflink_e2e_and_gc() {
             "cooked-dep",
         ])
         .current_dir(&wt_b)
-        .env("CARGO_HOME", &cargo_home)
-        .env("CARGO_TERM_COLOR", "never")
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::CargoTermColor, "never")
         .env("COOK_HYDRATE_BUILD_RS_MARKER", &marker_b)
-        .env_remove("CLICOLOR_FORCE")
-        .env_remove("FORCE_COLOR")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
+        .env_remove_key(soldr_cli::core::EnvKey::ClicolorForce)
+        .env_remove_key(soldr_cli::core::EnvKey::ForceColor)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
         .output()
         .expect("cargo check wt-b");
     let stderr_b = String::from_utf8_lossy(&out_b.stderr);

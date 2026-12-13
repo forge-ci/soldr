@@ -2,6 +2,7 @@
 //! survive a killed Soldr parent (Linux), and catchable signals must reach cargo.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_platform::process::{inspect, test_child};
 use std::time::{Duration, Instant};
 use test_child::TestSignal;
@@ -46,18 +47,21 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         .current_dir(&workspace)
         // ci-test keeps its stages in one group. This fixture exercises Cargo
         // in a separate group owned by the nested Soldr process.
-        .env_remove("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup)
         // The uncached Cargo child does not use a broker. Keep broker image
         // staging out of the fake child's readiness deadline.
-        .env("SOLDR_BROKER_AUTOSPAWN", "0")
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
         .env("CARGO_LIFETIME_PID", &pid_file)
         .env("CARGO_LIFETIME_DESCENDANT", &descendant_file)
         .env("CARGO_LIFETIME_FORWARDED", &forwarded)
-        .env("SOLDR_DEBUG_TRACE", if debug { "1" } else { "0" });
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDebugTrace,
+            if debug { "1" } else { "0" },
+        );
     let mut child = crate::common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr");
     let mut cleanup = Cleanup(vec![child.pid()]);
     assert!(

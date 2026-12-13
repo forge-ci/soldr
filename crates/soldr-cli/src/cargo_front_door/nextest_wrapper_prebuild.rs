@@ -37,7 +37,10 @@ pub(super) fn ensure_prebuilt_if_needed(
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return Ok(());
     }
-    if std::env::var_os("SOLDR_NEXTEST_NATIVE_WRAPPER").is_some_and(|value| !value.is_empty()) {
+    if crate::core::EnvKey::SoldrNextestNativeWrapper
+        .get_os()
+        .is_some_and(|value| !value.is_empty())
+    {
         return Ok(());
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

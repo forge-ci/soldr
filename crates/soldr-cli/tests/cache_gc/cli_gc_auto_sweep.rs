@@ -9,6 +9,7 @@
 //! itself now records an `auto-gc status=run stage=start` line so
 //! "ran but found nothing" and "never ran" are distinguishable.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::Command;
 
 use crate::common;
@@ -23,10 +24,10 @@ fn gc_auto_sweep_runs_and_logs_start_line() {
 
     let out = Command::new(common::soldr_bin())
         .args(["gc", "auto-sweep"])
-        .env("SOLDR_CACHE_DIR", cache_root.path())
-        .env("HOME", home_root.path())
-        .env("USERPROFILE", home_root.path())
-        .env_remove("RUSTC_WRAPPER")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root.path())
+        .env_key(soldr_cli::core::EnvKey::Home, home_root.path())
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root.path())
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
         .output()
         .expect("run soldr gc auto-sweep");
     assert!(

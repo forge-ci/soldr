@@ -135,7 +135,7 @@ pub(crate) struct LibraryMarkerDecision {
 /// run with the skip off still *records* an accurate marker and a later
 /// opt-in run can hit it.
 pub(crate) fn evaluate(inputs: LibraryMarkerInputs) -> Result<LibraryMarkerDecision, SoldrError> {
-    let raw = std::env::var(SKIP_ENV_VAR).ok();
+    let raw = crate::core::EnvKey::SoldrDylintLibrarySkip.var().ok();
     evaluate_with_skip_enabled(inputs, skip_enabled(raw.as_deref()))
 }
 

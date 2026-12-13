@@ -15,6 +15,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -547,15 +548,21 @@ marker = "feature"
     soldr
         .current_dir(&repo)
         .args(["--no-cache", "cargo", "build", "--quiet"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
-        .env("CARGO_TARGET_DIR", repo.join("target"))
-        .env("SOLDR_TEST_DIRECT_DAEMON_CONTROL", "1")
-        .env("SOLDR_COOK_AUTO_HYDRATE", "1")
-        .env("SOLDR_NO_GC_TARGET", "1")
-        .env("SOLDR_TEST_FREE_DISK_BYTES", "21474836480")
-        .env("SOLDR_TEST_DISK_FREE_BYTES", "21474836480");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, repo.join("target"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCookAutoHydrate, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrNoGcTarget, "1")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestFreeDiskBytes,
+            "21474836480",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestDiskFreeBytes,
+            "21474836480",
+        );
     let output = soldr.output().expect("soldr cargo build");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

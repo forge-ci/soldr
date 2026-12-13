@@ -62,10 +62,11 @@ pub fn run(args: &[String], allow_ci: bool) -> Result<i32, SoldrError> {
         return Err(SoldrError::Other(message.to_owned()));
     }
 
-    let binary = std::env::var_os("SOLDR_BLAZE_BIN")
+    let binary = crate::core::EnvKey::SoldrBlazeBin
+        .get_os()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "blaze".into());
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let binary = crate::exec_cmd::find_on_path(&binary.to_string_lossy(), &path)
         .ok_or_else(|| SoldrError::Other(install_message()))?;
     eprintln!("soldr: note: blaze bypasses the pinned toolchain and its borrow checker is partial; cargo and CI remain the authority on whether this compiles.");

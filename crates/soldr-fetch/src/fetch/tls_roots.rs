@@ -14,7 +14,11 @@ pub const TLS_PLATFORM_ROOTS_ENV_VAR: &str = "SOLDR_TLS_PLATFORM_ROOTS";
 /// entry, before any client is built; clients built afterwards pick it up.
 /// Returns whether platform roots are now enabled.
 pub fn apply_platform_roots_env() -> bool {
-    apply_platform_roots(std::env::var_os(TLS_PLATFORM_ROOTS_ENV_VAR).as_deref())
+    apply_platform_roots(
+        soldr_core::core::EnvKey::SoldrTlsPlatformRoots
+            .get_os()
+            .as_deref(),
+    )
 }
 
 fn apply_platform_roots(value: Option<&std::ffi::OsStr>) -> bool {

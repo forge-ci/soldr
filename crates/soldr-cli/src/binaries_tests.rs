@@ -2,6 +2,7 @@
 //! production-source ceiling.
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
 #[test]
@@ -371,29 +372,29 @@ fn toolchain_bin_cache_disabled_only_on_off_value() {
     // Test seam: mutate the process-global env var, observe the
     // gate, then restore whatever was there before so this test
     // does not leak state into others in the binary.
-    let previous = std::env::var_os(TOOLCHAIN_BIN_CACHE_ENV_VAR);
+    let previous = crate::core::EnvKey::SoldrToolchainBinCache.get_os();
 
-    std::env::set_var(TOOLCHAIN_BIN_CACHE_ENV_VAR, "off");
+    crate::core::EnvKey::SoldrToolchainBinCache.set_var("off");
     assert!(toolchain_bin_cache_disabled());
 
-    std::env::set_var(TOOLCHAIN_BIN_CACHE_ENV_VAR, "OFF");
+    crate::core::EnvKey::SoldrToolchainBinCache.set_var("OFF");
     assert!(
         toolchain_bin_cache_disabled(),
         "gate must be case-insensitive"
     );
 
-    std::env::set_var(TOOLCHAIN_BIN_CACHE_ENV_VAR, "on");
+    crate::core::EnvKey::SoldrToolchainBinCache.set_var("on");
     assert!(!toolchain_bin_cache_disabled());
 
-    std::env::remove_var(TOOLCHAIN_BIN_CACHE_ENV_VAR);
+    crate::core::EnvKey::SoldrToolchainBinCache.remove_var();
     assert!(
         !toolchain_bin_cache_disabled(),
         "unset must default to enabled"
     );
 
     match previous {
-        Some(value) => std::env::set_var(TOOLCHAIN_BIN_CACHE_ENV_VAR, value),
-        None => std::env::remove_var(TOOLCHAIN_BIN_CACHE_ENV_VAR),
+        Some(value) => crate::core::EnvKey::SoldrToolchainBinCache.set_var(value),
+        None => crate::core::EnvKey::SoldrToolchainBinCache.remove_var(),
     }
 }
 
@@ -589,8 +590,8 @@ fn managed_toolchain_keeps_its_library_path_and_the_callers_entries() {
         std::env::join_paths([nix_library_dir.as_path()]).expect("path"),
     );
     let mut command = std::process::Command::new("cargo");
-    command.env(
-        "LD_LIBRARY_PATH",
+    command.env_key(
+        crate::core::EnvKey::LdLibraryPath,
         std::env::join_paths([caller_library_dir.as_path()]).expect("path"),
     );
     apply_managed_toolchain_library_path_if_available(&mut command, &binary, &paths);
@@ -609,10 +610,10 @@ fn managed_toolchain_keeps_its_library_path_and_the_callers_entries() {
         ],
     );
 
-    std::env::set_var("NIX_LD_LIBRARY_PATH", "");
+    crate::core::EnvKey::NixLdLibraryPath.set_var("");
     let mut command = std::process::Command::new("cargo");
-    command.env(
-        "LD_LIBRARY_PATH",
+    command.env_key(
+        crate::core::EnvKey::LdLibraryPath,
         std::env::join_paths([caller_library_dir.as_path()]).expect("path"),
     );
     apply_managed_toolchain_library_path_if_available(&mut command, &binary, &paths);
@@ -627,10 +628,10 @@ fn managed_toolchain_keeps_its_library_path_and_the_callers_entries() {
         "an empty NIX_LD_LIBRARY_PATH must not add an empty loader-path entry",
     );
 
-    std::env::remove_var("NIX_LD_LIBRARY_PATH");
+    crate::core::EnvKey::NixLdLibraryPath.remove_var();
     let mut command = std::process::Command::new("cargo");
-    command.env(
-        "LD_LIBRARY_PATH",
+    command.env_key(
+        crate::core::EnvKey::LdLibraryPath,
         std::env::join_paths([caller_library_dir.as_path()]).expect("path"),
     );
     apply_managed_toolchain_library_path_if_available(&mut command, &binary, &paths);
@@ -698,7 +699,7 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
     let mut command = std::process::Command::new("unused");
     let existing =
         std::env::join_paths([PathBuf::from("/first"), PathBuf::from("/second")]).expect("join");
-    command.env("SOLDR_TEST_LOADER_PATH", &existing);
+    command.env_key(crate::core::EnvKey::SoldrTestLoaderPath, &existing);
 
     prepend_loader_library_path(
         &mut command,
@@ -780,7 +781,7 @@ impl CargoHomeFixture {
             .get_envs()
             .find(|(name, _)| *name == crate::core::CARGO_HOME_ENV_VAR)
             .map_or_else(
-                || std::env::var_os(crate::core::CARGO_HOME_ENV_VAR).map(PathBuf::from),
+                || crate::core::EnvKey::CargoHome.get_os().map(PathBuf::from),
                 |(_, value)| value.map(PathBuf::from),
             )
     }
@@ -889,7 +890,7 @@ fn child_cargo_home_override_and_removal_are_preserved() {
     let mut command = std::process::Command::new(&fixture.managed);
     command
         .current_dir(&fixture.home)
-        .env("CARGO_HOME", "child");
+        .env_key(crate::core::EnvKey::CargoHome, "child");
     apply_resolved_toolchain_homes(&mut command, &fixture.managed);
     let cargo_home = |command: &std::process::Command| {
         command
@@ -898,7 +899,7 @@ fn child_cargo_home_override_and_removal_are_preserved() {
             .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
     };
     assert_eq!(cargo_home(&command), Some(Some("child".into())));
-    command.env_remove("CARGO_HOME");
+    command.env_remove_key(crate::core::EnvKey::CargoHome);
     apply_resolved_toolchain_homes(&mut command, &fixture.managed);
     assert_eq!(cargo_home(&command), Some(None));
 }

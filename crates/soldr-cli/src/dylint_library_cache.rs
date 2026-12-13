@@ -1,4 +1,5 @@
 //! Keep standalone lint-library builds in one compiler/home and path domain.
+use crate::core::CommandEnvExt as _;
 use running_process::broker::protocol_v2::SessionEnvVar;
 use std::path::Path;
 use std::process::Command;
@@ -20,8 +21,8 @@ pub(crate) fn apply_homes(
         && crate::binaries::home_origin_for_binary(cargo, paths)
             == crate::binaries::HomeOrigin::Managed
     {
-        command.env(
-            crate::core::CARGO_HOME_ENV_VAR,
+        command.env_key(
+            crate::core::EnvKey::CargoHome,
             crate::fetch::managed_cargo_home(paths),
         );
     }
@@ -90,9 +91,9 @@ pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
                 )
             })
         {
-            command.env(SOURCE_ROOT, source);
+            command.env_key(crate::core::EnvKey::SoldrDylintLibrarySourceRoot, source);
         }
-        command.env(crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR, target);
+        command.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, target);
     }
 }
 

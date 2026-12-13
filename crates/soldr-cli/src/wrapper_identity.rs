@@ -22,6 +22,7 @@
 //! as a chain. The guard recognizes that chain when it resolves back to
 //! the mirror instead of calling it drift.
 
+use crate::core::CommandEnvExt as _;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,17 +68,20 @@ impl WrapperOrigin {
 /// The single `OsStr` source is the point: no `String` round trip, so
 /// non-UTF-8 paths mirror byte-for-byte on Unix.
 pub fn set_owned_rustc_wrapper(command: &mut Command, wrapper: &OsStr, origin: WrapperOrigin) {
-    command.env("RUSTC_WRAPPER", wrapper);
-    command.env(EFFECTIVE_WRAPPER_ENV, wrapper);
-    command.env(EFFECTIVE_WRAPPER_ORIGIN_ENV, origin.as_str());
+    command.env_key(crate::core::EnvKey::RustcWrapper, wrapper);
+    command.env_key(crate::core::EnvKey::SoldrEffectiveRustcWrapper, wrapper);
+    command.env_key(
+        crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
+        origin.as_str(),
+    );
 }
 
 /// Remove `RUSTC_WRAPPER` and the mirror together, recording why.
 pub fn remove_owned_rustc_wrapper(command: &mut Command) {
-    command.env_remove("RUSTC_WRAPPER");
-    command.env_remove(EFFECTIVE_WRAPPER_ENV);
-    command.env(
-        EFFECTIVE_WRAPPER_ORIGIN_ENV,
+    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+    command.env_remove_key(crate::core::EnvKey::SoldrEffectiveRustcWrapper);
+    command.env_key(
+        crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
         WrapperOrigin::Disabled.as_str(),
     );
 }
@@ -93,16 +97,17 @@ pub fn remove_owned_rustc_wrapper(command: &mut Command) {
 /// cargo-llvm-cov's sanctioned chained-wrapper protocol passes too when the
 /// chain resolves back to the mirror (soldr#3504).
 pub fn assert_inherited_wrapper_coherent(boundary: &str) -> Result<(), SoldrError> {
-    let Some(mirror) = std::env::var_os(EFFECTIVE_WRAPPER_ENV) else {
+    let Some(mirror) = crate::core::EnvKey::SoldrEffectiveRustcWrapper.get_os() else {
         return Ok(());
     };
-    let origin = std::env::var(EFFECTIVE_WRAPPER_ORIGIN_ENV)
+    let origin = crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin
+        .var()
         .unwrap_or_else(|_| "<origin missing>".to_string());
     if origin == WrapperOrigin::Disabled.as_str() {
         // A disabled origin leaves no mirror; seeing one anyway is drift.
         return Err(drift_error(boundary, &origin, Some(&mirror), None));
     }
-    match std::env::var_os("RUSTC_WRAPPER") {
+    match crate::core::EnvKey::RustcWrapper.get_os() {
         Some(actual) if actual == mirror => Ok(()),
         actual => {
             // soldr#3504: cargo-llvm-cov is the one sanctioned mid-build
@@ -127,10 +132,11 @@ pub fn assert_inherited_wrapper_coherent(boundary: &str) -> Result<(), SoldrErro
 /// installs its own outer wrapper and chains back to the displaced image.
 pub(crate) fn coherent_wrapper_sources(boundary: &str) -> Result<Vec<OsString>, SoldrError> {
     assert_inherited_wrapper_coherent(boundary)?;
-    Ok(std::env::var_os(EFFECTIVE_WRAPPER_ENV)
-        .or_else(|| std::env::var_os("RUSTC_WRAPPER"))
+    Ok(crate::core::EnvKey::SoldrEffectiveRustcWrapper
+        .get_os()
+        .or_else(|| crate::core::EnvKey::RustcWrapper.get_os())
         .into_iter()
-        .chain(std::env::var_os("RUSTC_WORKSPACE_WRAPPER"))
+        .chain(crate::core::EnvKey::RustcWorkspaceWrapper.get_os())
         .collect())
 }
 
@@ -218,8 +224,10 @@ pub fn pin_bare_soldr_wrapper(inherited: &OsStr, current_exe: &Path) -> Option<P
 
 /// Owned-state view for callers that only need to report identity.
 pub fn inherited_identity() -> Option<(OsString, String)> {
-    let mirror = std::env::var_os(EFFECTIVE_WRAPPER_ENV)?;
-    let origin = std::env::var(EFFECTIVE_WRAPPER_ORIGIN_ENV).ok()?;
+    let mirror = crate::core::EnvKey::SoldrEffectiveRustcWrapper.get_os()?;
+    let origin = crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin
+        .var()
+        .ok()?;
     Some((mirror, origin))
 }
 

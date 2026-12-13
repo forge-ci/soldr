@@ -2,6 +2,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::Output;
 
 use serde_json::Value;
@@ -44,8 +45,8 @@ impl EntryEnv {
     fn node_cache_command(&self, mount: &std::path::Path) -> std::process::Command {
         let mut command = self.command();
         command
-            .env("FORGE_NODE_CACHE", "1")
-            .env("ZCCACHE_CACHE_DIR", mount);
+            .env_key(soldr_cli::core::EnvKey::ForgeNodeCache, "1")
+            .env_key(soldr_cli::core::EnvKey::ZccacheCacheDir, mount);
         command
     }
 
@@ -55,12 +56,18 @@ impl EntryEnv {
             // Keep every compatibility probe inside this test's Soldr-owned
             // root.  `ZCCACHE_CACHE_DIR` below is an inherited upstream
             // sentinel: the command must not adopt it as the daemon root.
-            .env("SOLDR_CACHE_DIR", self.cache_dir.path())
-            .env("HOME", self.home_dir.path())
-            .env("USERPROFILE", self.home_dir.path())
-            .env("ZCCACHE_CACHE_DIR", self.cache_dir.path())
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrCacheDir,
+                self.cache_dir.path(),
+            )
+            .env_key(soldr_cli::core::EnvKey::Home, self.home_dir.path())
+            .env_key(soldr_cli::core::EnvKey::Userprofile, self.home_dir.path())
+            .env_key(
+                soldr_cli::core::EnvKey::ZccacheCacheDir,
+                self.cache_dir.path(),
+            )
             .env("ZCCACHE_DAEMON_NAMESPACE", &self.namespace)
-            .env_remove("FORGE_NODE_CACHE");
+            .env_remove_key(soldr_cli::core::EnvKey::ForgeNodeCache);
         command
     }
 }
@@ -143,10 +150,7 @@ fn node_cache_uses_writable_owned_mount() {
     let output = env
         .node_cache_command(mount.path())
         .args(["daemon", "start"])
-        .env(
-            soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
-            daemon,
-        )
+        .env_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe, daemon)
         .output()
         .expect("start broker-owned daemon");
     assert!(output.status.success(), "output: {}", combined(&output));

@@ -419,7 +419,9 @@ fn current_cargo_home() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(env_val));
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let home = crate::core::EnvKey::Home
+        .get_os()
+        .or_else(|| crate::core::EnvKey::Userprofile.get_os())?;
     Some(PathBuf::from(home).join(concat!(".car", "go")))
 }
 
@@ -444,7 +446,7 @@ fn warn_if_cargo_home_mismatch(unpacked_base: &Path) {
 
 /// Resolve auto-hydrate setting with the documented precedence.
 pub fn auto_hydrate_enabled(manifest_dir: &Path, global: &CookConfig) -> bool {
-    if let Some(val) = std::env::var_os(SOLDR_COOK_AUTO_HYDRATE_ENV) {
+    if let Some(val) = crate::core::EnvKey::SoldrCookAutoHydrate.get_os() {
         let s = val.to_string_lossy();
         let trimmed = s.trim().to_ascii_lowercase();
         if !trimmed.is_empty() {
@@ -540,7 +542,7 @@ pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
 /// not a fix here. Should be filed as a `research:` issue per
 /// CLAUDE.md's Agent Code-Smell Reporting Rule.
 fn resolve_target_dir(manifest_dir: &Path, args: &[String]) -> PathBuf {
-    let root = if let Some(env_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+    let root = if let Some(env_dir) = crate::core::EnvKey::CargoTargetDir.get_os() {
         let p = PathBuf::from(&env_dir);
         if p.is_absolute() {
             p
@@ -577,7 +579,8 @@ fn explicit_target_scope(args: &[String]) -> Option<String> {
     if let Some(triple) = super::subcommand::cargo_args_target_value(args) {
         return Some(triple);
     }
-    std::env::var(SOLDR_COOK_HYDRATE_TARGET_ENV)
+    crate::core::EnvKey::SoldrCookHydrateTarget
+        .var()
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

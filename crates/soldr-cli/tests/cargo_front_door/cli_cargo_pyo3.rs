@@ -2,6 +2,7 @@ use crate::common::{
     install_fake_toolchain, install_logging_fake_cargo, isolated_soldr_command,
     read_logged_cargo_invocations, unique_temp_dir, BrokerHomeGuard,
 };
+use soldr_cli::core::CommandEnvExt as _;
 
 #[test]
 fn cargo_front_door_probes_pyo3_only_without_caller_configuration() {
@@ -24,20 +25,23 @@ fn cargo_front_door_probes_pyo3_only_without_caller_configuration() {
                 "wasm32-unknown-unknown",
             ])
             .current_dir(&workspace)
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("HOME", &workspace)
-            .env("USERPROFILE", &workspace)
-            .env("CARGO_TARGET_DIR", workspace.join("target"))
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-            .env("SOLDR_LINKER", "default");
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, &workspace)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &workspace)
+            .env_key(
+                soldr_cli::core::EnvKey::CargoTargetDir,
+                workspace.join("target"),
+            )
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default");
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("PYO3_") {
                 command.env_remove(name);
             }
         }
         if configured {
-            command.env("PYO3_PYTHON", "python3");
+            command.env_key(soldr_cli::core::EnvKey::Pyo3Python, "python3");
         }
 
         let output = command.output().expect("run the Cargo front door");

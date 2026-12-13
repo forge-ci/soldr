@@ -17,6 +17,7 @@
 
 use crate::agent_worktree_share::{git, FixtureGuard};
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::unique_temp_dir;
 use std::fs;
@@ -190,14 +191,14 @@ fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, home: &Path) -> String {
     command
         .args(["cargo", "check", "--offline"])
         .current_dir(worktree)
-        .env("SOLDR_CACHE_DIR", cache_dir)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_dir)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         // Keep the caller's toolchain; the isolated home has no rustup state.
-        .env("RUSTUP_HOME", caller_rustup_home())
-        .env("CARGO_HOME", home.join("cargo"))
-        .env("SOLDR_ALLOW_UNPINNED", "1")
-        .env_remove("CARGO_TARGET_DIR");
+        .env_key(soldr_cli::core::EnvKey::RustupHome, caller_rustup_home())
+        .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo"))
+        .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir);
     let started = std::time::Instant::now();
     let output = command.output().expect("spawn soldr cargo check");
     eprintln!(
@@ -265,11 +266,15 @@ fn strip_ansi(text: &str) -> String {
 /// The rustup home the test process itself uses, so a soldr child with an
 /// isolated `HOME` still finds the pinned toolchain.
 fn caller_rustup_home() -> std::path::PathBuf {
-    if let Some(value) = std::env::var_os("RUSTUP_HOME").filter(|value| !value.is_empty()) {
+    if let Some(value) = soldr_cli::core::EnvKey::RustupHome
+        .get_os()
+        .filter(|value| !value.is_empty())
+    {
         return std::path::PathBuf::from(value);
     }
-    let real_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let real_home = soldr_cli::core::EnvKey::Home
+        .get_os()
+        .or_else(|| soldr_cli::core::EnvKey::Userprofile.get_os())
         .expect("test process has a home directory");
     std::path::PathBuf::from(real_home).join(".rustup")
 }
@@ -466,27 +471,27 @@ impl RegistryHomeFixture {
             (&self.host_path, &self.managed_path)
         };
         let path = std::env::join_paths([first.clone(), second.clone()].into_iter().chain(
-            std::env::split_paths(&std::env::var_os("PATH").expect("test PATH")),
+            std::env::split_paths(&soldr_cli::core::EnvKey::Path.get_os().expect("test PATH")),
         ))
         .expect("fixture PATH");
         let mut command = common::isolated_soldr_command();
         command
             .args(["cargo", "build", "--offline"])
             .current_dir(&app)
-            .env("PATH", path)
-            .env("SOLDR_CACHE_DIR", &self.state)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("SOLDR_ALLOW_UNPINNED", "1")
-            .env_remove("CARGO_HOME")
-            .env("CARGO_TARGET_DIR", app.join("target"))
-            .env("CARGO_NET_OFFLINE", "true")
-            .env_remove("RUSTUP_HOME")
-            .env_remove("SOLDR_REAL_CARGO")
-            .env("SOLDR_REAL_RUSTC", &self.rustc)
-            .env_remove("SOLDR_TEST_CARGO_BIN")
-            .env_remove("SOLDR_TEST_RUSTC_BIN")
-            .env_remove("SOLDR_TEST_RUSTUP_BIN");
+            .env_key(soldr_cli::core::EnvKey::Path, path)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.state)
+            .env_key(soldr_cli::core::EnvKey::Home, &self.home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home)
+            .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+            .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+            .env_key(soldr_cli::core::EnvKey::CargoTargetDir, app.join("target"))
+            .env_key(soldr_cli::core::EnvKey::CargoNetOffline, "true")
+            .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrRealCargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrRealRustc, &self.rustc)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestCargoBin)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustcBin)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin);
         fs::write(&self.rustup_log, "").expect("reset rustup log");
         let output =
             soldr_platform::wait::output_for(&mut command, std::time::Duration::from_secs(60))

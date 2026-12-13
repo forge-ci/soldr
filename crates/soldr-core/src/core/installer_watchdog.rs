@@ -96,7 +96,7 @@ pub fn installer_safety_timeout() -> Duration {
 /// Resolve the heartbeat cadence. Unset or invalid values keep the default;
 /// an explicit `0` disables the heartbeat (soldr#2359's escape hatch).
 fn installer_heartbeat_interval() -> Option<Duration> {
-    match std::env::var(INSTALLER_HEARTBEAT_ENV_VAR) {
+    match crate::core::EnvKey::SoldrInstallerHeartbeatSecs.var() {
         Ok(value) => match value.trim().parse::<u64>() {
             Ok(0) => None,
             Ok(seconds) => Some(Duration::from_secs(seconds)),

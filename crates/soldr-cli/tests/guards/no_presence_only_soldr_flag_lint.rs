@@ -14,6 +14,36 @@ use crate::common;
 
 const NEEDLE: &str = "var_os(\"SOLDR_";
 
+/// Recursion markers whose presence *is* the meaning, though registered as
+/// `Bool` (soldr#4856 moved them from named constants to typed keys).
+const PRESENCE_MARKERS: &[(&str, &str)] = &[(
+    "SoldrChildShimsActive",
+    "shim_dir.rs: set to `1` on the child as a recursion guard; presence-checked by design",
+)];
+
+/// The typed spelling of the same bug (soldr#4856): a `Bool` `SOLDR_*` key
+/// read with `EnvKey::X.get_os().is_some()` instead of `EnvKey::X.flag()`.
+fn typed_presence_only_bool(line: &str) -> Option<&'static str> {
+    let (_, after) = line.split_once("EnvKey::Soldr")?;
+    let symbol_tail: String = after
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    let rest = after[symbol_tail.len()..].trim_start();
+    if !(rest.starts_with(".get_os()") && rest.contains(".is_some()")) {
+        return None;
+    }
+    let symbol = format!("Soldr{symbol_tail}");
+    if PRESENCE_MARKERS.iter().any(|(marker, _)| *marker == symbol) {
+        return None;
+    }
+    soldr_cli::core::EnvKey::ALL
+        .iter()
+        .find(|key| key.symbol() == symbol)
+        .filter(|key| key.meta().kind == soldr_cli::core::EnvValueKind::Bool)
+        .map(|key| key.name())
+}
+
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -64,6 +94,13 @@ fn soldr_switches_are_not_read_by_presence_alone() {
             }
             if line.contains(NEEDLE) && line.contains(".is_some()") {
                 offenders.push(format!("{relative}:{}: {}", index + 1, line.trim()));
+            }
+            if let Some(name) = typed_presence_only_bool(line) {
+                offenders.push(format!(
+                    "{relative}:{}: {name}: {} (use `.flag()`)",
+                    index + 1,
+                    line.trim()
+                ));
             }
         }
     }

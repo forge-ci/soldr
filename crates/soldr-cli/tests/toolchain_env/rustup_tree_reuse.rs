@@ -3,6 +3,7 @@
 use crate::common::isolated_soldr_command;
 use kernal_api::archive::streaming;
 use kernal_api::rt::tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_cli::fetch::proxy::store::sha256_hex;
 use std::collections::HashMap;
 use std::fs;
@@ -200,16 +201,16 @@ fn warm_scope_reuses_registered_rustfmt_and_target_without_archives() {
             isolated_soldr_command()
                 .args(["toolchain", "prepare"])
                 .current_dir(&workspace)
-                .env("SOLDR_CACHE_DIR", &base)
-                .env("SOLDR_EXTRACT_CACHE_DIR", tree_cache)
-                .env("SOLDR_SCOPE", scope)
-                .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-                .env("RUSTUP_HOME", &destination)
-                .env("RUSTUP_DIST_SERVER", &mirror)
-                .env("SOLDR_DOWNLOAD_MIRROR", &mirror)
-                .env_remove("SOLDR_TOOLCHAIN_LOWER")
-                .env_remove("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL")
-                .env_remove("RUSTUP_TOOLCHAIN"),
+                .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &base)
+                .env_key(soldr_cli::core::EnvKey::SoldrExtractCacheDir, tree_cache)
+                .env_key(soldr_cli::core::EnvKey::SoldrScope, scope)
+                .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+                .env_key(soldr_cli::core::EnvKey::RustupHome, &destination)
+                .env_key(soldr_cli::core::EnvKey::RustupDistServer, &mirror)
+                .env_key(soldr_cli::core::EnvKey::SoldrDownloadMirror, &mirror)
+                .env_remove_key(soldr_cli::core::EnvKey::SoldrToolchainLower)
+                .env_remove_key(soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall)
+                .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain),
             std::time::Duration::from_secs(60),
         )
         .unwrap();
@@ -282,13 +283,16 @@ fn assert_cached_lower(entry: &Path, cache: &Path, base: &Path, workspace: &Path
         isolated_soldr_command()
             .args(["toolchain", "install"])
             .current_dir(workspace)
-            .env("SOLDR_CACHE_DIR", base)
-            .env("SOLDR_SCOPE", "lower")
-            .env("SOLDR_TOOLCHAIN_LOWER", &lower)
-            .env("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "1")
-            .env("RUSTUP_HOME", &private_home)
-            .env_remove("SOLDR_TEST_RUSTUP_BIN")
-            .env_remove("RUSTUP_TOOLCHAIN"),
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, base)
+            .env_key(soldr_cli::core::EnvKey::SoldrScope, "lower")
+            .env_key(soldr_cli::core::EnvKey::SoldrToolchainLower, &lower)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall,
+                "1",
+            )
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &private_home)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain),
         std::time::Duration::from_secs(60),
     )
     .unwrap();

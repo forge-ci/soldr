@@ -20,8 +20,8 @@ pub(crate) struct InheritedProvenance {
 impl InheritedProvenance {
     pub(crate) fn capture() -> Self {
         Self {
-            pid: std::env::var_os(crate::reentrancy_guard::IN_SOLDR_PID_ENV),
-            role: std::env::var_os(crate::reentrancy_guard::IN_SOLDR_ROLE_ENV),
+            pid: crate::core::EnvKey::InSoldrPid.get_os(),
+            role: crate::core::EnvKey::InSoldrRole.get_os(),
         }
     }
 

@@ -3,6 +3,7 @@
 //! `tests/test_nextest_memory_guard.py`, which drive this binary through
 //! `SOLDR_NEXTEST_WRAPPER_UNDER_TEST` (soldr#3454).
 
+use soldr_core::core::CommandEnvExt as _;
 use soldr_platform::host::facts::{os, HostOs};
 use soldr_platform::process::test_child::{self, TestSignal};
 use std::io::Read;
@@ -61,9 +62,9 @@ fn the_test_gets_guards_and_a_private_tmpdir_that_is_removed() {
         "echo \"$TMPDIR|$SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL|$RUSTUP_AUTO_INSTALL|$SOLDR_TEST_FORBID_TARGET_CONTAINING|${SOLDR_NEXTEST_NATIVE_WRAPPER:-unset}|${SOLDR_NEXTEST_ADMISSION_DIR:-unset}\"; touch \"$TMPDIR/leak\"",
         |command| {
             command
-                .env("TMPDIR", base.path())
-                .env("SOLDR_NEXTEST_NATIVE_WRAPPER", wrapper())
-                .env("SOLDR_NEXTEST_ADMISSION_DIR", base.path().join("admission"));
+                .env_key(soldr_core::core::EnvKey::Tmpdir, base.path())
+                .env_key(soldr_core::core::EnvKey::SoldrNextestNativeWrapper, wrapper())
+                .env_key(soldr_core::core::EnvKey::SoldrNextestAdmissionDir, base.path().join("admission"));
         },
     );
     assert!(output.status.success(), "{output:?}");
@@ -91,12 +92,12 @@ fn the_test_cannot_see_the_callers_soldr_state() {
         "echo \"$TMPDIR|$HOME|$SOLDR_CACHE_DIR|$XDG_RUNTIME_DIR|$XDG_CONFIG_HOME|$SOLDR_TEST_ISOLATED|$CARGO_HOME\"; test -O \"$XDG_RUNTIME_DIR\" && touch \"$SOLDR_CACHE_DIR/state\"",
         |command| {
             command
-                .env("TMPDIR", base.path())
-                .env("HOME", &caller_home)
-                .env("SOLDR_CACHE_DIR", caller_home.join(".soldr"))
-                .env("XDG_RUNTIME_DIR", base.path().join("caller-run"))
-                .env_remove("CARGO_HOME")
-                .env_remove("SOLDR_TEST_ISOLATED");
+                .env_key(soldr_core::core::EnvKey::Tmpdir, base.path())
+                .env_key(soldr_core::core::EnvKey::Home, &caller_home)
+                .env_key(soldr_core::core::EnvKey::SoldrCacheDir, caller_home.join(".soldr"))
+                .env_key(soldr_core::core::EnvKey::XdgRuntimeDir, base.path().join("caller-run"))
+                .env_remove_key(soldr_core::core::EnvKey::CargoHome)
+                .env_remove_key(soldr_core::core::EnvKey::SoldrTestIsolated);
         },
     );
     assert!(output.status.success(), "{output:?}");
@@ -127,7 +128,7 @@ fn sigterm_dumps_threads_and_drains_the_test_output() {
             "-c",
             "trap 'echo drained-after-term; exit 3' TERM; echo ready; while :; do sleep 0.05; done",
         ])
-        .env("SOLDR_NEXTEST_DISABLE_DEBUGGER", "1")
+        .env_key(soldr_core::core::EnvKey::SoldrNextestDisableDebugger, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

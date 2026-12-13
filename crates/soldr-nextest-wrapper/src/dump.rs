@@ -9,7 +9,7 @@ use std::time::Duration;
 const DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn which(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    std::env::split_paths(&soldr_core::core::EnvKey::Path.get_os()?)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }
@@ -101,7 +101,8 @@ pub fn dump_threads(pid: u32) {
     write_stderr(&format!(
         "\n=== nextest timeout: thread dump for pid {pid} ===\n"
     ));
-    let debugger = std::env::var_os("SOLDR_NEXTEST_DISABLE_DEBUGGER")
+    let debugger = soldr_core::core::EnvKey::SoldrNextestDisableDebugger
+        .get_os()
         .filter(|value| !value.is_empty())
         .map_or_else(|| which("gdb"), |_| None);
     if let Some(debugger) = debugger.filter(|_| is_linux()) {

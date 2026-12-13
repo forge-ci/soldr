@@ -414,7 +414,8 @@ pub async fn ensure_msvc_env_for_native_in(
     // link.exe. For rust-lld-pinned projects, defer iff LIB is set
     // (link.exe presence does not matter).
     let pins_rust_lld = project_pins_rust_lld_for_msvc(project_dir);
-    let lib_already_set = std::env::var_os("LIB")
+    let lib_already_set = soldr_core::core::EnvKey::Lib
+        .get_os()
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     let should_skip = if pins_rust_lld {
@@ -624,7 +625,7 @@ fn linker_is_rust_lld(linker: &str) -> bool {
 /// Returns `true` if `SOLDR_MSVC_DISCOVERY` is set to `off`, `0`, or
 /// `false`. Anything else (including missing) keeps discovery on.
 pub fn opted_out() -> bool {
-    match std::env::var(SOLDR_MSVC_DISCOVERY_ENV_VAR) {
+    match std::env::var("SOLDR_MSVC_DISCOVERY") {
         Ok(v) => crate::core::is_off_value(&v),
         Err(_) => false,
     }
@@ -681,7 +682,7 @@ pub fn discover_msvc_layout() -> Result<MsvcHostLayout, MsvcDetectionError> {
 /// [`SOLDR_VSWHERE_ENV_VAR`] for overrides; otherwise points at the
 /// canonical install path that ships with every VS 2017+ installer.
 pub fn vswhere_path() -> PathBuf {
-    if let Some(p) = std::env::var_os(SOLDR_VSWHERE_ENV_VAR) {
+    if let Some(p) = std::env::var_os("SOLDR_VSWHERE") {
         return PathBuf::from(p);
     }
     let pf86 = std::env::var_os("ProgramFiles(x86)")
@@ -738,7 +739,7 @@ fn read_vc_tools_version(install: &Path) -> Result<String, MsvcDetectionError> {
 }
 
 fn probe_windows_sdk() -> Result<(PathBuf, String), MsvcDetectionError> {
-    if let Some(root_override) = std::env::var_os(SOLDR_WINDOWS_SDK_ROOT_ENV_VAR) {
+    if let Some(root_override) = std::env::var_os("SOLDR_WINDOWS_SDK_ROOT") {
         let root = PathBuf::from(root_override);
         let version = pick_highest_sdk_version(&root)?;
         return Ok((root, version));

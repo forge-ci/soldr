@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::CommandEnvExt as _;
 
 #[test]
 fn disabled_values_are_recognized() {
@@ -181,7 +182,7 @@ fn observed_spawn_round_trips_non_unicode_env() {
     // crate (platform-cfg boundary ratchet).
     let raw = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(b"weird\xFFvalue") };
     let mut command = std::process::Command::new(&script);
-    command.env("SOLDR_NON_UNICODE_FIXTURE", raw);
+    command.env_key(crate::core::EnvKey::SoldrNonUnicodeFixture, raw);
     let status = run_observed_inheriting_stdio(
         &mut command,
         "non-unicode env fixture",

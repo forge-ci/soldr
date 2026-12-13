@@ -161,7 +161,8 @@ async fn prepare_target_with_scope(
     // Test seam per the Agent Development Environment rule: fixtures that
     // seed a fake Linux toolchain (cli_build_fetch_overlap) disable the
     // guard to exercise the surrounding machinery on Windows lanes.
-    let host_cross_guard_disabled = std::env::var("SOLDR_WINDOWS_LINUX_CROSS_GUARD")
+    let host_cross_guard_disabled = crate::core::EnvKey::SoldrWindowsLinuxCrossGuard
+        .var()
         .is_ok_and(|value| value.trim().eq_ignore_ascii_case("off"));
     if !host_cross_guard_disabled
         && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
@@ -585,7 +586,8 @@ pub(crate) fn resolved_env(prep: &BlessedPrep) -> Vec<(String, String)> {
                 let existing = std::env::var(key).ok();
                 let mut global = std::env::var(global_key).ok();
                 if global_key == "RUSTFLAGS" {
-                    if let Some(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS")
+                    if let Some(encoded) = crate::core::EnvKey::CargoEncodedRustflags
+                        .var()
                         .ok()
                         .filter(|value| !value.is_empty())
                     {
@@ -612,8 +614,8 @@ pub(crate) fn apply_to_process(prep: &BlessedPrep) {
         std::env::set_var(key, value);
     }
     if let Some(encoded) = encoded_rustflags {
-        std::env::set_var("CARGO_ENCODED_RUSTFLAGS", encoded);
-        std::env::remove_var("RUSTFLAGS");
+        crate::core::EnvKey::CargoEncodedRustflags.set_var(encoded);
+        crate::core::EnvKey::Rustflags.remove_var();
     }
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
 }
@@ -673,9 +675,11 @@ pub(crate) fn encoded_rustflags_for_prep(prep: &BlessedPrep) -> Option<String> {
         .find(|(key, _)| is_target_rustflags_key(key))
         .map(|(key, required)| {
             let target = std::env::var(key).ok();
-            let global = std::env::var("RUSTFLAGS").ok();
+            let global = crate::core::EnvKey::Rustflags.var().ok();
             merge_encoded_rustflags(
-                &std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default(),
+                &crate::core::EnvKey::CargoEncodedRustflags
+                    .var()
+                    .unwrap_or_default(),
                 required,
                 target.as_deref(),
                 global.as_deref(),

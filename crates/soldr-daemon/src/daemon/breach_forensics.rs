@@ -224,7 +224,7 @@ fn read_perf_event_paranoid() -> Option<i64> {
 
 /// Locate an executable file named `perf` on `PATH`.
 fn find_perf_on_path() -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    let path_var = soldr_core::core::EnvKey::Path.get_os()?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join("perf");
         if is_executable_file(&candidate) {

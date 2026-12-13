@@ -5,6 +5,7 @@
 //! - Concurrent 4-thread publish race regression (#4685) for both snapshot bases
 //!   and cook unpacked bases
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
@@ -22,11 +23,15 @@ const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
 
 fn caller_rustup_home() -> PathBuf {
-    if let Some(value) = std::env::var_os("RUSTUP_HOME").filter(|v| !v.is_empty()) {
+    if let Some(value) = soldr_cli::core::EnvKey::RustupHome
+        .get_os()
+        .filter(|v| !v.is_empty())
+    {
         return PathBuf::from(value);
     }
-    let real_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let real_home = soldr_cli::core::EnvKey::Home
+        .get_os()
+        .or_else(|| soldr_cli::core::EnvKey::Userprofile.get_os())
         .expect("home dir");
     PathBuf::from(real_home).join(".rustup")
 }
@@ -77,13 +82,13 @@ fn run_soldr(worktree: &Path, soldr_root: &Path, home: &Path, args: &[&str]) -> 
     let mut cmd = common::isolated_soldr_command();
     cmd.args(args)
         .current_dir(worktree)
-        .env("SOLDR_CACHE_DIR", soldr_root)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("RUSTUP_HOME", caller_rustup_home())
-        .env("CARGO_HOME", home.join("cargo"))
-        .env("SOLDR_ALLOW_UNPINNED", "1")
-        .env_remove("CARGO_TARGET_DIR");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, soldr_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, caller_rustup_home())
+        .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo"))
+        .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir);
     let out = cmd.output().expect("spawn soldr");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

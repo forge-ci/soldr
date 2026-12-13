@@ -76,7 +76,7 @@ impl Selection {
             verb,
             args,
             members,
-            std::env::var_os("CARGO_BUILD_TARGET").is_some(),
+            crate::core::EnvKey::CargoBuildTarget.get_os().is_some(),
         )
     }
 

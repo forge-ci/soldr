@@ -186,7 +186,8 @@ fn sibling_endpoint(session_endpoint: &str, suffix: &str) -> String {
 }
 
 pub fn resolved_control_endpoint_path(_paths: &SoldrPaths) -> io::Result<std::path::PathBuf> {
-    let logical = std::env::var_os(SOLDR_CONTROL_ENDPOINT_PATH_ENV)
+    let logical = soldr_core::core::EnvKey::SoldrDaemonControlEndpointPath
+        .get_os()
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from)
         .ok_or_else(|| {
@@ -401,7 +402,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ReplayReader<S> {
 }
 
 pub fn resolved_session_endpoint_path(_paths: &SoldrPaths) -> io::Result<String> {
-    std::env::var_os(SOLDR_SESSION_ENDPOINT_PATH_ENV)
+    soldr_core::core::EnvKey::SoldrSessionEndpointPath
+        .get_os()
         .filter(|path| !path.is_empty())
         .map(|path| path.to_string_lossy().into_owned())
         .ok_or_else(|| {

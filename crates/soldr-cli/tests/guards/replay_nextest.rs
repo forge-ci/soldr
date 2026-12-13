@@ -2,6 +2,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -32,11 +33,17 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
             .env("REPLAY_MARKER", &marker)
             .env("REPLAY_ACTION", action)
             .env("REPLAY_SOLDR", common::soldr_bin())
-            .env_remove("IN_SOLDR_PID")
-            .env_remove("IN_SOLDR_ROLE")
-            .env("RUSTUP_HOME", tmp.path().join("missing-rustup"))
-            .env("CARGO_HOME", tmp.path().join("missing-cargo"))
-            .env_remove("SOLDR_AS")
+            .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
+            .env_remove_key(soldr_cli::core::EnvKey::InSoldrRole)
+            .env_key(
+                soldr_cli::core::EnvKey::RustupHome,
+                tmp.path().join("missing-rustup"),
+            )
+            .env_key(
+                soldr_cli::core::EnvKey::CargoHome,
+                tmp.path().join("missing-cargo"),
+            )
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrAs)
             .arg("replay-nextest")
             .arg("--runner")
             .arg(&runner)
@@ -44,7 +51,7 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
             .arg("nextest")
             .args(args);
         if let Some(pin) = version_pin {
-            cmd.env("SOLDR_AS", pin);
+            cmd.env_key(soldr_cli::core::EnvKey::SoldrAs, pin);
         }
         cmd.output().expect("run soldr")
     };
@@ -91,7 +98,7 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
     let explicit_pin = Command::new(common::soldr_bin())
         .current_dir(tmp.path())
         .env("REPLAY_MARKER", &marker)
-        .env_remove("SOLDR_AS")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrAs)
         .args(["--as", "0.0.1", "replay-nextest", "--runner"])
         .arg(&runner)
         .args(["--", "nextest", "--version"])
@@ -117,12 +124,19 @@ fn assert_mode_pins_rejected(
             let mut cmd = Command::new(common::soldr_bin());
             cmd.current_dir(root)
                 .env("REPLAY_MARKER", marker)
-                .env("RUSTUP_HOME", root.join("missing-rustup"))
-                .env("CARGO_HOME", root.join("missing-cargo"));
+                .env_key(
+                    soldr_cli::core::EnvKey::RustupHome,
+                    root.join("missing-rustup"),
+                )
+                .env_key(
+                    soldr_cli::core::EnvKey::CargoHome,
+                    root.join("missing-cargo"),
+                );
             if pin_by_argument {
-                cmd.env_remove("SOLDR_AS").args(["--as", "0.0.1"]);
+                cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrAs)
+                    .args(["--as", "0.0.1"]);
             } else {
-                cmd.env("SOLDR_AS", "0.0.1");
+                cmd.env_key(soldr_cli::core::EnvKey::SoldrAs, "0.0.1");
             }
             cmd.args(&mode_option).arg("replay-nextest");
             if !malformed {

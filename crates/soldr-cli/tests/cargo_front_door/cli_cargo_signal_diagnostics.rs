@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -38,16 +39,16 @@ fn signaled_cargo_reports_signal_even_when_descendant_holds_stderr() {
     command
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
         .env("SIGNAL_TEST_READY", root.join("descendant-ready"))
         .env("SIGNAL_TEST_RELEASE", &release)
-        .env("SOLDR_CARGO_WAIT_TIMEOUT_SECS", "45")
-        .env("SOLDR_NO_CARGO_TIMEOUT_RETRY", "1")
-        .env_remove("SOLDR_EMBED_PACKED_DWARF")
-        .env_remove("SOLDR_DEBUG");
+        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "45")
+        .env_key(soldr_cli::core::EnvKey::SoldrNoCargoTimeoutRetry, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrEmbedPackedDwarf)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrDebug);
     let output = crate::common::tracked_child::spawn_tracked(&mut command)
         .expect("spawn soldr")
         .wait_bounded(Duration::from_secs(60));

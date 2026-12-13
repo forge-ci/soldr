@@ -127,7 +127,8 @@ pub(crate) fn start_tail(
     // Stamp with the same elapsed-seconds prefix as the relayed cargo output
     // when that prefix is on, so the two read as one stream in a CI log.
     let stamp_from = super::timestamp_tee::should_timestamp(
-        std::env::var(super::timestamp_tee::TIMESTAMP_LINES_ENV_VAR)
+        crate::core::EnvKey::SoldrTimestampLines
+            .var()
             .ok()
             .as_deref(),
         std::io::stderr().is_terminal(),
@@ -808,11 +809,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _porcelain =
             crate::EnvVarGuard::remove(crate::cargo_front_door::porcelain::PORCELAIN_ENV_VAR);
-        std::env::remove_var(NO_CACHE_STATES_ENV_VAR);
+        crate::core::EnvKey::SoldrNoCacheStates.remove_var();
         assert!(enabled(), "on by default");
-        std::env::set_var(NO_CACHE_STATES_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrNoCacheStates.set_var("1");
         assert!(!enabled(), "disabled by SOLDR_NO_CACHE_STATES=1");
-        std::env::remove_var(NO_CACHE_STATES_ENV_VAR);
+        crate::core::EnvKey::SoldrNoCacheStates.remove_var();
     }
 
     #[test]

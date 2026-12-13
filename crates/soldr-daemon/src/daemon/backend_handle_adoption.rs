@@ -114,7 +114,8 @@ pub fn broker_route_identity(
 }
 
 pub fn broker_service_name() -> io::Result<String> {
-    if let Some(service) = std::env::var(SOLDR_BROKER_SERVICE_ENV_VAR)
+    if let Some(service) = soldr_core::core::EnvKey::SoldrBrokerService
+        .var()
         .ok()
         .filter(|value| !value.is_empty())
     {

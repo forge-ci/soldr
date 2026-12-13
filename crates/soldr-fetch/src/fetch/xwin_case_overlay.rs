@@ -402,11 +402,12 @@ mod tests {
     /// Where a `clang-cl` can be found: `SOLDR_LLVM_DIR`, else the search path.
     fn find_clang_cl() -> Option<PathBuf> {
         let name = format!("clang-cl{}", std::env::consts::EXE_SUFFIX);
-        let from_dir = std::env::var_os("SOLDR_LLVM_DIR")
+        let from_dir = soldr_core::core::EnvKey::SoldrLlvmDir
+            .get_os()
             .map(|dir| PathBuf::from(dir).join(&name))
             .filter(|path| path.is_file());
         from_dir.or_else(|| {
-            let search = std::env::var_os("PATH")?;
+            let search = soldr_core::core::EnvKey::Path.get_os()?;
             std::env::split_paths(&search)
                 .map(|dir| dir.join(&name))
                 .find(|path| path.is_file())

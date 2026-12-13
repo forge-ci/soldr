@@ -19,7 +19,7 @@
 
 use std::sync::Mutex;
 
-use soldr_cli::fetch::{ResolverOrder, RESOLVER_ORDER_ENV_VAR};
+use soldr_cli::fetch::ResolverOrder;
 
 /// Serializes tests that mutate the `SOLDR_RESOLVER_ORDER` env var.
 /// Pure-Rust tests (no env access) skip this and remain parallel.
@@ -97,17 +97,17 @@ fn resolver_order_env_var_skips_embed() {
     // Set SOLDR_RESOLVER_ORDER=live,api and verify the parsed
     // ResolverOrder reports embed=false. Restore on the way out so
     // the sibling test (below) sees a clean env when its guard drops.
-    let prior = std::env::var(RESOLVER_ORDER_ENV_VAR).ok();
+    let prior = soldr_cli::core::EnvKey::SoldrResolverOrder.var().ok();
     // SAFETY: env mutation; reset on the way out.
-    std::env::set_var(RESOLVER_ORDER_ENV_VAR, "live,api");
+    soldr_cli::core::EnvKey::SoldrResolverOrder.set_var("live,api");
     let order = ResolverOrder::from_env();
     assert!(!order.try_embed, "embed hop must be disabled by `live,api`");
     assert!(order.try_live);
     assert!(order.try_api);
     // Restore.
     match prior {
-        Some(v) => std::env::set_var(RESOLVER_ORDER_ENV_VAR, v),
-        None => std::env::remove_var(RESOLVER_ORDER_ENV_VAR),
+        Some(v) => soldr_cli::core::EnvKey::SoldrResolverOrder.set_var(v),
+        None => soldr_cli::core::EnvKey::SoldrResolverOrder.remove_var(),
     }
 }
 
@@ -115,14 +115,14 @@ fn resolver_order_env_var_skips_embed() {
 fn resolver_order_env_var_skips_both_manifests() {
     // soldr#1211 — serialize with the sibling env-var test.
     let _guard = ENV_LOCK.lock().expect("env lock poisoned");
-    let prior = std::env::var(RESOLVER_ORDER_ENV_VAR).ok();
-    std::env::set_var(RESOLVER_ORDER_ENV_VAR, "api");
+    let prior = soldr_cli::core::EnvKey::SoldrResolverOrder.var().ok();
+    soldr_cli::core::EnvKey::SoldrResolverOrder.set_var("api");
     let order = ResolverOrder::from_env();
     assert!(!order.try_embed);
     assert!(!order.try_live);
     assert!(order.try_api);
     match prior {
-        Some(v) => std::env::set_var(RESOLVER_ORDER_ENV_VAR, v),
-        None => std::env::remove_var(RESOLVER_ORDER_ENV_VAR),
+        Some(v) => soldr_cli::core::EnvKey::SoldrResolverOrder.set_var(v),
+        None => soldr_cli::core::EnvKey::SoldrResolverOrder.remove_var(),
     }
 }

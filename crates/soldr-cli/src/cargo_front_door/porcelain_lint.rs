@@ -16,6 +16,7 @@
 //!   JSON line is printed on stdout. Output of steps that passed is folded
 //!   into the log.
 
+use crate::core::CommandEnvExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ pub(crate) fn requested() -> bool {
 /// Remove the porcelain switch from a child's environment so the child
 /// `soldr cargo` runs the plain front door: the lint report is the only line.
 pub(crate) fn scrub_child_env(command: &mut std::process::Command) {
-    command.env_remove(porcelain::PORCELAIN_ENV_VAR);
+    command.env_remove_key(crate::core::EnvKey::SoldrPorcelain);
 }
 
 /// One finished step, as the runner reports it.

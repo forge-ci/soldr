@@ -191,7 +191,9 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
     apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-gnu")
         .expect("apply prep env");
     assert_eq!(
-        std::env::var("MINGW_W64_GCC_ROOT").expect("mingw env"),
+        crate::core::EnvKey::MingwW64GccRoot
+            .var()
+            .expect("mingw env"),
         tmp.path().join("mingw").to_string_lossy()
     );
     assert_eq!(
@@ -275,7 +277,7 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
         rustflags
     );
 
-    let path = std::env::var_os("PATH").expect("path env");
+    let path = crate::core::EnvKey::Path.get_os().expect("path env");
     let path_dirs = std::env::split_paths(&path).collect::<Vec<_>>();
     assert_eq!(path_dirs[0], shim_dir);
     assert_eq!(path_dirs[1], llvm_bin);
@@ -1036,7 +1038,8 @@ fn soldr_workspace_metadata_dogfood() {
     // — typos in soldr's own manifest fail at test time, not
     // mid-CI when `soldr prepare --target all` blows up.
     //
-    let manifest = std::env::var_os("SOLDR_TEST_WORKSPACE_ROOT")
+    let manifest = crate::core::EnvKey::SoldrTestWorkspaceRoot
+        .get_os()
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::current_dir().ok().and_then(|current_dir| {

@@ -19,6 +19,7 @@
 //! `invalid value 'x' for '--jobs <N>'`, cargo says `could not parse`.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::process::Command;
 
@@ -40,7 +41,7 @@ fn run(args: &[&str], env: Option<(&str, &str)>) -> String {
     common::scrub_outer_soldr_env(&mut cmd);
     cmd.args(args)
         .current_dir(&dir)
-        .env("SOLDR_ALLOW_UNPINNED", "1");
+        .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1");
     if let Some((k, v)) = env {
         cmd.env(k, v);
     }

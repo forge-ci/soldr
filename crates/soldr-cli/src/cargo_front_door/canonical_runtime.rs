@@ -1,4 +1,5 @@
 //! Profile enforcement before verdict replay, tool bootstrap or compilation.
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -49,15 +50,18 @@ pub(super) fn prepare(args: &[String], cache_enabled: bool) -> Result<CanonicalR
     };
     // Uncached investigations bypass diagnostics, but the resolver mode remains
     // uniform across the repo's compiling invocations (design section 4.5).
-    let enforce =
-        if !cache_enabled || std::env::var_os("RUSTC_WRAPPER").is_some_and(|s| s.is_empty()) {
-            CanonicalEnforce::Off
-        } else {
-            enforcement(
-                profile.enforce,
-                std::env::var("SOLDR_CANONICAL").ok().as_deref(),
-            )?
-        };
+    let enforce = if !cache_enabled
+        || crate::core::EnvKey::RustcWrapper
+            .get_os()
+            .is_some_and(|s| s.is_empty())
+    {
+        CanonicalEnforce::Off
+    } else {
+        enforcement(
+            profile.enforce,
+            crate::core::EnvKey::SoldrCanonical.var().ok().as_deref(),
+        )?
+    };
     if enforce != CanonicalEnforce::Off {
         let members = members(&manifest, explicit_toolchain.as_deref(), &stripped)?;
         let selection = Selection::from_args(verb, &stripped, &members);
@@ -181,12 +185,12 @@ fn members(
         manifest.parent().unwrap_or(Path::new(".")),
     );
     if let Some(channel) = channel {
-        command.env("RUSTUP_TOOLCHAIN", channel);
+        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
     // Metadata is observational: never inherit a build wrapper into the probe.
     command
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     let output = command_output_with_timeout(&mut command, "canonical cargo workspace metadata")?;
     if !output.status.success() {
         return Err(SoldrError::Other(format!(

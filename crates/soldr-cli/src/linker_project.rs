@@ -310,7 +310,7 @@ pub fn resolve_project_choice_from_cwd(
     paths: &SoldrPaths,
     dylint_active: bool,
 ) -> Result<ProjectLinkerSelection, SoldrError> {
-    let env = std::env::var_os(crate::LINKER_ENV_VAR);
+    let env = crate::core::EnvKey::SoldrLinker.get_os();
     let config = paths
         .load_config()
         .map_err(|error| SoldrError::Other(error.to_string()))?;

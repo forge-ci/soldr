@@ -11,6 +11,7 @@
 //! 3. Appends a JSONL record under `<root>/logs/cache-bypasses.jsonl` and rolls
 //!    it up into `soldr status`.
 
+use soldr_core::core::CommandEnvExt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -165,10 +166,10 @@ pub fn enforce_and_record_zccache_disable(
     build_like_cargo: bool,
 ) -> ResolvedJobs {
     let budget = resolve_bypass_slot_budget(paths);
-    let existing_env = std::env::var("CARGO_BUILD_JOBS").ok();
+    let existing_env = soldr_core::core::EnvKey::CargoBuildJobs.var().ok();
     if build_like_cargo {
         if let Some(cap) = capped_cargo_build_jobs_env(existing_env.as_deref(), budget.jobs) {
-            command.env("CARGO_BUILD_JOBS", cap.to_string());
+            command.env_key(soldr_core::core::EnvKey::CargoBuildJobs, cap.to_string());
         }
     }
     if !crate::core::quiet::diagnostics_suppressed() {

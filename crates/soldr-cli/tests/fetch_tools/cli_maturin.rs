@@ -1,4 +1,5 @@
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_cli::fetch::MANAGED_MATURIN_VERSION;
 use std::path::{Path, PathBuf};
 
@@ -47,15 +48,15 @@ fn direct_maturin_build_routes_nested_cargo_through_zccache() {
 
     let output = isolated_soldr_command()
         .args(["maturin", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("CARGO")
-        .env_remove("RUSTC")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("SOLDR_CACHE_ENABLED")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::Cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrCacheEnabled)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr maturin build");
 
@@ -115,14 +116,14 @@ fn direct_maturin_preserves_explicit_cargo_rustc_and_wrapper() {
 
     let output = isolated_soldr_command()
         .args(["maturin", "develop"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_RUSTC_BIN", &caller_rustc)
-        .env("CARGO", &caller_cargo)
-        .env("RUSTC", &caller_rustc)
-        .env("RUSTC_WRAPPER", &custom_wrapper)
-        .env_remove("SOLDR_RUSTC_WRAPPER")
-        .env_remove("SOLDR_CACHE_ENABLED")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &caller_rustc)
+        .env_key(soldr_cli::core::EnvKey::Cargo, &caller_cargo)
+        .env_key(soldr_cli::core::EnvKey::Rustc, &caller_rustc)
+        .env_key(soldr_cli::core::EnvKey::RustcWrapper, &custom_wrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrCacheEnabled)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr maturin develop");
 

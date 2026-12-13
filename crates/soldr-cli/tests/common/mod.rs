@@ -7,6 +7,7 @@
 //! working under `-D warnings`.
 #![allow(dead_code, unused_imports)]
 
+use soldr_cli::core::CommandEnvExt as _;
 mod clippy_tools;
 use clippy_tools::{fake_cargo_clippy_script, fake_clippy_driver_script};
 
@@ -63,7 +64,7 @@ static MATERIALIZED_ALIAS_PAIRS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec
 fn allow_unpinned_fixtures() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        std::env::set_var(soldr_cli::toolchain::ALLOW_UNPINNED_ENV_VAR, "1");
+        soldr_cli::core::EnvKey::SoldrAllowUnpinned.set_var("1");
         // soldr#2566: under native CI lanes this test binary itself runs
         // beneath `soldr cargo nextest run`, so it inherits the outer
         // soldr's IN_SOLDR_PID. Tests model fresh user sessions — the
@@ -71,13 +72,14 @@ fn allow_unpinned_fixtures() {
         // scrub the marker once for the whole test process. The canary
         // suite (cli_reentrancy_guard_canary) re-injects it explicitly to
         // prove strict-mode rejection end-to-end.
-        std::env::remove_var("IN_SOLDR_PID");
+        soldr_cli::core::EnvKey::InSoldrPid.remove_var();
     });
 }
 
 pub(crate) fn soldr_bin() -> PathBuf {
     allow_unpinned_fixtures();
-    let soldr = std::env::var_os("SOLDR_BIN")
+    let soldr = soldr_cli::core::EnvKey::SoldrBin
+        .get_os()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_soldr")));
     materialize_runtime_alias(&soldr, "soldr-daemon");
@@ -88,7 +90,9 @@ pub(crate) fn soldr_bin() -> PathBuf {
 /// the named shim that re-enters the source Soldr binary; Cargo itself supplies
 /// its absolute binary for ordinary local `cargo test` / Nextest runs.
 pub(crate) fn cargo_bin() -> std::ffi::OsString {
-    std::env::var_os("CARGO").expect("test process must inherit the Cargo capability")
+    soldr_cli::core::EnvKey::Cargo
+        .get_os()
+        .expect("test process must inherit the Cargo capability")
 }
 
 /// Companion to `soldr_bin` for tests that need the daemon binary.
@@ -96,7 +100,7 @@ pub(crate) fn cargo_bin() -> std::ffi::OsString {
 /// path. soldr#1039.
 #[allow(dead_code)]
 pub(crate) fn soldr_daemon_bin() -> PathBuf {
-    if let Some(p) = std::env::var_os("SOLDR_DAEMON_BIN") {
+    if let Some(p) = soldr_cli::core::EnvKey::SoldrDaemonBin.get_os() {
         return PathBuf::from(p);
     }
     runtime_alias_path(&soldr_bin(), "soldr-daemon")
@@ -221,7 +225,7 @@ pub(crate) fn files_equal(left: &Path, right: &Path) -> bool {
 /// Resolve the runtime checkout used by source-coupled archived tests.
 #[allow(dead_code)]
 pub(crate) fn workspace_root() -> PathBuf {
-    if let Some(path) = std::env::var_os("SOLDR_TEST_WORKSPACE_ROOT") {
+    if let Some(path) = soldr_cli::core::EnvKey::SoldrTestWorkspaceRoot.get_os() {
         return PathBuf::from(path);
     }
     if let Ok(current_dir) = std::env::current_dir() {
@@ -251,7 +255,7 @@ pub(crate) fn crate_root() -> PathBuf {
 /// for local-dev. soldr#1040 / #1038 phase 2.
 #[allow(dead_code)]
 pub(crate) fn fixtures_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("SOLDR_TEST_FIXTURES_DIR") {
+    if let Some(p) = soldr_cli::core::EnvKey::SoldrTestFixturesDir.get_os() {
         return PathBuf::from(p);
     }
     crate_root().join("tests").join("fixtures")
@@ -303,9 +307,9 @@ pub(crate) fn stop_fixture_broker(cache_root: &std::path::Path, home_root: &std:
     let mut command = isolated_soldr_command();
     command
         .args(["broker", "stop"])
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root);
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root);
     let _ = command.output();
 }
 
@@ -322,9 +326,9 @@ pub(crate) fn stop_fixture_daemon_route(cache_root: &std::path::Path, home_root:
     let mut command = isolated_soldr_command();
     command
         .args(["daemon", "stop"])
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root);
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root);
     let _ = command.output();
 }
 
@@ -409,7 +413,7 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // under the OS temp dir. They are exercising other behavior, so opt
         // them out of the pin requirement rather than seeding a manifest into
         // every fixture.
-        .env(soldr_cli::toolchain::ALLOW_UNPINNED_ENV_VAR, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
         // soldr#3466: a cacheable `cargo build/test/...` front door eagerly
         // materializes managed cmake + ninja into `$SOLDR_CACHE_DIR/bin/syslib`.
         // Every fixture has its own fresh cache root, so 92 fixture front
@@ -417,7 +421,7 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // workspaces that never run cmake. Select system cmake instead, the
         // same opt-out the lib unit tests use; a fixture that exercises the
         // managed-cmake injection removes this after calling the helper.
-        .env(soldr_cli::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake, "1")
         // soldr#3530: the same shape, one lookup earlier. Each fresh cache
         // root made the front door fetch the toolchain catalogue
         // (zackees.github.io/soldr-toolchain + raw.githubusercontent.com parts)
@@ -428,32 +432,29 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // door, not catalogue resolution; one that exercises the catalogue
         // removes this after calling the helper (fetch_tools tests drive it
         // in-process under `catalogue_env::CatalogueEnvGuard`).
-        .env(
-            soldr_cli::fetch::manifest_lookup::MANIFEST_DISABLE_ENV_VAR,
-            "1",
-        )
-        .env_remove("RUSTC_WRAPPER")
+        .env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
         // `soldr ci-test` deliberately points this override at the source
         // binary. Nested fixture front doors model fresh callers: inheriting
         // the outer override makes them skip their own managed-daemon service
         // registration, then their compiler re-entry asks the broker for a
         // route whose service definition was never installed.
-        .env_remove("SOLDR_RUSTC_WRAPPER")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
         // soldr#2545: the outer dogfooded suite driver exports the owned
         // effective-wrapper mirror beside RUSTC_WRAPPER. Scrubbing only one
         // of the pair would make every wrapper-shaped fixture child read as
         // Soldr-owned drift; the pair travels together.
-        .env_remove(soldr_cli::wrapper_identity::EFFECTIVE_WRAPPER_ENV)
-        .env_remove(soldr_cli::wrapper_identity::EFFECTIVE_WRAPPER_ORIGIN_ENV)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapperOrigin)
         // Fixtures spawn soldr from a non-soldr test process; the outer
         // dogfooded `soldr cargo nextest` stamps IN_SOLDR_PID, which would
         // make every fixture child look like unsanctioned re-entrancy once
         // CI flips SOLDR_REENTRANCY_GUARD=strict (soldr#2566). Scrub both.
-        .env_remove(soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV)
-        .env_remove(soldr_cli::reentrancy_guard::GUARD_MODE_ENV)
+        .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard)
         // An agent's own `SOLDR_PORCELAIN=1` must not turn a fixture's stderr
         // assertions into JSON-only runs; a porcelain test sets it explicitly.
-        .env_remove("SOLDR_PORCELAIN")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrPorcelain)
         // soldr#2785: never let a fixture delegate to a globally-installed
         // soldr. `global_upgrade::maybe_delegate` walks ancestors for
         // `[workspace.metadata.soldr] prefer_newer_global`, which THIS
@@ -473,11 +474,8 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         //
         // `cli_global_upgrade.rs` deliberately does not use this helper, so
         // the delegation policy keeps its own coverage.
-        .env(
-            soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR,
-            "1",
-        )
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWorkspaceWrapper)
         // soldr#3823: the fast-linker default drives the link through a clang
         // driver, and on a host without system clang (and without rustc's own
         // lld) that clang is managed LLVM -- which needs the catalogue that
@@ -485,14 +483,14 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // not linker selection, so leave the linker alone; a test that
         // exercises linker injection sets or removes SOLDR_LINKER itself after
         // calling this helper (cli_cargo_linker, cli_cargo_dylint_link).
-        .env("SOLDR_LINKER", "default")
-        .env_remove("CARGO_BUILD_TARGET")
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default")
+        .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTarget)
         // Local Docker builders keep the outer compilation cache in a named
         // /target volume. Test fixtures must still exercise their own
         // workspace-local target/ trees and sidecars.
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTFLAGS")
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoEncodedRustflags)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustflags)
         // #692: parent-cache-sharing env vars leak from the setup-soldr
         // action's exported environment ("Parent-cache sharing is
         // default-on" per CLAUDE.md). They make the test fixture's
@@ -503,9 +501,9 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // Scrub them so soldr always exercises its own injection path
         // under tests, regardless of the parent process's parent-cache
         // configuration.
-        .env_remove("ZCCACHE_PATH_REMAP")
-        .env_remove("ZCCACHE_WORKTREE_ROOT")
-        .env_remove("SOLDR_PATH_REMAP")
+        .env_remove_key(soldr_cli::core::EnvKey::ZccachePathRemap)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheWorktreeRoot)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrPathRemap)
         // Self-relocation markers leak from an outer dogfooding soldr
         // (`soldr cargo test ...`) into the test-built soldr child. A
         // stale SOLDR_ORIGINAL_EXE makes `soldr_binary_source()` resolve
@@ -513,16 +511,16 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         // from the wrong executable; a stale SOLDR_RELOCATED_EXE
         // suppresses the child's own relocation. Scrub both so the test
         // binary behaves like a fresh top-level invocation.
-        .env_remove("SOLDR_ORIGINAL_EXE")
-        .env_remove("SOLDR_RELOCATED_EXE")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrOriginalExe)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRelocatedExe)
         // soldr#3516: a fixture's HOME must decide every per-user location.
         // An ambient XDG base dir would place the fixture broker's service
         // definitions and staged daemon images in the developer's real
         // config tree even under a throwaway HOME. A test that needs one sets
         // it after this helper.
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_CACHE_HOME");
+        .env_remove_key(soldr_cli::core::EnvKey::XdgConfigHome)
+        .env_remove_key(soldr_cli::core::EnvKey::XdgDataHome)
+        .env_remove_key(soldr_cli::core::EnvKey::XdgCacheHome);
     for name in OUTER_ROUTE_ENV_VARS {
         command.env_remove(name);
     }
@@ -2003,7 +2001,7 @@ pub(crate) fn read_logged_cargo_invocations(log_path: &Path) -> Vec<Vec<String>>
 }
 
 pub(crate) fn prepend_to_path(dir: &Path) -> std::ffi::OsString {
-    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let existing = soldr_cli::core::EnvKey::Path.get_os().unwrap_or_default();
     let mut paths = vec![dir.to_path_buf()];
     paths.extend(std::env::split_paths(&existing));
     std::env::join_paths(paths).expect("failed to join PATH")
@@ -2028,7 +2026,8 @@ pub(crate) fn isolated_test_path() -> std::ffi::OsString {
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
     ) {
-        let system_root = std::env::var_os("SystemRoot")
+        let system_root = soldr_cli::core::EnvKey::SystemRoot
+            .get_os()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
         let dirs = [fake_llvm, system_root.join("System32"), system_root];
@@ -2068,7 +2067,7 @@ fn isolated_posix_utils_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = unique_temp_dir("isolated-posix-utils");
-        let ambient = std::env::var_os("PATH").unwrap_or_default();
+        let ambient = soldr_cli::core::EnvKey::Path.get_os().unwrap_or_default();
         for name in FIXTURE_POSIX_UTILS {
             let Some(found) = std::env::split_paths(&ambient)
                 .map(|entry| entry.join(name))

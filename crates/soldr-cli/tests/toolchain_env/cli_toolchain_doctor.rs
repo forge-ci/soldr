@@ -7,6 +7,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -112,9 +113,14 @@ fn toolchain_doctor_detects_populated_fingerprint_dir_in_workspace() {
     fs::create_dir_all(&fingerprint).expect("mkdir fingerprint");
     fs::write(fingerprint.join("invoked.timestamp"), "").expect("seed fingerprint");
 
+    // The probe honours CARGO_TARGET_DIR / CARGO_BUILD_TARGET_DIR; a runner
+    // that exports one (the local gate does) would point it away from the
+    // workspace `target/` seeded above.
     let output = Command::new(common::soldr_bin())
         .args(["toolchain", "doctor", "--json"])
         .current_dir(&workspace)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTargetDir)
         .output()
         .expect("failed to run soldr toolchain doctor --json");
 

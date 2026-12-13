@@ -5,6 +5,7 @@
 //! install Rust std targets, provision CMake, and probe every `*-sys` library
 //! override on every compiler process CMake starts.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -152,7 +153,10 @@ pub(crate) async fn run(args: CcArgs, language: Language) -> Result<i32, SoldrEr
     let mut command = Command::new(compiler);
     command.args(&tools.compiler_args);
     command.args(&args.args);
-    command.env("PATH", path_with_prepend(&tools.bin_dir)?);
+    command.env_key(
+        crate::core::EnvKey::Path,
+        path_with_prepend(&tools.bin_dir)?,
+    );
     suppress_windows_console_window(&mut command);
 
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
@@ -378,7 +382,7 @@ fn unsupported_host(target: &str) -> SoldrError {
 
 fn path_with_prepend(dir: &Path) -> Result<std::ffi::OsString, SoldrError> {
     let mut entries = vec![dir.to_path_buf()];
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = crate::core::EnvKey::Path.get_os() {
         entries.extend(std::env::split_paths(&path).filter(|entry| entry != dir));
     }
     std::env::join_paths(entries)

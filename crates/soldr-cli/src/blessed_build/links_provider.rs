@@ -27,6 +27,7 @@
 //! skips the substitution: that costs the prebuilt (the crate's own
 //! vendored compile still works) but can never mis-link.
 
+use crate::core::CommandEnvExt as _;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -189,8 +190,8 @@ fn probe_links_map(
     // rustup reports that no default toolchain is configured.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
     // Never re-enter soldr from a probe.
-    command.env_remove("RUSTC_WRAPPER");
-    command.env_remove("RUSTC_WORKSPACE_WRAPPER");
+    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     if !target.is_empty() {
         command.args(["--filter-platform", target]);
     }

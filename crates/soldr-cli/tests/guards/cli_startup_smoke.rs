@@ -21,6 +21,7 @@
 //! measuring the wrong stack.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::process::Command;
 
@@ -62,7 +63,7 @@ fn version_flag_starts_and_prints() {
 fn startup_trace_names_front_door_phases_on_stderr() {
     let output = std::process::Command::new(common::soldr_bin())
         .arg("--version")
-        .env(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .output()
         .expect("spawn soldr");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -93,7 +94,7 @@ fn startup_trace_is_silent_unless_the_env_var_asks_for_it() {
         .arg("--version")
         // Removed, not set to "0": this must hold for a caller that has never
         // heard of the variable.
-        .env_remove(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrStartupTrace)
         .output()
         .expect("spawn soldr");
 
@@ -129,7 +130,7 @@ fn help_flag_starts_and_prints() {
 fn startup_trace_attributes_the_command_body() {
     let output = std::process::Command::new(common::soldr_bin())
         .arg("version")
-        .env(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .output()
         .expect("spawn soldr");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -161,7 +162,7 @@ fn startup_trace_attributes_the_command_body() {
 fn a_clap_handled_flag_does_not_report_a_command_body() {
     let output = std::process::Command::new(common::soldr_bin())
         .arg("--version")
-        .env(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1")
         .output()
         .expect("spawn soldr");
     let stderr = String::from_utf8_lossy(&output.stderr);

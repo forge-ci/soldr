@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, SoldrError> {
     let CargoAbortLogRequest {
         paths,
@@ -96,12 +97,12 @@ fn retry_timed_out_cargo_without_cache(
     let mut command = std::process::Command::new(exe);
     command.arg("--no-cache").arg("cargo").args(args);
     if let Some(toolchain) = explicit_toolchain {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
+        command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
     }
-    command.env(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR, "1");
+    command.env_key(crate::core::EnvKey::SoldrNoCargoTimeoutRetry, "1");
     // soldr#2739: same as the -Zthreads retry -- a fresh-pid soldr -> soldr
     // spawn needs the edge marker. Bounded by the disable flag above.
-    command.env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1");
+    command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
     nested_cargo_guard::forward_mode_to_front_door_retry(&mut command);
     suppress_windows_console_window(&mut command);
     let _signals = prepare_cargo_child(&mut command)?;
@@ -725,7 +726,7 @@ fn sorted_miss_reasons(
 }
 
 fn cargo_wait_timeout() -> Result<Option<Duration>, SoldrError> {
-    let value = match std::env::var(CARGO_WAIT_TIMEOUT_ENV_VAR) {
+    let value = match crate::core::EnvKey::SoldrCargoWaitTimeoutSecs.var() {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => return Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -912,10 +913,10 @@ fn prepare_cargo_child(
 
 pub(crate) fn configure_cargo_child_for_timeout(command: &mut std::process::Command) {
     crate::platform::process::command::configure_parent_death(command);
-    if std::env::var_os(INHERIT_PARENT_PROCESS_GROUP_ENV).is_none() {
+    if crate::core::EnvKey::SoldrInternalInheritProcessGroup.get_os().is_none() {
         crate::platform::process::command::configure_process_group(command);
     } else {
-        command.env_remove(INHERIT_PARENT_PROCESS_GROUP_ENV);
+        command.env_remove_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup);
     }
 }
 

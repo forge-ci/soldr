@@ -409,7 +409,8 @@ where
 }
 
 fn soldr_as_env_pin() -> Option<String> {
-    std::env::var(SOLDR_AS_ENV_VAR)
+    crate::core::EnvKey::SoldrAs
+        .var()
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

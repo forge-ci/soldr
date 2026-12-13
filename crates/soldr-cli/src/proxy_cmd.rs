@@ -142,7 +142,11 @@ impl PeerArgs {
 fn peer_transport(localapi: Option<PathBuf>) -> std::io::Result<(PathBuf, Option<SocketAddrV4>)> {
     let endpoint = crate::tailnet_cmd::proxy_endpoint()?;
     let localapi = localapi
-        .or_else(|| std::env::var_os("SOLDR_TAILNET_LOCALAPI").map(PathBuf::from))
+        .or_else(|| {
+            crate::core::EnvKey::SoldrTailnetLocalapi
+                .get_os()
+                .map(PathBuf::from)
+        })
         .or_else(|| endpoint.as_ref().map(|(socket, _)| socket.clone()))
         .unwrap_or_else(|| PathBuf::from("/var/run/tailscale/tailscaled.sock"));
     let socks5 = endpoint

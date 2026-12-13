@@ -48,7 +48,8 @@ const DEFAULT_SYSLIB_ASSET_ORIGIN: &str =
 ///   assets/<lib>/<version>/<slug>/bundle.tar.zst
 /// ```
 pub fn asset_url_for(lib: &str, version: &str, slug: &str) -> String {
-    let origin = std::env::var(SYSLIB_ASSET_ORIGIN_ENV_VAR)
+    let origin = soldr_core::core::EnvKey::SoldrSyslibAssetOrigin
+        .var()
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_SYSLIB_ASSET_ORIGIN.to_string());

@@ -151,7 +151,7 @@ pub struct HostPressureSnapshot {
 ///
 /// Pure except for the two reads (env + core count); both degrade to `None`.
 fn resolve_jobs() -> Option<usize> {
-    if let Ok(raw) = std::env::var("CARGO_BUILD_JOBS") {
+    if let Ok(raw) = soldr_core::core::EnvKey::CargoBuildJobs.var() {
         if let Ok(n) = raw.trim().parse::<usize>() {
             return Some(n);
         }
@@ -423,15 +423,15 @@ mod tests {
     #[test]
     fn resolve_jobs_prefers_cargo_build_jobs() {
         // NOTE: single-threaded env mutation within one test body.
-        let prev = std::env::var("CARGO_BUILD_JOBS").ok();
-        std::env::set_var("CARGO_BUILD_JOBS", "3");
+        let prev = soldr_core::core::EnvKey::CargoBuildJobs.var().ok();
+        soldr_core::core::EnvKey::CargoBuildJobs.set_var("3");
         assert_eq!(resolve_jobs(), Some(3));
-        std::env::set_var("CARGO_BUILD_JOBS", "not-a-number");
+        soldr_core::core::EnvKey::CargoBuildJobs.set_var("not-a-number");
         // Unparseable falls back to the detected count (some Some value).
         assert!(resolve_jobs().is_some());
         match prev {
-            Some(v) => std::env::set_var("CARGO_BUILD_JOBS", v),
-            None => std::env::remove_var("CARGO_BUILD_JOBS"),
+            Some(v) => soldr_core::core::EnvKey::CargoBuildJobs.set_var(v),
+            None => soldr_core::core::EnvKey::CargoBuildJobs.remove_var(),
         }
     }
 }

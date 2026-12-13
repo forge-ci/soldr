@@ -90,8 +90,8 @@ impl CargoTargetDirInputs {
         Self {
             cwd: cwd.to_path_buf(),
             args: args.to_vec(),
-            cargo_target_dir: std::env::var_os("CARGO_TARGET_DIR"),
-            cargo_build_target_dir: std::env::var_os("CARGO_BUILD_TARGET_DIR"),
+            cargo_target_dir: crate::core::EnvKey::CargoTargetDir.get_os(),
+            cargo_build_target_dir: crate::core::EnvKey::CargoBuildTargetDir.get_os(),
             cargo_home: super::resolve_cargo_home(),
         }
     }

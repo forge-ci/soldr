@@ -33,6 +33,7 @@
 //! through Soldr by default, and users can opt out with
 //! `SOLDR_DISABLE_CHILD_SHIMS=1`.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -83,9 +84,9 @@ pub fn run_exec(args: &[String]) -> Result<i32, SoldrError> {
 
     let mut command = Command::new(&resolved_cmd);
     command.args(cmd_args);
-    command.env("PATH", &child_path);
+    command.env_key(crate::core::EnvKey::Path, &child_path);
     if shim_guard.is_some() {
-        command.env(crate::shim_dir::SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR, "1");
+        command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
     }
     suppress_windows_console_window(&mut command);
 
@@ -109,7 +110,7 @@ fn exec_path_prefix_for_display(shim_dir: Option<&Path>, rustup_bin_dir: &Path) 
 /// Build a new PATH-style env var value with `prepend_dir` placed first
 /// (and de-duplicated against an existing copy in the rest of PATH).
 pub fn path_with_prepend(prepend_dir: &Path) -> std::ffi::OsString {
-    let current = std::env::var_os("PATH").unwrap_or_default();
+    let current = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     path_with_prepend_using(prepend_dir, current.as_os_str())
 }
 

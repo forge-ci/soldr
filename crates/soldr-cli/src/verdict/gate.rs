@@ -114,7 +114,10 @@ pub(crate) struct Armed {
 }
 
 fn debug(message: impl FnOnce() -> String) {
-    if std::env::var_os(DEBUG_ENV).is_some_and(|v| v == "1") {
+    if crate::core::EnvKey::SoldrVerdictDebug
+        .get_os()
+        .is_some_and(|v| v == "1")
+    {
         eprintln!("soldr: verdict: {}", message());
     }
 }
@@ -126,7 +129,7 @@ fn cwd() -> Option<PathBuf> {
 /// Gate a front-door invocation.
 pub(crate) fn open(args: &[String]) -> Gate {
     let mode = Mode::from_env();
-    if std::env::var_os(NESTED_ENV).is_some() {
+    if crate::core::EnvKey::SoldrVerdictNested.get_os().is_some() {
         return Gate::Pass;
     }
     let gate = open_top_level(args, mode);
@@ -177,11 +180,11 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
     };
     // The lint evidence producer needs the exact key used by this invocation,
     // with its prepared toolchain environment. This is transport only.
-    if let Some(path) = std::env::var_os("SOLDR_ATTEST_KEY_FILE") {
+    if let Some(path) = crate::core::EnvKey::SoldrAttestKeyFile.get_os() {
         if let Err(error) = std::fs::write(path, &derivation.key) {
             eprintln!("soldr: cannot export verdict key: {error}");
         }
-        std::env::remove_var("SOLDR_ATTEST_KEY_FILE");
+        crate::core::EnvKey::SoldrAttestKeyFile.remove_var();
     }
     let rel_cwd = derivation.cwd.clone();
     let seen = |hit| Seen {
@@ -240,7 +243,7 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         .iter()
         .filter_map(|name| crate_keys.get(name).cloned())
         .collect();
-    std::env::set_var(NESTED_ENV, "1");
+    crate::core::EnvKey::SoldrVerdictNested.set_var("1");
     Gate::Armed(Box::new(armed))
 }
 
@@ -278,7 +281,7 @@ impl Armed {
 
     /// Record the verdict if the check passed.
     pub(crate) fn finish(self, exit_code: i32) {
-        std::env::remove_var(NESTED_ENV);
+        crate::core::EnvKey::SoldrVerdictNested.remove_var();
         let output = take_output();
         if exit_code != 0 {
             return;

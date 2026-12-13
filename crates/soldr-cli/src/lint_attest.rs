@@ -1,4 +1,5 @@
 //! Workspace capability declarations and tree-bound lint evidence.
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::lint_steps::{self, PlannedStep};
 use crate::lint_steps_parallel::{self, AttestationChild, ParallelStepResult, WaveMode};
@@ -462,15 +463,12 @@ fn offline_child(command: &mut Command) {
         .env("CARGO_NET_OFFLINE", "true")
         .env("SOLDR_ATTEST_OFFLINE", "1")
         .env("SOLDR_NO_AUTO_COMPONENT", "1")
-        .env(
-            crate::core::toolchain_homes::RUSTUP_DIST_SERVER_ENV_VAR,
+        .env("RUSTUP_DIST_SERVER", "file:///soldr-offline")
+        .env_key(
+            crate::core::EnvKey::RustupUpdateRoot,
             "file:///soldr-offline",
         )
-        .env(
-            crate::core::toolchain_homes::RUSTUP_UPDATE_ROOT_ENV_VAR,
-            "file:///soldr-offline",
-        )
-        .env_remove("SOLDR_ATTEST_KEY_FILE");
+        .env_remove_key(crate::core::EnvKey::SoldrAttestKeyFile);
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -554,7 +552,10 @@ fn run_serial_extras(
             let child = &mut children[index];
             child
                 .command
-                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+                .env_key(
+                    crate::core::EnvKey::SoldrAttestKeyFile,
+                    child.key_file.path(),
+                )
                 .stdout(std::process::Stdio::from(std::io::stderr()));
             normal_code = wait(&mut child.command)?;
         }

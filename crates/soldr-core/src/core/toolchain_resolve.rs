@@ -9,15 +9,16 @@
 //! `read_explicit_target_override` / `detect_runtime_rustc_triple` without
 //! re-exposing the helpers crate-wide.
 
+use crate::core::CommandEnvExt as _;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
 
+use super::non_empty_env_path;
 use super::target_triple::{compile_time_arch, compile_time_host_os, TargetTriple};
 use super::toolchain_manifest::read_rust_toolchain_manifest;
-use super::{non_empty_env_path, CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR};
 
 #[derive(Debug, Deserialize)]
 struct CargoConfigFile {
@@ -201,10 +202,10 @@ impl ImplicitToolchainHomes {
 
     fn apply_to_command(&self, command: &mut Command) {
         if let Some(cargo_home) = &self.cargo_home {
-            command.env(CARGO_HOME_ENV_VAR, cargo_home);
+            command.env_key(crate::core::EnvKey::CargoHome, cargo_home);
         }
         if let Some(rustup_home) = &self.rustup_home {
-            command.env(RUSTUP_HOME_ENV_VAR, rustup_home);
+            command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
         }
     }
 }
@@ -251,7 +252,7 @@ fn rustup_toolchain_bin_dir(start_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn path_bin_dir(tool: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|value| {
+    crate::core::EnvKey::Path.get_os().and_then(|value| {
         std::env::split_paths(&value).find(|dir| find_executable_in_dir(dir, tool).is_some())
     })
 }
@@ -267,7 +268,8 @@ fn executable_exists(path: &Path) -> bool {
 /// PATHEXT-driven executable suffixes. Only meaningful on Windows, where
 /// the bare `tool` name is resolved by appending each extension in order.
 fn windows_pathexts() -> Vec<String> {
-    let pathext = std::env::var_os("PATHEXT")
+    let pathext = crate::core::EnvKey::Pathext
+        .get_os()
         .and_then(|value| value.into_string().ok())
         .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
     pathext
@@ -317,7 +319,7 @@ pub fn apply_implicit_rustup_home(command: &mut Command, start_dir: Option<&Path
             .rustup_home
             .as_deref(),
     ) {
-        command.env(RUSTUP_HOME_ENV_VAR, home);
+        command.env_key(crate::core::EnvKey::RustupHome, home);
     }
 }
 
@@ -415,7 +417,7 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::RUSTUP_TOOLCHAIN_ENV_VAR;
+    use super::super::{CARGO_HOME_ENV_VAR, RUSTUP_HOME_ENV_VAR, RUSTUP_TOOLCHAIN_ENV_VAR};
     use super::*;
     use kernal_api::fs::TemporaryDirectory;
     use std::{ffi::OsString, fs};
@@ -786,7 +788,8 @@ mod tests {
         // synthetic PATH). Surfaced as an intermittent Linux CI
         // failure on PR #431.
         let mut command = if is_windows_test_host() {
-            let comspec = std::env::var_os("ComSpec")
+            let comspec = crate::core::EnvKey::ComSpec
+                .get_os()
                 .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows\System32\cmd.exe"));
             let mut command = Command::new(comspec);
             command.args(["/C", "echo soldr-no-window"]);

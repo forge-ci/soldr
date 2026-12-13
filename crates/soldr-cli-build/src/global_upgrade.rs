@@ -7,22 +7,18 @@
 //! strictly newer. The guard environment variable applies to both the probe
 //! and hand-off so PATH arrangements can never recurse indefinitely.
 
+use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use semver::Version;
 
-/// Set by soldr on the probe/delegate child so a delegated invocation does
-/// not delegate again.
-// Internal recursion marker soldr itself sets to "1" on the child; deliberately
-// presence-checked, not a user switch (so not read through `core::flag`).
-const GLOBAL_DELEGATION_ENV_VAR: &str = "SOLDR_GLOBAL_DELEGATING";
-
 /// Opt out of the delegation probe without claiming to be a delegated child.
 ///
 /// soldr#2785: the integration harness needs the probe off — it costs a
 /// process spawn per invocation and stages a broker into the fixture's home.
-/// Setting [`GLOBAL_DELEGATION_ENV_VAR`] would do that, but it means a second
+/// Setting `SOLDR_GLOBAL_DELEGATING` (the marker soldr sets on the delegate
+/// child, `EnvKey::SoldrGlobalDelegating`) would do that, but it means a second
 /// thing: `reentrancy_guard` lists it in `SANCTIONED_EDGE_ENV_VARS`, so every
 /// fixture would also be exempted from re-entrancy enforcement. That guard is
 /// the whole point of soldr#2566, and blanket-exempting the suite from it to
@@ -53,9 +49,12 @@ fn global_is_newer(global: &Version, current: &Version) -> bool {
 /// `None`.
 pub fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
     if is_delegation_exempt(raw_args)
-        || std::env::var_os(GLOBAL_DELEGATION_ENV_VAR).is_some()
+        || soldr_core::core::EnvKey::SoldrGlobalDelegating
+            .get_os()
+            .is_some()
         || delegation_opted_out(
-            std::env::var(GLOBAL_DELEGATION_DISABLE_ENV_VAR)
+            soldr_core::core::EnvKey::SoldrNoGlobalDelegation
+                .var()
                 .ok()
                 .as_deref(),
         )
@@ -105,7 +104,7 @@ fn is_delegation_exempt(raw_args: &[String]) -> bool {
 
 fn find_global_soldr(current: &Path) -> Option<PathBuf> {
     let current = std::fs::canonicalize(current).ok()?;
-    let path = std::env::var_os("PATH")?;
+    let path = soldr_core::core::EnvKey::Path.get_os()?;
     for directory in std::env::split_paths(&path) {
         let Some(candidate) = executable_in_dir(&directory, "soldr") else {
             continue;
@@ -135,7 +134,9 @@ fn executable_in_dir(directory: &Path, name: &str) -> Option<PathBuf> {
 
 fn probe_version(binary: &Path) -> Option<Version> {
     let mut command = Command::new(binary);
-    command.arg("--version").env(GLOBAL_DELEGATION_ENV_VAR, "1");
+    command
+        .arg("--version")
+        .env_key(soldr_core::core::EnvKey::SoldrGlobalDelegating, "1");
     crate::core::suppress_windows_console_window(&mut command);
     let output =
         crate::core::command_output_with_timeout(&mut command, "global soldr --version").ok()?;
@@ -152,7 +153,9 @@ fn parse_soldr_version(output: &str) -> Option<Version> {
 
 fn delegate(binary: &Path, args: &[String]) -> i32 {
     let mut command = Command::new(binary);
-    command.args(args).env(GLOBAL_DELEGATION_ENV_VAR, "1");
+    command
+        .args(args)
+        .env_key(soldr_core::core::EnvKey::SoldrGlobalDelegating, "1");
     crate::core::suppress_windows_console_window(&mut command);
 
     // Unix execs (replacing this image); Windows spawns and waits. Only

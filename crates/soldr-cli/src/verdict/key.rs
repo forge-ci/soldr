@@ -8,6 +8,7 @@
 //! the derivation cannot account for is a reason not to skip, never a
 //! reason to guess.
 
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -105,7 +106,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0");
+        .env_key(crate::core::EnvKey::GitOptionalLocks, "0");
     let output = probe(&mut command, "verdict git probe")?;
     if !output.status.success() {
         return Err(format!("`git {}` failed", args.join(" ")));

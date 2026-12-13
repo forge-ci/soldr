@@ -6,6 +6,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,8 +76,8 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
     for (k, v) in isolated_env(cache_root, home_root) {
         cmd.env(k, v);
     }
-    cmd.env(
-        soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
         common::isolated_daemon::isolated_daemon_executable(
             &common::soldr_daemon_bin(),
             cache_root,
@@ -98,20 +99,23 @@ fn run_soldr_with_timeout(
     for (k, v) in isolated_env(cache_root, home_root) {
         cmd.env(k, v);
     }
-    cmd.env(
-        soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
         common::isolated_daemon::isolated_daemon_executable(
             &common::soldr_daemon_bin(),
             cache_root,
         ),
     );
-    cmd.env("SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS", "10000");
-    cmd.env("SOLDR_COMPILE_REPLY_TIMEOUT_SECS", "60");
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrDaemonSpawnRetryBudgetMs,
+        "10000",
+    );
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrCompileReplyTimeoutSecs, "60");
     // soldr#2571: the wedge these timeouts catch produced zero bytes on both
     // streams, so the panic below had nothing to report beyond "15s passed".
     // With the trace on, the captured stderr ends at the last startup phase the
     // child completed — which is the diagnosis.
-    cmd.env(soldr_cli::startup_trace::STARTUP_TRACE_ENV_VAR, "1");
+    cmd.env_key(soldr_cli::core::EnvKey::SoldrStartupTrace, "1");
 
     // soldr#3197: both pipes drain from spawn. This used to wait first and read
     // after exit, so a child whose output passed the 64 KB pipe buffer blocked
@@ -340,7 +344,8 @@ fn windows_daemon_console_probe_helper() {
     ) {
         return;
     }
-    let pid: u32 = std::env::var("SOLDR_CONSOLE_PROBE_PID")
+    let pid: u32 = soldr_cli::core::EnvKey::SoldrConsoleProbePid
+        .var()
         .expect("console probe PID")
         .parse()
         .expect("numeric console probe PID");
@@ -474,7 +479,10 @@ fn managed_windows_start_has_one_consoleless_owner() {
             "windows_daemon_console_probe_helper",
             "--nocapture",
         ])
-        .env("SOLDR_CONSOLE_PROBE_PID", pid.to_string())
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrConsoleProbePid,
+            pid.to_string(),
+        )
         .output()
         .expect("spawn isolated console probe");
     assert!(
@@ -683,8 +691,11 @@ fn install_servicedef_writes_running_process_definition() {
     for (k, v) in isolated_env(&cache_root, &home_root) {
         cmd.env(k, v);
     }
-    cmd.env("RUNNING_PROCESS_SERVICE_DEF_DIR", &service_root);
-    cmd.env_remove("RUSTC_WRAPPER");
+    cmd.env_key(
+        soldr_cli::core::EnvKey::RunningProcessServiceDefDir,
+        &service_root,
+    );
+    cmd.env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
     let out = cmd.output().expect("run soldr daemon install-servicedef");
 
     assert!(

@@ -9,6 +9,7 @@
 //! plus `--force` overwrites. Setup-soldr#133 will delegate its TS shim
 //! installer to this verb on the soldr-managed side.
 
+use crate::core::CommandEnvExt as _;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -187,7 +188,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn system_cmd_exe() -> PathBuf {
-        let system_root = std::env::var_os("SystemRoot")
+        let system_root = crate::core::EnvKey::SystemRoot
+            .get_os()
             .unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows"));
         PathBuf::from(system_root).join("System32").join("cmd.exe")
     }
@@ -263,7 +265,7 @@ mod tests {
         for tool in LINK_SHIMMED_TOOLS {
             let output = std::process::Command::new(tool)
                 .args(["/D", "/C", "exit 0"])
-                .env("PATH", &dir)
+                .env_key(crate::core::EnvKey::Path, &dir)
                 .output()
                 .unwrap_or_else(|err| {
                     panic!("Rust Command::new({tool:?}) did not find executable shim: {err}")

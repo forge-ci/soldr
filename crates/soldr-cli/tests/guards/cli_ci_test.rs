@@ -8,6 +8,7 @@
 
 use crate::common::*;
 use serde_json::Value;
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::{Command, Output};
 
 const DYLINT_RELEASE: &str = "1.89.0-nightly";
@@ -23,11 +24,20 @@ fn dylint_channel() -> String {
 fn configure_dylint_identity(command: &mut Command) {
     let channel = dylint_channel();
     command
-        .env("SOLDR_DYLINT_CONFIGURED_TOOLCHAIN", &channel)
-        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE", DYLINT_RELEASE)
-        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH", DYLINT_COMMIT)
-        .env(
-            "SOLDR_DYLINT_PREPARED_IDENTITY",
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredToolchain,
+            &channel,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcRelease,
+            DYLINT_RELEASE,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcCommitHash,
+            DYLINT_COMMIT,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity,
             format!("{channel}|{DYLINT_RELEASE}|{DYLINT_COMMIT}"),
         );
 }
@@ -46,19 +56,19 @@ fn explain_plan_with_limits(
         .current_dir(workspace_root())
         .args(["ci-test", "--explain-plan", "--format", "json"])
         .args(extra)
-        .env_remove("NEXTEST_TEST_THREADS");
+        .env_remove_key(soldr_cli::core::EnvKey::NextestTestThreads);
     // soldr#2885: an unset NEXTEST_TEST_THREADS is now measured from the
     // host's CPUs and memory. Pin a one-CPU, 16 GiB envelope so the frozen
     // argv below stays byte-for-byte deterministic on every machine; the
     // measured and explicit paths have their own tests further down.
     pin_admission_envelope(&mut command, Some("1"), Some("16384"));
     match cargo_build_jobs {
-        Some(value) => command.env("CARGO_BUILD_JOBS", value),
-        None => command.env_remove("CARGO_BUILD_JOBS"),
+        Some(value) => command.env_key(soldr_cli::core::EnvKey::CargoBuildJobs, value),
+        None => command.env_remove_key(soldr_cli::core::EnvKey::CargoBuildJobs),
     };
     match soldr_jobs {
-        Some(value) => command.env("SOLDR_JOBS", value),
-        None => command.env_remove("SOLDR_JOBS"),
+        Some(value) => command.env_key(soldr_cli::core::EnvKey::SoldrJobs, value),
+        None => command.env_remove_key(soldr_cli::core::EnvKey::SoldrJobs),
     };
     configure_dylint_identity(&mut command);
     command.output().expect("run soldr ci-test --explain-plan")
@@ -81,10 +91,13 @@ fn pin_admission_envelope(command: &mut Command, cpus: Option<&str>, available_m
         command.env_remove(knob);
     }
     if let Some(cpus) = cpus {
-        command.env("SOLDR_CI_TEST_LOGICAL_CPUS", cpus);
+        command.env_key(soldr_cli::core::EnvKey::SoldrCiTestLogicalCpus, cpus);
     }
     if let Some(available_mib) = available_mib {
-        command.env("SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB", available_mib);
+        command.env_key(
+            soldr_cli::core::EnvKey::SoldrCiTestMemoryAvailableMib,
+            available_mib,
+        );
     }
 }
 
@@ -697,7 +710,7 @@ fn typo_of_cargo_test_suggests_test_not_the_new_ci_test_verb() {
         .arg("tset")
         // Strict mode makes an accidental external-tool fall-through fail
         // before any network download; the assertion is only about the hint.
-        .env("SOLDR_TRUST_MODE", "strict")
+        .env_key(soldr_cli::core::EnvKey::SoldrTrustMode, "strict")
         .output()
         .expect("run typo through soldr");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -726,12 +739,12 @@ fn admission_plan(
     command
         .current_dir(workspace_root())
         .args(["ci-test", "--explain-plan", "--format", "json"])
-        .env_remove("CARGO_BUILD_JOBS")
-        .env_remove("SOLDR_JOBS");
+        .env_remove_key(soldr_cli::core::EnvKey::CargoBuildJobs)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrJobs);
     pin_admission_envelope(&mut command, Some(cpus), Some(available_mib));
     match explicit_threads {
-        Some(value) => command.env("NEXTEST_TEST_THREADS", value),
-        None => command.env_remove("NEXTEST_TEST_THREADS"),
+        Some(value) => command.env_key(soldr_cli::core::EnvKey::NextestTestThreads, value),
+        None => command.env_remove_key(soldr_cli::core::EnvKey::NextestTestThreads),
     };
     for (key, value) in extra_env {
         command.env(key, value);
@@ -878,11 +891,11 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
     command
         .current_dir(workspace_root())
         .args(["ci-test", "--explain-plan", "--format", "json"])
-        .env_remove("CARGO_BUILD_JOBS")
-        .env_remove("SOLDR_JOBS")
-        .env_remove("NEXTEST_TEST_THREADS");
+        .env_remove_key(soldr_cli::core::EnvKey::CargoBuildJobs)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrJobs)
+        .env_remove_key(soldr_cli::core::EnvKey::NextestTestThreads);
     pin_admission_envelope(&mut command, None, Some("92160"));
-    command.env("SOLDR_RUNNER_CPUS", "4");
+    command.env_key(soldr_cli::core::EnvKey::SoldrRunnerCpus, "4");
     configure_dylint_identity(&mut command);
     let output = command.output().expect("run soldr ci-test --explain-plan");
     assert!(output.status.success());

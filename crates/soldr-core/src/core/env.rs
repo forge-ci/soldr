@@ -227,6 +227,17 @@ impl CommandEnvExt for Command {
     }
 }
 
+/// Async children get the same typed surface as blocking ones.
+impl CommandEnvExt for kernal_api::rt::tokio::process::Command {
+    fn env_key<V: AsRef<OsStr>>(&mut self, key: EnvKey, value: V) -> &mut Self {
+        self.env(key.name(), value)
+    }
+
+    fn env_remove_key(&mut self, key: EnvKey) -> &mut Self {
+        self.env_remove(key.name())
+    }
+}
+
 macro_rules! env_owner_tok {
     (owned) => {
         $crate::core::env::EnvOwner::Owned
@@ -332,6 +343,25 @@ impl EnvKey {
     #[must_use]
     pub fn get_os(self) -> Option<OsString> {
         std::env::var_os(self.name())
+    }
+
+    /// Read the raw value as UTF-8, with exactly `std::env::var`'s contract.
+    ///
+    /// Prefer [`EnvKey::get`] for parsed values; this is the typed drop-in for
+    /// call sites that need the `VarError` distinction (missing vs non-UTF-8).
+    pub fn var(self) -> Result<String, std::env::VarError> {
+        std::env::var(self.name())
+    }
+
+    /// Set this key in the current process environment (`std::env::set_var`).
+    pub fn set_var<V: AsRef<OsStr>>(self, value: V) {
+        std::env::set_var(self.name(), value);
+    }
+
+    /// Remove this key from the current process environment
+    /// (`std::env::remove_var`).
+    pub fn remove_var(self) {
+        std::env::remove_var(self.name());
     }
 
     /// Parse a caller-supplied raw string into `T` without touching process env.

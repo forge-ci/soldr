@@ -31,6 +31,7 @@
 //! invocation) has already returned -- caught by hand while smoke-testing
 //! this against the real binary, not by any written test.
 
+use crate::core::CommandEnvExt as _;
 use kernal_api::rt::tokio;
 use running_process::{DaemonStdio, DaemonStdioSource, EnvironmentPolicy};
 use std::time::{Duration, Instant};
@@ -58,7 +59,11 @@ pub(crate) const BROKER_AUTOSPAWN_ENV: &str = "SOLDR_BROKER_AUTOSPAWN";
 /// still fails loudly with "soldr broker is unreachable" rather than
 /// silently running uncached.
 pub(crate) fn broker_enabled() -> bool {
-    broker_enabled_for(std::env::var_os(BROKER_AUTOSPAWN_ENV).as_deref())
+    broker_enabled_for(
+        crate::core::EnvKey::SoldrBrokerAutospawn
+            .get_os()
+            .as_deref(),
+    )
 }
 
 pub(crate) fn broker_enabled_for(autospawn: Option<&std::ffi::OsStr>) -> bool {
@@ -476,8 +481,8 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         // leave the broker with an ENOENT cwd (or block deletion on Windows).
         command.current_dir(broker_dir);
         command.envs(broker_spawn_env());
-        command.env(
-            crate::broker_server::BROKER_INSTANCE_ID_ENV,
+        command.env_key(
+            crate::core::EnvKey::SoldrInternalBrokerInstanceId,
             broker_instance_id,
         );
         let stdio = daemon_stdio(&log_file);
@@ -503,14 +508,15 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
 fn test_pause_after_lease_acquired(
     lease: &crate::broker_lease::BrokerLease,
 ) -> Result<bool, String> {
-    let Some(milliseconds) = std::env::var("SOLDR_TEST_BROKER_LEASE_PAUSE_MS")
+    let Some(milliseconds) = crate::core::EnvKey::SoldrTestBrokerLeasePauseMs
+        .var()
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
     else {
         return Ok(true);
     };
-    if let Some(path) = std::env::var_os("SOLDR_TEST_BROKER_LEASE_READY_FILE") {
+    if let Some(path) = crate::core::EnvKey::SoldrTestBrokerLeaseReadyFile.get_os() {
         let _ = std::fs::write(path, b"acquired\n");
     }
     // Sleep in short slices so a SIGSTOP'd test owner notices wall-clock
@@ -572,7 +578,8 @@ fn wait_for_stable_broker(
 /// route. Production builds do not contain this seam.
 #[cfg(debug_assertions)]
 fn test_mark_replacement_ready_after_wait(ready: Result<(), String>) -> Result<(), String> {
-    let path = std::env::var_os("SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE")
+    let path = crate::core::EnvKey::SoldrTestKnownBadReplacementReadyFile
+        .get_os()
         .map(std::path::PathBuf::from);
     write_test_replacement_ready_marker(ready, path.as_deref())
 }

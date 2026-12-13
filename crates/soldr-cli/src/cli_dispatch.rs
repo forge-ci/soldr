@@ -188,7 +188,7 @@ pub(crate) fn prepend_path_dirs_to_env(dirs: &[std::path::PathBuf]) {
     if dirs.is_empty() {
         return;
     }
-    let current = std::env::var_os("PATH").unwrap_or_default();
+    let current = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let mut existing: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
     if existing.starts_with(dirs) {
         return;
@@ -197,7 +197,7 @@ pub(crate) fn prepend_path_dirs_to_env(dirs: &[std::path::PathBuf]) {
     combined.extend_from_slice(dirs);
     combined.append(&mut existing);
     if let Ok(joined) = std::env::join_paths(combined) {
-        std::env::set_var("PATH", joined);
+        crate::core::EnvKey::Path.set_var(joined);
     }
 }
 

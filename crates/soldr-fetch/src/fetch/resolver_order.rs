@@ -52,7 +52,7 @@ impl ResolverOrder {
 
     /// Parse `SOLDR_RESOLVER_ORDER` from the process environment.
     pub fn from_env() -> Self {
-        match std::env::var(RESOLVER_ORDER_ENV_VAR) {
+        match soldr_core::core::EnvKey::SoldrResolverOrder.var() {
             Ok(raw) => Self::parse(&raw),
             Err(_) => Self::all(),
         }

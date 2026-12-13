@@ -80,7 +80,8 @@ pub(crate) fn touch_last_use(dir: &Path) {
 
 /// TTL in seconds, honoring the env override then the config default.
 pub(crate) fn ttl_secs(config_days: u64) -> u64 {
-    let days = std::env::var(TTL_DAYS_ENV_VAR)
+    let days = crate::core::EnvKey::SoldrInstallSrcTtlDays
+        .var()
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(config_days);
@@ -89,7 +90,9 @@ pub(crate) fn ttl_secs(config_days: u64) -> u64 {
 
 /// True when the sweep is disabled by env.
 pub(crate) fn gc_disabled() -> bool {
-    std::env::var_os(NO_GC_ENV_VAR).is_some_and(|v| crate::core::flag_value(&v.to_string_lossy()))
+    crate::core::EnvKey::SoldrNoInstallSrcGc
+        .get_os()
+        .is_some_and(|v| crate::core::flag_value(&v.to_string_lossy()))
 }
 
 /// Pure eviction predicate: an entry is expired when its effective age
@@ -202,11 +205,11 @@ mod tests {
 
     #[test]
     fn ttl_secs_env_overrides_config() {
-        std::env::remove_var(TTL_DAYS_ENV_VAR);
+        crate::core::EnvKey::SoldrInstallSrcTtlDays.remove_var();
         assert_eq!(ttl_secs(2), 2 * 24 * 3600);
-        std::env::set_var(TTL_DAYS_ENV_VAR, "5");
+        crate::core::EnvKey::SoldrInstallSrcTtlDays.set_var("5");
         assert_eq!(ttl_secs(2), 5 * 24 * 3600);
-        std::env::remove_var(TTL_DAYS_ENV_VAR);
+        crate::core::EnvKey::SoldrInstallSrcTtlDays.remove_var();
     }
 
     #[test]

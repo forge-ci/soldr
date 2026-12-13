@@ -9,6 +9,7 @@
 //! processes does the work.
 
 use crate::core::rustup_home_lock::{with_rustup_home_lock, RustupHomeGuard};
+use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -87,7 +88,7 @@ mod tests {
     #[test]
     fn command_home_is_the_home_set_on_the_command() {
         let mut command = Command::new("rustup");
-        command.env(crate::core::RUSTUP_HOME_ENV_VAR, "/some/home");
+        command.env_key(crate::core::EnvKey::RustupHome, "/some/home");
         assert_eq!(command_home(&command), Some(PathBuf::from("/some/home")));
     }
 

@@ -9,6 +9,7 @@
 //! seams so no real daemon or `~/.zccache` state is touched.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use serde_json::Value;
 use std::fs;
@@ -25,11 +26,14 @@ fn run_doctor(workspace: &Path, scan_root: &Path, process_list: &Path, json: boo
     }
     command
         .current_dir(workspace)
-        .env("SOLDR_CACHE_DIR", workspace)
-        .env("HOME", workspace)
-        .env("USERPROFILE", workspace)
-        .env("SOLDR_TEST_ZCCACHE_SCAN_ROOT", scan_root)
-        .env("SOLDR_TEST_PROCESS_LIST_FILE", process_list)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, workspace)
+        .env_key(soldr_cli::core::EnvKey::Home, workspace)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, workspace)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestZccacheScanRoot, scan_root)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestProcessListFile,
+            process_list,
+        )
         .output()
         .expect("failed to run soldr doctor")
 }

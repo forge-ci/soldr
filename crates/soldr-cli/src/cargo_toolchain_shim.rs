@@ -15,6 +15,7 @@
 //! the proxy's contract. It is a plain exec, not a re-entry into soldr, so it
 //! adds no caching or nesting behavior of its own.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -103,10 +104,10 @@ mod tests {
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut command = Command::new("cargo");
-        command.env_remove("RUSTUP_TOOLCHAIN");
+        command.env_remove_key(crate::core::EnvKey::RustupToolchain);
         // The process environment may or may not hold one; only the command's
         // own value is asserted on below.
-        command.env("RUSTUP_TOOLCHAIN", "");
+        command.env_key(crate::core::EnvKey::RustupToolchain, "");
         assert!(shim_dir_for(&command, &paths, Path::new("/x/cargo"))
             .unwrap()
             .is_none());
@@ -117,8 +118,8 @@ mod tests {
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
         let mut command = Command::new("cargo");
-        command.env(
-            "RUSTUP_TOOLCHAIN",
+        command.env_key(
+            crate::core::EnvKey::RustupToolchain,
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
         );
         let real = Path::new("/tc/bin/cargo");
@@ -126,7 +127,7 @@ mod tests {
         let first = shim_dir_for(&command, &paths, real).unwrap().unwrap();
         let again = shim_dir_for(&command, &paths, real).unwrap().unwrap();
         assert_eq!(first, again, "stable path for identical content");
-        command.env("RUSTUP_TOOLCHAIN", "stable");
+        command.env_key(crate::core::EnvKey::RustupToolchain, "stable");
         let other = shim_dir_for(&command, &paths, real).unwrap().unwrap();
         assert_ne!(first, other, "a different toolchain is a different shim");
 
@@ -176,15 +177,15 @@ mod tests {
         crate::platform::fs::permissions::make_executable(&real).unwrap();
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let mut probe = Command::new("cargo");
-        probe.env(
-            "RUSTUP_TOOLCHAIN",
+        probe.env_key(
+            crate::core::EnvKey::RustupToolchain,
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
         );
         let dir = shim_dir_for(&probe, &paths, &real).unwrap().unwrap();
         let shim = dir.join("cargo");
 
         let restored = Command::new(&shim)
-            .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove_key(crate::core::EnvKey::RustupToolchain)
             .args(["build", "--release"])
             .output()
             .unwrap();
@@ -193,7 +194,7 @@ mod tests {
             "nightly-2026-05-28-x86_64-unknown-linux-gnu|build --release"
         );
         let kept = Command::new(&shim)
-            .env("RUSTUP_TOOLCHAIN", "caller-choice")
+            .env_key(crate::core::EnvKey::RustupToolchain, "caller-choice")
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&kept.stdout), "caller-choice|");

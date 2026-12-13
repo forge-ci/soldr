@@ -19,7 +19,8 @@ pub const QUIET_DIAGNOSTICS_ENV_VAR: &str = "SOLDR_INTERNAL_QUIET_DIAGNOSTICS";
 
 /// Should progress diagnostics be suppressed in this process?
 pub fn diagnostics_suppressed() -> bool {
-    std::env::var(QUIET_DIAGNOSTICS_ENV_VAR)
+    crate::core::EnvKey::SoldrInternalQuietDiagnostics
+        .var()
         .map(|value| super::flag_value(&value))
         .unwrap_or(false)
 }
@@ -48,7 +49,8 @@ pub const PAYLOAD_STDOUT_ENV_VAR: &str = "SOLDR_INTERNAL_PAYLOAD_STDOUT";
 
 /// Must child stdout be kept off this process's stdout?
 pub fn stdout_carries_payload() -> bool {
-    std::env::var(PAYLOAD_STDOUT_ENV_VAR)
+    crate::core::EnvKey::SoldrInternalPayloadStdout
+        .var()
         .map(|value| super::flag_value(&value))
         .unwrap_or(false)
 }

@@ -7,6 +7,7 @@
 
 use crate::common;
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -490,35 +491,38 @@ fn run_cargo_doc_route(route: CargoDocRoute<'_>) -> Result<CargoDocRouteResult, 
     command
         .args(args)
         .current_dir(cache_root)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", rustc)
-        .env("SOLDR_TEST_RUSTUP_BIN", rustup)
-        .env("PATH", isolated_test_path())
-        .env_remove("RUSTDOC")
-        .env_remove("CARGO_HOME")
-        .env_remove("RUSTUP_HOME")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("ZCCACHE_CACHE_DIR")
-        .env_remove("SOLDR_MANAGED_ZCCACHE_CACHE_DIR")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, rustup)
+        .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+        .env_remove_key(soldr_cli::core::EnvKey::Rustdoc)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         // The child root owns the process group below. The one-hop marker
         // makes the nested front door keep its Cargo descendant in that
         // group, so the merged tree terminator can prove pipe EOF.
-        .env("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP", "1")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup,
+            "1",
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(phase) = hold_phase {
-        command.env("SOLDR_TEST_CARGO_DOC_HOLD_PHASE", phase);
+        command.env_key(soldr_cli::core::EnvKey::SoldrTestCargoDocHoldPhase, phase);
     } else {
-        command.env_remove("SOLDR_TEST_CARGO_DOC_HOLD_PHASE");
+        command.env_remove_key(soldr_cli::core::EnvKey::SoldrTestCargoDocHoldPhase);
     }
     if let Some(service) = service {
         command
-            .env("HOME", &service.home)
-            .env("USERPROFILE", &service.home)
-            .env(
-                soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+            .env_key(soldr_cli::core::EnvKey::Home, &service.home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &service.home)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
                 &service.daemon_executable,
             );
     }
@@ -748,15 +752,15 @@ fn rustdoc_driver_is_intentionally_direct_without_zccache() {
         .arg("rustdoc")
         .arg(&source_path)
         .current_dir(&cache_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-        .env("PATH", isolated_test_path())
-        .env_remove("CARGO_HOME")
-        .env_remove("RUSTUP_HOME")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("ZCCACHE_CACHE_DIR")
-        .env_remove("SOLDR_MANAGED_ZCCACHE_CACHE_DIR")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+        .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+        .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr rustdoc with fake tools");
 
@@ -972,18 +976,18 @@ fn cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct() {
     let output = isolated_soldr_command()
         .args(["cargo", "test", "--doc"])
         .current_dir(&cache_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-        .env("PATH", isolated_test_path())
-        .env_remove("RUSTDOC")
-        .env_remove("CARGO_HOME")
-        .env_remove("RUSTUP_HOME")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("ZCCACHE_CACHE_DIR")
-        .env_remove("SOLDR_MANAGED_ZCCACHE_CACHE_DIR")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+        .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+        .env_remove_key(soldr_cli::core::EnvKey::Rustdoc)
+        .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr cargo test --doc with fake tools");
 
@@ -1041,15 +1045,15 @@ fn rustdoc_path_shim_reenters_direct_passthrough_without_zccache() {
     let output = command
         .arg(&source_path)
         .current_dir(&cache_root)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
-        .env("PATH", isolated_test_path())
-        .env_remove("CARGO_HOME")
-        .env_remove("RUSTUP_HOME")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("ZCCACHE_CACHE_DIR")
-        .env_remove("SOLDR_MANAGED_ZCCACHE_CACHE_DIR")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
+        .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+        .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run rustdoc PATH shim");
 

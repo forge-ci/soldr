@@ -62,7 +62,7 @@ fn hydrate_rustc_version_success_forwards_and_logs_stderr() {
 }
 
 fn clear_env() {
-    std::env::remove_var(SOLDR_COOK_AUTO_HYDRATE_ENV);
+    crate::core::EnvKey::SoldrCookAutoHydrate.remove_var();
 }
 
 /// The env state every `resolve_target_dir` assertion below depends on:
@@ -73,8 +73,8 @@ fn clear_env() {
 /// out of the tempdir and fails these tests for reasons unrelated to the
 /// behaviour they pin. Callers must already hold [`ENV_LOCK`].
 fn clear_target_dir_env() {
-    std::env::remove_var("CARGO_TARGET_DIR");
-    std::env::remove_var(SOLDR_COOK_HYDRATE_TARGET_ENV);
+    crate::core::EnvKey::CargoTargetDir.remove_var();
+    crate::core::EnvKey::SoldrCookHydrateTarget.remove_var();
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn env_var_disables_overriding_everything() {
         "[toolchain]\nchannel = \"1.94.1\"\n[soldr.cook]\nauto_hydrate = true\n",
     )
     .unwrap();
-    std::env::set_var(SOLDR_COOK_AUTO_HYDRATE_ENV, "0");
+    crate::core::EnvKey::SoldrCookAutoHydrate.set_var("0");
     let cfg = CookConfig {
         auto_hydrate: true,
         ..CookConfig::default()
@@ -108,7 +108,7 @@ fn env_var_enables_overriding_project_disable() {
         "[toolchain]\nchannel = \"1.94.1\"\n[soldr.cook]\nauto_hydrate = false\n",
     )
     .unwrap();
-    std::env::set_var(SOLDR_COOK_AUTO_HYDRATE_ENV, "1");
+    crate::core::EnvKey::SoldrCookAutoHydrate.set_var("1");
     let cfg = CookConfig {
         auto_hydrate: false,
         ..CookConfig::default()
@@ -361,14 +361,14 @@ fn resolve_target_dir_honours_cargo_target_dir_with_an_explicit_target() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let manifest_dir = TempDir::new().unwrap();
     let target_dir = TempDir::new().unwrap();
-    std::env::set_var("CARGO_TARGET_DIR", target_dir.path());
+    crate::core::EnvKey::CargoTargetDir.set_var(target_dir.path());
     let args = [
         "build".to_string(),
         "--target".to_string(),
         "x86_64-unknown-linux-gnu".to_string(),
     ];
     let resolved = resolve_target_dir(manifest_dir.path(), &args);
-    std::env::remove_var("CARGO_TARGET_DIR");
+    crate::core::EnvKey::CargoTargetDir.remove_var();
     let expected = target_dir.path().join("x86_64-unknown-linux-gnu");
     assert_eq!(resolved, expected);
 }
@@ -391,9 +391,9 @@ fn resolve_target_dir_falls_back_to_the_cook_target_scope_env() {
         "--recipe-path".to_string(),
         "r.json".to_string(),
     ];
-    std::env::set_var(SOLDR_COOK_HYDRATE_TARGET_ENV, "aarch64-apple-darwin");
+    crate::core::EnvKey::SoldrCookHydrateTarget.set_var("aarch64-apple-darwin");
     let resolved = resolve_target_dir(dir.path(), &args);
-    std::env::remove_var(SOLDR_COOK_HYDRATE_TARGET_ENV);
+    crate::core::EnvKey::SoldrCookHydrateTarget.remove_var();
     let expected = dir.path().join("target").join("aarch64-apple-darwin");
     assert_eq!(resolved, expected);
 }
@@ -411,9 +411,9 @@ fn an_explicit_target_argv_beats_the_cook_target_scope_env() {
         "--target".to_string(),
         "x86_64-unknown-linux-gnu".to_string(),
     ];
-    std::env::set_var(SOLDR_COOK_HYDRATE_TARGET_ENV, "aarch64-apple-darwin");
+    crate::core::EnvKey::SoldrCookHydrateTarget.set_var("aarch64-apple-darwin");
     let resolved = resolve_target_dir(dir.path(), &args);
-    std::env::remove_var(SOLDR_COOK_HYDRATE_TARGET_ENV);
+    crate::core::EnvKey::SoldrCookHydrateTarget.remove_var();
     let expected = dir.path().join("target").join("x86_64-unknown-linux-gnu");
     assert_eq!(resolved, expected);
 }
@@ -426,9 +426,9 @@ fn a_blank_cook_target_scope_env_is_ignored() {
     clear_target_dir_env();
     let dir = TempDir::new().unwrap();
     let args = ["chef".to_string(), "prepare".to_string()];
-    std::env::set_var(SOLDR_COOK_HYDRATE_TARGET_ENV, "   ");
+    crate::core::EnvKey::SoldrCookHydrateTarget.set_var("   ");
     let resolved = resolve_target_dir(dir.path(), &args);
-    std::env::remove_var(SOLDR_COOK_HYDRATE_TARGET_ENV);
+    crate::core::EnvKey::SoldrCookHydrateTarget.remove_var();
     assert_eq!(resolved, dir.path().join("target"));
 }
 

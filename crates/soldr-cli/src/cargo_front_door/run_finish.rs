@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 // The build session of `run_cargo_front_door` (run.rs): session start, the
 // child cargo run, and its completion -- the aborted path and the normal one.
 
@@ -33,8 +34,7 @@ impl FrontDoorBuildSession {
         // BuildSessionEnd and clear build_active, so a rejected preflight cannot
         // strand daemon maintenance in the "build active" state.
         let session_id = generate_build_session_id();
-        prepared.command.env(
-            crate::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR,
+        prepared.command.env_key(crate::core::EnvKey::SoldrBuildSessionId,
             session_id.to_string(),
         );
         let started_at_ms = current_unix_ms();
