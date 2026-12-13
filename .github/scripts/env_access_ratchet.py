@@ -61,8 +61,7 @@ from platform_cfg_boundary_ratchet import (  # noqa: E402  # pylint: disable=wro
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
