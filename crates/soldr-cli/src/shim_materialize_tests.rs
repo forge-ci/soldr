@@ -219,7 +219,7 @@ fn materialize_executable_creates_matching_target() {
     let target = tmp.path().join("cargo");
     let result = materialize_executable(&source, &target).unwrap();
     assert!(result.created);
-    assert!([LINK_MODE_HARDLINK, LINK_MODE_COPY].contains(&result.link_mode));
+    assert!([LINK_MODE_HARDLINK, LINK_MODE_REFLINK, LINK_MODE_COPY].contains(&result.link_mode));
     assert_eq!(std::fs::read(&target).unwrap(), b"fake-soldr-v1");
 }
 
@@ -520,5 +520,82 @@ fn temporary_paths_are_unique_within_one_process() {
     let mut paths = std::collections::HashSet::new();
     for _ in 0..1_024 {
         assert!(paths.insert(tmp_path_for(&target)));
+    }
+}
+
+// gh-runner#1235: the placement order, with a fake filesystem that decides
+// which operations work.
+mod place_file_order {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct FakeOps {
+        hard_link_ok: bool,
+        reflink_ok: bool,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl FakeOps {
+        fn new(hard_link_ok: bool, reflink_ok: bool) -> Self {
+            Self {
+                hard_link_ok,
+                reflink_ok,
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    fn fail() -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(18)) // EXDEV
+    }
+
+    impl LinkOps for FakeOps {
+        fn hard_link(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            self.calls.borrow_mut().push("hard_link");
+            if self.hard_link_ok {
+                Ok(())
+            } else {
+                fail()
+            }
+        }
+        fn reflink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            self.calls.borrow_mut().push("reflink");
+            if self.reflink_ok {
+                Ok(())
+            } else {
+                fail()
+            }
+        }
+        fn copy(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            self.calls.borrow_mut().push("copy");
+            Ok(())
+        }
+    }
+
+    fn run(hard_link_ok: bool, reflink_ok: bool) -> (&'static str, Vec<&'static str>) {
+        let ops = FakeOps::new(hard_link_ok, reflink_ok);
+        let mode = place_file(&ops, Path::new("/s"), Path::new("/t")).unwrap();
+        (mode, ops.calls.into_inner())
+    }
+
+    #[test]
+    fn a_hardlink_is_preferred_and_nothing_else_is_tried() {
+        assert_eq!(run(true, true), (LINK_MODE_HARDLINK, vec!["hard_link"]));
+    }
+
+    #[test]
+    fn across_mounts_of_one_filesystem_a_reflink_replaces_the_copy() {
+        assert_eq!(
+            run(false, true),
+            (LINK_MODE_REFLINK, vec!["hard_link", "reflink"])
+        );
+    }
+
+    #[test]
+    fn a_copy_is_the_last_resort() {
+        assert_eq!(
+            run(false, false),
+            (LINK_MODE_COPY, vec!["hard_link", "reflink", "copy"])
+        );
     }
 }
