@@ -971,8 +971,12 @@ pub use subcommands::TrimProfileArg;
 pub(crate) use subcommands::{
     CacheSnapshotArgs, CacheSnapshotSubcommand, CacheSubcommand, DaemonBuildsSubcommand,
     DaemonSubcommand, DefenderExclusionsSubcommand, GcCargoArgs, GcListKind, GcSubcommand,
-    GcSweepArgs, GcTargetArgs, LogsSubcommand, ToolchainSubcommand,
+    GcSweepArgs, GcTargetArgs, ToolchainSubcommand,
 };
+
+#[path = "cli_args_logs.rs"]
+mod logs_subcommand;
+pub(crate) use logs_subcommand::LogsSubcommand;
 
 #[cfg(test)]
 #[path = "cli_args_tests.rs"]

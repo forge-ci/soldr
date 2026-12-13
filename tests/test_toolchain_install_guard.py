@@ -50,16 +50,18 @@ def test_a_new_file_a_changed_count_and_a_stale_entry_are_violations() -> None:
     counts = GUARD.install_counts()
     known = next(iter(GUARD.ALLOWLIST))
 
-    planted = dict(counts)
-    planted["ci/imaginary/build.sh"] = 1
+    planted = (*counts, GUARD.InstallCount("ci/imaginary/build.sh", 1))
     assert any("ci/imaginary/build.sh" in p for p in GUARD.violations(planted))
 
-    grown = dict(counts)
-    grown[known.path] = known.count + 1
+    grown = tuple(
+        GUARD.InstallCount(item.path, item.count + 1)
+        if item.path == known.path
+        else item
+        for item in counts
+    )
     assert any(known.path in p for p in GUARD.violations(grown))
 
-    gone = dict(counts)
-    del gone[known.path]
+    gone = tuple(item for item in counts if item.path != known.path)
     problems = GUARD.violations(gone)
     assert any(known.path in p and "drop the entry" in p for p in problems)
 
