@@ -155,26 +155,53 @@ class Growth:
         )
 
 
+@dataclass(frozen=True)
+class ChangedFile:
+    """A changed file: head path and the base path it came from (None if new)."""
+
+    path: str
+    base_path: str | None
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """Growth found plus how many changed files were checked."""
+
+    growth: list[Growth]
+    checked: int
+
+
+@dataclass(frozen=True)
+class InventoryRow:
+    """One file and its raw env-access site count."""
+
+    path: str
+    count: int
+
+
 def _run(args: list[str]) -> str:
     return run_captured(args, check=True, capture_output=True, text=True).stdout
 
 
-def changed_files(base: str) -> list[tuple[str, str | None]]:
-    """(head path, base path or None) for every added/modified/renamed file."""
+def changed_files(base: str) -> list[ChangedFile]:
+    """Every added/modified/renamed file, with its base path when it has one."""
     raw = _run(
         ["git", "diff", "--name-status", "-M", "--diff-filter=AMR", base, "HEAD"]
     )
-    pairs: list[tuple[str, str | None]] = []
+    pairs: list[ChangedFile] = []
     for line in raw.splitlines():
         fields = line.split("\t")
         status = fields[0]
         if status.startswith("R") and len(fields) == 3:
-            pairs.append((fields[2], fields[1]))
+            pairs.append(ChangedFile(fields[2], fields[1]))
         elif status == "A" and len(fields) == 2:
-            pairs.append((fields[1], None))
+            pairs.append(ChangedFile(fields[1], None))
         elif status == "M" and len(fields) == 2:
-            pairs.append((fields[1], fields[1]))
-    return sorted(pair for pair in pairs if is_scanned(pair[0]))
+            pairs.append(ChangedFile(fields[1], fields[1]))
+    return sorted(
+        (pair for pair in pairs if is_scanned(pair.path)),
+        key=lambda pair: (pair.path, pair.base_path or ""),
+    )
 
 
 def read_worktree(path: str) -> str | None:
@@ -194,30 +221,31 @@ def read_at_ref(ref: str, path: str) -> str | None:
     return blob.decode("utf-8", errors="replace")
 
 
-def evaluate(base_ref: str, base_sha: str | None = None) -> tuple[list[Growth], int]:
+def evaluate(base_ref: str, base_sha: str | None = None) -> Evaluation:
     base = resolve_base(base_ref, base_sha)
     growth: list[Growth] = []
     files = changed_files(base)
-    for path, base_path in files:
+    for changed in files:
+        path, base_path = changed.path, changed.base_path
         after = count(path, read_worktree(path))
         before = (
             0 if base_path is None else count(base_path, read_at_ref(base, base_path))
         )
         if after > before:
             growth.append(Growth(path, base_path, before, after))
-    return growth, len(files)
+    return Evaluation(growth, len(files))
 
 
-def inventory() -> list[tuple[str, int]]:
+def inventory() -> list[InventoryRow]:
     tracked = _run(["git", "ls-files"]).splitlines()
-    rows = []
+    rows: list[InventoryRow] = []
     for path in tracked:
         if not is_scanned(path):
             continue
         found = count(path, read_worktree(path))
         if found:
-            rows.append((path, found))
-    rows.sort(key=lambda row: (-row[1], row[0]))
+            rows.append(InventoryRow(path, found))
+    rows.sort(key=lambda row: (-row.count, row.path))
     return rows
 
 
@@ -233,14 +261,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_all:
         rows = inventory()
         print(
-            f"env_access_ratchet: {sum(n for _, n in rows)} raw sites in {len(rows)} files"
+            f"env_access_ratchet: {sum(row.count for row in rows)} raw sites in {len(rows)} files"
         )
-        for path, found in rows:
-            print(f"  {found:5d} {path}")
+        for row in rows:
+            print(f"  {row.count:5d} {row.path}")
         return 0
 
     try:
-        growth, checked = evaluate(args.base_ref, args.base_sha)
+        result = evaluate(args.base_ref, args.base_sha)
     except NoMergeBase:
         print(
             f"env_access_ratchet: skipped — no merge base with {args.base_ref} "
@@ -248,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 0
+    growth, checked = result.growth, result.checked
     if not growth:
         print(f"env_access_ratchet: {checked} changed file(s) checked, no growth.")
         return 0

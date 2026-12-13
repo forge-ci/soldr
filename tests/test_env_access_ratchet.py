@@ -42,7 +42,8 @@ def _evaluate(mod, repo: Path):
     cwd = Path.cwd()
     os.chdir(repo)
     try:
-        return mod.evaluate("main")
+        result = mod.evaluate("main")
+        return result.growth, result.checked
     finally:
         os.chdir(cwd)
 
