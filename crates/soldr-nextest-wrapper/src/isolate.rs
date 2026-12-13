@@ -41,7 +41,6 @@ use std::process::Command;
 #[cfg(test)]
 pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 
-
 /// What an outer `soldr cargo` front door exports to Cargo, which Nextest
 /// hands on to every test: the outer build's route, session and wrapper
 /// shim. Each names state in the *caller's* root (the shim lives under the

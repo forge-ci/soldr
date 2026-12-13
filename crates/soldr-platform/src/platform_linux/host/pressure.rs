@@ -24,6 +24,21 @@ pub(crate) fn read_memory_pressure() -> Option<Pressure> {
     memory_pressure_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
 }
 
+/// CPU PSI for a caller that needs an immediate answer (soldr#4902): the
+/// caller's own cgroup hierarchy (a CFS-throttled container stalls here), else
+/// the host.
+pub(crate) fn read_cpu_pressure() -> Option<Pressure> {
+    cpu_pressure_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+fn cpu_pressure_at(proc: &Path, cgroup_root: &Path) -> Option<Pressure> {
+    let cgroup = fs::read_to_string(proc.join("self/cgroup"))
+        .ok()
+        .and_then(|membership| cgroup_v2_dir_from(&membership, cgroup_root));
+    cgroup_hierarchy_psi(cgroup.as_deref(), cgroup_root, "cpu", true)
+        .or_else(|| pressure(&proc.join("pressure/cpu"), true))
+}
+
 fn memory_pressure_at(proc: &Path, cgroup_root: &Path) -> Option<Pressure> {
     let cgroup = fs::read_to_string(proc.join("self/cgroup"))
         .ok()
@@ -249,6 +264,25 @@ mod cgroup_tests {
         // No PSI anywhere: unknown, not zero.
         fs::remove_file(proc.join("pressure/memory")).unwrap();
         assert!(memory_pressure_at(&proc, &root).is_none());
+    }
+
+    #[test]
+    fn cpu_pressure_reads_a_throttled_cgroup_hierarchy_else_the_host() {
+        let (_fixture, proc, root) = setup_fixture();
+        // A CFS-throttled job container: its own cpu.pressure carries the stall.
+        fs::write(
+            root.join("slice/job/cpu.pressure"),
+            "some avg10=41.5\nfull avg10=6.0\n",
+        )
+        .unwrap();
+        let own = cpu_pressure_at(&proc, &root).unwrap();
+        assert_eq!((own.some, own.full), (41.5, 6.0));
+        // No cgroup membership: the host reading (1/0 in the fixture).
+        fs::write(proc.join("self/cgroup"), "").unwrap();
+        let host = cpu_pressure_at(&proc, &root).unwrap();
+        assert_eq!((host.some, host.full), (1.0, 0.0));
+        fs::remove_file(proc.join("pressure/cpu")).unwrap();
+        assert!(cpu_pressure_at(&proc, &root).is_none());
     }
 
     #[test]

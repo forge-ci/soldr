@@ -667,7 +667,7 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
 /// soldr#4902: a broker the kernel is throttling answers late. Under memory
 /// pressure the client waits past the plain 10 s first-response deadline.
 #[test]
-fn a_silent_broker_under_memory_pressure_gets_the_extended_first_response_deadline() {
+fn a_silent_broker_under_cpu_pressure_gets_the_extended_first_response_deadline() {
     let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -687,10 +687,13 @@ fn a_silent_broker_under_memory_pressure_gets_the_extended_first_response_deadli
             crate::broker_deadlines::BrokerDeadlines::defaults(),
             || {
                 probes.set(probes.get() + 1);
-                Some(soldr_platform::host::pressure::Pressure {
-                    some: 12.0,
-                    full: 3.0,
-                })
+                crate::broker_deadlines::PressureReading {
+                    memory: None,
+                    cpu: Some(soldr_platform::host::pressure::Pressure {
+                        some: 41.0,
+                        full: 6.0,
+                    }),
+                }
             },
         )
         .await
@@ -701,7 +704,7 @@ fn a_silent_broker_under_memory_pressure_gets_the_extended_first_response_deadli
 }
 
 #[test]
-fn memory_pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
+fn pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
     let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -713,10 +716,13 @@ fn memory_pressure_never_extends_past_the_stretched_deadline_or_without_pressure
         let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let started = kernal_api::rt::tokio::time::Instant::now();
         let error = read_negotiated_with_pressure(&mut client, 1, deadlines, || {
-            Some(soldr_platform::host::pressure::Pressure {
-                some: 12.0,
-                full: 3.0,
-            })
+            crate::broker_deadlines::PressureReading {
+                memory: Some(soldr_platform::host::pressure::Pressure {
+                    some: 12.0,
+                    full: 3.0,
+                }),
+                cpu: None,
+            }
         })
         .await
         .expect_err("a silent broker must still fail");
@@ -728,7 +734,7 @@ fn memory_pressure_never_extends_past_the_stretched_deadline_or_without_pressure
         // Silent with no pressure reading: the plain 10 s deadline.
         let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let started = kernal_api::rt::tokio::time::Instant::now();
-        read_negotiated_with_pressure(&mut client, 1, deadlines, || None)
+        read_negotiated_with_pressure(&mut client, 1, deadlines, Default::default)
             .await
             .expect_err("a silent broker must fail");
         assert_eq!(started.elapsed(), deadlines.first_response);

@@ -31,6 +31,11 @@ pub(crate) fn read_cpu_ticks() -> Option<CpuTicks> {
 }
 
 /// No PSI on this platform (soldr#4902): callers fall back to a fixed deadline.
+/// No PSI on this platform (soldr#4902).
+pub(crate) fn read_cpu_pressure() -> Option<Pressure> {
+    None
+}
+
 pub(crate) fn read_memory_pressure() -> Option<Pressure> {
     None
 }
