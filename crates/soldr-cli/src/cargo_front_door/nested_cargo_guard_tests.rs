@@ -535,7 +535,7 @@ fn a_tick_runs_every_host_probe_with_the_state_lock_released() {
 fn a_build_dir_layout_build_script_is_a_build_script() {
     let exe = format!("{TARGET}/debug/build/outer/0123456789abcdef/out/build_script_build");
     assert!(matches!(
-        Role::of(&[exe.clone()]),
-        Role::BuildScript { evidence: Some(path) } if path == PathBuf::from(&exe)
+        Role::of(std::slice::from_ref(&exe)),
+        Role::BuildScript { evidence: Some(path) } if path == std::path::Path::new(&exe)
     ));
 }

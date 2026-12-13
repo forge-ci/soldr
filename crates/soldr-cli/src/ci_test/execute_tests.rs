@@ -1037,3 +1037,15 @@ fn material_artifacts_skip_bookkeeping_and_list_real_files_in_order() {
         1
     );
 }
+
+/// The build-dir layout (pinned nightly) has no `debug/deps`; dependency
+/// artifacts live under `debug/build`. Both must count as a populated tree.
+#[test]
+fn tree_populated_sees_either_cargo_layout() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let debug = temp.path().join("debug");
+    assert!(!super::tree_populated(&debug.join("deps")));
+    std::fs::create_dir_all(debug.join("build/dep/0123456789abcdef/out")).expect("build tree");
+    assert!(super::tree_populated(&debug.join("build")));
+    assert!(!super::tree_populated(&debug.join("deps")));
+}
