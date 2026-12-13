@@ -147,16 +147,10 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     }
     let slots = history.slots.clamp(1, target.ceiling);
     let Some(signals) = signals else {
-        return keep(
-            slots.min(target.startup_floor()),
-            "host telemetry unavailable",
-        );
+        return keep(target.startup_floor(), "host telemetry unavailable");
     };
     let Some(available) = signals.available_bytes else {
-        return keep(
-            slots.min(target.startup_floor()),
-            "memory headroom unavailable",
-        );
+        return keep(target.startup_floor(), "memory headroom unavailable");
     };
     let memory_limit = signals.effective_memory_limit_bytes.unwrap_or(0);
     let critical = GIB.max(memory_limit / 20);

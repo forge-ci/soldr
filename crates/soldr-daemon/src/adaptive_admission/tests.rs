@@ -500,3 +500,57 @@ async fn two_standard_compiles_run_concurrently_at_limit_two() {
     // Above two slots the CPU weight is untouched.
     assert_eq!(cap_codegen_at_low_limit(4, 3, 2), 4);
 }
+
+/// soldr#4858: with memory headroom to spare, no branch of the policy may
+/// leave the limit below the topology floor, whatever limit it starts from:
+/// telemetry present or missing, any PSI mix, inside or past the dwell. The
+/// workstation shape (floor 66, ceiling 512) reported 22 on the growth branch.
+#[test]
+fn every_branch_lifts_a_below_floor_limit_when_memory_allows() {
+    let psi = |some, full| Pressure { some, full };
+    let mixes = [
+        Some(idle()),
+        Some(HostPressure {
+            cpu_busy: 78.0,
+            ..idle()
+        }),
+        Some(HostPressure {
+            cpu_busy: 95.0,
+            ..idle()
+        }),
+        Some(HostPressure {
+            io: psi(20.0, 0.0),
+            ..idle()
+        }),
+        Some(HostPressure {
+            memory: psi(6.0, 0.0),
+            ..idle()
+        }),
+        Some(HostPressure {
+            cgroup_memory: Some(psi(0.0, 2.0)),
+            ..idle()
+        }),
+        Some(HostPressure {
+            available_bytes: None,
+            ..idle()
+        }),
+        None,
+    ];
+    for (floor, ceiling) in [(10, 64), (66, 512)] {
+        let jobs = soldr_core::core::jobs::resolve_compile_jobs_from(None, None, None, floor);
+        let target = Target::new(jobs, true, true, 16, Some(ceiling));
+        assert!(target.adaptive());
+        for signals in mixes {
+            for limit in 1..target.floor {
+                for seconds in [0, 2, 5, 60] {
+                    let got = decide(target, signals, limit, seconds).slots;
+                    assert!(
+                        got >= target.floor,
+                        "floor {} limit {limit} dwell {seconds}s signals {signals:?} stayed at {got}",
+                        target.floor
+                    );
+                }
+            }
+        }
+    }
+}
