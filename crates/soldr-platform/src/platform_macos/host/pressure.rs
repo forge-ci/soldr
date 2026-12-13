@@ -77,6 +77,8 @@ pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPress
         available_bytes: headroom.available_bytes,
         effective_memory_limit_bytes: headroom.effective_memory_limit_bytes,
         available_is_cgroup: false,
+        // macOS has no CFS bandwidth control, so no throttled share (#4939).
+        cpu_throttled: None,
     })
 }
 
