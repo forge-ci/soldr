@@ -73,7 +73,7 @@ pub(crate) fn ensure_daemon_executable_handoff() -> Result<std::path::PathBuf, S
         .filter(|path| path.is_file())
         .map(Ok)
         .unwrap_or_else(soldr_daemon_binary)?;
-    std::env::set_var(env_var, &daemon);
+    crate::core::EnvKey::SoldrInternalDaemonExe.set_var(&daemon);
     Ok(daemon)
 }
 
