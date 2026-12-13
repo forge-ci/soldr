@@ -206,7 +206,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // user's own setting, which names nothing in a soldr root, is kept.
     let roots = caller_soldr_roots();
     let path = soldr_core::core::EnvKey::Path.get_os().unwrap_or_default();
-    for (name, value) in std::env::vars_os() {
+    for (name, value) in soldr_core::core::snapshot_vars_os() {
         if name != "PATH" && names_program_under(&value, &path, &roots) {
             command.env_remove(name);
         }

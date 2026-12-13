@@ -542,7 +542,7 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     crate::toolchain_dir_name::apply_installed_toolchain_dir_name(command);
     if spec.dylint_dependency_cook {
         command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-        for (name, _) in std::env::vars_os() {
+        for (name, _) in crate::core::snapshot_vars_os() {
             let text = name.to_string_lossy();
             if text.starts_with("DYLINT_") || text == "ZCCACHE_DYLINT_CACHE_INPUT_HASH" {
                 command.env_remove(name);

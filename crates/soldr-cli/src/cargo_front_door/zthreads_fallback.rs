@@ -21,7 +21,7 @@ pub(crate) fn diagnostic_matches(stderr: &str) -> bool {
 }
 
 pub(crate) fn environment_mentions_zthreads() -> bool {
-    std::env::vars().any(|(key, value)| {
+    crate::core::snapshot_vars().any(|(key, value)| {
         is_supported_key(&key)
             && value
                 .split(|c: char| c.is_ascii_whitespace() || c == '\x1f')
@@ -38,7 +38,7 @@ pub(crate) fn plan_from_environment() -> Option<FallbackPlan> {
     let mut value = None;
     let mut saw_other_z = false;
 
-    for (key, raw) in std::env::vars() {
+    for (key, raw) in crate::core::snapshot_vars() {
         if !is_supported_key(&key) {
             continue;
         }

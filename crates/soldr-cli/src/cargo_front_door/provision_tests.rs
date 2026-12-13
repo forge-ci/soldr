@@ -39,7 +39,7 @@ struct TargetEnvScrub(Vec<(std::ffi::OsString, std::ffi::OsString)>);
 
 impl TargetEnvScrub {
     fn new() -> Self {
-        let saved: Vec<_> = std::env::vars_os()
+        let saved: Vec<_> = crate::core::snapshot_vars_os()
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();
                 key.starts_with("CARGO_TARGET_")

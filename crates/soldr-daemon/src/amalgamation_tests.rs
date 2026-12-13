@@ -636,7 +636,7 @@ async fn pinned_embedded_hook_marks_real_soldr_daemon_test_rustc_exclusive() {
             "src/lib.rs".into(),
         ],
         cwd: project.clone().into(),
-        env: std::env::vars()
+        env: soldr_core::core::snapshot_vars()
             .filter(|(key, _)| key != "RUSTUP_TOOLCHAIN")
             .chain(std::iter::once((
                 "RUSTUP_TOOLCHAIN".into(),

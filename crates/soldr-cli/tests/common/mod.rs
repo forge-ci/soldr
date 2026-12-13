@@ -524,7 +524,7 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
     for name in OUTER_ROUTE_ENV_VARS {
         command.env_remove(name);
     }
-    for (name, _) in std::env::vars_os() {
+    for (name, _) in soldr_cli::core::snapshot_vars_os() {
         let should_scrub = name.to_str().is_some_and(|name| {
             is_outer_route_env(name)
                 || name.starts_with("CARGO_TARGET_")

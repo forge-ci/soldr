@@ -411,6 +411,23 @@ impl EnvKey {
     }
 }
 
+/// The whole process environment, read in one pass (ENV-002 snapshot access).
+///
+/// Whole-environment enumeration has no key to type: forwarding, filtering
+/// or hashing the inherited environment goes through this snapshot instead
+/// of a scattered `std::env::vars_os()`.
+#[must_use]
+pub fn snapshot_vars_os() -> std::env::VarsOs {
+    std::env::vars_os()
+}
+
+/// [`snapshot_vars_os`] as UTF-8 pairs: like `std::env::vars()`, it panics
+/// on a non-Unicode name or value.
+#[must_use]
+pub fn snapshot_vars() -> std::env::Vars {
+    std::env::vars()
+}
+
 /// Deterministic JSON schema matching `docs/env.json` and `ci-lint` GEN-035.
 #[must_use]
 pub fn render_registry_schema_json() -> String {
@@ -444,6 +461,22 @@ pub fn render_registry_schema_json() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn snapshots_enumerate_the_same_environment_as_std() {
+        let ours: BTreeSet<_> = snapshot_vars_os().collect();
+        let std_view: BTreeSet<_> = std::env::vars_os().collect();
+        assert_eq!(ours, std_view);
+        let utf8 = |pairs: &BTreeSet<(std::ffi::OsString, std::ffi::OsString)>| {
+            pairs
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+                .collect::<BTreeSet<_>>()
+        };
+        if ours.len() == utf8(&ours).len() {
+            assert_eq!(snapshot_vars().collect::<BTreeSet<_>>(), utf8(&ours));
+        }
+    }
 
     #[test]
     fn registry_names_are_unique_sorted_and_round_trip() {

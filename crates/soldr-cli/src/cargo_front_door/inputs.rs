@@ -133,7 +133,7 @@ pub(super) fn sorted_env_vars<F>(include: F) -> Vec<(String, String)>
 where
     F: Fn(&str) -> bool,
 {
-    let mut vars = std::env::vars()
+    let mut vars = crate::core::snapshot_vars()
         .filter(|(name, _)| include(name))
         .collect::<Vec<_>>();
     vars.sort_by(|a, b| a.0.cmp(&b.0));

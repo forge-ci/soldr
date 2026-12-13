@@ -527,7 +527,7 @@ def main() -> int:  # noqa: C901
         b = time_build(
             "B-warm",
             cwd=worktree_b,
-            env={"ZCCACHE_PATH_REMAP": "auto"},
+            env=_env.child_env({}, values={EnvKey.ZCCACHE_PATH_REMAP: "auto"}),
             stall_profile_seconds=args.stall_profile_seconds,
         )
         print(f"Stage B finished in {b.seconds:.2f}s\n")
@@ -541,7 +541,7 @@ def main() -> int:  # noqa: C901
         c = time_build(
             "C-control",
             cwd=worktree_b,
-            env={"SOLDR_PATH_REMAP": "off"},
+            env=_env.child_env({}, values={EnvKey.SOLDR_PATH_REMAP: "off"}),
             stall_profile_seconds=args.stall_profile_seconds,
         )
         print(f"Stage C finished in {c.seconds:.2f}s\n")

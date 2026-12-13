@@ -103,7 +103,7 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
             hash_cargo_config(&mut hasher, &root.join(name))?;
         }
     }
-    let mut variables: Vec<_> = std::env::vars_os()
+    let mut variables: Vec<_> = crate::core::snapshot_vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
             if name.starts_with("CARGO_TARGET_")

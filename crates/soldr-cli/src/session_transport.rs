@@ -347,7 +347,7 @@ struct SessionCompileOutcome {
 /// (soldr#4519 P1.3) so unrelated shell/CI variables are not serialized over
 /// SESSION IPC on every compiler invocation.
 fn collect_session_compile_env() -> Vec<SessionEnvVar> {
-    let mut env: Vec<SessionEnvVar> = std::env::vars()
+    let mut env: Vec<SessionEnvVar> = crate::core::snapshot_vars()
         .map(|(key, value)| SessionEnvVar { key, value })
         .collect();
     crate::dylint_library_cache::apply_compile_root(&mut env);

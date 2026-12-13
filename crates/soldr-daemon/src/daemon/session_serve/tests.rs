@@ -132,7 +132,7 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
                 project.join("target/debug/deps").display().to_string(),
                 "src/lib.rs".into(),
             ];
-            let mut env: Vec<SessionEnvVar> = std::env::vars()
+            let mut env: Vec<SessionEnvVar> = soldr_core::core::snapshot_vars()
                 .filter(|(k, _)| {
                     k != "RUSTUP_TOOLCHAIN"
                         && k != soldr_cache::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR
@@ -284,7 +284,7 @@ fn session_client_disconnect_mid_compile_aborts_without_reply() {
                 "target/debug/deps".into(),
                 "src/lib.rs".into(),
             ];
-            let mut env: Vec<SessionEnvVar> = std::env::vars()
+            let mut env: Vec<SessionEnvVar> = soldr_core::core::snapshot_vars()
                 .filter(|(k, _)| k != "RUSTUP_TOOLCHAIN")
                 .map(|(key, value)| SessionEnvVar { key, value })
                 .collect();
@@ -441,7 +441,7 @@ fn pinned_session_env() -> Vec<SessionEnvVar> {
         .expect("read rust-toolchain.toml")
         .channel
         .expect("rust-toolchain.toml declares a channel");
-    let mut env: Vec<SessionEnvVar> = std::env::vars()
+    let mut env: Vec<SessionEnvVar> = soldr_core::core::snapshot_vars()
         .filter(|(k, _)| k != "RUSTUP_TOOLCHAIN")
         .map(|(key, value)| SessionEnvVar { key, value })
         .collect();

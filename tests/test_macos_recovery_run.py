@@ -124,7 +124,7 @@ def _run_mem_sample(tmp_path: Path, stub_dir: Path) -> str:
         capture_output=True,
         text=True,
         check=True,
-        env={"PATH": path},
+        env=_env.child_env({}, values={EnvKey.PATH: path}),
     )
     return result.stdout.strip()
 

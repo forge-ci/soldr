@@ -81,7 +81,7 @@ pub(crate) fn broker_enabled_for(autospawn: Option<&std::ffi::OsStr>) -> bool {
 /// overlay the child can resolve a different home/runtime fallback than the
 /// elected starter.
 pub(crate) fn broker_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    filter_broker_spawn_env(std::env::vars_os())
+    filter_broker_spawn_env(crate::core::snapshot_vars_os())
 }
 
 /// The per-user identity variables that select a home, config, runtime, or
@@ -131,7 +131,7 @@ fn filter_broker_spawn_env(
 /// the daemons it launches inherit that same identity. `SOLDR_*` stays with
 /// the route's service-definition labels, which are authoritative per route.
 pub(crate) fn daemon_home_identity_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    filter_daemon_home_identity_env(std::env::vars_os())
+    filter_daemon_home_identity_env(crate::core::snapshot_vars_os())
 }
 
 pub(crate) fn filter_daemon_home_identity_env(

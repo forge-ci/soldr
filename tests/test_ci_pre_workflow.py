@@ -9,7 +9,6 @@ fast, it never blocks a build, and every trigger reaches one janitor.
 from __future__ import annotations
 
 import ast
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -17,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from soldr import _env
+from soldr._env import EnvKey
 from soldr._process import run_captured
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -405,14 +406,17 @@ def test_owner_attestation_checks_the_exact_head(
     result = run_captured(
         [sys.executable, str(script)],
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "PYTHONPATH": str(Path(attestations.__file__).resolve().parents[1]),
-            "BASE_SHA": base,
-            "HEAD_SHA": git("rev-parse", "HEAD"),
-            "GITHUB_OUTPUT": str(output),
-            "GITHUB_STEP_SUMMARY": str(summary),
-        },
+        env=_env.child_env(
+            values={
+                EnvKey.PYTHONPATH: str(
+                    Path(attestations.__file__).resolve().parents[1]
+                ),
+                EnvKey.BASE_SHA: base,
+                EnvKey.HEAD_SHA: git("rev-parse", "HEAD"),
+                EnvKey.GITHUB_OUTPUT: str(output),
+                EnvKey.GITHUB_STEP_SUMMARY: str(summary),
+            }
+        ),
         capture_output=True,
         text=True,
     )

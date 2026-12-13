@@ -22,6 +22,7 @@ env_keys! {
     CargoPkgVersion = "CARGO_PKG_VERSION": String, foreign, public, "Foreign variable `CARGO_PKG_VERSION` read from or set for child tools.";
     CargoPrimaryPackage = "CARGO_PRIMARY_PACKAGE": String, foreign, public, "Foreign variable `CARGO_PRIMARY_PACKAGE` read from or set for child tools.";
     CargoProfileDevDebug = "CARGO_PROFILE_DEV_DEBUG": String, foreign, public, "Foreign variable `CARGO_PROFILE_DEV_DEBUG` read from or set for child tools.";
+    CargoProfileReleaseSplitDebuginfo = "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO": String, foreign, public, "Foreign variable `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO` read from or set for child tools.";
     CargoProfileTestDebug = "CARGO_PROFILE_TEST_DEBUG": String, foreign, public, "Foreign variable `CARGO_PROFILE_TEST_DEBUG` read from or set for child tools.";
     CargoResolverFeatureUnification = "CARGO_RESOLVER_FEATURE_UNIFICATION": String, foreign, public, "Foreign variable `CARGO_RESOLVER_FEATURE_UNIFICATION` read from or set for child tools.";
     CargoTargetDir = "CARGO_TARGET_DIR": Path, foreign, public, "Foreign variable `CARGO_TARGET_DIR` read from or set for child tools.";
@@ -65,6 +66,8 @@ env_keys! {
     ForgeArtifactUploadToken = "FORGE_ARTIFACT_UPLOAD_TOKEN": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_UPLOAD_TOKEN` read from or set for child tools.";
     ForgeArtifactUseOidc = "FORGE_ARTIFACT_USE_OIDC": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_USE_OIDC` read from or set for child tools.";
     ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
+    ForgeNodeCacheTrust = "FORGE_NODE_CACHE_TRUST": String, foreign, public, "Foreign variable `FORGE_NODE_CACHE_TRUST` read from or set for child tools.";
+    ForgePrIsFork = "FORGE_PR_IS_FORK": String, foreign, public, "Foreign variable `FORGE_PR_IS_FORK` read from or set for child tools.";
     GhToken = "GH_TOKEN": String, foreign, public, "Foreign variable `GH_TOKEN` read from or set for child tools.";
     GithubActions = "GITHUB_ACTIONS": Bool, foreign, public, "GitHub Actions runner indicator.";
     GithubEnv = "GITHUB_ENV": Path, foreign, public, "GitHub Actions environment file for exported variables.";
@@ -82,10 +85,13 @@ env_keys! {
     GithubToken = "GITHUB_TOKEN": String, foreign, public, "GitHub API authentication token.";
     GithubWorkflowRef = "GITHUB_WORKFLOW_REF": String, foreign, public, "Foreign variable `GITHUB_WORKFLOW_REF` read from or set for child tools.";
     GithubWorkspace = "GITHUB_WORKSPACE": String, foreign, public, "Foreign variable `GITHUB_WORKSPACE` read from or set for child tools.";
+    GitAuthorDate = "GIT_AUTHOR_DATE": String, foreign, public, "Foreign variable `GIT_AUTHOR_DATE` read from or set for child tools.";
     GitAuthorEmail = "GIT_AUTHOR_EMAIL": String, foreign, public, "Foreign variable `GIT_AUTHOR_EMAIL` read from or set for child tools.";
     GitAuthorName = "GIT_AUTHOR_NAME": String, foreign, public, "Foreign variable `GIT_AUTHOR_NAME` read from or set for child tools.";
+    GitCommitterDate = "GIT_COMMITTER_DATE": String, foreign, public, "Foreign variable `GIT_COMMITTER_DATE` read from or set for child tools.";
     GitCommitterEmail = "GIT_COMMITTER_EMAIL": String, foreign, public, "Foreign variable `GIT_COMMITTER_EMAIL` read from or set for child tools.";
     GitCommitterName = "GIT_COMMITTER_NAME": String, foreign, public, "Foreign variable `GIT_COMMITTER_NAME` read from or set for child tools.";
+    GitConfigGlobal = "GIT_CONFIG_GLOBAL": String, foreign, public, "Foreign variable `GIT_CONFIG_GLOBAL` read from or set for child tools.";
     GitConfigNosystem = "GIT_CONFIG_NOSYSTEM": String, foreign, public, "Foreign variable `GIT_CONFIG_NOSYSTEM` read from or set for child tools.";
     GitNoReplaceObjects = "GIT_NO_REPLACE_OBJECTS": String, foreign, public, "Foreign variable `GIT_NO_REPLACE_OBJECTS` read from or set for child tools.";
     GitOptionalLocks = "GIT_OPTIONAL_LOCKS": String, foreign, public, "Foreign variable `GIT_OPTIONAL_LOCKS` read from or set for child tools.";
@@ -139,8 +145,11 @@ env_keys! {
     Pyo3NoPython = "PYO3_NO_PYTHON": String, foreign, public, "Foreign variable `PYO3_NO_PYTHON` read from or set for child tools.";
     Pyo3Python = "PYO3_PYTHON": Path, foreign, public, "Foreign variable `PYO3_PYTHON` read from or set for child tools.";
     Pyo3UseRawDylib = "PYO3_USE_RAW_DYLIB": String, foreign, public, "Foreign variable `PYO3_USE_RAW_DYLIB` read from or set for child tools.";
+    Pythonpath = "PYTHONPATH": String, foreign, public, "Foreign variable `PYTHONPATH` read from or set for child tools.";
     ProgramFiles = "ProgramFiles": String, foreign, public, "Foreign variable `ProgramFiles` read from or set for child tools.";
     Ranlib = "RANLIB": String, foreign, public, "Foreign variable `RANLIB` read from or set for child tools.";
+    ReldInvocationLog = "RELD_INVOCATION_LOG": String, foreign, public, "Foreign variable `RELD_INVOCATION_LOG` read from or set for child tools.";
+    ReldLogEngine = "RELD_LOG_ENGINE": String, foreign, public, "Foreign variable `RELD_LOG_ENGINE` read from or set for child tools.";
     ReleaseDryRun = "RELEASE_DRY_RUN": String, foreign, public, "Foreign variable `RELEASE_DRY_RUN` read from or set for child tools.";
     RunnerOs = "RUNNER_OS": String, foreign, public, "Foreign variable `RUNNER_OS` read from or set for child tools.";
     RunnerTemp = "RUNNER_TEMP": String, foreign, public, "Foreign variable `RUNNER_TEMP` read from or set for child tools.";
@@ -215,6 +224,7 @@ env_keys! {
     SoldrCargoWaitTimeoutSecs = "SOLDR_CARGO_WAIT_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_CARGO_WAIT_TIMEOUT_SECS`.";
     SoldrChecksumsFile = "SOLDR_CHECKSUMS_FILE": Path, owned, public, "Soldr configuration variable `SOLDR_CHECKSUMS_FILE`.";
     SoldrChildShimsActive = "SOLDR_CHILD_SHIMS_ACTIVE": Bool, owned, internal, "Soldr configuration variable `SOLDR_CHILD_SHIMS_ACTIVE`.";
+    SoldrCiOrchestrationTelemetryJobs = "SOLDR_CI_ORCHESTRATION_TELEMETRY_JOBS": String, owned, internal, "Soldr internal variable `SOLDR_CI_ORCHESTRATION_TELEMETRY_JOBS` (tests and child plumbing).";
     SoldrCiTestCargoRunner = "SOLDR_CI_TEST_CARGO_RUNNER": String, owned, internal, "Soldr configuration variable `SOLDR_CI_TEST_CARGO_RUNNER`.";
     SoldrCiTestLogicalCpus = "SOLDR_CI_TEST_LOGICAL_CPUS": Int, owned, public, "Soldr configuration variable `SOLDR_CI_TEST_LOGICAL_CPUS`.";
     SoldrCiTestMemoryAvailableMib = "SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB": Int, owned, public, "Soldr configuration variable `SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB`.";
@@ -235,6 +245,7 @@ env_keys! {
     SoldrCookHydrateTarget = "SOLDR_COOK_HYDRATE_TARGET": String, owned, internal, "Soldr configuration variable `SOLDR_COOK_HYDRATE_TARGET`.";
     SoldrCookIndex = "SOLDR_COOK_INDEX": String, owned, public, "Soldr configuration variable `SOLDR_COOK_INDEX`.";
     SoldrCookNoProgressSecs = "SOLDR_COOK_NO_PROGRESS_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_COOK_NO_PROGRESS_SECS`.";
+    SoldrCookPrintPlan = "SOLDR_COOK_PRINT_PLAN": String, owned, internal, "Soldr internal variable `SOLDR_COOK_PRINT_PLAN` (tests and child plumbing).";
     SoldrCrgxLocalDir = "SOLDR_CRGX_LOCAL_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_CRGX_LOCAL_DIR`.";
     SoldrDaemonBin = "SOLDR_DAEMON_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_DAEMON_BIN` (tests and child plumbing).";
     SoldrDaemonControlEndpointPath = "SOLDR_DAEMON_CONTROL_ENDPOINT_PATH": Path, owned, public, "Soldr configuration variable `SOLDR_DAEMON_CONTROL_ENDPOINT_PATH`.";
@@ -242,6 +253,7 @@ env_keys! {
     SoldrDaemonImageSource = "SOLDR_DAEMON_IMAGE_SOURCE": String, owned, internal, "Soldr configuration variable `SOLDR_DAEMON_IMAGE_SOURCE`.";
     SoldrDaemonOwnerPid = "SOLDR_DAEMON_OWNER_PID": Int, owned, internal, "Soldr configuration variable `SOLDR_DAEMON_OWNER_PID`.";
     SoldrDaemonOwnScope = "SOLDR_DAEMON_OWN_SCOPE": String, owned, internal, "Soldr configuration variable `SOLDR_DAEMON_OWN_SCOPE`.";
+    SoldrDaemonRequired = "SOLDR_DAEMON_REQUIRED": String, owned, internal, "Soldr internal variable `SOLDR_DAEMON_REQUIRED` (tests and child plumbing).";
     SoldrDaemonRssCeilingBytes = "SOLDR_DAEMON_RSS_CEILING_BYTES": Int, owned, public, "Soldr configuration variable `SOLDR_DAEMON_RSS_CEILING_BYTES`.";
     SoldrDaemonSpawnRetryBudgetMs = "SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS": String, owned, internal, "Soldr internal variable `SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS` (tests and child plumbing).";
     SoldrDaemonTokioConsole = "SOLDR_DAEMON_TOKIO_CONSOLE": Bool = "0", owned, public, "Enable tokio-console subscriber inside soldr-daemon.";
@@ -311,6 +323,7 @@ env_keys! {
     SoldrInstallerSafetyTimeoutSecs = "SOLDR_INSTALLER_SAFETY_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_INSTALLER_SAFETY_TIMEOUT_SECS`.";
     SoldrInstallerStallTimeoutSecs = "SOLDR_INSTALLER_STALL_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_INSTALLER_STALL_TIMEOUT_SECS`.";
     SoldrInstallBuildTimeoutSecs = "SOLDR_INSTALL_BUILD_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_INSTALL_BUILD_TIMEOUT_SECS`.";
+    SoldrInstallContainerCheck = "SOLDR_INSTALL_CONTAINER_CHECK": String, owned, internal, "Soldr internal variable `SOLDR_INSTALL_CONTAINER_CHECK` (tests and child plumbing).";
     SoldrInstallSrcTtlDays = "SOLDR_INSTALL_SRC_TTL_DAYS": Int, owned, internal, "Soldr configuration variable `SOLDR_INSTALL_SRC_TTL_DAYS`.";
     SoldrInternalBrokerInstanceId = "SOLDR_INTERNAL_BROKER_INSTANCE_ID": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_BROKER_INSTANCE_ID`.";
     SoldrInternalDaemonExe = "SOLDR_INTERNAL_DAEMON_EXE": Path, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_DAEMON_EXE`.";
@@ -374,6 +387,7 @@ env_keys! {
     SoldrPep517Profile = "SOLDR_PEP517_PROFILE": String, owned, public, "Soldr configuration variable `SOLDR_PEP517_PROFILE`.";
     SoldrPep517ProjectId = "SOLDR_PEP517_PROJECT_ID": String, owned, public, "Soldr configuration variable `SOLDR_PEP517_PROJECT_ID`.";
     SoldrPep517Release = "SOLDR_PEP517_RELEASE": String, owned, internal, "Soldr configuration variable `SOLDR_PEP517_RELEASE`.";
+    SoldrPep517StableTargetDir = "SOLDR_PEP517_STABLE_TARGET_DIR": Path, owned, internal, "Soldr internal variable `SOLDR_PEP517_STABLE_TARGET_DIR` (tests and child plumbing).";
     SoldrPep517TtyEcho = "SOLDR_PEP517_TTY_ECHO": String, owned, internal, "Soldr internal variable `SOLDR_PEP517_TTY_ECHO` (tests and child plumbing).";
     SoldrPerfLocalTty = "SOLDR_PERF_LOCAL_TTY": String, owned, internal, "Soldr internal variable `SOLDR_PERF_LOCAL_TTY` (tests and child plumbing).";
     SoldrPorcelain = "SOLDR_PORCELAIN": Bool = "0", owned, public, "Emit one machine-readable JSON line instead of relayed cargo output.";
@@ -405,6 +419,7 @@ env_keys! {
     SoldrRemoteAttestationKeyFile = "SOLDR_REMOTE_ATTESTATION_KEY_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_REMOTE_ATTESTATION_KEY_FILE` (tests and child plumbing).";
     SoldrRemoteBuild = "SOLDR_REMOTE_BUILD": String, owned, public, "Soldr configuration variable `SOLDR_REMOTE_BUILD`.";
     SoldrRemoteBuildReprobe = "SOLDR_REMOTE_BUILD_REPROBE": Bool, owned, public, "Soldr configuration variable `SOLDR_REMOTE_BUILD_REPROBE`.";
+    SoldrRemoteGateHost = "SOLDR_REMOTE_GATE_HOST": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_GATE_HOST` (tests and child plumbing).";
     SoldrRemoteOnly = "SOLDR_REMOTE_ONLY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_ONLY` (tests and child plumbing).";
     SoldrRemoteWorkerPublicKey = "SOLDR_REMOTE_WORKER_PUBLIC_KEY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_WORKER_PUBLIC_KEY` (tests and child plumbing).";
     SoldrRequireWasm32Wasip1ThreadsMaterialization = "SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION": String, owned, internal, "Soldr internal variable `SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION` (tests and child plumbing).";
@@ -427,6 +442,7 @@ env_keys! {
     SoldrRustupTargetAddTimeoutSecs = "SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS`.";
     SoldrRustPlanForceRestore = "SOLDR_RUST_PLAN_FORCE_RESTORE": String, owned, internal, "Soldr configuration variable `SOLDR_RUST_PLAN_FORCE_RESTORE`.";
     SoldrRustPlanSkipWarmRestore = "SOLDR_RUST_PLAN_SKIP_WARM_RESTORE": String, owned, internal, "Soldr configuration variable `SOLDR_RUST_PLAN_SKIP_WARM_RESTORE`.";
+    SoldrS3EventName = "SOLDR_S3_EVENT_NAME": String, owned, internal, "Soldr internal variable `SOLDR_S3_EVENT_NAME` (tests and child plumbing).";
     SoldrSaveProfile = "SOLDR_SAVE_PROFILE": String, owned, public, "Soldr configuration variable `SOLDR_SAVE_PROFILE`.";
     SoldrScope = "SOLDR_SCOPE": String, owned, public, "Logical isolation scope under the soldr cache root.";
     SoldrSegmentedDownload = "SOLDR_SEGMENTED_DOWNLOAD": String, owned, internal, "Soldr configuration variable `SOLDR_SEGMENTED_DOWNLOAD`.";

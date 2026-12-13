@@ -70,8 +70,8 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 pub use canonical_targets::{canonical_targets, is_canonical, CANONICAL_TARGETS};
 pub use clud::{running_under_clud, CLUD_SESSION_ENV_VAR};
 pub use env::{
-    CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError, EnvValue, EnvValueKind,
-    EnvVisibility,
+    snapshot_vars, snapshot_vars_os, CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError,
+    EnvValue, EnvValueKind, EnvVisibility,
 };
 pub use env_family::{cargo_target_segment, CommandTargetEnvExt, EnvFamily, EnvName, TargetEnvKey};
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};

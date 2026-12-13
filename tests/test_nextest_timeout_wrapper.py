@@ -91,8 +91,7 @@ def _start_wrapper(child: str, env: dict[str, str]) -> subprocess.Popen[str]:
 )
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_output_watchdog_allows_progress_then_stops_silent_child(stream: str) -> None:
-    env = _env.snapshot()
-    env["SOLDR_NEXTEST_OUTPUT_IDLE_SECS"] = "2"
+    env = _env.child_env(values={EnvKey.SOLDR_NEXTEST_OUTPUT_IDLE_SECS: "2"})
     child = f"""
 import sys
 import time
@@ -163,9 +162,12 @@ class SignalWindowRaw(io.RawIOBase):
 sys.stdout = io.TextIOWrapper(io.BufferedWriter(SignalWindowRaw()))
 print("child output before timeout", flush=True)""",
         )
-    env = _env.snapshot()
-    env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
-    env["SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS"] = "0.5"
+    env = _env.child_env(
+        values={
+            EnvKey.SOLDR_NEXTEST_DISABLE_DEBUGGER: "1",
+            EnvKey.SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS: "0.5",
+        }
+    )
     process = _start_wrapper(child, env)
     assert process.stdout is not None
     before_timeout = process.stdout.readline()
@@ -215,8 +217,7 @@ print("direct child ready", flush=True)
 while True:
     time.sleep(0.1)
 """
-    env = _env.snapshot()
-    env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
+    env = _env.child_env(values={EnvKey.SOLDR_NEXTEST_DISABLE_DEBUGGER: "1"})
     process = _start_wrapper(child, env)
     assert process.stdout is not None
     ready_lines = [process.stdout.readline(), process.stdout.readline()]
@@ -265,9 +266,12 @@ while True:
 subprocess.Popen([sys.executable, "-c", grandchild, str(os.getpid())])
 print("direct child exiting normally", flush=True)
 """
-    env = _env.snapshot()
-    env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
-    env["SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS"] = "0.5"
+    env = _env.child_env(
+        values={
+            EnvKey.SOLDR_NEXTEST_DISABLE_DEBUGGER: "1",
+            EnvKey.SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS: "0.5",
+        }
+    )
     process = _start_wrapper(child, env)
     assert process.stdout is not None
     ready_lines = [process.stdout.readline(), process.stdout.readline()]

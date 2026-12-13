@@ -290,11 +290,13 @@ def trial_trim(
         started = time.monotonic()
         shutil.copytree(store, copy, symlinks=True)
         copy_seconds = time.monotonic() - started
-        env = _env.snapshot()
-        env.pop("ZCCACHE_CACHE_SIZE_PERCENT", None)
-        env.pop("ZCCACHE_CACHE_DIR", None)
-        env["ZCCACHE_CACHE_SIZE_BYTES"] = str(cap_bytes)
-        env["SOLDR_CACHE_DIR"] = str(root)
+        env = _env.child_env(
+            values={
+                EnvKey.ZCCACHE_CACHE_SIZE_BYTES: str(cap_bytes),
+                EnvKey.SOLDR_CACHE_DIR: str(root),
+            },
+            remove=[EnvKey.ZCCACHE_CACHE_SIZE_PERCENT, EnvKey.ZCCACHE_CACHE_DIR],
+        )
         started = time.monotonic()
         proc = run_captured(
             [str(soldr), "gc", "maintain", "--root", str(root), "--json"],
@@ -330,11 +332,13 @@ def trim_store(store: pathlib.Path, soldr: pathlib.Path, cap_bytes: int) -> dict
     """
     root = store.parents[2]
     try:
-        env = _env.snapshot()
-        env.pop("ZCCACHE_CACHE_SIZE_PERCENT", None)
-        env.pop("ZCCACHE_CACHE_DIR", None)
-        env["ZCCACHE_CACHE_SIZE_BYTES"] = str(cap_bytes)
-        env["SOLDR_CACHE_DIR"] = str(root)
+        env = _env.child_env(
+            values={
+                EnvKey.ZCCACHE_CACHE_SIZE_BYTES: str(cap_bytes),
+                EnvKey.SOLDR_CACHE_DIR: str(root),
+            },
+            remove=[EnvKey.ZCCACHE_CACHE_SIZE_PERCENT, EnvKey.ZCCACHE_CACHE_DIR],
+        )
         started = time.monotonic()
         proc = run_captured(
             [str(soldr), "gc", "maintain", "--root", str(root), "--json"],

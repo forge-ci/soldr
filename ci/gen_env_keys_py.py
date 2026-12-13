@@ -47,8 +47,17 @@ def member(name: str) -> str:
     return f'    {name} = (\n        "{name}"\n    )'
 
 
+def python_spellable(name: str) -> bool:
+    """A class-body attribute with a leading `__` is name-mangled, so such a
+    key (e.g. cargo-llvm-cov's `__CARGO_LLVM_COV_*`) cannot be an EnvKey
+    member. Those stay Rust-only; Python code never reads them."""
+    return not name.startswith("__")
+
+
 def render(registry: dict) -> str:
-    names = sorted(key["name"] for key in registry["keys"])
+    names = sorted(
+        key["name"] for key in registry["keys"] if python_spellable(key["name"])
+    )
     return HEADER + "\n".join(member(name) for name in names) + "\n"
 
 

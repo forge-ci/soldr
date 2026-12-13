@@ -48,7 +48,11 @@ def test_python_keys_are_exactly_the_rust_registry():
     # Typed as Any: 500+ literal members make a checker's union explode.
     members: list[Any] = list(EnvKey)
     python = {member.value for member in members}
-    assert python == exported == rust
+    assert exported == rust
+    # A leading `__` cannot be a class attribute (name mangling); exactly
+    # those keys are Rust-only, and every other key is in Python.
+    rust_only = {name for name in rust if name.startswith("__")}
+    assert python == rust - rust_only
     assert all(member.name == member.value for member in members)
 
 

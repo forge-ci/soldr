@@ -131,7 +131,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
                 "target/debug/deps".into(),
                 "src/lib.rs".into(),
             ];
-            let mut env: Vec<SessionEnvVar> = std::env::vars()
+            let mut env: Vec<SessionEnvVar> = soldr_core::core::snapshot_vars()
                 .filter(|(k, _)| k != "RUSTUP_TOOLCHAIN")
                 .map(|(key, value)| SessionEnvVar { key, value })
                 .collect();
