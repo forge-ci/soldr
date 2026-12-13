@@ -517,7 +517,7 @@ fn run_rustup_init(
 /// Run `fut` to completion on a fresh tokio current-thread runtime spawned on
 /// a dedicated OS thread. Works whether the caller is already inside a tokio
 /// runtime (it is, when reached from `#[kernal_api::rt::tokio::main(crate = "kernal_api::rt::tokio")]`) or not.
-fn run_blocking<F, T>(fut: F) -> Result<T, SoldrError>
+pub(super) fn run_blocking<F, T>(fut: F) -> Result<T, SoldrError>
 where
     F: std::future::Future<Output = Result<T, SoldrError>> + Send + 'static,
     T: Send + 'static,

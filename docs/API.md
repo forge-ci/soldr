@@ -1889,6 +1889,16 @@ toolchain as JSON: `schema_version: 1`, `channel`, `manifest_date`, `host`,
 `profile`, and `archives` of `{ package, target, url, sha256 }`. The
 `sha256` is also the file name rustup uses under `<RUSTUP_HOME>/downloads/`.
 
+**Pre-fetch (soldr#4853).** Before soldr asks rustup to install a toolchain
+that is not there yet, it downloads the planned archives itself into
+`<RUSTUP_HOME>/downloads/<sha256>`: several files at once, each split into
+Range segments when the server supports it. rustup finds them, checks each
+hash and installs from them; soldr never unpacks or installs a component. An
+archive is placed only after its sha256 matches the channel manifest. A
+failed pre-fetch is reported in one line and rustup downloads that archive
+itself. `SOLDR_RUSTUP_PRESEED=off` disables it. Adding a component or target
+to a toolchain that is already installed is not pre-fetched.
+
 One-shot "make sure this host can build" verb (issue #407 Phase 2):
 
 1. Auto-bootstraps `rustup` into the soldr-managed bin dir if missing

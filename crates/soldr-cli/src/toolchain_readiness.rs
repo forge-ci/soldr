@@ -584,6 +584,20 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
     let mut full_args: Vec<&str> = args.to_vec();
     if args.first() == Some(&"toolchain") && args.get(1) == Some(&"install") {
         full_args.extend(["--profile", "minimal", "--no-self-update"]);
+        // soldr#4853: fetch the archives ahead of rustup, under the lock
+        // the caller holds. Best effort.
+        if let Some(channel) = args.get(2) {
+            crate::toolchain_preseed::preseed(
+                rustup_home,
+                crate::fetch::rustup_plan::PlanRequest {
+                    channel: (*channel).to_string(),
+                    host: crate::pyo3_detect::host_triple().to_string(),
+                    profile: None,
+                    components: Vec::new(),
+                    targets: Vec::new(),
+                },
+            );
+        }
     }
     command.args(&full_args);
     command.env(
