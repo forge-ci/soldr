@@ -50,7 +50,7 @@ pub(crate) struct MaterializeResult {
 /// executable path so long-lived shims do not point at a GC-managed runtime
 /// copy.
 pub(crate) fn soldr_binary_source() -> Result<PathBuf, SoldrError> {
-    if let Some(original) = std::env::var_os(crate::self_relocate::ORIGINAL_EXE_ENV_VAR) {
+    if let Some(original) = crate::core::EnvKey::SoldrOriginalExe.get_os() {
         let path = PathBuf::from(original);
         if path.is_file() {
             return Ok(path);

@@ -65,10 +65,10 @@ pub(crate) fn wrapper_and_service() -> (String, Option<String>) {
     let wrapper = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| String::from("<unknown>"));
-    let service =
-        std::env::var(crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR)
-            .ok()
-            .filter(|value| !value.is_empty());
+    let service = crate::core::EnvKey::SoldrBrokerService
+        .var()
+        .ok()
+        .filter(|value| !value.is_empty());
     (wrapper, service)
 }
 

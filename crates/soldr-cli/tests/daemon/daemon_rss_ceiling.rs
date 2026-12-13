@@ -54,6 +54,7 @@
 #![allow(clippy::print_stdout)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_cli::core::SoldrPaths;
 use soldr_cli::daemon::rss_ceiling::{self, RssCeilingStatus};
 use std::fs;
@@ -381,21 +382,27 @@ fn run_soldr_build_with_ceiling(
     common::scrub_outer_soldr_env(&mut cmd);
     cmd.args(args)
         .current_dir(current_dir)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root)
-        .env(
-            soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
             common::isolated_daemon::isolated_daemon_executable(&daemon_bin(), cache_root),
         )
-        .env("SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS", "10000")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDaemonSpawnRetryBudgetMs,
+            "10000",
+        )
         // soldr#3128: keep the front door's cargo descendant in THIS
         // fixture's process group instead of a fresh one of its own, so the
         // deadline path below can signal the whole build tree on Unix. The
         // front door consumes the marker one hop deep
         // (`cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV`); rustc and
         // the shims inherit the group from cargo without further plumbing.
-        .env("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP", "1")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup,
+            "1",
+        )
         // soldr#3128: a compiler shim whose daemon exited mid-compile (which
         // is precisely what this file's breach test provokes) waits for a
         // SESSION reply that can never arrive. The wrapper does fail
@@ -408,16 +415,19 @@ fn run_soldr_build_with_ceiling(
         // the per-build deadline instead of a bare nextest TIMEOUT. It does
         // not repair the relay (that is `running-process`'s contract, see
         // soldr#3128) -- it makes the symptom reportable.
-        .env(
-            soldr_cli::daemon::client::REPLY_TIMEOUT_ENV,
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCompileReplyTimeoutSecs,
             COMPILE_REPLY_TIMEOUT_SECS.to_string(),
         );
     match ceiling_bytes {
         Some(bytes) => {
-            cmd.env(rss_ceiling::RSS_CEILING_ENV_VAR, bytes.to_string());
+            cmd.env_key(
+                soldr_cli::core::EnvKey::SoldrDaemonRssCeilingBytes,
+                bytes.to_string(),
+            );
         }
         None => {
-            cmd.env_remove(rss_ceiling::RSS_CEILING_ENV_VAR);
+            cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrDaemonRssCeilingBytes);
         }
     }
 
@@ -469,9 +479,9 @@ fn stop_daemon(cache_root: &Path, home_root: &Path) {
         let mut cmd = Command::new(common::soldr_bin());
         common::scrub_outer_soldr_env(&mut cmd);
         cmd.args(args)
-            .env("SOLDR_CACHE_DIR", cache_root)
-            .env("HOME", home_root)
-            .env("USERPROFILE", home_root);
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home_root);
         match common::tracked_child::spawn_tracked(&mut cmd) {
             Ok(child) => {
                 let result = child.wait_bounded(CLEANUP_TIMEOUT);

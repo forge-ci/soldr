@@ -276,7 +276,12 @@ pub(crate) fn decide(
 /// Enforce (when strict) and stamp the marker. Returns `Some(exit_code)`
 /// when the process must terminate instead of dispatching.
 pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> Option<i32> {
-    let strict = match GuardMode::from_env_value(std::env::var(GUARD_MODE_ENV).ok().as_deref()) {
+    let strict = match GuardMode::from_env_value(
+        crate::core::EnvKey::SoldrReentrancyGuard
+            .var()
+            .ok()
+            .as_deref(),
+    ) {
         Ok(mode) => mode.is_enforcing(),
         Err(value) => {
             // Loud, not silent. Guessing either way is worse than stopping:
@@ -296,14 +301,13 @@ pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> 
     // The liveness probe lives here rather than in `decide` to keep that
     // function pure and exhaustively unit-testable; see
     // `inherited_process_is_alive` for why a stale marker is not re-entrancy.
-    let inherited =
-        std::env::var(IN_SOLDR_PID_ENV)
-            .ok()
-            .filter(|value| match value.trim().parse::<u32>() {
-                Ok(pid) => pid == current_pid || inherited_process_is_alive(pid),
-                // Unparseable: leave it for `decide`'s cooperative-signal rule.
-                Err(_) => true,
-            });
+    let inherited = crate::core::EnvKey::InSoldrPid.var().ok().filter(|value| {
+        match value.trim().parse::<u32>() {
+            Ok(pid) => pid == current_pid || inherited_process_is_alive(pid),
+            // Unparseable: leave it for `decide`'s cooperative-signal rule.
+            Err(_) => true,
+        }
+    });
     let shim_identity = raw_args
         .first()
         .is_some_and(|argv0| crate::multicall::is_shim_identity(argv0));
@@ -319,7 +323,8 @@ pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> 
         .filter(|name| *name != LINT_EXTRA_EDGE || lint_extra_command)
         .chain(crate::remote_build::auto::runtime_edge(raw_args))
         .collect();
-    let parent_role = std::env::var(IN_SOLDR_ROLE_ENV)
+    let parent_role = crate::core::EnvKey::InSoldrRole
+        .var()
         .ok()
         .and_then(|value| Role::parse(&value));
 
@@ -345,25 +350,23 @@ pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> 
     // Consume the one-hop relocation edge (soldr#2739). It authorized *this*
     // entry; leaving it set would hand the same exemption to every descendant,
     // since env vars are inherited transitively.
-    std::env::remove_var(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR);
-    std::env::remove_var(LINT_EXTRA_EDGE);
+    crate::core::EnvKey::SoldrInternalSelfSpawnEdge.remove_var();
+    crate::core::EnvKey::SoldrInternalLintExtra.remove_var();
 
     // Stamp unconditionally, after judgment: children inherit OUR pid, and
     // a wrapper-shaped entry refreshes ownership to itself exactly as
     // soldr#2547's design requires. The role goes with it, so a child can
     // judge *who* spawned it and not merely *how* (item 4's matrix).
-    std::env::set_var(IN_SOLDR_PID_ENV, current_pid.to_string());
-    std::env::set_var(
-        IN_SOLDR_ROLE_ENV,
-        own_role(raw_args, compiler_callback).as_str(),
-    );
+    crate::core::EnvKey::InSoldrPid.set_var(current_pid.to_string());
+    crate::core::EnvKey::InSoldrRole.set_var(own_role(raw_args, compiler_callback).as_str());
     None
 }
 
 /// Legacy native version-forward edges use the same cooperative provenance
 /// contract as the guard. Image/ancestry validation remains with the caller.
 pub(crate) fn native_forward_edge_allowed(pid: u32) -> bool {
-    let role = std::env::var(IN_SOLDR_ROLE_ENV)
+    let role = crate::core::EnvKey::InSoldrRole
+        .var()
         .ok()
         .and_then(|value| Role::parse(&value));
     if role != Some(Role::FrontDoor) {

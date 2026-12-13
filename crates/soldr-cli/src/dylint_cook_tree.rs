@@ -134,7 +134,7 @@ pub(crate) fn apply_dylint_ui_test_environment(
 ) -> Result<(), SoldrError> {
     if !bootstrap.bin_dirs.is_empty() {
         let mut dirs = bootstrap.bin_dirs.clone();
-        if let Some(existing) = std::env::var_os("PATH") {
+        if let Some(existing) = crate::core::EnvKey::Path.get_os() {
             dirs.extend(std::env::split_paths(&existing));
         }
         let joined = std::env::join_paths(dirs).map_err(|error| {
@@ -142,13 +142,13 @@ pub(crate) fn apply_dylint_ui_test_environment(
                 "soldr dylint cook: failed to build PATH for the tests-tree cook: {error}"
             ))
         })?;
-        std::env::set_var("PATH", joined);
+        crate::core::EnvKey::Path.set_var(joined);
     }
     for (key, value) in &bootstrap.env {
         std::env::set_var(key, value);
     }
-    std::env::set_var("SOLDR_LINKER", "default");
-    std::env::set_var("SOLDR_NO_GC_TARGET", "1");
+    crate::core::EnvKey::SoldrLinker.set_var("default");
+    crate::core::EnvKey::SoldrNoGcTarget.set_var("1");
     Ok(())
 }
 

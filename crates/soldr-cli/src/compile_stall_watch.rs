@@ -57,7 +57,12 @@ where
 
 /// Await a compile reply with admission-aware daemon liveness checks.
 pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F::Output> {
-    let Some(threshold) = stall_dump_interval(std::env::var(STALL_DUMP_ENV).ok().as_deref()) else {
+    let Some(threshold) = stall_dump_interval(
+        crate::core::EnvKey::SoldrCompileStallDumpSecs
+            .var()
+            .ok()
+            .as_deref(),
+    ) else {
         return Ok(work.await);
     };
     kernal_api::rt::tokio::pin!(work);

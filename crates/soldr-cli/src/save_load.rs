@@ -388,7 +388,7 @@ fn resolve_save_profile(cli_ci: bool) -> Result<SaveProfile, String> {
     if cli_ci {
         return Ok(SaveProfile::Ci);
     }
-    let Ok(raw) = std::env::var(SAVE_PROFILE_ENV) else {
+    let Ok(raw) = crate::core::EnvKey::SoldrSaveProfile.var() else {
         return Ok(SaveProfile::Full);
     };
     SaveProfile::parse(&raw).ok_or_else(|| {
@@ -410,7 +410,8 @@ pub fn run_load(args: LoadArgs) -> i32 {
             return 1;
         }
     };
-    let env_profile = std::env::var("SOLDR_PROFILE_EXTRACT")
+    let env_profile = crate::core::EnvKey::SoldrProfileExtract
+        .var()
         .ok()
         .map(|v| crate::core::flag_value(&v))
         .unwrap_or(false);
@@ -519,15 +520,15 @@ mod private_session_default_tests {
 
     fn with_save_profile_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
         let _guard = ENV_MUTEX.lock();
-        let prev = std::env::var_os(SAVE_PROFILE_ENV);
+        let prev = crate::core::EnvKey::SoldrSaveProfile.get_os();
         match value {
-            Some(value) => std::env::set_var(SAVE_PROFILE_ENV, value),
-            None => std::env::remove_var(SAVE_PROFILE_ENV),
+            Some(value) => crate::core::EnvKey::SoldrSaveProfile.set_var(value),
+            None => crate::core::EnvKey::SoldrSaveProfile.remove_var(),
         }
         let result = f();
         match prev {
-            Some(prev) => std::env::set_var(SAVE_PROFILE_ENV, prev),
-            None => std::env::remove_var(SAVE_PROFILE_ENV),
+            Some(prev) => crate::core::EnvKey::SoldrSaveProfile.set_var(prev),
+            None => crate::core::EnvKey::SoldrSaveProfile.remove_var(),
         }
         result
     }

@@ -544,7 +544,7 @@ const STANDALONE_DAEMON_PREFIX: &str = "zccache-daemon";
 /// stale daemon copies. `None` when neither the test seam nor a home
 /// directory resolves.
 fn zccache_scan_root() -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os(SOLDR_TEST_ZCCACHE_SCAN_ROOT_ENV) {
+    if let Some(root) = crate::core::EnvKey::SoldrTestZccacheScanRoot.get_os() {
         return Some(PathBuf::from(root));
     }
     // `default_cache_dir()` is the *versioned* dir (`~/.zccache/v1.12.x`);
@@ -590,7 +590,7 @@ fn scan_stale_runtime_binaries_in(root: &Path) -> Vec<String> {
 /// (soldr#1467). Honors [`SOLDR_TEST_PROCESS_LIST_FILE_ENV`]; real-scan
 /// failures are silent (empty vec) — the probe is advisory.
 fn scan_standalone_daemon_processes() -> Vec<String> {
-    if let Some(file) = std::env::var_os(SOLDR_TEST_PROCESS_LIST_FILE_ENV) {
+    if let Some(file) = crate::core::EnvKey::SoldrTestProcessListFile.get_os() {
         return std::fs::read_to_string(file)
             .map(|text| parse_pid_name_lines(&text))
             .unwrap_or_default();

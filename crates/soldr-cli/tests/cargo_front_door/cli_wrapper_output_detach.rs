@@ -2,6 +2,7 @@
 //! hardlinks with private writable outputs without changing the cached inode.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 use soldr_platform::fs::{identity, permissions};
 use std::fs;
 use std::path::Path;
@@ -48,7 +49,9 @@ fn no_cache_rustc_detaches_protected_metadata_outputs() {
         if frontend {
             command.args(["--no-cache", "rustc"]);
         } else {
-            command.arg(&rustc).env("SOLDR_CACHE_ENABLED", "0");
+            command
+                .arg(&rustc)
+                .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "0");
         }
         command
             .args([

@@ -1,4 +1,5 @@
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 
 fn fake_global_soldr(log: &Path) -> String {
@@ -45,13 +46,16 @@ fn explicit_opt_out_keeps_the_source_driver_when_a_newer_global_exists() {
     write_fake_script(&global_soldr, &fake_global_soldr(&log));
 
     let output = isolated_soldr_command()
-        .env(
-            soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR,
-            "1",
+        .env_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            fixture.join("cache"),
         )
-        .env("SOLDR_BROKER_AUTOSPAWN", "0")
-        .env("SOLDR_CACHE_DIR", fixture.join("cache"))
-        .env("PATH", prepend_to_path(&global_bin_dir))
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&global_bin_dir),
+        )
         .current_dir(&fixture)
         .arg("status")
         .output()
@@ -85,11 +89,17 @@ fn project_policy_delegates_to_newer_global_soldr() {
         // back in -- otherwise the two negative tests below would pass
         // vacuously, asserting "no delegation" while the harness had turned
         // delegation off entirely.
-        .env_remove(soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation)
         .arg("status")
         .current_dir(&fixture)
-        .env("PATH", prepend_to_path(&global_bin_dir))
-        .env("SOLDR_CACHE_DIR", fixture.join("cache"))
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&global_bin_dir),
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            fixture.join("cache"),
+        )
         .output()
         .expect("run local soldr");
 
@@ -139,13 +149,19 @@ fn delegating_invocation_never_spawns_its_own_broker() {
 
     let output = isolated_soldr_command()
         // soldr#2785: opt back in to the delegation probe the harness disables.
-        .env_remove(soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation)
         .arg("status")
         .current_dir(&fixture)
-        .env("PATH", prepend_to_path(&global_bin_dir))
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("SOLDR_CACHE_DIR", fixture.join("cache"))
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&global_bin_dir),
+        )
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            fixture.join("cache"),
+        )
         .output()
         .expect("run local soldr");
 
@@ -199,12 +215,15 @@ fn broker_status_in_opted_in_checkout_neither_probes_nor_spawns() {
         // back in -- otherwise the two negative tests below would pass
         // vacuously, asserting "no delegation" while the harness had turned
         // delegation off entirely.
-        .env_remove(soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation)
         .args(["broker", "status"])
         .current_dir(&fixture)
-        .env("PATH", prepend_to_path(&global_bin_dir))
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&global_bin_dir),
+        )
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
         .output()
         .expect("run soldr broker status");
 
@@ -284,13 +303,19 @@ fn wrapper_invocations_never_delegate_to_newer_global_soldr() {
         // back in -- otherwise the two negative tests below would pass
         // vacuously, asserting "no delegation" while the harness had turned
         // delegation off entirely.
-        .env_remove(soldr_cli::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation)
         .arg(&fake_rustc)
         .arg("--print")
         .arg("sysroot")
         .current_dir(&fixture)
-        .env("PATH", prepend_to_path(&global_bin_dir))
-        .env("SOLDR_CACHE_DIR", fixture.join("cache"))
+        .env_key(
+            soldr_cli::core::EnvKey::Path,
+            prepend_to_path(&global_bin_dir),
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            fixture.join("cache"),
+        )
         .output()
         .expect("run local soldr in wrapper mode");
 

@@ -144,14 +144,14 @@ fn shared_tools_override_from_env(value: Option<&OsStr>) -> SharedToolsOverride 
 impl SoldrPaths {
     pub fn new() -> Result<Self, SoldrError> {
         Self::from_env_values_with_shared(
-            std::env::var_os(SOLDR_CACHE_DIR_ENV_VAR).as_deref(),
-            std::env::var_os(SOLDR_TOOLCHAIN_STORE_ENV_VAR).as_deref(),
-            std::env::var_os(SOLDR_SHARED_TOOLS_DIR_ENV_VAR).as_deref(),
+            crate::core::EnvKey::SoldrCacheDir.get_os().as_deref(),
+            crate::core::EnvKey::SoldrToolchainStore.get_os().as_deref(),
+            crate::core::EnvKey::SoldrSharedToolsDir.get_os().as_deref(),
         )
         .map(|paths| {
             paths.with_rustup_home_env(
-                std::env::var_os(SOLDR_RUSTUP_HOME_ENV_VAR).as_deref(),
-                std::env::var_os(super::scope::SOLDR_TOOLCHAIN_LOWER_ENV_VAR).as_deref(),
+                crate::core::EnvKey::SoldrRustupHome.get_os().as_deref(),
+                crate::core::EnvKey::SoldrToolchainLower.get_os().as_deref(),
             )
         })
     }

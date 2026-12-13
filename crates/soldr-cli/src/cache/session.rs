@@ -107,7 +107,7 @@ pub(crate) async fn run_session_start_command(
     // setup-soldr can call session-start repeatedly without spawning
     // orphan sessions.
     if id.is_none() {
-        if let Ok(existing) = std::env::var(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR) {
+        if let Ok(existing) = crate::core::EnvKey::ZccacheSessionId.var() {
             let trimmed = existing.trim();
             if !trimmed.is_empty() {
                 validate_session_id(trimmed)?;
@@ -423,7 +423,8 @@ pub(crate) fn run_session_end_command(
     json: bool,
 ) -> Result<(), SoldrError> {
     let session_id = match id.or_else(|| {
-        std::env::var(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR)
+        crate::core::EnvKey::ZccacheSessionId
+            .var()
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -556,7 +557,8 @@ pub(crate) async fn run_cache_shutdown_command(
     };
     let mut failure = None;
 
-    let env_session_id = std::env::var(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR)
+    let env_session_id = crate::core::EnvKey::ZccacheSessionId
+        .var()
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());

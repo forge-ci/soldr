@@ -8,6 +8,7 @@
 
 use crate::cargo_front_door;
 use crate::cargo_front_door::porcelain_lint::{self, LintLog, StepOutcome};
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::current_soldr_binary;
 use std::path::{Path, PathBuf};
@@ -84,14 +85,15 @@ pub(crate) fn resolve_tool(tool: &str, root: &Path) -> Option<PathBuf> {
     }
     let suffixes: Vec<String> = std::iter::once(String::new())
         .chain(
-            std::env::var("PATHEXT")
+            crate::core::EnvKey::Pathext
+                .var()
                 .unwrap_or_default()
                 .split(';')
                 .filter(|ext| !ext.is_empty())
                 .map(str::to_lowercase),
         )
         .collect();
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     std::env::split_paths(&path).find_map(|dir| {
         suffixes.iter().find_map(|suffix| {
             let candidate = dir.join(format!("{tool}{suffix}"));
@@ -113,7 +115,7 @@ pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
     let mut command = Command::new(&extra.program);
     command.args(&extra.args).current_dir(&extra.cwd);
     // Repository lint extras may delegate their Cargo work through Soldr.
-    command.env(crate::reentrancy_guard::LINT_EXTRA_EDGE, "1");
+    command.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
     command
 }
 
@@ -292,14 +294,14 @@ pub(crate) fn cargo_step_command(
     }
     command.arg("cargo").args(args);
     cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-    command.env(cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV, "1");
+    command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
     porcelain_lint::scrub_child_env(&mut command);
     // soldr#4537: never let an ambient/inherited Dylint scope hijack non-Dylint
     // lint steps (`fmt`, `clippy`) onto nightly.
     if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
-        command.env_remove(crate::dylint_toolchain::TOOLCHAIN_ENV_VAR);
-        command.env_remove(crate::dylint_toolchain::PREPARED_IDENTITY_ENV_VAR);
-        command.env_remove(crate::dylint_toolchain::CACHE_IDENTITY_ENV_VAR);
+        command.env_remove_key(crate::core::EnvKey::SoldrDylintToolchain);
+        command.env_remove_key(crate::core::EnvKey::SoldrDylintPreparedIdentity);
+        command.env_remove_key(crate::core::EnvKey::SoldrDylintCacheIdentity);
     }
     command
 }

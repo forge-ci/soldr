@@ -243,7 +243,8 @@ impl AdmissionInputs {
         Self {
             // An empty value is "unset" to Nextest too; anything else is the
             // operator's and is frozen verbatim.
-            explicit: std::env::var(NEXTEST_TEST_THREADS_ENV)
+            explicit: crate::core::EnvKey::NextestTestThreads
+                .var()
                 .ok()
                 .filter(|value| !value.is_empty()),
             logical_cpus: logical_cpus.max(1),

@@ -314,7 +314,8 @@ pub(crate) fn still_soldr_process(pid: u32, expected_role: Role) -> bool {
 pub(crate) const BROKER_PURGE_COMMAND: &str = "soldr broker purge";
 
 fn toast_interval() -> Duration {
-    std::env::var(TOAST_INTERVAL_ENV)
+    crate::core::EnvKey::SoldrBrokerLeakToastIntervalSecs
+        .var()
         .ok()
         .and_then(|value| value.parse().ok())
         .map_or(DEFAULT_TOAST_INTERVAL, Duration::from_secs)
@@ -325,7 +326,7 @@ fn toast_interval() -> Duration {
 /// machine-parsed output mode.
 fn toast_wanted(raw_args: &[String]) -> bool {
     use std::io::IsTerminal;
-    match std::env::var(TOAST_ENV).as_deref() {
+    match crate::core::EnvKey::SoldrBrokerLeakToast.var().as_deref() {
         Ok("0") => return false,
         Ok("always") => {}
         _ if !std::io::stderr().is_terminal() => return false,

@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use serde_json::Value;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -25,12 +26,12 @@ fn roots_json(home: &Path, cache_root: &Path, temp: &Path, purge: bool) -> Value
     let mut command = isolated_soldr_command();
     command
         .args(["gc", "roots", "--json"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("TMPDIR", temp)
-        .env("TEMP", temp)
-        .env("TMP", temp);
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Tmpdir, temp)
+        .env_key(soldr_cli::core::EnvKey::Temp, temp)
+        .env_key(soldr_cli::core::EnvKey::Tmp, temp);
     if purge {
         command.arg("--purge");
     }

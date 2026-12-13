@@ -12,10 +12,12 @@ pub(crate) const CACHE_SIZE_PERCENT_ENV: &str = "ZCCACHE_CACHE_SIZE_PERCENT";
 pub(super) fn disk_cache_limits_from_env(
     config_max_bytes: Option<u64>,
 ) -> Result<(DiskCacheLimits, EmbeddedDiskPolicy), EmbeddedServiceError> {
-    let bytes_raw = std::env::var(CACHE_SIZE_BYTES_ENV)
+    let bytes_raw = soldr_core::core::EnvKey::ZccacheCacheSizeBytes
+        .var()
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let percent_raw = std::env::var(CACHE_SIZE_PERCENT_ENV)
+    let percent_raw = soldr_core::core::EnvKey::ZccacheCacheSizePercent
+        .var()
         .ok()
         .filter(|value| !value.trim().is_empty());
     if bytes_raw.is_none() && percent_raw.is_none() {

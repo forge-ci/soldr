@@ -141,7 +141,8 @@ pub struct LiveTracker {
 
 impl LiveTracker {
     pub fn new(root: &Path, slot_limit: Option<u32>) -> Arc<Self> {
-        let env_path = std::env::var_os(LIVE_SNAPSHOT_ENV)
+        let env_path = soldr_core::core::EnvKey::SoldrAttestationLiveSnapshot
+            .get_os()
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         let world_readable = env_path.is_some();

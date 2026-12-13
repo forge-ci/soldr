@@ -31,6 +31,7 @@
 //! target, so the bundled executable has the same glibc floor as the
 //! extension the wheel tag describes. Otherwise both are native host builds.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::core::SoldrError;
@@ -173,7 +174,10 @@ fn stage_args(script: &Path, wheel: &Path, soldr: &Path, request: &BundleRequest
 
 fn python_candidates() -> Vec<std::ffi::OsString> {
     let mut candidates = Vec::new();
-    if let Some(explicit) = std::env::var_os("PYO3_PYTHON").filter(|value| !value.is_empty()) {
+    if let Some(explicit) = crate::core::EnvKey::Pyo3Python
+        .get_os()
+        .filter(|value| !value.is_empty())
+    {
         candidates.push(explicit);
     }
     candidates.push("python3".into());
@@ -212,7 +216,7 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         let status = crate::platform::wait::status_for(
             std::process::Command::new(&python)
                 .args(&args)
-                .env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1"),
+                .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1"),
             crate::platform::wait::LONG_CHILD,
         );
         match status {

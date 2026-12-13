@@ -188,8 +188,8 @@ fn captured_manager_lookup_can_wait_past_the_short_command_silence_budget() {
     let _lock = crate::test_util::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let prior = std::env::var_os(super::super::COMMAND_OUTPUT_TIMEOUT_ENV_VAR);
-    std::env::set_var(super::super::COMMAND_OUTPUT_TIMEOUT_ENV_VAR, "1");
+    let prior = crate::core::EnvKey::SoldrCommandOutputTimeoutSecs.get_os();
+    crate::core::EnvKey::SoldrCommandOutputTimeoutSecs.set_var("1");
     let mut command = delayed_path_command();
     let started = Instant::now();
     let output = run_installer_command_output(
@@ -200,8 +200,8 @@ fn captured_manager_lookup_can_wait_past_the_short_command_silence_budget() {
     )
     .expect("installer watchdog must not apply the generic one-second silence budget");
     match prior {
-        Some(value) => std::env::set_var(super::super::COMMAND_OUTPUT_TIMEOUT_ENV_VAR, value),
-        None => std::env::remove_var(super::super::COMMAND_OUTPUT_TIMEOUT_ENV_VAR),
+        Some(value) => crate::core::EnvKey::SoldrCommandOutputTimeoutSecs.set_var(value),
+        None => crate::core::EnvKey::SoldrCommandOutputTimeoutSecs.remove_var(),
     }
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -356,10 +356,10 @@ fn shared_safety_ceiling_applies_without_an_explicit_operation_limit() {
     let _lock = crate::test_util::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let previous_shared = std::env::var_os(INSTALLER_SAFETY_TIMEOUT_ENV_VAR);
+    let previous_shared = crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.get_os();
     let previous_explicit = std::env::var_os(TEST_EXPLICIT_CEILING_ENV_VAR);
     unsafe {
-        std::env::set_var(INSTALLER_SAFETY_TIMEOUT_ENV_VAR, "123");
+        crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var("123");
         std::env::remove_var(TEST_EXPLICIT_CEILING_ENV_VAR);
     }
     assert_eq!(
@@ -368,8 +368,8 @@ fn shared_safety_ceiling_applies_without_an_explicit_operation_limit() {
     );
     unsafe {
         match previous_shared {
-            Some(value) => std::env::set_var(INSTALLER_SAFETY_TIMEOUT_ENV_VAR, value),
-            None => std::env::remove_var(INSTALLER_SAFETY_TIMEOUT_ENV_VAR),
+            Some(value) => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var(value),
+            None => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.remove_var(),
         }
         match previous_explicit {
             Some(value) => std::env::set_var(TEST_EXPLICIT_CEILING_ENV_VAR, value),

@@ -46,12 +46,12 @@ impl ToolchainEnv {
     #[must_use]
     pub fn from_process() -> Self {
         Self {
-            rustup_home: std::env::var_os(RUSTUP_HOME_ENV_VAR),
-            cargo_home: std::env::var_os(CARGO_HOME_ENV_VAR),
-            rustup_toolchain: std::env::var_os(RUSTUP_TOOLCHAIN_ENV_VAR),
-            dist_server: std::env::var_os(RUSTUP_DIST_SERVER_ENV_VAR),
-            update_root: std::env::var_os(RUSTUP_UPDATE_ROOT_ENV_VAR),
-            lower: std::env::var_os(SOLDR_TOOLCHAIN_LOWER_ENV_VAR),
+            rustup_home: crate::core::EnvKey::RustupHome.get_os(),
+            cargo_home: crate::core::EnvKey::CargoHome.get_os(),
+            rustup_toolchain: crate::core::EnvKey::RustupToolchain.get_os(),
+            dist_server: crate::core::EnvKey::RustupDistServer.get_os(),
+            update_root: crate::core::EnvKey::RustupUpdateRoot.get_os(),
+            lower: crate::core::EnvKey::SoldrToolchainLower.get_os(),
         }
     }
 

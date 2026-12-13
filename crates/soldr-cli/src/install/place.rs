@@ -79,7 +79,7 @@ pub(crate) fn place_binary(
 
 /// True when `install_root` is a component of the current `PATH`.
 fn install_root_on_path(install_root: &Path) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = crate::core::EnvKey::Path.get_os() else {
         return false;
     };
     std::env::split_paths(&path).any(|p| paths_equal(&p, install_root))

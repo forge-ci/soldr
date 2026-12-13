@@ -7,6 +7,7 @@
 //! process harness (no Docker required).
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -20,7 +21,9 @@ fn broker_spawn_log(home: &Path) -> String {
 }
 
 fn isolate_home(command: &mut Command, home: &Path) {
-    command.env("HOME", home).env("USERPROFILE", home);
+    command
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home);
 }
 
 fn count_substr(text: &str, needle: &str) -> usize {
@@ -189,7 +192,7 @@ fn front_door_cold_start_spawns_exactly_one_broker() {
     isolate_home(&mut first, &home);
     let mut first_child = first
         .arg("status")
-        .env("SOLDR_CACHE_DIR", &root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -219,7 +222,7 @@ fn front_door_cold_start_spawns_exactly_one_broker() {
     isolate_home(&mut second, &home);
     let mut second_child = second
         .arg("status")
-        .env("SOLDR_CACHE_DIR", &root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

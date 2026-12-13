@@ -6,6 +6,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -30,7 +31,9 @@ fn active_defender_pwsh_path(soldr_home: &Path) -> std::ffi::OsString {
         "@echo off\r\necho {\"AntivirusEnabled\":true,\"RealTimeProtectionEnabled\":true}\r\n",
     )
     .expect("write responsive PowerShell status fixture");
-    let inherited_path = std::env::var_os("PATH").expect("PATH must be set");
+    let inherited_path = soldr_cli::core::EnvKey::Path
+        .get_os()
+        .expect("PATH must be set");
     std::env::join_paths(std::iter::once(fake_tools).chain(std::env::split_paths(&inherited_path)))
         .expect("prepend responsive fake PowerShell to PATH")
 }
@@ -41,14 +44,14 @@ fn optimize_dry_run_json_runs_end_to_end_on_current_platform() {
     let output = Command::new(common::soldr_bin())
         .args(["optimize", "--dry-run", "--json"])
         .current_dir(&soldr_home)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
         // Make sure we never trip CI detection accidentally.
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr optimize --dry-run --json");
 
@@ -87,8 +90,8 @@ fn optimize_ci_auto_skip_emits_skip_message() {
     let output = Command::new(common::soldr_bin())
         .args(["optimize", "--json"])
         .current_dir(&soldr_home)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env("GITHUB_ACTIONS", "true")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::GithubActions, "true")
         .output()
         .expect("failed to run soldr optimize --json under GITHUB_ACTIONS");
 
@@ -126,12 +129,12 @@ fn optimize_project_scope_errors_when_no_cargo_toml() {
     let output = Command::new(common::soldr_bin())
         .args(["optimize", "--scope", "project", "--dry-run", "--json"])
         .current_dir(&workspace)
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr optimize --scope project");
 
@@ -173,17 +176,20 @@ fn optimize_invokes_add_mppreference_with_admin_seam() {
     let output = Command::new(common::soldr_bin())
         .args(["optimize", "--scope", "all", "--json"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env("SOLDR_TEST_ASSUME_ADMIN", "1")
-        .env("SOLDR_TEST_DEFENDER_LOG", &defender_log)
-        .env("SOLDR_TEST_DEFENDER_EXISTING", &existing_excl)
-        .env("PATH", path)
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestAssumeAdmin, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDefenderLog, &defender_log)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestDefenderExisting,
+            &existing_excl,
+        )
+        .env_key(soldr_cli::core::EnvKey::Path, path)
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr optimize under test seam");
 
@@ -275,17 +281,20 @@ fn optimize_undo_only_removes_managed_paths() {
     let output = Command::new(common::soldr_bin())
         .args(["optimize", "--undo", "--scope", "global", "--json"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env("SOLDR_TEST_ASSUME_ADMIN", "1")
-        .env("SOLDR_TEST_DEFENDER_LOG", &defender_log)
-        .env("SOLDR_TEST_DEFENDER_EXISTING", &existing_path)
-        .env("PATH", path)
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestAssumeAdmin, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDefenderLog, &defender_log)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestDefenderExisting,
+            &existing_path,
+        )
+        .env_key(soldr_cli::core::EnvKey::Path, path)
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr optimize --undo");
 
@@ -321,14 +330,14 @@ fn defender_exclusions_check_returns_dry_run_json() {
     let output = Command::new(common::soldr_bin())
         .args(["defender-exclusions", "check", "--json"])
         .current_dir(&soldr_home)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
         // Inject a Cargo.toml so the `all` scope's project leg resolves.
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr defender-exclusions check --json");
 
@@ -382,7 +391,9 @@ fn defender_exclusions_check_skips_a_blocking_status_probe_in_a_real_project() {
         ),
     )
     .expect("write blocking status probe");
-    let inherited_path = std::env::var_os("PATH").expect("PATH must be set");
+    let inherited_path = soldr_cli::core::EnvKey::Path
+        .get_os()
+        .expect("PATH must be set");
     let path = std::env::join_paths(
         std::iter::once(fake_tools).chain(std::env::split_paths(&inherited_path)),
     )
@@ -391,14 +402,14 @@ fn defender_exclusions_check_skips_a_blocking_status_probe_in_a_real_project() {
     let output = Command::new(common::soldr_bin())
         .args(["defender-exclusions", "check", "--json"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env("PATH", path)
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::Path, path)
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("run defender-exclusions check against blocking status probe");
 
@@ -434,8 +445,8 @@ fn defender_exclusions_remove_maps_to_undo() {
     let output = Command::new(common::soldr_bin())
         .args(["defender-exclusions", "remove", "--json"])
         .current_dir(&soldr_home)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env("GITHUB_ACTIONS", "true")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_key(soldr_cli::core::EnvKey::GithubActions, "true")
         .output()
         .expect("failed to run soldr defender-exclusions remove --json");
 
@@ -458,13 +469,13 @@ fn defender_exclusions_add_dry_run_does_not_invoke_powershell() {
     let output = Command::new(common::soldr_bin())
         .args(["defender-exclusions", "add", "--dry-run", "--json"])
         .current_dir(&soldr_home)
-        .env("SOLDR_CACHE_DIR", &soldr_home)
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("CI")
-        .env_remove("BUILDKITE")
-        .env_remove("CIRCLECI")
-        .env_remove("TRAVIS")
-        .env_remove("JENKINS_URL")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_home)
+        .env_remove_key(soldr_cli::core::EnvKey::GithubActions)
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
+        .env_remove_key(soldr_cli::core::EnvKey::Buildkite)
+        .env_remove_key(soldr_cli::core::EnvKey::Circleci)
+        .env_remove_key(soldr_cli::core::EnvKey::Travis)
+        .env_remove_key(soldr_cli::core::EnvKey::JenkinsUrl)
         .output()
         .expect("failed to run soldr defender-exclusions add --dry-run --json");
 

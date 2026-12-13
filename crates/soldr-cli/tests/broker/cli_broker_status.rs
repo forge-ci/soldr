@@ -3,6 +3,7 @@
 //! bound it prints a clean "not running" line and exits 0 so scripts can probe
 //! without starting anything.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -20,8 +21,8 @@ fn spawn_broker(home: &Path) -> TrackedChild {
     let mut command = common::isolated_soldr_command();
     command
         .args(["broker", "serve"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null());
     common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr broker serve")
 }
@@ -30,8 +31,8 @@ fn spawn_broker(home: &Path) -> TrackedChild {
 fn run_status(home: &Path) -> (String, i32) {
     let out = common::isolated_soldr_command()
         .args(["broker", "status"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null())
         .output()
         .expect("run soldr broker status");

@@ -1,6 +1,7 @@
 //! Explain-plan coverage for canonical selection, without compiling fixtures.
 use crate::common::*;
 use serde_json::{json, Value};
+use soldr_cli::core::CommandEnvExt as _;
 
 fn plan(selection: &str) -> Value {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
@@ -28,17 +29,23 @@ fn plan(selection: &str) -> Value {
     let output = isolated_soldr_command()
         .current_dir(dir.path())
         .args(["ci-test", "--explain-plan", "--format", "json"])
-        .env("SOLDR_DYLINT_CONFIGURED_TOOLCHAIN", &channel)
-        .env("SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE", "1.89.0-nightly")
-        .env(
-            "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH",
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredToolchain,
+            &channel,
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcRelease,
+            "1.89.0-nightly",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintConfiguredRustcCommitHash,
             "0123456789abcdef0123456789abcdef01234567",
         )
-        .env(
-            "SOLDR_DYLINT_PREPARED_IDENTITY",
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity,
             format!("{channel}|1.89.0-nightly|0123456789abcdef0123456789abcdef01234567"),
         )
-        .env("NEXTEST_TEST_THREADS", "4")
+        .env_key(soldr_cli::core::EnvKey::NextestTestThreads, "4")
         .output()
         .unwrap();
     assert!(

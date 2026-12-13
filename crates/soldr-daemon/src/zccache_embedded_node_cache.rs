@@ -9,12 +9,11 @@ use crate::cache_lib::{
     forge_node_zccache_dir, path_safety::validate_owned_directory, validate_forge_node_zccache_dir,
 };
 use crate::core::SoldrPaths;
-use crate::daemon::lifecycle::SOLDR_FORGE_NODE_CACHE_DIR_ENV;
 use std::io;
 use std::path::{Path, PathBuf};
 
 fn node_cache_mount() -> Option<PathBuf> {
-    match std::env::var_os(SOLDR_FORGE_NODE_CACHE_DIR_ENV) {
+    match soldr_core::core::EnvKey::SoldrForgeNodeCacheDir.get_os() {
         Some(mount) => validate_forge_node_zccache_dir(Path::new(&mount)),
         None => forge_node_zccache_dir(),
     }
@@ -75,7 +74,7 @@ pub(super) fn prepare_root(
         return Ok(root);
     };
 
-    let lineage = std::env::var(adopt::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR).ok();
+    let lineage = soldr_core::core::EnvKey::SoldrDaemonImageSource.var().ok();
     prepare_root_in_mount(&mount, identity, lineage.as_deref())
 }
 

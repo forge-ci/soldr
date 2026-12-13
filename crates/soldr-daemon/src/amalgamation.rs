@@ -128,9 +128,15 @@ impl ExclusivePolicy {
             .ok()
             .and_then(|cfg| cfg.jobs.exclusive_below_available_gib);
         Self {
-            enabled: exclusive_gate_enabled(std::env::var(EXCLUSIVE_GATE_ENV_VAR).ok().as_deref()),
+            enabled: exclusive_gate_enabled(
+                soldr_core::core::EnvKey::SoldrExclusiveGate
+                    .var()
+                    .ok()
+                    .as_deref(),
+            ),
             below_available_bytes: exclusive_threshold_bytes(
-                std::env::var(EXCLUSIVE_BELOW_AVAILABLE_GIB_ENV_VAR)
+                soldr_core::core::EnvKey::SoldrExclusiveBelowAvailableGib
+                    .var()
                     .ok()
                     .as_deref(),
                 config_gib,
@@ -326,7 +332,8 @@ fn soldr_rust_crate_requires_exclusive_access_with(
 }
 
 fn heavy_test_link_threshold() -> u64 {
-    std::env::var(HEAVY_TEST_LINK_BYTES_ENV)
+    soldr_core::core::EnvKey::SoldrHeavyTestLinkBytes
+        .var()
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|bytes| *bytes > 0)

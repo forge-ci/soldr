@@ -82,10 +82,10 @@ pub(crate) const SHIM_ARGV0_ENV: &str = "SOLDR_ARGV0_SHIM";
 /// The variable is removed on the way through: it describes *this* process's
 /// invocation, and a child that inherited it would misidentify itself.
 pub(crate) fn apply_shim_argv0_override(raw_args: Vec<String>) -> Vec<String> {
-    let Some(shim_path) = env::var_os(SHIM_ARGV0_ENV) else {
+    let Some(shim_path) = crate::core::EnvKey::SoldrArgv0Shim.get_os() else {
         return raw_args;
     };
-    env::remove_var(SHIM_ARGV0_ENV);
+    crate::core::EnvKey::SoldrArgv0Shim.remove_var();
     let Some(shim_path) = shim_path.to_str().filter(|value| !value.is_empty()) else {
         return raw_args;
     };
@@ -112,14 +112,14 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             let forwarded = &raw_args[1..];
             if tool == "cargo"
                 && is_dylint_package_metadata_probe(forwarded)
-                && env::var_os("SOLDR_PORCELAIN").is_none()
+                && crate::core::EnvKey::SoldrPorcelain.get_os().is_none()
                 && crate::dylint_toolchain::prepared_scope_is_inherited()
             {
                 // Dylint asks each lint package for its metadata before building.
                 // The parent has prepared the nightly and this probe cannot compile.
                 // Forward the probe before the CLI runtime starts.
-                env::remove_var("MAKEFLAGS");
-                env::remove_var("CARGO_MAKEFLAGS");
+                crate::core::EnvKey::Makeflags.remove_var();
+                crate::core::EnvKey::CargoMakeflags.remove_var();
                 let code = crate::toolchain::run_toolchain_passthrough(tool, forwarded)
                     .unwrap_or_else(|error| {
                         eprintln!("soldr: {error}");
@@ -237,7 +237,7 @@ fn strip_self_from_path(argv0: &str) {
     let Some(shim_dir) = current_shim_dir(argv0) else {
         return;
     };
-    let Some(existing) = env::var_os("PATH") else {
+    let Some(existing) = crate::core::EnvKey::Path.get_os() else {
         return;
     };
     let separator =
@@ -248,7 +248,7 @@ fn strip_self_from_path(argv0: &str) {
         };
     let existing = existing.to_string_lossy();
     let new_path = filter_path(&existing, &shim_dir, separator);
-    env::set_var("PATH", new_path);
+    crate::core::EnvKey::Path.set_var(new_path);
 }
 
 /// Which directory to drop from `PATH` — the one the *shim* lives in.
@@ -410,7 +410,7 @@ fn argv_has_msvc_target(args: &[OsString]) -> bool {
 }
 
 fn locate_in_path(binary: &str, strip_self: bool) -> Option<PathBuf> {
-    let original_path = env::var_os("PATH").unwrap_or_default();
+    let original_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let strip_dir = if strip_self {
         env::current_exe()
             .ok()
@@ -490,7 +490,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self {
                 _lock: lock,
-                original: env::var_os("PATH"),
+                original: crate::core::EnvKey::Path.get_os(),
             }
         }
     }
@@ -498,8 +498,8 @@ mod tests {
     impl Drop for PathEnvGuard {
         fn drop(&mut self) {
             match self.original.take() {
-                Some(path) => env::set_var("PATH", path),
-                None => env::remove_var("PATH"),
+                Some(path) => crate::core::EnvKey::Path.set_var(path),
+                None => crate::core::EnvKey::Path.remove_var(),
             }
         }
     }
@@ -519,14 +519,14 @@ mod tests {
             let lock = crate::TEST_PROCESS_ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            env::set_var(SHIM_ARGV0_ENV, value);
+            crate::core::EnvKey::SoldrArgv0Shim.set_var(value);
             Self { _lock: lock }
         }
     }
 
     impl Drop for ShimEnvGuard {
         fn drop(&mut self) {
-            env::remove_var(SHIM_ARGV0_ENV);
+            crate::core::EnvKey::SoldrArgv0Shim.remove_var();
         }
     }
 
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(restored[1], "/toolchains/1.94.1/bin/rustc");
 
         // And the variable does not survive into any child process.
-        assert!(env::var_os(SHIM_ARGV0_ENV).is_none());
+        assert!(crate::core::EnvKey::SoldrArgv0Shim.get_os().is_none());
     }
 
     #[test]
@@ -581,7 +581,7 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        env::remove_var(SHIM_ARGV0_ENV);
+        crate::core::EnvKey::SoldrArgv0Shim.remove_var();
         // A hardlinked shim -- the overwhelmingly common case -- must be
         // untouched, including argv[0].
         let hardlink = args(&["/wheel/shims/cargo", "build", "--release"]);
@@ -624,11 +624,11 @@ mod tests {
         } else {
             ':'
         };
-        env::set_var("PATH", format!("{shim_dir}{separator}{other}"));
+        crate::core::EnvKey::Path.set_var(format!("{shim_dir}{separator}{other}"));
 
         strip_self_from_path(&format!("{shim_dir}{}rustc", std::path::MAIN_SEPARATOR));
 
-        let path = env::var("PATH").unwrap();
+        let path = crate::core::EnvKey::Path.var().unwrap();
         assert!(
             !path.split(separator).any(|entry| entry == shim_dir),
             "{path}"

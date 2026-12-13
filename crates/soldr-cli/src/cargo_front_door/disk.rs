@@ -42,7 +42,7 @@ pub(crate) fn low_disk_warning_for_free_bytes(free_bytes: u64, use_color: bool) 
 }
 
 pub(crate) fn available_space(path: &std::path::Path) -> std::io::Result<u64> {
-    if let Some(raw) = std::env::var_os(TEST_FREE_DISK_BYTES_ENV_VAR) {
+    if let Some(raw) = crate::core::EnvKey::SoldrTestFreeDiskBytes.get_os() {
         let raw = raw.to_string_lossy();
         if raw.eq_ignore_ascii_case("error") {
             return Err(std::io::Error::other("test disk-space failure"));

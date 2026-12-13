@@ -65,7 +65,8 @@ impl WrapperProfile {
     /// when the env var is set, so the disabled path adds at most
     /// one cheap branch + one `var_os` syscall.
     pub fn new() -> Self {
-        let enabled = std::env::var_os(SOLDR_PROFILE_STARTUP_ENV_VAR)
+        let enabled = crate::core::EnvKey::SoldrProfileStartup
+            .get_os()
             .map(|v| !v.is_empty())
             .unwrap_or(false);
         Self {
@@ -178,7 +179,8 @@ const METADATA_EMIT_MARKER: &[u8] = b"\"emit\":\"metadata\"";
 
 /// True iff `SOLDR_PROFILE_STARTUP` is set non-empty in this process.
 pub fn profiling_enabled() -> bool {
-    std::env::var_os(SOLDR_PROFILE_STARTUP_ENV_VAR)
+    crate::core::EnvKey::SoldrProfileStartup
+        .get_os()
         .map(|v| !v.is_empty())
         .unwrap_or(false)
 }

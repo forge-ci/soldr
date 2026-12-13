@@ -79,7 +79,7 @@ pub(crate) fn ensure_network_allowed(what: &str) -> Result<(), SoldrError> {
     if let Some(override_val) = TEST_OVERRIDE.with(|slot| slot.borrow().clone()) {
         return ensure_network_allowed_with(override_val.as_deref(), what);
     }
-    let env_val = std::env::var_os(NO_NETWORK_ENV_VAR);
+    let env_val = soldr_core::core::EnvKey::SoldrTestNoNetwork.get_os();
     let env_str = env_val.as_ref().map(|value| value.to_string_lossy());
     ensure_network_allowed_with(env_str.as_deref(), what)
 }

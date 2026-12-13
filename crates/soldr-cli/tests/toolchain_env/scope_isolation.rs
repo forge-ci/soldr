@@ -12,6 +12,7 @@
 //! `soldr-platform` fact check, never `#[cfg(unix)]` (soldr#3284).
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -149,19 +150,22 @@ impl Fixture {
         command
             .args(args)
             .current_dir(&self.workspace)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("SOLDR_CACHE_DIR", &self.base)
-            .env("SOLDR_SCOPE", scope)
-            .env("SOLDR_TOOLCHAIN_LOWER", &self.lower)
-            .env("SOLDR_REAL_CARGO", &self.cargo)
-            .env("SOLDR_REAL_RUSTC", &self.rustc)
-            .env("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "1")
-            .env("PATH", isolated_test_path())
-            .env_remove("CARGO_HOME")
-            .env_remove("RUSTUP_HOME")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("SOLDR_TEST_RUSTUP_BIN");
+            .env_key(soldr_cli::core::EnvKey::Home, &self.home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.base)
+            .env_key(soldr_cli::core::EnvKey::SoldrScope, scope)
+            .env_key(soldr_cli::core::EnvKey::SoldrToolchainLower, &self.lower)
+            .env_key(soldr_cli::core::EnvKey::SoldrRealCargo, &self.cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrRealRustc, &self.rustc)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall,
+                "1",
+            )
+            .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
+            .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupHome)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin);
         command
     }
 }
@@ -382,13 +386,13 @@ fn lower_hit_makes_zero_network_attempts() {
     ] {
         let output = fixture
             .soldr_command("scope-a", args)
-            .env("HTTP_PROXY", &proxy)
-            .env("HTTPS_PROXY", &proxy)
-            .env("ALL_PROXY", &proxy)
+            .env_key(soldr_cli::core::EnvKey::HttpProxy, &proxy)
+            .env_key(soldr_cli::core::EnvKey::HttpsProxy, &proxy)
+            .env_key(soldr_cli::core::EnvKey::AllProxy, &proxy)
             .env("http_proxy", &proxy)
             .env("https_proxy", &proxy)
             .env("all_proxy", &proxy)
-            .env_remove("NO_PROXY")
+            .env_remove_key(soldr_cli::core::EnvKey::NoProxy)
             .env_remove("no_proxy")
             .output()
             .expect("run soldr");
@@ -527,19 +531,19 @@ fn build_and_prepare_with_complete_lower_make_zero_network_attempts() {
     for args in [&["toolchain", "prepare"][..], &build_args[..]] {
         let output = fixture
             .soldr_command("scope-offline", args)
-            .env("SOLDR_TOOLCHAIN_ORIGIN", &origin)
-            .env("HTTP_PROXY", &origin)
-            .env("HTTPS_PROXY", &origin)
-            .env("ALL_PROXY", &origin)
+            .env_key(soldr_cli::core::EnvKey::SoldrToolchainOrigin, &origin)
+            .env_key(soldr_cli::core::EnvKey::HttpProxy, &origin)
+            .env_key(soldr_cli::core::EnvKey::HttpsProxy, &origin)
+            .env_key(soldr_cli::core::EnvKey::AllProxy, &origin)
             .env("http_proxy", &origin)
             .env("https_proxy", &origin)
             .env("all_proxy", &origin)
-            .env_remove("CMAKE")
-            .env_remove("CMAKE_GENERATOR")
-            .env_remove("SOLDR_USE_SYSTEM_CMAKE")
-            .env_remove("SOLDR_LLVM_DIR")
-            .env_remove("SOLDR_LINKER")
-            .env_remove("NO_PROXY")
+            .env_remove_key(soldr_cli::core::EnvKey::Cmake)
+            .env_remove_key(soldr_cli::core::EnvKey::CmakeGenerator)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrUseSystemCmake)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrLlvmDir)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
+            .env_remove_key(soldr_cli::core::EnvKey::NoProxy)
             .env_remove("no_proxy")
             .output()
             .expect("run soldr");

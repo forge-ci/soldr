@@ -77,7 +77,7 @@ pub struct PathAction {
 /// hosts answer `false` because the callers gate the Windows-only
 /// optimize path. The test seam stays here, in the caller.
 pub fn is_admin() -> bool {
-    if std::env::var_os(SOLDR_TEST_ASSUME_ADMIN_ENV).is_some() {
+    if crate::core::EnvKey::SoldrTestAssumeAdmin.get_os().is_some() {
         return true;
     }
     crate::platform::host::user::is_elevated()
@@ -97,7 +97,7 @@ pub fn find_powershell() -> Option<PathBuf> {
 fn which_on_path(tool: &str) -> Option<PathBuf> {
     // The platform owns PATH/PATHEXT candidate generation; this
     // resolves the same way on every host.
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     crate::platform::executable::search::find_on_path(tool, &path)
 }
 
@@ -110,7 +110,9 @@ pub fn apply_exclusions(
     plan: &[PathAction],
     existing_exclusions: &[String],
 ) -> Vec<PathAction> {
-    let test_log_path = std::env::var_os(SOLDR_TEST_DEFENDER_LOG_ENV).map(PathBuf::from);
+    let test_log_path = crate::core::EnvKey::SoldrTestDefenderLog
+        .get_os()
+        .map(PathBuf::from);
     plan.iter()
         .map(|action| {
             let mut out = action.clone();
@@ -223,7 +225,7 @@ impl WriteAllStr for std::fs::File {
 /// Read the current Defender exclusion list. Requires admin in production;
 /// tests can shim the result via `SOLDR_TEST_DEFENDER_EXISTING`.
 pub fn current_exclusion_list(powershell: &Path) -> Vec<String> {
-    if let Some(path) = std::env::var_os(SOLDR_TEST_DEFENDER_EXISTING_ENV) {
+    if let Some(path) = crate::core::EnvKey::SoldrTestDefenderExisting.get_os() {
         return std::fs::read_to_string(&path)
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default();

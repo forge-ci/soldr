@@ -60,7 +60,12 @@ pub fn level_from_env_value(raw: Option<&str>) -> Option<i32> {
 
 /// `SOLDR_ZSTD_LEVEL` from the process environment.
 pub fn env_zstd_level() -> Option<i32> {
-    level_from_env_value(std::env::var(ZSTD_LEVEL_ENV).ok().as_deref())
+    level_from_env_value(
+        soldr_core::core::EnvKey::SoldrZstdLevel
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// An explicit flag wins, then the environment, then `default`.

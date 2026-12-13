@@ -9,6 +9,7 @@
 //! worktree/target consumes those entries.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::unique_temp_dir;
 use serde_json::Value;
@@ -54,9 +55,11 @@ impl FixtureGuard {
         let mut command = common::isolated_soldr_command();
         command
             .args(["daemon", "stop"])
-            .env("SOLDR_CACHE_DIR", &self.cache_dir);
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.cache_dir);
         if let Some(home) = &self.home {
-            command.env("HOME", home).env("USERPROFILE", home);
+            command
+                .env_key(soldr_cli::core::EnvKey::Home, home)
+                .env_key(soldr_cli::core::EnvKey::Userprofile, home);
         }
         command.output().expect("run soldr daemon stop")
     }
@@ -374,10 +377,13 @@ fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, target_dir: &Path) -> St
     command
         .args(["cargo", "check"])
         .current_dir(worktree)
-        .env("SOLDR_CACHE_DIR", cache_dir)
-        .env("CARGO_TARGET_DIR", target_dir)
-        .env("ZCCACHE_STAGING_DIR", staging_dir)
-        .env("ZCCACHE_LOG_FILE", cache_dir.join("zccache-trace.log"));
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_dir)
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir)
+        .env_key(soldr_cli::core::EnvKey::ZccacheStagingDir, staging_dir)
+        .env_key(
+            soldr_cli::core::EnvKey::ZccacheLogFile,
+            cache_dir.join("zccache-trace.log"),
+        );
     let output = command.output().expect("spawn soldr cargo check");
     let rendered = format!(
         "stdout={}; stderr={}",

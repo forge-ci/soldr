@@ -61,7 +61,10 @@ impl Store {
 
     /// `$SOLDR_VERDICT_DIR`, else `<soldr root>/verdicts`.
     pub fn default_location() -> Option<Self> {
-        if let Some(dir) = std::env::var_os(VERDICT_DIR_ENV).filter(|v| !v.is_empty()) {
+        if let Some(dir) = crate::core::EnvKey::SoldrVerdictDir
+            .get_os()
+            .filter(|v| !v.is_empty())
+        {
             return Some(Self::at(dir));
         }
         crate::core::SoldrPaths::new()

@@ -67,7 +67,7 @@ pub fn asset_url_for(py_version: &str, slug: &str) -> String {
 
 /// Return an explicit version override, if one was supplied.
 fn requested_python_version() -> Option<String> {
-    if let Ok(value) = std::env::var(PYTHON_VERSION_ENV_VAR) {
+    if let Ok(value) = soldr_core::core::EnvKey::SoldrPythonVersion.var() {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
@@ -234,17 +234,17 @@ mod tests {
 
     #[test]
     fn requested_python_version_accepts_exact_override_serial() {
-        let prev = std::env::var_os(PYTHON_VERSION_ENV_VAR);
+        let prev = soldr_core::core::EnvKey::SoldrPythonVersion.get_os();
 
-        std::env::remove_var(PYTHON_VERSION_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrPythonVersion.remove_var();
         assert_eq!(requested_python_version(), None);
 
-        std::env::set_var(PYTHON_VERSION_ENV_VAR, "3.13.14");
+        soldr_core::core::EnvKey::SoldrPythonVersion.set_var("3.13.14");
         assert_eq!(requested_python_version().as_deref(), Some("3.13.14"));
 
         match prev {
-            Some(v) => std::env::set_var(PYTHON_VERSION_ENV_VAR, v),
-            None => std::env::remove_var(PYTHON_VERSION_ENV_VAR),
+            Some(v) => soldr_core::core::EnvKey::SoldrPythonVersion.set_var(v),
+            None => soldr_core::core::EnvKey::SoldrPythonVersion.remove_var(),
         }
     }
 

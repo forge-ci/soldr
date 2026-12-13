@@ -189,7 +189,8 @@ fn sha256_file(path: &Path) -> Result<String> {
 }
 
 fn auth_token() -> Option<String> {
-    std::env::var(AUTH_TOKEN_ENV)
+    soldr_core::core::EnvKey::SoldrToolchainAuthToken
+        .var()
         .ok()
         .filter(|v| !v.trim().is_empty())
 }

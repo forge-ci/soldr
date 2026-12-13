@@ -119,7 +119,8 @@ fn windows_listener_pool_size() -> usize {
 /// window. Debug builds only; a release daemon never reads the variable.
 #[cfg(debug_assertions)]
 async fn test_pause_before_serving_control() {
-    let Some(milliseconds) = std::env::var("SOLDR_TEST_DAEMON_SERVE_PAUSE_MS")
+    let Some(milliseconds) = soldr_core::core::EnvKey::SoldrTestDaemonServePauseMs
+        .var()
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)

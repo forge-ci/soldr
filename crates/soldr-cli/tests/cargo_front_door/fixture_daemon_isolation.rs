@@ -2,6 +2,7 @@
 //! and must not outlive it.
 
 use crate::common::{self, isolated_soldr_command, unique_temp_dir, BrokerHomeGuard};
+use soldr_cli::core::CommandEnvExt as _;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -18,11 +19,11 @@ pub(crate) fn start_fixture_broker_daemon(cache_root: &Path, home_root: &Path) -
     );
     let daemon_start = isolated_soldr_command()
         .args(["daemon", "start"])
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root)
-        .env(
-            soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
             &daemon_executable,
         )
         .output()

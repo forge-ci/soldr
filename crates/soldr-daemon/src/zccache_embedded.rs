@@ -661,7 +661,7 @@ fn prepare_embedded_cache_root(
     cache_root: &std::path::Path,
 ) -> Result<(), EmbeddedServiceError> {
     migrate_legacy_cache_root(paths, daemon_identity, cache_root)?;
-    let lineage = std::env::var(adopt::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR).ok();
+    let lineage = soldr_core::core::EnvKey::SoldrDaemonImageSource.var().ok();
     adopt::adopt_sibling_store(paths, cache_root, lineage.as_deref())?;
     std::fs::create_dir_all(cache_root)?;
     adopt::record_lineage(cache_root, lineage.as_deref());

@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,9 +11,9 @@ const REGISTRY_CARGO_HOME_ENV_VAR: &str = "SOLDR_REGISTRY_CARGO_HOME";
 pub(super) fn apply_build_cargo_home(command: &mut Command, start_dir: Option<&Path>) {
     if let Some((home, source)) = build_cargo_home(start_dir) {
         if matches!(source, "host" | "scope" | "managed") {
-            command.env(REGISTRY_CARGO_HOME_ENV_VAR, &home);
+            command.env_key(crate::core::EnvKey::SoldrRegistryCargoHome, &home);
         }
-        command.env(CARGO_HOME_ENV_VAR, home);
+        command.env_key(crate::core::EnvKey::CargoHome, home);
     }
 }
 

@@ -34,8 +34,10 @@ pub fn toolchain_install_forbidden(tripwire: Option<&str>, fake_rustup: Option<&
 
 /// Refuse `action` when it would download a toolchain under test.
 pub fn forbid_toolchain_install_tripwire(action: &str) -> Result<(), SoldrError> {
-    let tripwire = std::env::var(FORBID_TOOLCHAIN_INSTALL_ENV_VAR).ok();
-    let fake_rustup = std::env::var_os(TEST_RUSTUP_BIN_ENV_VAR);
+    let tripwire = crate::core::EnvKey::SoldrTestForbidToolchainInstall
+        .var()
+        .ok();
+    let fake_rustup = crate::core::EnvKey::SoldrTestRustupBin.get_os();
     if toolchain_install_forbidden(tripwire.as_deref(), fake_rustup.as_deref()) {
         return Err(SoldrError::Other(format!(
             "test tripwire: `{action}` would download a Rust toolchain, but \

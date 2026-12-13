@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 /// Locate an executable by name on `PATH`.
 pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    let path_var = soldr_core::core::EnvKey::Path.get_os()?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(name);
         if candidate.is_file() {
@@ -35,7 +35,8 @@ pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
 /// Return Cargo's configured compiler, falling back to a `PATH` lookup for
 /// tests driven directly rather than through Cargo.
 pub(crate) fn rustc_from_env_or_path() -> PathBuf {
-    std::env::var_os("RUSTC")
+    soldr_core::core::EnvKey::Rustc
+        .get_os()
         .map(PathBuf::from)
         .or_else(|| find_on_path("rustc"))
         .unwrap_or_else(|| PathBuf::from("rustc"))

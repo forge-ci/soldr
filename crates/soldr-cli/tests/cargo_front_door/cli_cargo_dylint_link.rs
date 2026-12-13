@@ -23,6 +23,7 @@
 
 use crate::common;
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -116,26 +117,26 @@ fn cargo_clippy_in_configured_lint_crate_gets_managed_dylint_link_on_path() {
         daemon.configure_client(&mut command);
         let output = command
             .args(["cargo", "clippy"])
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_TEST_RUSTC_BIN", &rustc)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
             // Pin PATH: no ambient `dylint-link` may satisfy the lookup
             // (the gate image's ~/.cargo/bin could otherwise), and
             // isolated_test_path's hermetic clang keeps the phase-1
             // automatic-linker probe resolvable (soldr#3578).
-            .env("PATH", isolated_test_path())
+            .env_key(soldr_cli::core::EnvKey::Path, isolated_test_path())
             // No pin in the fixture: opt out of the repo-pin requirement
             // instead of letting rustup resolve anything ambient.
-            .env("SOLDR_ALLOW_UNPINNED", "1")
-            .env("SOLDR_NO_AUTO_COMPONENT", "1")
-            .env_remove("CARGO_HOME")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("SOLDR_LINKER")
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("SOLDR_DYLINT_TOOLCHAIN")
-            .env_remove("SOLDR_FORCE_MANAGED_CARGO_SUBCOMMANDS")
-            .env_remove("SOLDR_TARGET_CACHE_MODE")
-            .env_remove("SOLDR_BUILD_CACHE_MODE")
+            .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrNoAutoComponent, "1")
+            .env_remove_key(soldr_cli::core::EnvKey::CargoHome)
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoBuildTarget)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrDylintToolchain)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrForceManagedCargoSubcommands)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
             .output()
             .expect("failed to run soldr cargo clippy for the dylint-link fixture");
         assert!(

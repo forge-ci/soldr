@@ -139,7 +139,8 @@ fn value_enables(value: &str) -> bool {
 fn clock() -> Option<&'static Mutex<TraceClock>> {
     CLOCK
         .get_or_init(|| {
-            let enabled = std::env::var(STARTUP_TRACE_ENV_VAR)
+            let enabled = crate::core::EnvKey::SoldrStartupTrace
+                .var()
                 .map(|value| value_enables(&value))
                 .unwrap_or(false);
             enabled.then(|| {

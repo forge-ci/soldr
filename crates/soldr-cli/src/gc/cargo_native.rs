@@ -349,7 +349,8 @@ fn resolve_gc_cargo_toolchain(flag: Option<&str>) -> String {
     flag.map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            std::env::var(SOLDR_GC_CARGO_TOOLCHAIN_ENV_VAR)
+            crate::core::EnvKey::SoldrGcCargoToolchain
+                .var()
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())

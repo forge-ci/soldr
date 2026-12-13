@@ -38,7 +38,12 @@ pub enum TrustMode {
 
 impl TrustMode {
     pub fn from_env() -> Self {
-        Self::parse(std::env::var(TRUST_MODE_ENV_VAR).ok().as_deref())
+        Self::parse(
+            soldr_core::core::EnvKey::SoldrTrustMode
+                .var()
+                .ok()
+                .as_deref(),
+        )
     }
 
     /// Parse a raw `SOLDR_TRUST_MODE` value. Pure so it is testable without
@@ -88,7 +93,7 @@ impl PinnedChecksumStore {
     }
 
     pub fn from_env() -> Result<Self, SoldrError> {
-        match std::env::var(CHECKSUMS_FILE_ENV_VAR) {
+        match soldr_core::core::EnvKey::SoldrChecksumsFile.var() {
             Ok(path) if !path.trim().is_empty() => Self::from_file(Path::new(path.trim())),
             _ => Ok(Self::empty()),
         }

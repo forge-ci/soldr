@@ -9,6 +9,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -76,11 +77,11 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
         cache_root,
     );
     cmd.args(args)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root)
-        .env("SOLDR_TEST_DIRECT_DAEMON_CONTROL", "1")
-        .env_remove("RUSTC_WRAPPER");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
     cmd.output().expect("run soldr")
 }
 
@@ -95,9 +96,9 @@ impl DaemonProc {
         let mut cmd =
             common::isolated_daemon::isolated_daemon_command(&soldr_daemon_bin(), cache_root);
         cmd.args(["--foreground", "--idle-timeout-secs", "60"])
-            .env("SOLDR_CACHE_DIR", cache_root)
-            .env("HOME", home_root)
-            .env("USERPROFILE", home_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

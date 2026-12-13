@@ -183,9 +183,10 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     let github_env = dir.path().join("github.env");
     apply_blessed_prep_env(Some(&github_env), &prep, target).expect("export prepared env");
 
-    let process_path = std::env::split_paths(&std::env::var_os("PATH").expect("process PATH"))
-        .next()
-        .expect("first process PATH entry");
+    let process_path =
+        std::env::split_paths(&crate::core::EnvKey::Path.get_os().expect("process PATH"))
+            .next()
+            .expect("first process PATH entry");
     assert_eq!(process_path, managed_bin);
 
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
@@ -214,7 +215,9 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
             .to_string_lossy()
     );
     assert_eq!(
-        std::env::var("SOLDR_GNU_LINUX_SYSROOT").expect("sysroot"),
+        crate::core::EnvKey::SoldrGnuLinuxSysroot
+            .var()
+            .expect("sysroot"),
         sysroot.to_string_lossy()
     );
     // soldr#2309: both spellings of the C++ stdlib pin point at libstdc++ —
@@ -224,7 +227,9 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         "stdc++"
     );
     assert_eq!(
-        std::env::var("CXXSTDLIB").expect("bare stdlib pin on a Linux host"),
+        crate::core::EnvKey::Cxxstdlib
+            .var()
+            .expect("bare stdlib pin on a Linux host"),
         "stdc++"
     );
 
@@ -396,7 +401,9 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
             .to_string_lossy()
     );
     assert_eq!(
-        std::env::var("SOLDR_MUSL_LINUX_SYSROOT").expect("sysroot"),
+        crate::core::EnvKey::SoldrMuslLinuxSysroot
+            .var()
+            .expect("sysroot"),
         sysroot.to_string_lossy()
     );
     // soldr#2309: the C++ stdlib pin is a linux-gnu concern — the musl
@@ -845,7 +852,7 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         Some("1")
     );
     assert!(
-        std::env::var_os("OPENSSL_DIR").is_none(),
+        crate::core::EnvKey::OpensslDir.get_os().is_none(),
         "never an unscoped OPENSSL_DIR"
     );
     assert_caller_pkg_config_path_kept(host, &package);
@@ -864,7 +871,7 @@ fn assert_caller_pkg_config_path_kept(host: &str, package: &std::path::Path) {
         "the managed dir is prepended to the caller's PKG_CONFIG_PATH, never replacing it"
     );
     assert!(
-        std::env::var_os("PKG_CONFIG_LIBDIR").is_none(),
+        crate::core::EnvKey::PkgConfigLibdir.get_os().is_none(),
         "PKG_CONFIG_LIBDIR is left alone"
     );
 }
@@ -926,6 +933,11 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
             assert_eq!(std::env::var(key).unwrap(), value);
         }
     }
-    assert_eq!(std::env::var("CMAKE_SYSROOT").unwrap(), "/caller/sysroot");
-    assert!(std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_none());
+    assert_eq!(
+        crate::core::EnvKey::CmakeSysroot.var().unwrap(),
+        "/caller/sysroot"
+    );
+    assert!(crate::core::EnvKey::CargoEncodedRustflags
+        .get_os()
+        .is_none());
 }

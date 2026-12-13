@@ -1,4 +1,5 @@
 //! Cargo's default build-script package scan must survive archive replay (#3851).
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 
 use soldr_cli::cache_lib::save::{
@@ -22,7 +23,10 @@ fn test_compile(ws: &Path, target: &Path) -> String {
             "--no-run",
             "-vv",
         ])
-        .env("CARGO_LOG", "cargo::core::compiler::fingerprint=info")
+        .env_key(
+            soldr_cli::core::EnvKey::CargoLog,
+            "cargo::core::compiler::fingerprint=info",
+        )
         .output()
         .expect("run fixture through Soldr");
     let log = String::from_utf8_lossy(&output.stderr).into_owned();

@@ -184,11 +184,11 @@ pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
     );
     // soldr's own append order, weakest first. See `crt_linkage_from_merge`.
     let linkage = crt_linkage_from_merge([
-        std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        crate::core::EnvKey::CargoEncodedRustflags.var()
             .unwrap_or_default()
             .replace('\u{1f}', " "),
         std::env::var(&target_key).unwrap_or_default(),
-        std::env::var("RUSTFLAGS").unwrap_or_default(),
+        crate::core::EnvKey::Rustflags.var().unwrap_or_default(),
     ]);
     warn_if_config_crt_is_inert(target_triple);
     linkage

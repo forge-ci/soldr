@@ -90,7 +90,11 @@ pub enum NativeCacheDecision {
 /// Compute the decision for the current process. Pure: only inspects
 /// the env var and the compile-time host platform.
 pub fn native_cache_decision() -> NativeCacheDecision {
-    if env_is_falsy(std::env::var_os(NATIVE_CACHE_ENV_VAR).as_deref()) {
+    if env_is_falsy(
+        soldr_core::core::EnvKey::SoldrNativeCache
+            .get_os()
+            .as_deref(),
+    ) {
         return NativeCacheDecision::UserDisabled;
     }
     // The host decides the injection policy: Windows only reuses an
@@ -120,7 +124,7 @@ fn shim_is_available(shim: &Path) -> bool {
     let Some(basename) = shim.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let Some(path_env) = std::env::var_os("PATH") else {
+    let Some(path_env) = soldr_core::core::EnvKey::Path.get_os() else {
         return false;
     };
     std::env::split_paths(&path_env).any(|dir| {
@@ -288,7 +292,7 @@ fn resolve_compiler_to_abs(name: &str) -> OsString {
         } else {
             &[""]
         };
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = soldr_core::core::EnvKey::Path.get_os() {
         for dir in std::env::split_paths(&path) {
             for ext in exts {
                 let file = if ext.is_empty() {

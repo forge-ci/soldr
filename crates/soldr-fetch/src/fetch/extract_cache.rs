@@ -72,7 +72,10 @@ struct Stats {
 
 /// Resolve the configured extraction root using the caller's default.
 pub fn root(default: PathBuf) -> Option<PathBuf> {
-    match std::env::var_os("SOLDR_EXTRACT_CACHE_DIR").filter(|value| !value.is_empty()) {
+    match soldr_core::core::EnvKey::SoldrExtractCacheDir
+        .get_os()
+        .filter(|value| !value.is_empty())
+    {
         Some(value) if value == "off" || value == "0" => None,
         Some(value) => Some(value.into()),
         None => Some(default),
@@ -84,7 +87,8 @@ pub fn read_through_root() -> Option<PathBuf> {
     if !super::stream_download::download_mirror::store_read_through() {
         return None;
     }
-    std::env::var_os("SOLDR_EXTRACT_CACHE_DIR")
+    soldr_core::core::EnvKey::SoldrExtractCacheDir
+        .get_os()
         .filter(|value| !value.is_empty() && value != "off" && value != "0")
         .map(PathBuf::from)
 }

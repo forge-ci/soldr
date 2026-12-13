@@ -23,6 +23,7 @@
 //! suites' own lifecycle tests.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::ffi::OsString;
 use std::fs;
@@ -65,8 +66,8 @@ fn soldr_command(args: &[&str], cache_root: &Path, home_root: &Path) -> Command 
     for (k, v) in isolated_env(cache_root, home_root) {
         cmd.env(k, v);
     }
-    cmd.env(
-        soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
         common::isolated_daemon::isolated_daemon_executable(
             &common::soldr_daemon_bin(),
             cache_root,

@@ -6,6 +6,7 @@
 //! 3. The crate's `[package.metadata.binstall]` pkg-url ([`binstall`], soldr#3726)
 //! 4. [`quickinstall`] (exact versions, unverified unless pinned, soldr#3700)
 
+use soldr_core::core::CommandEnvExt as _;
 pub mod binstall;
 pub(crate) mod binstall_signing;
 pub(crate) mod binstall_template;
@@ -745,11 +746,13 @@ fn smoke_command(
     let mut command = std::process::Command::new(binary_path);
     match cache_name {
         "cargo-llvm-cov" => command.args(["llvm-cov", arg]),
-        "cargo-machete" => command.env_remove("CARGO").arg(arg),
+        "cargo-machete" => command
+            .env_remove_key(soldr_core::core::EnvKey::Cargo)
+            .arg(arg),
         _ => command.arg(arg),
     };
     if let Some(toolchain) = smoke_rustup_toolchain(cache_name, target) {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
+        command.env_key(soldr_core::core::EnvKey::RustupToolchain, toolchain);
     }
     command
 }

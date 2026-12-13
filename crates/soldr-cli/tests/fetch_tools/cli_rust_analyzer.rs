@@ -1,4 +1,5 @@
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 fn fake_rust_analyzer_script(log_path: &Path) -> String {
@@ -48,20 +49,26 @@ fn rust_analyzer_spawned_cargo_routes_through_child_shims_and_zccache() {
 
     let output = isolated_soldr_command()
         .arg("rust-analyzer")
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_REAL_RUST_ANALYZER", &rust_analyzer)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrRealRustAnalyzer,
+            &rust_analyzer,
+        )
         // soldr#3203: the nested `soldr cargo` runs from this crate, whose
         // workspace target is the suite's own `target/`.
-        .env("CARGO_TARGET_DIR", cache_root.join("target"))
-        .env_remove("CARGO")
-        .env_remove("RUSTC")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_CACHE_ENABLED")
-        .env_remove("SOLDR_CHILD_SHIMS_ACTIVE")
-        .env_remove("SOLDR_DISABLE_CHILD_SHIMS")
-        .env_remove("ZCCACHE_DISABLE")
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.join("target"),
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::Cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::Rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrCacheEnabled)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrChildShimsActive)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrDisableChildShims)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
         .output()
         .expect("failed to run soldr rust-analyzer");
 

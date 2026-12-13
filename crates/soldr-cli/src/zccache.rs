@@ -1,6 +1,7 @@
 //! Zccache build-session orchestration and compatibility subprocess helpers.
 //! Extracted from `main.rs` as part of issue #339.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::{non_empty_env_path, RUSTC_WRAPPER_OVERRIDE_ENV_VAR};
 use std::ffi::OsStr;
@@ -33,7 +34,12 @@ pub(crate) fn parse_private_session_flag(value: Option<&str>) -> bool {
 
 /// True when `SOLDR_ZCCACHE_PRIVATE` resolves truthy in the current env.
 pub(crate) fn private_session_requested() -> bool {
-    parse_private_session_flag(std::env::var(SOLDR_ZCCACHE_PRIVATE_ENV_VAR).ok().as_deref())
+    parse_private_session_flag(
+        crate::core::EnvKey::SoldrZccachePrivate
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// `<cwd>/.zccache`. The well-known cache directory for private sessions.
@@ -48,7 +54,7 @@ pub(crate) enum CacheLifecycle {
 }
 
 pub(crate) fn cache_lifecycle_from_env() -> Result<CacheLifecycle, SoldrError> {
-    cache_lifecycle_from_env_value(std::env::var_os(SOLDR_CACHE_LIFECYCLE_ENV_VAR).as_deref())
+    cache_lifecycle_from_env_value(crate::core::EnvKey::SoldrCacheLifecycle.get_os().as_deref())
 }
 
 pub(crate) fn cache_lifecycle_from_env_value(
@@ -77,7 +83,7 @@ pub(crate) fn command_lifetime_shutdown_timeout() -> Result<std::time::Duration,
 const DEFAULT_CACHE_SHUTDOWN_TIMEOUT_SECS: u64 = 300;
 
 fn command_lifetime_shutdown_timeout_seconds() -> Result<u64, SoldrError> {
-    match std::env::var(SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR) {
+    match crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs.var() {
         Ok(raw) => parse_shutdown_timeout_seconds(&raw),
         Err(std::env::VarError::NotPresent) => Ok(DEFAULT_CACHE_SHUTDOWN_TIMEOUT_SECS),
         Err(err) => Err(SoldrError::Other(format!(
@@ -131,7 +137,7 @@ pub(crate) fn rustc_wrapper_mode_from_env_var(value: Option<&std::ffi::OsStr>) -
 }
 
 pub(crate) fn rustc_wrapper_mode() -> RustcWrapperMode {
-    rustc_wrapper_mode_from_env_var(std::env::var_os(RUSTC_WRAPPER_OVERRIDE_ENV_VAR).as_deref())
+    rustc_wrapper_mode_from_env_var(crate::core::EnvKey::SoldrRustcWrapper.get_os().as_deref())
 }
 
 /// Decide what value (if any) soldr should set for `ZCCACHE_PATH_REMAP` on
@@ -280,9 +286,9 @@ pub(crate) fn probe_target_dir(
 
 impl ZccacheChildEnv {
     pub(crate) fn from_current_process(cargo_args: &[String]) -> Result<Self, SoldrError> {
-        let user_zccache = std::env::var(crate::cache_lib::ZCCACHE_PATH_REMAP_ENV_VAR).ok();
-        let soldr_override = std::env::var(crate::cache_lib::SOLDR_PATH_REMAP_ENV_VAR).ok();
-        let user_worktree_root = std::env::var_os(crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR);
+        let user_zccache = crate::core::EnvKey::ZccachePathRemap.var().ok();
+        let soldr_override = crate::core::EnvKey::SoldrPathRemap.var().ok();
+        let user_worktree_root = crate::core::EnvKey::ZccacheWorktreeRoot.get_os();
         let cwd = std::env::current_dir()?;
         // A missing config file is the default config; an unreadable one is
         // ignored here like the other build-time tiers, but an invalid mode
@@ -310,7 +316,7 @@ impl ZccacheChildEnv {
         let target_probe_dir = probe_target_dir(
             &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, cargo_args),
         );
-        let user_frontend_jobs = std::env::var(ZCCACHE_FRONTEND_JOBS_ENV_VAR).ok();
+        let user_frontend_jobs = crate::core::EnvKey::ZccacheFrontendJobs.var().ok();
         let mut env = Self::from_inputs(
             user_zccache.as_deref(),
             soldr_override.as_deref(),
@@ -359,19 +365,16 @@ impl ZccacheChildEnv {
 
     pub(crate) fn apply_to_command(&self, cargo: &mut std::process::Command) {
         if let Some(value) = self.path_remap {
-            cargo.env(crate::cache_lib::ZCCACHE_PATH_REMAP_ENV_VAR, value);
+            cargo.env_key(crate::core::EnvKey::ZccachePathRemap, value);
         }
         if let Some(root) = self.worktree_root.as_ref() {
-            cargo.env(crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR, root);
+            cargo.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, root);
         }
         if let Some(mode) = self.materialization_mode {
-            cargo.env(
-                crate::core::materialization_mode::ZCCACHE_MODE_ENV_VAR,
-                mode,
-            );
+            cargo.env_key(crate::core::EnvKey::ZccacheMode, mode);
         }
         if let Some(jobs) = self.frontend_jobs {
-            cargo.env(ZCCACHE_FRONTEND_JOBS_ENV_VAR, jobs.to_string());
+            cargo.env_key(crate::core::EnvKey::ZccacheFrontendJobs, jobs.to_string());
         }
         // soldr#4308: the scope id (no-op unscoped). The session cache dir is
         // already per scope, because it derives from the scoped root.
@@ -439,13 +442,13 @@ impl RustcWrapperPlan {
                     plan.wrapper_path.as_os_str(),
                     crate::wrapper_identity::WrapperOrigin::SoldrManaged,
                 );
-                cargo.env(
-                    crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
+                cargo.env_key(
+                    crate::core::EnvKey::SoldrBrokerService,
                     &plan.broker_service_name,
                 );
-                cargo.env_remove(crate::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR);
+                cargo.env_remove_key(crate::core::EnvKey::SoldrInternalDaemonExe);
                 remove_managed_zccache_env(cargo);
-                cargo.env_remove(SOLDR_ZCCACHE_SESSION_DIR_ENV_VAR);
+                cargo.env_remove_key(crate::core::EnvKey::SoldrZccacheSessionDir);
                 plan.child_env.apply_to_command(cargo);
             }
             Self::Custom {
@@ -453,7 +456,7 @@ impl RustcWrapperPlan {
                 sccache_dir,
             } => {
                 if let Some(sccache_dir) = sccache_dir {
-                    cargo.env("SCCACHE_DIR", sccache_dir);
+                    cargo.env_key(crate::core::EnvKey::SccacheDir, sccache_dir);
                 }
                 crate::wrapper_identity::set_owned_rustc_wrapper(
                     cargo,
@@ -473,8 +476,8 @@ impl RustcWrapperPlan {
 
 fn remove_managed_zccache_env(cargo: &mut std::process::Command) {
     cargo.env_remove(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR);
-    cargo.env_remove(crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR);
-    cargo.env_remove(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR);
+    cargo.env_remove_key(crate::core::EnvKey::SoldrManagedZccacheCacheDir);
+    cargo.env_remove_key(crate::core::EnvKey::ZccacheSessionId);
 }
 
 pub(crate) async fn prepare_rustc_wrapper_plan(
@@ -504,14 +507,15 @@ pub(crate) async fn prepare_rustc_wrapper_plan(
                 plan.wrapper_path = std::path::PathBuf::from(wrapper);
                 return Ok(RustcWrapperPlan::ManagedZccache(Box::new(plan)));
             }
-            let sccache_dir =
-                if is_sccache_wrapper(&wrapper) && std::env::var_os("SCCACHE_DIR").is_none() {
-                    let sccache_dir = crate::cache_lib::sccache_dir(paths);
-                    std::fs::create_dir_all(&sccache_dir)?;
-                    Some(sccache_dir)
-                } else {
-                    None
-                };
+            let sccache_dir = if is_sccache_wrapper(&wrapper)
+                && crate::core::EnvKey::SccacheDir.get_os().is_none()
+            {
+                let sccache_dir = crate::cache_lib::sccache_dir(paths);
+                std::fs::create_dir_all(&sccache_dir)?;
+                Some(sccache_dir)
+            } else {
+                None
+            };
             Ok(RustcWrapperPlan::Custom {
                 wrapper,
                 sccache_dir,
@@ -589,7 +593,7 @@ pub(crate) fn spawn_route_prewarm(
 }
 
 fn prewarm_if_enabled(service_name: &str) {
-    let optout = std::env::var(BROKER_PREWARM_ENV_VAR).ok();
+    let optout = crate::core::EnvKey::SoldrBrokerPrewarm.var().ok();
     if should_prewarm(PrewarmPlanKind::Managed, optout.as_deref()) {
         drop(spawn_route_prewarm(service_name, ensure_route_hook));
     }

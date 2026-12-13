@@ -18,6 +18,7 @@
 //! (`cargo_args_are_cacheable`, `lockfile_lacks_package`), and empty args would
 //! silently skip cmake.
 
+use crate::core::CommandEnvExt as _;
 use serde::Serialize;
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -158,7 +159,7 @@ pub(crate) async fn provision_native_build_tools(
     crate::toolchain_dir_name::apply_installed_toolchain_dir_name(&mut command);
     let explicit_target = target::default_cargo_build_target(&args, false)?;
     if let Some(target) = explicit_target.as_deref() {
-        command.env("CARGO_BUILD_TARGET", target);
+        command.env_key(crate::core::EnvKey::CargoBuildTarget, target);
     }
 
     // Linker provisioning is best-effort here: a host with no clang and no

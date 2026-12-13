@@ -10,6 +10,7 @@
 
 use crate::common::*;
 use serde_json::Value;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,13 +136,13 @@ fn run_soldr(fixture: &Fixture, args: &[&str], porcelain_env: bool) -> std::proc
     command
         .args(args)
         .current_dir(&fixture.workspace)
-        .env("SOLDR_CACHE_DIR", &fixture.cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &fixture.cargo)
-        .env("ZCCACHE_DISABLE", "1");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &fixture.cargo)
+        .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1");
     if porcelain_env {
-        command.env("SOLDR_PORCELAIN", "1");
+        command.env_key(soldr_cli::core::EnvKey::SoldrPorcelain, "1");
     } else {
-        command.env_remove("SOLDR_PORCELAIN");
+        command.env_remove_key(soldr_cli::core::EnvKey::SoldrPorcelain);
     }
     command.output().expect("run soldr")
 }

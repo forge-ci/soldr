@@ -41,6 +41,7 @@
 //!   so the default matches what every other soldr resolution path uses
 //!   for that crate. An explicit `--version` wins.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -169,11 +170,15 @@ pub(crate) const SOURCE_BUILD_CACHE_ENV_VAR: &str = "SOLDR_SOURCE_BUILD_CACHE";
 
 fn source_build_cache_disabled() -> bool {
     let falsy = |value: std::ffi::OsString| crate::core::is_off_value(&value.to_string_lossy());
-    if std::env::var_os(SOURCE_BUILD_CACHE_ENV_VAR).is_some_and(falsy) {
+    if crate::core::EnvKey::SoldrSourceBuildCache
+        .get_os()
+        .is_some_and(falsy)
+    {
         return true;
     }
     // ZCCACHE_DISABLE is truthy-to-disable (opposite polarity).
-    std::env::var_os("ZCCACHE_DISABLE")
+    crate::core::EnvKey::ZccacheDisable
+        .get_os()
         .is_some_and(|value| crate::core::flag_value(&value.to_string_lossy()))
 }
 
@@ -202,10 +207,7 @@ pub(crate) fn apply_source_build_cache_wrapper(command: &mut std::process::Comma
             // image and pass the service name down.
             match crate::zccache::register_broker_daemon_service() {
                 Ok((_daemon, service_name)) => {
-                    command.env(
-                        crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
-                        service_name,
-                    );
+                    command.env_key(crate::core::EnvKey::SoldrBrokerService, service_name);
                     crate::wrapper_identity::set_owned_rustc_wrapper(
                         command,
                         shim.as_os_str(),
@@ -294,7 +296,7 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     // Mirror zccache_install: prepend the staging bin to PATH so cargo
     // doesn't emit the "be sure to add `<root>/bin` to your PATH"
     // warning that's noise for our staging-then-move pipeline.
-    let staging_path_env = match std::env::var_os("PATH") {
+    let staging_path_env = match crate::core::EnvKey::Path.get_os() {
         Some(existing) => {
             let mut dirs: Vec<PathBuf> = vec![staging_bin.clone()];
             dirs.extend(std::env::split_paths(&existing));
@@ -327,12 +329,12 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
             // Cargo starts parallel build scripts. The staging root is an
             // intentionally manifest-free, neutral working directory.
             .current_dir(&staging_root)
-            .env("PATH", &staging_path_env)
+            .env_key(crate::core::EnvKey::Path, &staging_path_env)
             // Strip stale jobserver env so the nested cargo doesn't try
             // to attach to fds it cannot see (see soldr #283).
-            .env_remove("MAKEFLAGS")
-            .env_remove("CARGO_MAKEFLAGS")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER");
+            .env_remove_key(crate::core::EnvKey::Makeflags)
+            .env_remove_key(crate::core::EnvKey::CargoMakeflags)
+            .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
         // An accidentally-inherited wrapper env must never leak into this
         // spawn; caching, when enabled, is opted into explicitly below with
         // soldr's own compiler-named wrapper shim. Scrub the identity
@@ -438,7 +440,8 @@ fn binary_ext_for_triple(triple: &str) -> &'static str {
 pub(crate) const FORBID_SOURCE_BUILD_ENV_VAR: &str = "SOLDR_TEST_FORBID_SOURCE_BUILD";
 
 pub(crate) fn forbid_source_build_tripwire(chokepoint: &str) -> Result<(), SoldrError> {
-    let tripped = std::env::var(FORBID_SOURCE_BUILD_ENV_VAR)
+    let tripped = crate::core::EnvKey::SoldrTestForbidSourceBuild
+        .var()
         .map(|value| crate::core::flag_value(&value))
         .unwrap_or(false);
     if tripped {
@@ -763,22 +766,22 @@ mod tests {
             Some(value) => std::env::set_var(key, value),
             None => std::env::remove_var(key),
         };
-        let prev_cache = std::env::var_os(SOURCE_BUILD_CACHE_ENV_VAR);
-        let prev_disable = std::env::var_os("ZCCACHE_DISABLE");
+        let prev_cache = crate::core::EnvKey::SoldrSourceBuildCache.get_os();
+        let prev_disable = crate::core::EnvKey::ZccacheDisable.get_os();
 
-        std::env::remove_var(SOURCE_BUILD_CACHE_ENV_VAR);
-        std::env::remove_var("ZCCACHE_DISABLE");
+        crate::core::EnvKey::SoldrSourceBuildCache.remove_var();
+        crate::core::EnvKey::ZccacheDisable.remove_var();
         assert!(!source_build_cache_disabled(), "default must be cached");
 
-        std::env::set_var(SOURCE_BUILD_CACHE_ENV_VAR, "off");
+        crate::core::EnvKey::SoldrSourceBuildCache.set_var("off");
         assert!(source_build_cache_disabled());
-        std::env::set_var(SOURCE_BUILD_CACHE_ENV_VAR, "0");
+        crate::core::EnvKey::SoldrSourceBuildCache.set_var("0");
         assert!(source_build_cache_disabled());
-        std::env::set_var(SOURCE_BUILD_CACHE_ENV_VAR, "on");
+        crate::core::EnvKey::SoldrSourceBuildCache.set_var("on");
         assert!(!source_build_cache_disabled());
-        std::env::remove_var(SOURCE_BUILD_CACHE_ENV_VAR);
+        crate::core::EnvKey::SoldrSourceBuildCache.remove_var();
 
-        std::env::set_var("ZCCACHE_DISABLE", "1");
+        crate::core::EnvKey::ZccacheDisable.set_var("1");
         assert!(
             source_build_cache_disabled(),
             "the standard zccache kill switch must also disable source-build caching"

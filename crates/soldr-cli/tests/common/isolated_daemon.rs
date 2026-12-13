@@ -1,3 +1,4 @@
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,7 +14,10 @@ pub(crate) fn isolated_daemon_command(source: &Path, root: &Path) -> Command {
     // soldr#4663: anchor the toolchain store inside the fixture root so
     // daemon maintenance never scans or hardlinks the host's real RUSTUP_HOME
     // (which otherwise blocks daemon stop/shutdown for 30-120 s on CI).
-    command.env("SOLDR_TOOLCHAIN_STORE", root.join("toolchain-store"));
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrToolchainStore,
+        root.join("toolchain-store"),
+    );
     configure_direct_daemon_endpoints(&mut command, &executable);
     command
 }
@@ -21,7 +25,10 @@ pub(crate) fn isolated_daemon_command(source: &Path, root: &Path) -> Command {
 pub(crate) fn configure_isolated_daemon_client(command: &mut Command, source: &Path, root: &Path) {
     let executable = isolated_daemon_executable(source, root);
     super::scrub_outer_soldr_env(command);
-    command.env("SOLDR_TOOLCHAIN_STORE", root.join("toolchain-store"));
+    command.env_key(
+        soldr_cli::core::EnvKey::SoldrToolchainStore,
+        root.join("toolchain-store"),
+    );
     configure_direct_daemon_endpoints(command, &executable);
 }
 
@@ -115,9 +122,9 @@ impl IsolatedDaemon {
             std::fs::File::create(&stderr_log).expect("create isolated daemon stderr log");
         command
             .args(["--foreground", "--idle-timeout-secs", "60"])
-            .env("SOLDR_CACHE_DIR", root)
-            .env("HOME", home)
-            .env("USERPROFILE", home)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root)
+            .env_key(soldr_cli::core::EnvKey::Home, home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout_file))
             .stderr(Stdio::from(stderr_file));
@@ -137,9 +144,9 @@ impl IsolatedDaemon {
     pub(crate) fn configure_client(&self, command: &mut Command) {
         configure_isolated_daemon_client(command, &self.source, &self.root);
         command
-            .env("SOLDR_CACHE_DIR", &self.root)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home);
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.root)
+            .env_key(soldr_cli::core::EnvKey::Home, &self.home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home);
     }
 
     /// Both daemon logs' tails, formatted for a failure message.
@@ -443,15 +450,15 @@ fn configure_direct_daemon_endpoints(command: &mut Command, executable: &Path) {
     let control =
         soldr_cli::daemon::session_endpoint::private_control_endpoint_from_session(&endpoint.path);
     command
-        .env(
-            soldr_cli::daemon::session_endpoint::SOLDR_SESSION_ENDPOINT_PATH_ENV,
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrSessionEndpointPath,
             &endpoint.path,
         )
-        .env(
-            soldr_cli::daemon::session_endpoint::SOLDR_CONTROL_ENDPOINT_PATH_ENV,
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrDaemonControlEndpointPath,
             control,
         )
-        .env(soldr_cli::daemon::client::TEST_DIRECT_CONTROL_ENV, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
         .env(
             running_process::broker::server::BACKEND_ENV_ENDPOINT_NAMESPACE,
             &endpoint.namespace_id,

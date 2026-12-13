@@ -59,7 +59,8 @@ fn musl_libgcc_present(candidates: &[&std::path::Path]) -> bool {
 /// first link dies instead.
 fn musl_linker_present() -> bool {
     crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
-        && std::env::var_os("PATH")
+        && crate::core::EnvKey::Path
+            .get_os()
             .map(|path| std::env::split_paths(&path).any(|dir| dir.join("cc").is_file()))
             .unwrap_or(false)
 }

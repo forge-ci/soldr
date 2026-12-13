@@ -1,4 +1,5 @@
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 
 fn fake_exec_nested_cargo_script(log_path: &Path) -> String {
@@ -72,14 +73,14 @@ fn exec_cargo_build_routes_through_child_shims() {
         // soldr#3203: run outside this crate, whose workspace target is the suite's own `target/`.
         .current_dir(&cache_root)
         .args(["exec", "cargo", "build"])
-        .env("CARGO_HOME", &cargo_home)
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_CHILD_SHIMS_ACTIVE")
-        .env_remove("SOLDR_DISABLE_CHILD_SHIMS")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrChildShimsActive)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrDisableChildShims)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run soldr exec cargo build");
 

@@ -2,6 +2,7 @@
 //! `soldr rustup` front door, and `soldr toolchain install` / `prepare`.
 //! Extracted from `main.rs` as part of issue #339.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{
     suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
@@ -177,8 +178,8 @@ pub(crate) fn run_rust_analyzer(args: &[String], cache_enabled: bool) -> Result<
     let mut command = std::process::Command::new(&binary);
     command.args(args);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &binary);
-    command.env(
-        crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+    command.env_key(
+        crate::core::EnvKey::SoldrCacheEnabled,
         crate::cache_lib::cache_enabled_env_value(cache_enabled),
     );
 
@@ -195,18 +196,15 @@ pub(crate) fn run_rust_analyzer(args: &[String], cache_enabled: bool) -> Result<
 }
 
 fn apply_zccache_child_env(command: &mut std::process::Command) -> Result<(), SoldrError> {
-    if std::env::var_os(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR).is_none() {
+    if crate::core::EnvKey::ZccacheCacheDir.get_os().is_none() {
         let paths = SoldrPaths::new()?;
         let cache_dir = crate::zccache::managed_zccache_cache_dir(&paths)?;
         std::fs::create_dir_all(&cache_dir)?;
-        command.env(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, &cache_dir);
-        command.env(
-            crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR,
-            &cache_dir,
-        );
+        command.env_key(crate::core::EnvKey::ZccacheCacheDir, &cache_dir);
+        command.env_key(crate::core::EnvKey::SoldrManagedZccacheCacheDir, &cache_dir);
     }
-    command.env(
-        crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+    command.env_key(
+        crate::core::EnvKey::SoldrCacheEnabled,
         crate::cache_lib::cache_enabled_env_value(true),
     );
     crate::zccache::ZccacheChildEnv::from_current_process(&[])?.apply_to_command(command);
@@ -302,7 +300,7 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
     }
     let mut command = std::process::Command::new(rustup_binary());
     if let Some(channel) = dylint_channel {
-        command.env("RUSTUP_TOOLCHAIN", channel);
+        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
     command.args(&final_args);
     apply_implicit_toolchain_homes(&mut command);
@@ -752,7 +750,9 @@ fn write_cargo_prepare_memo(paths: &SoldrPaths, key: CargoPrepareMemoKey, toolch
 /// `SOLDR_ALLOW_UNPINNED` (`0`/`false`/`no`/`off`) restores the soldr#1766
 /// guard; absent, empty and unrecognised values allow an unpinned build.
 pub fn unpinned_allowed() -> bool {
-    !std::env::var(ALLOW_UNPINNED_ENV_VAR).is_ok_and(|value| crate::core::is_off_value(&value))
+    !crate::core::EnvKey::SoldrAllowUnpinned
+        .var()
+        .is_ok_and(|value| crate::core::is_off_value(&value))
 }
 
 /// True when `RUSTUP_TOOLCHAIN` names an explicit toolchain.
@@ -914,8 +914,8 @@ pub(crate) fn cargo_install_plugin(
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
     command
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(&mut command, &format!("cargo install {name}"))?;
     Ok(status.code().unwrap_or(1))

@@ -9,6 +9,7 @@
 
 use crate::cargo_front_door;
 use crate::cargo_front_door::porcelain_lint::{self, StepOutcome};
+use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use crate::lint_steps::{
     cargo_step_command, describe_command, spawn_guarded, target_arg_value, PlannedStep,
@@ -102,7 +103,8 @@ pub(crate) fn resolve_lint_parallelism(wave_len: usize) -> usize {
     if wave_len <= 1 {
         return wave_len;
     }
-    if let Some(explicit) = std::env::var(LINT_PARALLELISM_ENV)
+    if let Some(explicit) = crate::core::EnvKey::SoldrLintParallelism
+        .var()
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -144,7 +146,10 @@ pub(crate) fn per_step_build_jobs(cpus: usize, concurrency: usize) -> usize {
 
 /// Resolve the workspace's base target directory without spawning `cargo metadata`.
 pub(crate) fn find_base_target_dir(cwd: &Path) -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+    if let Some(explicit) = crate::core::EnvKey::CargoTargetDir
+        .get_os()
+        .filter(|v| !v.is_empty())
+    {
         let path = PathBuf::from(explicit);
         return if path.is_absolute() {
             path
@@ -279,11 +284,14 @@ fn spawn_wave_step(
     let command = if let Some(child) = attestation {
         if matches!(step, PlannedStep::Cargo { .. }) {
             if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
-                child.command.env("CARGO_TARGET_DIR", target_dir);
+                child
+                    .command
+                    .env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
             }
-            child
-                .command
-                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+            child.command.env_key(
+                crate::core::EnvKey::SoldrAttestKeyFile,
+                child.key_file.path(),
+            )
         } else {
             &mut child.command
         }
@@ -295,10 +303,13 @@ fn spawn_wave_step(
             ctx.trust_inherited_soldr_env,
         );
         if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
-            standard_command.env("CARGO_TARGET_DIR", target_dir);
+            standard_command.env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
         }
         if !ctx.inherited_jobs && ctx.concurrency > 1 {
-            standard_command.env("CARGO_BUILD_JOBS", ctx.step_jobs.to_string());
+            standard_command.env_key(
+                crate::core::EnvKey::CargoBuildJobs,
+                ctx.step_jobs.to_string(),
+            );
         }
         &mut standard_command
     };
@@ -366,7 +377,9 @@ pub(crate) fn run_parallel_wave(
         cache_enabled,
         trust_inherited_soldr_env,
         concurrency,
-        inherited_jobs: std::env::var_os("CARGO_BUILD_JOBS").is_some_and(|v| !v.is_empty()),
+        inherited_jobs: crate::core::EnvKey::CargoBuildJobs
+            .get_os()
+            .is_some_and(|v| !v.is_empty()),
         step_jobs: per_step_build_jobs(cpus, concurrency),
         verbose_progress,
     };
@@ -453,7 +466,7 @@ fn start_target_prep<'scope, 'env>(
         // resolves its own features and target-scoped compiler environment.
         let mut command = Command::new(soldr);
         command.args(["prepare", "--target", &target]);
-        command.env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1");
+        command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
         porcelain_lint::scrub_child_env(&mut command);
         let output =
             crate::platform::wait::output_for(&mut command, crate::platform::wait::WHOLE_COMMAND);

@@ -16,6 +16,7 @@
 //! child environment so a nested `soldr <external-tool>` invocation
 //! sees the sentinel and does NOT re-install another shim layer.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
@@ -70,10 +71,13 @@ impl Drop for ShimDirGuard {
 /// `false` when the recursion guard is tripped or when the user has
 /// opted out via `SOLDR_DISABLE_CHILD_SHIMS`.
 pub(crate) fn should_install_shims() -> bool {
-    if std::env::var_os(SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR).is_some() {
+    if crate::core::EnvKey::SoldrChildShimsActive
+        .get_os()
+        .is_some()
+    {
         return false;
     }
-    if let Some(raw) = std::env::var_os(SOLDR_DISABLE_CHILD_SHIMS_ENV_VAR) {
+    if let Some(raw) = crate::core::EnvKey::SoldrDisableChildShims.get_os() {
         if crate::core::flag_value(&raw.to_string_lossy()) {
             return false;
         }
@@ -328,7 +332,7 @@ pub(crate) fn apply_to_command(command: &mut std::process::Command, shim_dir: &P
         .get_envs()
         .find(|(key, _)| *key == OsStr::new("PATH"))
         .map(|(_, value)| value.map(OsStr::to_os_string).unwrap_or_default())
-        .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
+        .unwrap_or_else(|| crate::core::EnvKey::Path.get_os().unwrap_or_default());
     // Build "shim_dir<sep>existing" without copying the OsString — we
     // need OS-specific separators (';' on Windows, ':' elsewhere). The
     // canonical way is `env::join_paths`, but that requires a Vec of
@@ -339,8 +343,8 @@ pub(crate) fn apply_to_command(command: &mut std::process::Command, shim_dir: &P
         new_path.push(crate::platform::host::facts::path_list_separator());
         new_path.push(&existing);
     }
-    command.env("PATH", new_path);
-    command.env(SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR, "1");
+    command.env_key(crate::core::EnvKey::Path, new_path);
+    command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
 }
 
 #[cfg(test)]
@@ -439,7 +443,8 @@ mod tests {
     }
 
     fn system_cmd_exe() -> PathBuf {
-        let system_root = std::env::var_os("SystemRoot")
+        let system_root = crate::core::EnvKey::SystemRoot
+            .get_os()
             .unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows"));
         PathBuf::from(system_root).join("System32").join("cmd.exe")
     }
@@ -485,7 +490,7 @@ mod tests {
             write_shim(temp.path(), tool, &cmd).expect("write shim");
             let output = std::process::Command::new(tool)
                 .args(["/D", "/C", "exit 0"])
-                .env("PATH", temp.path())
+                .env_key(crate::core::EnvKey::Path, temp.path())
                 .output()
                 .unwrap_or_else(|err| {
                     panic!("Rust Command::new({tool:?}) did not find executable shim: {err}")
@@ -529,7 +534,7 @@ mod tests {
         let guard = build_shim_dir().expect("build_shim_dir");
         let linker_shims = std::env::temp_dir().join("soldr-test-linker-shims");
         let mut cmd = std::process::Command::new("does-not-matter");
-        cmd.env("PATH", &linker_shims);
+        cmd.env_key(crate::core::EnvKey::Path, &linker_shims);
         apply_to_command(&mut cmd, &guard.path);
         let path = cmd
             .get_envs()
@@ -544,17 +549,17 @@ mod tests {
     fn should_install_shims_respects_recursion_sentinel() {
         // Test seam: this test must not pollute the parent env. We set
         // the var, observe the guard, then unset.
-        std::env::set_var(SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrChildShimsActive.set_var("1");
         let active = should_install_shims();
-        std::env::remove_var(SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR);
+        crate::core::EnvKey::SoldrChildShimsActive.remove_var();
         assert!(!active);
     }
 
     #[test]
     fn should_install_shims_respects_opt_out() {
-        std::env::set_var(SOLDR_DISABLE_CHILD_SHIMS_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrDisableChildShims.set_var("1");
         let active = should_install_shims();
-        std::env::remove_var(SOLDR_DISABLE_CHILD_SHIMS_ENV_VAR);
+        crate::core::EnvKey::SoldrDisableChildShims.remove_var();
         assert!(!active);
     }
 

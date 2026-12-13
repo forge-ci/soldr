@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 pub(crate) const NO_GC_TARGET_FLAG: &str = "--no-gc-target";
 pub(crate) const NO_GC_TARGET_BEFORE_FLAG: &str = "--no-gc-target-before";
 pub(crate) const NO_GC_TARGET_AFTER_FLAG: &str = "--no-gc-target-after";
@@ -329,8 +330,8 @@ fn augment_aborted_cargo_error(
 }
 
 fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::Command) {
-    command.env_remove(SOLDR_CACHE_LIFECYCLE_ENV_VAR);
-    command.env_remove(SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR);
+    command.env_remove_key(crate::core::EnvKey::SoldrCacheLifecycle);
+    command.env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
 }
 
 /// Keep panic backtraces, drop library-error backtraces, for the child Cargo.
@@ -352,8 +353,8 @@ fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::C
 pub(crate) fn quiet_library_backtraces_for_child_cargo(command: &mut std::process::Command) {
     apply_library_backtrace_policy(
         command,
-        std::env::var_os("RUST_BACKTRACE").as_deref(),
-        std::env::var_os("RUST_LIB_BACKTRACE").as_deref(),
+        crate::core::EnvKey::RustBacktrace.get_os().as_deref(),
+        crate::core::EnvKey::RustLibBacktrace.get_os().as_deref(),
     );
 }
 
@@ -367,7 +368,7 @@ pub(crate) fn apply_library_backtrace_policy(
     }
     match rust_backtrace {
         Some(value) if value != "0" => {
-            command.env("RUST_LIB_BACKTRACE", "0");
+            command.env_key(crate::core::EnvKey::RustLibBacktrace, "0");
         }
         _ => {}
     }
@@ -379,7 +380,7 @@ fn scrub_inherited_soldr_workspace_env_for_child_cargo(command: &mut std::proces
         command.env_remove(key);
     }
     if let Some(path) = node_cache {
-        command.env(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, path);
+        command.env_key(crate::core::EnvKey::ZccacheCacheDir, path);
     }
     for key in std::env::vars_os()
         .map(|(key, _)| key)
@@ -396,18 +397,17 @@ fn maybe_apply_rustfmt_zccache_shim(
 ) -> Option<crate::shim_dir::ShimDirGuard> {
     if !cache_enabled
         || !cargo_args_should_apply_rustfmt_shim(args)
-        || std::env::var_os("RUSTFMT").is_some()
+        || crate::core::EnvKey::Rustfmt.get_os().is_some()
     {
         return None;
     }
 
     match crate::shim_dir::build_shim_dir() {
         Ok(guard) => {
-            command.env(
-                "RUSTFMT",
+            command.env_key(crate::core::EnvKey::Rustfmt,
                 crate::shim_dir::shim_tool_path(&guard.path, "rustfmt"),
             );
-            command.env(crate::shim_dir::SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR, "1");
+            command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
             Some(guard)
         }
         Err(err) => {

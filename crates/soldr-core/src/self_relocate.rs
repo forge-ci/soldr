@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
 use kernal_api::hash::Sha256Hasher;
 use std::{
@@ -86,9 +87,9 @@ pub fn maybe_reexec_from_runtime(raw_args: &[String]) -> Result<Option<i32>, Sol
     let mut command = Command::new(&relocated_exe);
     command
         .args(raw_args.iter().skip(1))
-        .env(RELOCATED_EXE_ENV_VAR, "1")
-        .env(SELF_SPAWN_EDGE_ENV_VAR, "1")
-        .env(ORIGINAL_EXE_ENV_VAR, &current_exe);
+        .env_key(crate::core::EnvKey::SoldrRelocatedExe, "1")
+        .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
+        .env_key(crate::core::EnvKey::SoldrOriginalExe, &current_exe);
     suppress_windows_console_window(&mut command);
     let status =
         crate::platform::wait::status_for(&mut command, crate::platform::wait::WHOLE_COMMAND)?;
@@ -456,7 +457,7 @@ fn relocation_requested() -> bool {
 }
 
 fn relocation_guard_active() -> bool {
-    std::env::var_os(RELOCATED_EXE_ENV_VAR).is_some()
+    crate::core::EnvKey::SoldrRelocatedExe.get_os().is_some()
 }
 
 fn ensure_relocated_exe_in(runtime_root: &Path, current_exe: &Path) -> Result<PathBuf, SoldrError> {
@@ -561,7 +562,10 @@ pub const DAEMON_REEXEC_MARKER_ENV_VAR: &str = "SOLDR_INTERNAL_DAEMON_REEXECED";
 /// * relocation failed -- a daemon pinning the wrong directory still beats no
 ///   daemon, which is the same trade the spawner makes.
 pub fn daemon_should_reexec(paths: &SoldrPaths, current_exe: &Path) -> Option<PathBuf> {
-    if std::env::var_os(DAEMON_REEXEC_MARKER_ENV_VAR).is_some() {
+    if crate::core::EnvKey::SoldrInternalDaemonReexeced
+        .get_os()
+        .is_some()
+    {
         return None;
     }
     if exe_depends_on_bundled_wheel_libs(current_exe) {

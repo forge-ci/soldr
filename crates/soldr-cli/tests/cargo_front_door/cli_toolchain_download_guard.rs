@@ -7,6 +7,7 @@
 //! `cli_cargo_basic` so that file stays under the per-file line ceiling.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 
 /// With the guard armed and no fake rustup, the `+toolchain` install must fail
@@ -45,12 +46,15 @@ fn plus_toolchain_install_trips_the_test_download_guard() {
             "--manifest-path",
             "dylints/ban_manual_slash_normalize/Cargo.toml",
         ])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "1")
-        .env_remove("SOLDR_TEST_RUSTUP_BIN")
-        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall,
+            "1",
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTestRustupBin)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
         .output()
         .expect("failed to run soldr cargo +toolchain under the download guard");
 

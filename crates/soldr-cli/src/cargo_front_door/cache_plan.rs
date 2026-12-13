@@ -1,5 +1,6 @@
 use crate::build_cache_session::BuildCacheSession;
 use crate::cargo_front_door::profile_debug::CargoProfileDebugDefault;
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::native_cc;
 use crate::zccache::{prepare_rustc_wrapper_plan, RustcWrapperPlan};
@@ -157,8 +158,8 @@ impl CargoCachePlan {
         command: &mut std::process::Command,
         explicit_target: Option<&str>,
     ) -> Result<(), SoldrError> {
-        command.env(
-            crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+        command.env_key(
+            crate::core::EnvKey::SoldrCacheEnabled,
             crate::cache_lib::cache_enabled_env_value(self.cache_enabled_for_cargo),
         );
 
@@ -437,11 +438,11 @@ mod tests {
     fn custom_wrapper_plan_sets_wrapper_and_clears_managed_zccache_env() {
         let mut command = std::process::Command::new("cargo");
         command.env(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR, "/old/zccache");
-        command.env(
-            crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR,
+        command.env_key(
+            crate::core::EnvKey::SoldrManagedZccacheCacheDir,
             "/old/cache",
         );
-        command.env(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR, "old-session");
+        command.env_key(crate::core::EnvKey::ZccacheSessionId, "old-session");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,
             rustc_wrapper: Some(RustcWrapperPlan::Custom {
@@ -475,9 +476,9 @@ mod tests {
     #[test]
     fn disabled_wrapper_plan_removes_wrapper_and_managed_zccache_env() {
         let mut command = std::process::Command::new("cargo");
-        command.env("RUSTC_WRAPPER", "old-wrapper");
+        command.env_key(crate::core::EnvKey::RustcWrapper, "old-wrapper");
         command.env(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR, "/old/zccache");
-        command.env(crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR, "old-session");
+        command.env_key(crate::core::EnvKey::ZccacheSessionId, "old-session");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,
             rustc_wrapper: Some(RustcWrapperPlan::Disabled),
@@ -509,7 +510,7 @@ mod tests {
             "C:\\soldr\\mingw\\bin\\g++.exe",
         );
         let mut command = std::process::Command::new("cargo");
-        command.env("RUSTC_WRAPPER", "old-wrapper");
+        command.env_key(crate::core::EnvKey::RustcWrapper, "old-wrapper");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: true,
             rustc_wrapper: Some(RustcWrapperPlan::Disabled),
@@ -534,7 +535,7 @@ mod tests {
     #[test]
     fn non_cacheable_plan_marks_cache_disabled_without_touching_wrapper() {
         let mut command = std::process::Command::new("cargo");
-        command.env("RUSTC_WRAPPER", "inherited-wrapper");
+        command.env_key(crate::core::EnvKey::RustcWrapper, "inherited-wrapper");
         let plan = CargoCachePlan {
             cache_enabled_for_cargo: false,
             rustc_wrapper: None,

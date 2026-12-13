@@ -54,7 +54,10 @@ fn connect_through_override(
     timeout: Duration,
 ) -> Result<Option<BoxedControlStream>, ClientError> {
     #[cfg(debug_assertions)]
-    if std::env::var_os(TEST_DIRECT_CONTROL_ENV).is_some() {
+    if soldr_core::core::EnvKey::SoldrTestDirectDaemonControl
+        .get_os()
+        .is_some()
+    {
         return Ok(None);
     }
     CONTROL_CONNECTOR
@@ -114,7 +117,14 @@ pub const REPLY_TIMEOUT_ENV: &str = "SOLDR_COMPILE_REPLY_TIMEOUT_SECS";
 /// Compile-dispatch timeout, resolved once from the environment.
 pub fn compile_reply_timeout() -> Duration {
     static CACHED: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| parse_reply_timeout(std::env::var(REPLY_TIMEOUT_ENV).ok().as_deref()))
+    *CACHED.get_or_init(|| {
+        parse_reply_timeout(
+            soldr_core::core::EnvKey::SoldrCompileReplyTimeoutSecs
+                .var()
+                .ok()
+                .as_deref(),
+        )
+    })
 }
 
 /// Pure policy for [`compile_reply_timeout`] so the parse/fallback matrix

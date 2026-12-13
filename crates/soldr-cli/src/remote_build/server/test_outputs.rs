@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -43,8 +44,8 @@ pub(super) fn save(
             .filter(|arg| *arg != "--message-format=json"),
     );
     listing
-        .env("CARGO_TERM_COLOR", "never")
-        .env("SOLDR_TIMESTAMP_LINES", "0");
+        .env_key(crate::core::EnvKey::CargoTermColor, "never")
+        .env_key(crate::core::EnvKey::SoldrTimestampLines, "0");
     let result =
         crate::platform::wait::output_for(&mut listing, crate::platform::wait::WHOLE_COMMAND)?;
     if !result.status.success() {

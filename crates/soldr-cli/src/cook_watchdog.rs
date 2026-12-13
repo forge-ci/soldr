@@ -75,7 +75,7 @@ impl WatchdogConfig {
 /// shape as `SOLDR_INSTALLER_HEARTBEAT_SECS` / `installer_watchdog.rs`, not
 /// a new hand-rolled parser).
 fn no_progress_timeout_from_env() -> Option<Duration> {
-    match std::env::var(NO_PROGRESS_ENV_VAR) {
+    match crate::core::EnvKey::SoldrCookNoProgressSecs.var() {
         Ok(raw) => match raw.trim().parse::<u64>() {
             Ok(0) => None,
             Ok(seconds) => Some(Duration::from_secs(seconds)),

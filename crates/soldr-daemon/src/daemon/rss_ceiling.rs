@@ -133,7 +133,12 @@ impl std::fmt::Display for ProcessRole {
 /// diagnostic value, so it is treated the same as unset rather than as a
 /// (useless) always-breached configuration.
 pub fn ceiling_bytes_from_env() -> Option<u64> {
-    parse_ceiling_bytes(std::env::var(RSS_CEILING_ENV_VAR).ok().as_deref())
+    parse_ceiling_bytes(
+        soldr_core::core::EnvKey::SoldrDaemonRssCeilingBytes
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Pure parser split out of [`ceiling_bytes_from_env`] so the parsing rules
@@ -373,7 +378,8 @@ pub fn write_breach_dump(
     #[cfg(feature = "tokio-console")]
     let task_inventory = Some(forensics::capture_task_inventory(
         &dir,
-        std::env::var_os("SOLDR_DAEMON_TOKIO_CONSOLE_RECORD_PATH")
+        soldr_core::core::EnvKey::SoldrDaemonTokioConsoleRecordPath
+            .get_os()
             .map(PathBuf::from)
             .as_deref(),
     ));

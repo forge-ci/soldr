@@ -67,7 +67,7 @@ mod tests {
         let config = format!("--config={}", cfg.display());
         // Only the managed (unwrapped) clang is meaningful here: distro and
         // nix wrappers inject flags of their own.
-        let Some(dir) = std::env::var_os("SOLDR_LLVM_DIR") else {
+        let Some(dir) = crate::core::EnvKey::SoldrLlvmDir.get_os() else {
             return;
         };
         let clang = std::path::Path::new(&dir).join("clang");

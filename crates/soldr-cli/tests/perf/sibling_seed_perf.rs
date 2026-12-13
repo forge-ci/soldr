@@ -47,7 +47,9 @@ fn perf_sibling_seed_beats_fresh_worktree_registry_compiles() {
     fs::create_dir_all(&sib_deps).unwrap();
     fs::create_dir_all(&sib_fp).unwrap();
 
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let rustc = soldr_cli::core::EnvKey::Rustc
+        .var()
+        .unwrap_or_else(|_| "rustc".to_owned());
     let unit_count = 16usize;
     let mut crate_srcs = Vec::with_capacity(unit_count);
     for idx in 0..unit_count {

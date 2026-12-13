@@ -387,7 +387,9 @@ pub fn maybe_freeze_worker_target(
     let mut codegen_env = BTreeMap::new();
     codegen_env.insert(
         "CARGO_INCREMENTAL".to_owned(),
-        std::env::var("CARGO_INCREMENTAL").unwrap_or_else(|_| "0".to_owned()),
+        soldr_core::core::EnvKey::CargoIncremental
+            .var()
+            .unwrap_or_else(|_| "0".to_owned()),
     );
     for var in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
         if let Ok(val) = std::env::var(var) {

@@ -18,7 +18,7 @@ const SOLDR_COOK_HYDRATE_PROFILE_ENV: &str = "SOLDR_COOK_HYDRATE_PROFILE";
 
 /// Called by `soldr cook` before any phase.
 pub(crate) fn publish_cook_profile(profile: &str) {
-    std::env::set_var(SOLDR_COOK_HYDRATE_PROFILE_ENV, profile);
+    crate::core::EnvKey::SoldrCookHydrateProfile.set_var(profile);
 }
 
 /// The profile whose archive this front-door run should hydrate: the enclosing
@@ -28,7 +28,7 @@ pub(super) fn hydrate_profile_name(args: &[String]) -> String {
         args[idx] == "chef" && args.get(idx + 1).is_some_and(|arg| arg == "prepare")
     });
     if is_chef_prepare {
-        if let Ok(profile) = std::env::var(SOLDR_COOK_HYDRATE_PROFILE_ENV) {
+        if let Ok(profile) = crate::core::EnvKey::SoldrCookHydrateProfile.var() {
             if !profile.trim().is_empty() {
                 return profile.trim().to_string();
             }
@@ -52,7 +52,7 @@ mod tests {
         let prepare = argv(&["chef", "prepare", "--recipe-path", "/tmp/recipe.json"]);
 
         // Outside a cook: dev, as before.
-        std::env::remove_var(SOLDR_COOK_HYDRATE_PROFILE_ENV);
+        crate::core::EnvKey::SoldrCookHydrateProfile.remove_var();
         assert_eq!(hydrate_profile_name(&prepare), "dev");
 
         publish_cook_profile("dev");
@@ -72,6 +72,6 @@ mod tests {
 
         publish_cook_profile("  ");
         assert_eq!(hydrate_profile_name(&prepare), "dev");
-        std::env::remove_var(SOLDR_COOK_HYDRATE_PROFILE_ENV);
+        crate::core::EnvKey::SoldrCookHydrateProfile.remove_var();
     }
 }

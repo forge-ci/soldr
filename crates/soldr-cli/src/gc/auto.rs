@@ -15,6 +15,7 @@
 
 use crate::cache_lib::build_active::MaintenanceLease;
 use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
+use crate::core::CommandEnvExt as _;
 use crate::{core::SoldrPaths, GcCargoArgs};
 use kernal_api::log::tracing;
 
@@ -107,8 +108,8 @@ pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
 fn sweeper_command(exe: std::path::PathBuf) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["gc", "auto-sweep"]);
-    cmd.env(crate::multicall::SHIM_ARGV0_ENV, "soldr");
-    cmd.env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1");
+    cmd.env_key(crate::core::EnvKey::SoldrArgv0Shim, "soldr");
+    cmd.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
     cmd
 }
 
@@ -142,7 +143,7 @@ fn run_auto_gc_sweep(paths: SoldrPaths) {
 }
 
 fn auto_gc_env_disabled() -> bool {
-    match std::env::var(AUTO_GC_DISABLE_ENV_VAR) {
+    match crate::core::EnvKey::SoldrAutoGcDisabled.var() {
         Ok(value) => crate::core::flag_value(&value),
         Err(_) => false,
     }

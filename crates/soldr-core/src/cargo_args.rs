@@ -107,7 +107,9 @@ pub fn cargo_target_triple(args: &[String], host: &str) -> String {
     let mut targets = cargo_args_targets(args);
     match (targets.next(), targets.next()) {
         (Some(target), None) => target.to_owned(),
-        (None, _) => std::env::var("CARGO_BUILD_TARGET").unwrap_or_else(|_| host.to_owned()),
+        (None, _) => crate::core::EnvKey::CargoBuildTarget
+            .var()
+            .unwrap_or_else(|_| host.to_owned()),
         // Completion telemetry has a single-target field. Leave it unset
         // for batches instead of attributing the work to the host.
         (Some(_), Some(_)) => String::new(),

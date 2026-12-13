@@ -248,13 +248,13 @@ async fn append_subcommand_transitive_bin_dirs(
                 let sdk_dir = crate::fetch::ensure_apple_sdk(paths, Some(triple)).await?;
                 // Don't clobber a caller-set SDKROOT — escape hatch
                 // for users with their own Xcode SDK or a custom one.
-                if std::env::var_os("SDKROOT").is_none() {
+                if crate::core::EnvKey::Sdkroot.get_os().is_none() {
                     extra_env.push((
                         "SDKROOT".to_string(),
                         sdk_dir.to_string_lossy().into_owned(),
                     ));
                 }
-                if std::env::var_os("PKG_CONFIG_SYSROOT_DIR").is_none() {
+                if crate::core::EnvKey::PkgConfigSysrootDir.get_os().is_none() {
                     extra_env.push((
                         "PKG_CONFIG_SYSROOT_DIR".to_string(),
                         sdk_dir.to_string_lossy().into_owned(),

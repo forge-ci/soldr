@@ -196,7 +196,7 @@ pub(crate) fn rewrite_with_system_cc(args: &[String]) -> Option<Vec<String>> {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return None;
     }
-    let path = std::env::var_os("PATH");
+    let path = crate::core::EnvKey::Path.get_os();
     rewrite_host_tool_link(
         args,
         find_cc(path.as_deref()).as_deref(),

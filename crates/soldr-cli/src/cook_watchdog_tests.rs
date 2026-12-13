@@ -27,16 +27,16 @@ fn cook_watchdog_resets_on_progress() {
 
 #[test]
 fn cook_watchdog_disabled_when_timeout_is_zero() {
-    std::env::remove_var(NO_PROGRESS_ENV_VAR);
-    std::env::set_var(NO_PROGRESS_ENV_VAR, "0");
+    crate::core::EnvKey::SoldrCookNoProgressSecs.remove_var();
+    crate::core::EnvKey::SoldrCookNoProgressSecs.set_var("0");
     let resolved = no_progress_timeout_from_env();
-    std::env::remove_var(NO_PROGRESS_ENV_VAR);
+    crate::core::EnvKey::SoldrCookNoProgressSecs.remove_var();
     assert_eq!(resolved, None);
 }
 
 #[test]
 fn cook_watchdog_unset_env_uses_default() {
-    std::env::remove_var(NO_PROGRESS_ENV_VAR);
+    crate::core::EnvKey::SoldrCookNoProgressSecs.remove_var();
     let resolved = no_progress_timeout_from_env();
     assert_eq!(
         resolved,
@@ -46,10 +46,10 @@ fn cook_watchdog_unset_env_uses_default() {
 
 #[test]
 fn cook_watchdog_explicit_positive_value_overrides_default() {
-    std::env::remove_var(NO_PROGRESS_ENV_VAR);
-    std::env::set_var(NO_PROGRESS_ENV_VAR, "42");
+    crate::core::EnvKey::SoldrCookNoProgressSecs.remove_var();
+    crate::core::EnvKey::SoldrCookNoProgressSecs.set_var("42");
     let resolved = no_progress_timeout_from_env();
-    std::env::remove_var(NO_PROGRESS_ENV_VAR);
+    crate::core::EnvKey::SoldrCookNoProgressSecs.remove_var();
     assert_eq!(resolved, Some(Duration::from_secs(42)));
 }
 

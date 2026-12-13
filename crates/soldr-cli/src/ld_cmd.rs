@@ -106,7 +106,7 @@ enum Fuse {
 }
 
 fn parse_fuse(value: Option<&str>) -> Result<Fuse, SoldrError> {
-    let from_env = std::env::var("SOLDR_LINKER").ok();
+    let from_env = crate::core::EnvKey::SoldrLinker.var().ok();
     let Some(raw) = value.or(from_env.as_deref()) else {
         return Ok(Fuse::Lld);
     };

@@ -95,7 +95,7 @@ pub fn record_target_dir_in_registry(rustc_args: &[String]) -> TargetTouchPath {
 /// canonical-on-best-effort comparison so different casings or
 /// absolute-vs-canonical forms of the same path still match.
 pub(crate) fn target_registry_memo_matches(resolved: &Path) -> bool {
-    let raw = match std::env::var_os(TARGET_REGISTRY_RECORDED_ENV_VAR) {
+    let raw = match crate::core::EnvKey::SoldrTargetRegistryRecorded.get_os() {
         Some(v) if !v.is_empty() => v,
         _ => return false,
     };
@@ -124,7 +124,8 @@ pub(crate) fn target_registry_memo_matches(resolved: &Path) -> bool {
 /// `RUSTC_WRAPPER=soldr`), where there may be no daemon at all and #474 exists
 /// to avoid paying a connect attempt per invocation.
 pub fn read_build_session_id_env() -> Option<u64> {
-    std::env::var(crate::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR)
+    crate::core::EnvKey::SoldrBuildSessionId
+        .var()
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
 }

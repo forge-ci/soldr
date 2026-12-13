@@ -303,7 +303,7 @@ fn submit_request_windows_with_timeout_and_version(
 /// here so callers don't need to import `cache_lib` directly.
 pub fn default_sock_path(paths: &SoldrPaths) -> PathBuf {
     #[cfg(debug_assertions)]
-    if std::env::var_os(TEST_DIRECT_CONTROL_ENV).is_some() {
+    if soldr_core::core::EnvKey::SoldrTestDirectDaemonControl.get_os().is_some() {
         return crate::daemon::session_endpoint::resolved_control_endpoint_path(paths)
             .unwrap_or_else(|_| PathBuf::from("<missing-daemon-control-endpoint>"));
     }

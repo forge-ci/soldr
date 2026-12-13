@@ -405,11 +405,11 @@ fn enabled_follows_the_env_var_only_on_a_truthy_value() {
     // Restores whatever the outer process had on drop.
     let _restore = EnvVarGuard::remove(PORCELAIN_ENV_VAR);
     assert!(!enabled(), "absent means off");
-    std::env::set_var(PORCELAIN_ENV_VAR, "0");
+    crate::core::EnvKey::SoldrPorcelain.set_var("0");
     assert!(!enabled(), "=0 stays off");
-    std::env::set_var(PORCELAIN_ENV_VAR, "false");
+    crate::core::EnvKey::SoldrPorcelain.set_var("false");
     assert!(!enabled(), "=false stays off");
-    std::env::set_var(PORCELAIN_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrPorcelain.set_var("1");
     assert!(enabled(), "=1 turns it on");
 }
 
@@ -424,7 +424,7 @@ fn porcelain_silences_the_cache_state_lines() {
         crate::cargo_front_door::cache_states::enabled(),
         "on outside porcelain"
     );
-    std::env::set_var(PORCELAIN_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrPorcelain.set_var("1");
     assert!(
         !crate::cargo_front_door::cache_states::enabled(),
         "soldr#4005: porcelain keeps stderr free of HIT/MISS lines"

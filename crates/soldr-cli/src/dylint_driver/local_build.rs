@@ -12,6 +12,7 @@
 //! the parent `dylint_driver` so its `use super::*;` still resolves these
 //! items via the parent's `use local_build::*;` re-export.
 
+use crate::core::CommandEnvExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -84,7 +85,7 @@ const DRIVER_BUILD_TIMEOUT_ENV_VAR: &str = "SOLDR_DYLINT_DRIVER_BUILD_TIMEOUT_SE
 pub(super) const DYLINT_DRIVER_FALLBACK_ENV_VAR: &str = "SOLDR_DYLINT_DRIVER_FALLBACK";
 
 pub(super) fn local_driver_build_fallback_enabled() -> bool {
-    match std::env::var(DYLINT_DRIVER_FALLBACK_ENV_VAR) {
+    match crate::core::EnvKey::SoldrDylintDriverFallback.var() {
         Ok(value) => !crate::core::is_off_value(&value),
         Err(_) => true,
     }
@@ -235,8 +236,8 @@ fn build_and_install_driver_from_source(
     // globally, which would also loosen unrelated nested builds elsewhere
     // in the same process.
     command
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     let rustc = resolve_toolchain_binary_for_channel("rustc", Some(&plan.channel))?;
     pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
     // Unix only: bake the *local* toolchain's lib directory into the
@@ -249,14 +250,14 @@ fn build_and_install_driver_from_source(
     // `RUSTUP_HOME` relocated between build and run is still covered.
     // Skipped on Windows: DLL resolution there is PATH-based rather than
     // rpath-based, and MSVC's linker does not accept GNU `-Wl,` syntax.
-    command.env_remove("RUSTFLAGS");
+    command.env_remove_key(crate::core::EnvKey::Rustflags);
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
-        let ambient = std::env::var("RUSTFLAGS").unwrap_or_default();
+        let ambient = crate::core::EnvKey::Rustflags.var().unwrap_or_default();
         let rustflags = format!(
             "{ambient} -C link-args=-Wl,-rpath,{}",
             toolchain_root.join("lib").display()
         );
-        command.env("RUSTFLAGS", rustflags);
+        command.env_key(crate::core::EnvKey::Rustflags, rustflags);
     }
     suppress_windows_console_window(&mut command);
 
@@ -302,8 +303,8 @@ pub(super) fn pin_driver_build_toolchain(
     rustc: &Path,
 ) {
     command
-        .env("RUSTUP_TOOLCHAIN", qualified_channel)
-        .env("RUSTC", rustc);
+        .env_key(crate::core::EnvKey::RustupToolchain, qualified_channel)
+        .env_key(crate::core::EnvKey::Rustc, rustc);
 }
 
 /// Install a freshly built driver into `driver_dir`, using the exact same

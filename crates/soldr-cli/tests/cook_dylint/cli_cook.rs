@@ -5,6 +5,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -113,7 +114,7 @@ fn cook_rejects_unknown_flag_before_passthrough_separator() {
 #[test]
 #[ignore = "network-touching; opt in with SOLDR_TEST_NETWORK=1 cargo test --test cook_dylint -- --ignored cli_cook::"]
 fn cook_prepare_only_against_example_project_runs_end_to_end() {
-    if std::env::var_os("SOLDR_TEST_NETWORK").is_none() {
+    if soldr_cli::core::EnvKey::SoldrTestNetwork.get_os().is_none() {
         eprintln!("skipping: SOLDR_TEST_NETWORK not set");
         return;
     }
@@ -180,7 +181,10 @@ const NO_CACHE: &[&str] = &["--no-cache"];
 #[test]
 #[ignore = "perf+network; opt in with SOLDR_TEST_COOK_BENCH=1 cargo test --test cook_dylint -- --ignored cli_cook::cook_post_build_is_significantly_faster"]
 fn cook_post_build_is_significantly_faster() {
-    if std::env::var_os("SOLDR_TEST_COOK_BENCH").is_none() {
+    if soldr_cli::core::EnvKey::SoldrTestCookBench
+        .get_os()
+        .is_none()
+    {
         eprintln!("skipping: SOLDR_TEST_COOK_BENCH not set");
         return;
     }
@@ -354,7 +358,7 @@ fn cook_builds_excluded_in_tree_dependency_without_chef() {
     let output = Command::new(common::soldr_bin())
         .args(["--no-cache", "cook", "--no-index", "--no-trim"])
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);

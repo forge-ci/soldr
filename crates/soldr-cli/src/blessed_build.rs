@@ -112,7 +112,8 @@ pub async fn prepare(
     feature_args: &[String],
 ) -> Result<BlessedPrep, SoldrError> {
     // soldr#1543 test seam — see TEST_PREP_DELAY_ENV_VAR.
-    if let Some(delay_ms) = std::env::var(TEST_PREP_DELAY_ENV_VAR)
+    if let Some(delay_ms) = crate::core::EnvKey::SoldrTestBuildPrepDelayMs
+        .var()
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
@@ -434,7 +435,8 @@ fn darwin_should_use_lld(managed_llvm_available: bool) -> bool {
 const SOLDR_DSYMUTIL_ENV_VAR: &str = "SOLDR_DSYMUTIL";
 
 fn dsymutil_override_dir() -> Option<PathBuf> {
-    std::env::var_os(SOLDR_DSYMUTIL_ENV_VAR)
+    crate::core::EnvKey::SoldrDsymutil
+        .get_os()
         .map(PathBuf::from)
         .filter(|path| path.is_file())
         .and_then(|path| path.parent().map(Path::to_path_buf))
@@ -465,7 +467,7 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
         }
     }
 
-    if let Some(path) = std::env::var_os("PATH").and_then(|value| {
+    if let Some(path) = crate::core::EnvKey::Path.get_os().and_then(|value| {
         std::env::split_paths(&value).find_map(|dir| {
             names
                 .iter()
@@ -559,7 +561,8 @@ fn find_dsymutil_in_rustup() -> Option<PathBuf> {
 pub const USE_SYSTEM_CMAKE_ENV_VAR: &str = "SOLDR_USE_SYSTEM_CMAKE";
 
 fn system_cmake_opt_out() -> bool {
-    std::env::var(USE_SYSTEM_CMAKE_ENV_VAR)
+    crate::core::EnvKey::SoldrUseSystemCmake
+        .var()
         .map(|v| crate::core::flag_value(&v))
         .unwrap_or(false)
 }
@@ -776,7 +779,8 @@ fn log_cmake_unavailable(tool: &str, host: &str, err: &SoldrError) {
 pub const USE_LEGACY_VENDORED_SYS_ENV_VAR: &str = "SOLDR_USE_LEGACY_VENDORED_SYS";
 
 fn legacy_vendored_sys_opt_out() -> bool {
-    std::env::var(USE_LEGACY_VENDORED_SYS_ENV_VAR)
+    crate::core::EnvKey::SoldrUseLegacyVendoredSys
+        .var()
         .map(|v| crate::core::flag_value(&v))
         .unwrap_or(false)
 }

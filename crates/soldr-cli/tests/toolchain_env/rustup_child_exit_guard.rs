@@ -46,6 +46,7 @@
 //! watchdog's stall and safety timers are never in play.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::path::{Path, PathBuf};
@@ -151,13 +152,13 @@ fn a_panicking_rustup_child_is_visible_exits_101_and_is_not_blamed_on_soldr() {
             "nightly-2026-01-01",
         ])
         .current_dir(&workspace)
-        .env("SOLDR_TEST_RUSTUP_BIN", &rustup)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         // `dylint_scoped_channel()` reads this before anything else and,
         // when set, rewrites the argv and injects RUSTUP_TOOLCHAIN. It is
         // exported by the dylint lanes and is not scrubbed by
         // `isolated_soldr_command`, so remove it explicitly rather than
         // letting an ambient value change what this fixture exercises.
-        .env_remove("SOLDR_DYLINT_TOOLCHAIN")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrDylintToolchain)
         .output()
         .expect("failed to run soldr rustup component remove");
 

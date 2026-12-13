@@ -65,11 +65,23 @@ fn a_missing_root_fails_instead_of_running_unisolated() {
 fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
     let base = kernal_api::fs::TemporaryDirectory::new().expect("tmp");
     let mut command = Command::new("true");
-    command.env("SOLDR_BROKER_SERVICE", "soldr-daemon-outer");
-    command.env("RUSTC_WRAPPER", "/caller/.soldr/shims/rustc");
-    command.env("FORGE_NODE_CACHE", "1");
-    command.env("SOLDR_EXTRACT_CACHE_DIR", "/caller/shared/extracted");
-    command.env("SOLDR_SHARED_TOOLS_DIR", "/caller/shared/tools");
+    command.env_key(
+        soldr_core::core::EnvKey::SoldrBrokerService,
+        "soldr-daemon-outer",
+    );
+    command.env_key(
+        soldr_core::core::EnvKey::RustcWrapper,
+        "/caller/.soldr/shims/rustc",
+    );
+    command.env_key(soldr_core::core::EnvKey::ForgeNodeCache, "1");
+    command.env_key(
+        soldr_core::core::EnvKey::SoldrExtractCacheDir,
+        "/caller/shared/extracted",
+    );
+    command.env_key(
+        soldr_core::core::EnvKey::SoldrSharedToolsDir,
+        "/caller/shared/tools",
+    );
     // soldr#4447: an outer `soldr --no-cache` exports this for its own
     // re-entries; a test's nested soldr must decide caching for itself.
     command.env("SOLDR_CACHE_ENABLED", "0");

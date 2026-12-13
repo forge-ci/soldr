@@ -85,7 +85,7 @@ pub(crate) fn enabled(no_color_set: bool, github_actions: bool, stream_is_termin
 #[must_use]
 pub(crate) fn stderr_enabled() -> bool {
     enabled(
-        std::env::var_os("NO_COLOR").is_some(),
+        crate::core::EnvKey::NoColor.get_os().is_some(),
         crate::core::foreign_flag("GITHUB_ACTIONS"),
         std::io::stderr().is_terminal(),
     )

@@ -359,7 +359,12 @@ pub async fn cached_catalogue_config_count() -> usize {
 /// sha-pinned manifest enabled -- a typo must never route fetches to the
 /// unpinned GitHub API path.
 fn disabled_via_env() -> bool {
-    disabled_from_value(std::env::var(MANIFEST_DISABLE_ENV_VAR).ok().as_deref())
+    disabled_from_value(
+        soldr_core::core::EnvKey::SoldrManifestDisable
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Pure counterpart of [`disabled_via_env`] for tests.

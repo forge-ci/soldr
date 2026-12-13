@@ -27,7 +27,7 @@
 
 use soldr_cli::msvc_host::{
     discover_msvc_layout, ensure_msvc_env_for_native, vswhere_path, which_on_path,
-    MsvcDetectionError, SOLDR_MSVC_DISCOVERY_ENV_VAR,
+    MsvcDetectionError,
 };
 
 #[test]
@@ -67,20 +67,20 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
     }
 
     // ----- Save the env we're about to mutate. -----
-    let saved_lib = std::env::var_os("LIB");
-    let saved_include = std::env::var_os("INCLUDE");
-    let saved_libpath = std::env::var_os("LIBPATH");
-    let saved_path = std::env::var_os("PATH");
-    let saved_optout = std::env::var_os(SOLDR_MSVC_DISCOVERY_ENV_VAR);
+    let saved_lib = soldr_cli::core::EnvKey::Lib.get_os();
+    let saved_include = soldr_cli::core::EnvKey::Include.get_os();
+    let saved_libpath = soldr_cli::core::EnvKey::Libpath.get_os();
+    let saved_path = soldr_cli::core::EnvKey::Path.get_os();
+    let saved_optout = soldr_cli::core::EnvKey::SoldrMsvcDiscovery.get_os();
 
     // ----- Sanitize: simulate a plain PowerShell with no vcvars. -----
     // Remove LIB / INCLUDE / LIBPATH entirely.
-    std::env::remove_var("LIB");
-    std::env::remove_var("INCLUDE");
-    std::env::remove_var("LIBPATH");
+    soldr_cli::core::EnvKey::Lib.remove_var();
+    soldr_cli::core::EnvKey::Include.remove_var();
+    soldr_cli::core::EnvKey::Libpath.remove_var();
     // Make sure the opt-out var isn't set to a disabling value left
     // over from earlier tests in this process.
-    std::env::remove_var(SOLDR_MSVC_DISCOVERY_ENV_VAR);
+    soldr_cli::core::EnvKey::SoldrMsvcDiscovery.remove_var();
     // Strip any PATH entries that contain a `link.exe` so the test
     // really proves *our* injection put it back. We rebuild PATH
     // from only directories that DON'T already resolve link.exe.
@@ -89,12 +89,12 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
             .filter(|d| !d.join("link.exe").is_file())
             .collect();
         let joined = std::env::join_paths(cleaned).expect("clean PATH");
-        std::env::set_var("PATH", joined);
+        soldr_cli::core::EnvKey::Path.set_var(joined);
     }
 
     // ----- RED check: confirm sanitization actually removed link.exe. -----
     let link_before = which_on_path("link.exe");
-    let lib_before = std::env::var_os("LIB");
+    let lib_before = soldr_cli::core::EnvKey::Lib.get_os();
     assert!(
         link_before.is_none(),
         "test setup bug: link.exe still on PATH after sanitization at {}",
@@ -118,30 +118,30 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
     // describe the state we actually care about.
     let applied_was_true = applied;
     let link_after = which_on_path("link.exe");
-    let lib_after = std::env::var_os("LIB");
-    let include_after = std::env::var_os("INCLUDE");
-    let libpath_after = std::env::var_os("LIBPATH");
+    let lib_after = soldr_cli::core::EnvKey::Lib.get_os();
+    let include_after = soldr_cli::core::EnvKey::Include.get_os();
+    let libpath_after = soldr_cli::core::EnvKey::Libpath.get_os();
 
     // ----- Restore. -----
     match saved_lib {
-        Some(v) => std::env::set_var("LIB", v),
-        None => std::env::remove_var("LIB"),
+        Some(v) => soldr_cli::core::EnvKey::Lib.set_var(v),
+        None => soldr_cli::core::EnvKey::Lib.remove_var(),
     }
     match saved_include {
-        Some(v) => std::env::set_var("INCLUDE", v),
-        None => std::env::remove_var("INCLUDE"),
+        Some(v) => soldr_cli::core::EnvKey::Include.set_var(v),
+        None => soldr_cli::core::EnvKey::Include.remove_var(),
     }
     match saved_libpath {
-        Some(v) => std::env::set_var("LIBPATH", v),
-        None => std::env::remove_var("LIBPATH"),
+        Some(v) => soldr_cli::core::EnvKey::Libpath.set_var(v),
+        None => soldr_cli::core::EnvKey::Libpath.remove_var(),
     }
     match saved_path {
-        Some(v) => std::env::set_var("PATH", v),
-        None => std::env::remove_var("PATH"),
+        Some(v) => soldr_cli::core::EnvKey::Path.set_var(v),
+        None => soldr_cli::core::EnvKey::Path.remove_var(),
     }
     match saved_optout {
-        Some(v) => std::env::set_var(SOLDR_MSVC_DISCOVERY_ENV_VAR, v),
-        None => std::env::remove_var(SOLDR_MSVC_DISCOVERY_ENV_VAR),
+        Some(v) => soldr_cli::core::EnvKey::SoldrMsvcDiscovery.set_var(v),
+        None => soldr_cli::core::EnvKey::SoldrMsvcDiscovery.remove_var(),
     }
 
     // ----- Now assert (after restoration is safely done). -----

@@ -334,7 +334,8 @@ pub async fn apply_pep517_override(
     // keeps its per-lint config roots deliberately unconsulted (soldr#3483).
     let selection = resolve_project_choice_from_cwd(Some(target), paths, false)?;
     let automatic_fast = selection.source == LinkerSource::Default
-        && std::env::var(PEP517_LINKER_POLICY_ENV)
+        && crate::core::EnvKey::SoldrPep517Linker
+            .var()
             .ok()
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("auto"));
     let choice = if automatic_fast {
@@ -532,7 +533,9 @@ pub(crate) fn target_config_value_in_files(
 }
 
 fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<String> {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsStr::new("rustc").to_os_string());
+    let rustc = crate::core::EnvKey::Rustc
+        .get_os()
+        .unwrap_or_else(|| OsStr::new("rustc").to_os_string());
     let rustc_identity = crate::platform::wait::output_for(
         Command::new(&rustc).arg("-vV"),
         crate::platform::wait::PROBE,
@@ -887,7 +890,7 @@ fn looks_like_linker_failure_text(text: &str) -> bool {
 /// rustc spawns the linker the same way (`reld.exe` on Windows); a `reld.cmd`
 /// it could not run must not count as present.
 fn reld_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = crate::core::EnvKey::Path.get_os() else {
         return false;
     };
     let name = format!("reld{}", std::env::consts::EXE_SUFFIX);

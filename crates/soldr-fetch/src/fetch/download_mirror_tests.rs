@@ -92,11 +92,11 @@ impl MirrorEnv {
         let guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::env::set_var(MIRROR_ENV, mirror);
+        soldr_core::core::EnvKey::SoldrDownloadMirror.set_var(mirror);
         if strict {
-            std::env::set_var(STRICT_ENV, "1");
+            soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.set_var("1");
         } else {
-            std::env::remove_var(STRICT_ENV);
+            soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.remove_var();
         }
         Self(guard)
     }
@@ -104,8 +104,8 @@ impl MirrorEnv {
 
 impl Drop for MirrorEnv {
     fn drop(&mut self) {
-        std::env::remove_var(MIRROR_ENV);
-        std::env::remove_var(STRICT_ENV);
+        soldr_core::core::EnvKey::SoldrDownloadMirror.remove_var();
+        soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.remove_var();
     }
 }
 

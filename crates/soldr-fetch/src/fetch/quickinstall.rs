@@ -32,7 +32,8 @@ pub const DEFAULT_QUICKINSTALL_BASE_URL: &str =
 
 /// Base URL from the environment, or the upstream default.
 pub fn base_url_from_env() -> String {
-    std::env::var(QUICKINSTALL_BASE_URL_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrQuickinstallBaseUrl
+        .var()
         .ok()
         .map(|raw| raw.trim().trim_end_matches('/').to_string())
         .filter(|raw| !raw.is_empty())

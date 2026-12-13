@@ -99,7 +99,7 @@ pub(crate) enum DiskCheckOutcome {
 /// `SOLDR_TEST_DISK_FREE_BYTES` so unit tests can drive every code
 /// path without touching the real filesystem.
 pub(crate) fn free_bytes_for(path: &Path) -> io::Result<u64> {
-    if let Some(raw) = std::env::var_os(TEST_DISK_FREE_BYTES_ENV_VAR) {
+    if let Some(raw) = crate::core::EnvKey::SoldrTestDiskFreeBytes.get_os() {
         let raw = raw.to_string_lossy();
         let steps: Vec<&str> = raw.split(',').map(str::trim).collect();
         let index = TEST_DISK_PROBE_INDEX.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -178,7 +178,7 @@ fn classify_outcome(free_bytes: u64, warn_gib: u64, block_gib: u64) -> DiskCheck
 }
 
 fn auto_prune_enabled() -> bool {
-    match std::env::var_os(AUTO_PRUNE_ENABLED_ENV_VAR) {
+    match crate::core::EnvKey::SoldrTargetAutoPruneEnabled.get_os() {
         None => true,
         Some(value) => {
             let s = value.to_string_lossy();

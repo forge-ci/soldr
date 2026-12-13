@@ -24,7 +24,8 @@ pub(super) fn resolve(paths: &SoldrPaths) -> Result<PathBuf, String> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         paths.cache.hash(&mut hasher);
         let suffix = format!("{:016x}", hasher.finish());
-        let tmp = std::env::var_os("TMPDIR")
+        let tmp = soldr_core::core::EnvKey::Tmpdir
+            .get_os()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         Ok(tmp.join(format!("sd-{}.sock", &suffix[..12])))

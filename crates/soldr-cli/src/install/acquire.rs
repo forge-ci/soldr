@@ -4,6 +4,7 @@
 //! (§4 of the issue) and materialize an on-disk source tree, then build
 //! it with `cargo install --path` through soldr's compile-cache wrapper.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::binaries::resolve_toolchain_binary;
@@ -314,10 +315,10 @@ pub(crate) fn cargo_install_from_path(
         // Neutral working dir + scrub inherited wrappers, exactly like
         // build-from-source, before opting back into the cache wrapper.
         .current_dir(source_dir)
-        .env_remove("MAKEFLAGS")
-        .env_remove("CARGO_MAKEFLAGS")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        .env_remove_key(crate::core::EnvKey::Makeflags)
+        .env_remove_key(crate::core::EnvKey::CargoMakeflags)
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     apply_source_build_cache_wrapper(&mut command);
     suppress_windows_console_window(&mut command);
 

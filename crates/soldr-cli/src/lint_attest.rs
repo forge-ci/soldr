@@ -1,4 +1,5 @@
 //! Workspace capability declarations and tree-bound lint evidence.
+use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::lint_steps::{self, PlannedStep};
 use crate::lint_steps_parallel::{self, AttestationChild, ParallelStepResult, WaveMode};
@@ -354,7 +355,7 @@ fn resolve_destination(path: &Path) -> Result<PathBuf, SoldrError> {
 }
 
 fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
-    let home = match std::env::var_os("SOLDR_HOME") {
+    let home = match crate::core::EnvKey::SoldrHome.get_os() {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => SoldrPaths::new()?.root,
     };
@@ -459,18 +460,18 @@ async fn run_at(cwd: &Path, cache: bool, trust: bool) -> Result<i32, SoldrError>
 
 fn offline_child(command: &mut Command) {
     command
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("SOLDR_ATTEST_OFFLINE", "1")
-        .env("SOLDR_NO_AUTO_COMPONENT", "1")
-        .env(
-            crate::core::toolchain_homes::RUSTUP_DIST_SERVER_ENV_VAR,
+        .env_key(crate::core::EnvKey::CargoNetOffline, "true")
+        .env_key(crate::core::EnvKey::SoldrAttestOffline, "1")
+        .env_key(crate::core::EnvKey::SoldrNoAutoComponent, "1")
+        .env_key(
+            crate::core::EnvKey::RustupDistServer,
             "file:///soldr-offline",
         )
-        .env(
-            crate::core::toolchain_homes::RUSTUP_UPDATE_ROOT_ENV_VAR,
+        .env_key(
+            crate::core::EnvKey::RustupUpdateRoot,
             "file:///soldr-offline",
         )
-        .env_remove("SOLDR_ATTEST_KEY_FILE");
+        .env_remove_key(crate::core::EnvKey::SoldrAttestKeyFile);
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -554,7 +555,10 @@ fn run_serial_extras(
             let child = &mut children[index];
             child
                 .command
-                .env("SOLDR_ATTEST_KEY_FILE", child.key_file.path())
+                .env_key(
+                    crate::core::EnvKey::SoldrAttestKeyFile,
+                    child.key_file.path(),
+                )
                 .stdout(std::process::Stdio::from(std::io::stderr()));
             normal_code = wait(&mut child.command)?;
         }

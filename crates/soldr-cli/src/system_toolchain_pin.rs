@@ -35,7 +35,7 @@ pub(crate) fn parse_rustc_vv(stdout: &str) -> Option<(String, String)> {
 
 /// The PATH `rustc` with a sibling `cargo`, as `(dir, rustc)`.
 fn path_rustc_with_cargo() -> Option<(PathBuf, PathBuf)> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     std::env::split_paths(&path).find_map(|dir| {
         let rustc = crate::binaries::executable_in_dir(&dir, "rustc")?;
         crate::binaries::executable_in_dir(&dir, "cargo")?;
@@ -81,7 +81,7 @@ fn system_toolchain() -> Option<&'static SystemToolchain> {
     static PROBE: OnceLock<Option<SystemToolchain>> = OnceLock::new();
     PROBE
         .get_or_init(|| {
-            if std::env::var_os(crate::TEST_RUSTUP_BIN_ENV_VAR).is_some() {
+            if crate::core::EnvKey::SoldrTestRustupBin.get_os().is_some() {
                 return None;
             }
             let paths = SoldrPaths::new().ok()?;

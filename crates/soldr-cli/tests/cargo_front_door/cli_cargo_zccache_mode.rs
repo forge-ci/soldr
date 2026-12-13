@@ -12,6 +12,7 @@
 //! probe's own decision logic with a forced tempdir pair.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::process::Output;
 
@@ -40,19 +41,22 @@ fn run(case: &Case) -> (Output, String) {
     }
     command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         // soldr cargo builds must not write into the target directory that
         // contains this integration-test binary (soldr#3203).
-        .env("CARGO_TARGET_DIR", cache_root.join("target"))
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_ZCCACHE_MODE")
-        .env_remove("ZCCACHE_MODE");
+        .env_key(
+            soldr_cli::core::EnvKey::CargoTargetDir,
+            cache_root.join("target"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrZccacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::ZccacheMode);
     if let Some(value) = case.soldr_env {
-        command.env("SOLDR_ZCCACHE_MODE", value);
+        command.env_key(soldr_cli::core::EnvKey::SoldrZccacheMode, value);
     }
     if let Some(value) = case.user_env {
-        command.env("ZCCACHE_MODE", value);
+        command.env_key(soldr_cli::core::EnvKey::ZccacheMode, value);
     }
     let output = command.output().expect("run soldr cargo build");
     let log = fs::read_to_string(&log_path).unwrap_or_default();

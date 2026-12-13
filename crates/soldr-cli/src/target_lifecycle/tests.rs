@@ -208,8 +208,8 @@ fn applying_target_flags_consumes_higher_precedence_globals() {
     let names = [target_key, "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"];
     let previous = names.map(std::env::var_os);
     std::env::remove_var(target_key);
-    std::env::set_var("RUSTFLAGS", "-Dwarnings");
-    std::env::set_var("CARGO_ENCODED_RUSTFLAGS", "-C\u{1f}target-cpu=x86-64-v3");
+    crate::core::EnvKey::Rustflags.set_var("-Dwarnings");
+    crate::core::EnvKey::CargoEncodedRustflags.set_var("-C\u{1f}target-cpu=x86-64-v3");
     let mut prep = BlessedPrep::default();
     prep.env.push((
         target_key.to_string(),
@@ -217,8 +217,8 @@ fn applying_target_flags_consumes_higher_precedence_globals() {
     ));
 
     apply_to_process(&prep);
-    let rustflags = std::env::var_os("RUSTFLAGS");
-    let encoded = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap();
+    let rustflags = crate::core::EnvKey::Rustflags.get_os();
+    let encoded = crate::core::EnvKey::CargoEncodedRustflags.var().unwrap();
     for (name, value) in names.into_iter().zip(previous) {
         if let Some(value) = value {
             std::env::set_var(name, value);
@@ -696,8 +696,8 @@ fn target_scoped_apply_keeps_target_rustflags_out_of_host_builds() {
 
     apply_to_process_target_scoped(&prep);
     let target = std::env::var(target_key).ok();
-    let encoded = std::env::var_os("CARGO_ENCODED_RUSTFLAGS");
-    let rustflags = std::env::var_os("RUSTFLAGS");
+    let encoded = crate::core::EnvKey::CargoEncodedRustflags.get_os();
+    let rustflags = crate::core::EnvKey::Rustflags.get_os();
     for (name, value) in names.into_iter().zip(previous) {
         if let Some(value) = value {
             std::env::set_var(name, value);

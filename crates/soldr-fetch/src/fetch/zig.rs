@@ -381,7 +381,7 @@ fn zig_dir_from_env_var() -> Option<PathBuf> {
 
 fn zig_dir_from_path() -> Option<PathBuf> {
     let exe = zig_binary_filename();
-    let path_env = std::env::var_os("PATH")?;
+    let path_env = soldr_core::core::EnvKey::Path.get_os()?;
     for dir in std::env::split_paths(&path_env) {
         let candidate = dir.join(exe);
         if candidate.is_file() {

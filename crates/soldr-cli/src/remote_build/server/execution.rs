@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -148,7 +149,7 @@ pub(super) fn execute_action(
         let mut command = runner_soldr(soldr, cache_root);
         command
             .current_dir(&directory)
-            .env("CARGO_TARGET_DIR", &target)
+            .env_key(crate::core::EnvKey::CargoTargetDir, &target)
             .arg(action);
         if action_kind == Action::Lint {
             command.env(

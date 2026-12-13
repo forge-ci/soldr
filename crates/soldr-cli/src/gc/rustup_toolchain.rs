@@ -30,6 +30,7 @@
 //! [`select_rustup_toolchain_candidates`]) so the rails are unit-testable
 //! without invoking rustup or touching a real home.
 
+use crate::core::CommandEnvExt as _;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -740,7 +741,7 @@ fn uninstall_toolchain(
 ) -> Result<(), String> {
     let mut command = std::process::Command::new(rustup);
     command.args(["toolchain", "uninstall", toolchain]);
-    command.env(crate::core::RUSTUP_HOME_ENV_VAR, rustup_home);
+    command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
     crate::core::suppress_windows_console_window(&mut command);
     // soldr#4836: never remove a toolchain while another process is
     // installing into this home, and never queue behind it. A busy home is

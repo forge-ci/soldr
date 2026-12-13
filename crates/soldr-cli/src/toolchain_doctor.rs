@@ -496,7 +496,7 @@ fn rustup_installed_targets_active() -> Result<Vec<String>, SoldrError> {
 }
 
 fn find_on_path(cmd: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::core::EnvKey::Path.get_os()?;
     let exts: &[&str] =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             &["", ".exe"]

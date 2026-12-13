@@ -733,9 +733,9 @@ mod reexec_hop_tests {
             "precondition: this image should hop when unmarked"
         );
 
-        std::env::set_var(DAEMON_REEXEC_MARKER_ENV_VAR, "1");
+        crate::core::EnvKey::SoldrInternalDaemonReexeced.set_var("1");
         let decision = daemon_should_reexec(&paths, &exe);
-        std::env::remove_var(DAEMON_REEXEC_MARKER_ENV_VAR);
+        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
 
         assert!(
             decision.is_none(),
@@ -748,7 +748,7 @@ mod reexec_hop_tests {
     #[test]
     fn an_already_relocated_daemon_does_not_hop() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var(DAEMON_REEXEC_MARKER_ENV_VAR);
+        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let exe = fake_daemon(&daemon_runtime_root(&paths).join("abc"), "soldr-daemon.exe");
@@ -761,7 +761,7 @@ mod reexec_hop_tests {
     #[test]
     fn a_repaired_wheel_layout_runs_in_place() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var(DAEMON_REEXEC_MARKER_ENV_VAR);
+        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let platlib = temp.path().join("platlib");
@@ -777,7 +777,7 @@ mod reexec_hop_tests {
     #[test]
     fn a_temp_dir_daemon_hops_into_the_runtime_root() {
         let _lock = HOP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var(DAEMON_REEXEC_MARKER_ENV_VAR);
+        crate::core::EnvKey::SoldrInternalDaemonReexeced.remove_var();
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let exe = fake_daemon(

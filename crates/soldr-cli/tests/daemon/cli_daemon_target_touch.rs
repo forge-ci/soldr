@@ -4,6 +4,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -99,15 +100,15 @@ impl DaemonProc {
         let stderr_log = std::fs::File::create(daemon_stderr_path(cache_root))
             .expect("create daemon stderr log");
         cmd.args(["--foreground", "--idle-timeout-secs", "60"])
-            .env("SOLDR_CACHE_DIR", cache_root)
-            .env("HOME", home_root)
-            .env("USERPROFILE", home_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_log));
         if let Some(pause) = serve_pause {
-            cmd.env(
-                "SOLDR_TEST_DAEMON_SERVE_PAUSE_MS",
+            cmd.env_key(
+                soldr_cli::core::EnvKey::SoldrTestDaemonServePauseMs,
                 pause.as_millis().to_string(),
             );
         }

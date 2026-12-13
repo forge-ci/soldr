@@ -29,6 +29,7 @@
 //! `CARGO_TARGET_<triple>_LINKER`, ...): a test running one would re-enter
 //! the caller's soldr and dial the caller's broker.
 
+use soldr_core::core::CommandEnvExt as _;
 use soldr_platform::process::test_child;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ use std::process::Command;
 /// Exported to every isolated test: "this process runs in a wrapper-private
 /// soldr root". `nextest_wrapper.sh` trusts an override of this wrapper only
 /// under it (or `CI=true`), so a nested run cannot bypass the isolation.
+#[cfg(test)]
 pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 
 /// Opts every test out of the global-soldr delegation probe (soldr#2785).
@@ -206,7 +208,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // through PATH) -- would run the caller's soldr. Drop the variable; a
     // user's own setting, which names nothing in a soldr root, is kept.
     let roots = caller_soldr_roots();
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = soldr_core::core::EnvKey::Path.get_os().unwrap_or_default();
     for (name, value) in std::env::vars_os() {
         if name != "PATH" && names_program_under(&value, &path, &roots) {
             command.env_remove(name);
@@ -214,7 +216,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     }
     let stripped = strip_entries_under(&path, &roots)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    command.env("PATH", stripped);
+    command.env_key(soldr_core::core::EnvKey::Path, stripped);
     // The broker's runtime directory must be owner-only, like a real one.
     test_child::create_private_dir(&root.join("r"))?;
     for (name, path) in identity(root) {

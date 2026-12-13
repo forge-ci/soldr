@@ -92,7 +92,9 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
         crate::core::toolchain_homes::ToolchainEnv::from_process()
             .cargo_home
             .map(PathBuf::from),
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")),
+        crate::core::EnvKey::Home
+            .get_os()
+            .map(|home| PathBuf::from(home).join(".cargo")),
     ]
     .into_iter()
     .flatten()
@@ -464,7 +466,7 @@ fn invocation_targets(
     if !explicit.is_empty() {
         return Ok(explicit);
     }
-    if let Ok(target) = std::env::var("CARGO_BUILD_TARGET") {
+    if let Ok(target) = crate::core::EnvKey::CargoBuildTarget.var() {
         if !target.is_empty() {
             return Ok(vec![target]);
         }

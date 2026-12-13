@@ -7,6 +7,7 @@
 
 #![allow(clippy::print_stdout)]
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -54,11 +55,11 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
         cache_root,
     );
     cmd.args(args)
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root)
-        .env("SOLDR_TEST_DIRECT_DAEMON_CONTROL", "1")
-        .env_remove("RUSTC_WRAPPER");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
     cmd.output().expect("run soldr")
 }
 
@@ -78,9 +79,9 @@ impl DaemonProc {
         let stderr_log = std::fs::File::create(cache_root.join("daemon-stderr.log"))
             .expect("create daemon stderr log");
         cmd.args(["--foreground", "--idle-timeout-secs", "60"])
-            .env("SOLDR_CACHE_DIR", cache_root)
-            .env("HOME", home_root)
-            .env("USERPROFILE", home_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_log));
@@ -446,11 +447,11 @@ fn logs_unavailable_daemon_never_waits_for_its_database_lock() {
     );
     command
         .args(["logs", "list", "--json"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("HOME", &home_root)
-        .env("USERPROFILE", &home_root)
-        .env("SOLDR_TEST_DIRECT_DAEMON_CONTROL", "1")
-        .env_remove("RUSTC_WRAPPER");
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper);
     let child = common::tracked_child::spawn_tracked(&mut command).expect("spawn logs list");
     // 10s, not the historical 3s: the old tight budget existed to
     // distinguish a fast IPC failure from redb's 5s exclusive-lock wait.

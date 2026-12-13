@@ -23,7 +23,12 @@ pub(crate) const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 /// The configured idle window; `None` when idle exit is disabled.
 pub(crate) fn idle_exit_window() -> Option<Duration> {
-    idle_exit_window_for(std::env::var(IDLE_EXIT_ENV).ok().as_deref())
+    idle_exit_window_for(
+        crate::core::EnvKey::SoldrBrokerIdleExitSecs
+            .var()
+            .ok()
+            .as_deref(),
+    )
 }
 
 pub(crate) fn idle_exit_window_for(raw: Option<&str>) -> Option<Duration> {

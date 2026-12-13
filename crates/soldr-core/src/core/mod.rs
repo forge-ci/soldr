@@ -445,7 +445,8 @@ fn join_pipe_reader(
 }
 
 pub fn command_output_timeout() -> Duration {
-    std::env::var(COMMAND_OUTPUT_TIMEOUT_ENV_VAR)
+    crate::core::EnvKey::SoldrCommandOutputTimeoutSecs
+        .var()
         .ok()
         .and_then(|value| command_output_timeout_from_str(&value))
         .unwrap_or_else(|| Duration::from_secs(DEFAULT_COMMAND_OUTPUT_TIMEOUT_SECS))

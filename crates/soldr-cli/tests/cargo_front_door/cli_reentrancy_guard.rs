@@ -3,6 +3,7 @@
 //! inherits a foreign `IN_SOLDR_PID` must exit 1 with a diagnostic, while
 //! sanctioned edges and non-strict mode stay untouched.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::Command;
 
 use crate::common;
@@ -22,8 +23,8 @@ fn guarded_soldr() -> Command {
     let mut cmd = common::isolated_soldr_command();
     // The helper scrubs the marker so fixtures are honest; this suite
     // re-injects it deliberately.
-    cmd.env(
-        soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV,
+    cmd.env_key(
+        soldr_cli::core::EnvKey::InSoldrPid,
         live_foreign_pid().to_string(),
     );
     cmd
@@ -45,7 +46,7 @@ fn reaped_child_pid() -> u32 {
 #[test]
 fn strict_rejects_plain_cli_entry_with_foreign_marker() {
     let output = guarded_soldr()
-        .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strict")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -79,9 +80,12 @@ fn strict_rejects_plain_cli_entry_with_foreign_marker() {
 fn a_rejection_is_journalled_under_the_soldr_logs_root() {
     let home = common::unique_temp_dir("reentrancy-record");
     let output = guarded_soldr()
-        .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strict")
-        .env("SOLDR_CACHE_DIR", home.join("cache"))
-        .env("SOLDR_TRAMPOLINING_DECOY", "must-not-be-disclosed")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, home.join("cache"))
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTrampoliningDecoy,
+            "must-not-be-disclosed",
+        )
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -134,8 +138,8 @@ fn non_strict_mode_only_stamps_and_proceeds() {
     // now reached only through the explicit hatch. Kept rather than deleted:
     // the hatch still exists, so it still needs coverage.
     let output = guarded_soldr()
-        .env(
-            soldr_cli::reentrancy_guard::GUARD_MODE_ENV,
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrReentrancyGuard,
             soldr_cli::reentrancy_guard::GUARD_MODE_OFF,
         )
         .arg("--version")
@@ -153,7 +157,7 @@ fn non_strict_mode_only_stamps_and_proceeds() {
 #[test]
 fn enforcement_is_on_by_default_with_no_env_var() {
     let output = guarded_soldr()
-        .env_remove(soldr_cli::reentrancy_guard::GUARD_MODE_ENV)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard)
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -171,7 +175,7 @@ fn enforcement_is_on_by_default_with_no_env_var() {
 #[test]
 fn an_unrecognised_guard_value_fails_loudly() {
     let output = guarded_soldr()
-        .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strck")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strck")
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -187,7 +191,7 @@ fn an_unrecognised_guard_value_fails_loudly() {
 #[test]
 fn an_empty_guard_value_still_enforces() {
     let output = guarded_soldr()
-        .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "")
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -206,10 +210,7 @@ fn an_empty_guard_value_still_enforces() {
 fn a_stale_marker_from_a_dead_parent_is_allowed() {
     let dead = reaped_child_pid();
     let output = common::isolated_soldr_command()
-        .env(
-            soldr_cli::reentrancy_guard::IN_SOLDR_PID_ENV,
-            dead.to_string(),
-        )
+        .env_key(soldr_cli::core::EnvKey::InSoldrPid, dead.to_string())
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -223,10 +224,10 @@ fn a_stale_marker_from_a_dead_parent_is_allowed() {
 #[test]
 fn strict_allows_a_sanctioned_internal_edge() {
     let output = guarded_soldr()
-        .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strict")
+        .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
         // The trampoline marker identifies a sanctioned Soldr-to-Soldr
         // hand-off; any single sanctioned-edge variable must pass.
-        .env("SOLDR_TRAMPOLINING", "test-edge")
+        .env_key(soldr_cli::core::EnvKey::SoldrTrampolining, "test-edge")
         .arg("--version")
         .output()
         .expect("spawn soldr");
@@ -300,10 +301,13 @@ fn a_direct_cargo_child_is_outside_the_entry_guard_boundary() {
     let output = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
-        .env("SOLDR_CACHE_DIR", root.join("soldr-cache"))
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_UNDER_TEST", common::soldr_bin())
-        .env("SOLDR_NESTED_CARGO", "allow")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            root.join("soldr-cache"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrUnderTest, common::soldr_bin())
+        .env_key(soldr_cli::core::EnvKey::SoldrNestedCargo, "allow")
         .output()
         .expect("spawn soldr cargo build");
     assert!(
@@ -346,9 +350,9 @@ fn lint_extra_edge_allows_rust_tools_from_front_door_only() {
         ("broker", ["cargo", "--version"], false),
     ] {
         let output = guarded_soldr()
-            .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strict")
-            .env(soldr_cli::reentrancy_guard::IN_SOLDR_ROLE_ENV, role)
-            .env("SOLDR_INTERNAL_LINT_EXTRA", "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+            .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
+            .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
             .args(args)
             .output()
             .expect("spawn soldr");
@@ -371,9 +375,9 @@ fn lint_extra_edge_allows_dylint_from_front_door_only() {
     ] {
         let output = guarded_soldr()
             .current_dir(empty.path())
-            .env(soldr_cli::reentrancy_guard::GUARD_MODE_ENV, "strict")
-            .env(soldr_cli::reentrancy_guard::IN_SOLDR_ROLE_ENV, role)
-            .env("SOLDR_INTERNAL_LINT_EXTRA", "1")
+            .env_key(soldr_cli::core::EnvKey::SoldrReentrancyGuard, "strict")
+            .env_key(soldr_cli::core::EnvKey::InSoldrRole, role)
+            .env_key(soldr_cli::core::EnvKey::SoldrInternalLintExtra, "1")
             .args(args)
             .output()
             .expect("spawn soldr");

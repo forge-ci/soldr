@@ -10,6 +10,7 @@
 //! attributions in the compile journal after the restart.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::unique_temp_dir;
 use serde_json::Value;
@@ -36,9 +37,9 @@ impl DaemonGuard {
         let mut command = common::isolated_soldr_command();
         command
             .args(["daemon", "stop"])
-            .env("SOLDR_CACHE_DIR", &self.cache_dir)
-            .env("HOME", &self.home_dir)
-            .env("USERPROFILE", &self.home_dir);
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &self.cache_dir)
+            .env_key(soldr_cli::core::EnvKey::Home, &self.home_dir)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home_dir);
         command.output().expect("run soldr daemon stop")
     }
 
@@ -255,10 +256,10 @@ fn soldr_cargo_check(
     command
         .args(["cargo", "check"])
         .current_dir(worktree)
-        .env("SOLDR_CACHE_DIR", &guard.cache_dir)
-        .env("HOME", &guard.home_dir)
-        .env("USERPROFILE", &guard.home_dir)
-        .env("CARGO_TARGET_DIR", target_dir);
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &guard.cache_dir)
+        .env_key(soldr_cli::core::EnvKey::Home, &guard.home_dir)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &guard.home_dir)
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir);
     let output = command.output().expect("spawn soldr cargo check");
     let rendered = format!(
         "stdout={}; stderr={}",

@@ -54,6 +54,7 @@
 //! other soldr command spawn no fetch subprocess. That property is
 //! pinned by `tests/broker/cli_build_fetch_overlap.rs`.
 
+use crate::core::CommandEnvExt as _;
 use kernal_api::log::tracing;
 use std::path::Path;
 use std::process::Stdio;
@@ -113,8 +114,8 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
         build_args,
         target,
         &cwd,
-        std::env::var(FETCH_OVERLAP_ENV_VAR).ok().as_deref(),
-        std::env::var("CARGO_NET_OFFLINE").ok().as_deref(),
+        crate::core::EnvKey::SoldrFetchOverlap.var().ok().as_deref(),
+        crate::core::EnvKey::CargoNetOffline.var().ok().as_deref(),
     )?;
 
     let cargo = match crate::binaries::resolve_toolchain_binary("cargo") {
@@ -135,8 +136,8 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
     // `cargo fetch` never invokes rustc for compilation, but scrub the
     // wrapper vars anyway so no inherited wrapper is consulted for
     // probes and the prefetch provably bypasses the cache layer.
-    command.env_remove("RUSTC_WRAPPER");
-    command.env_remove("RUSTC_WORKSPACE_WRAPPER");
+    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::core::suppress_windows_console_window(&mut command);
     // Quiet child: progress output would interleave with blessed-prep

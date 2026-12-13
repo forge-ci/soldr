@@ -250,30 +250,30 @@ fn vswhere_path_honors_override_env_var() {
     // would be ideal but a single set/clear pair is atomic enough
     // for cargo test's default parallelism — and no other tests
     // touch SOLDR_VSWHERE.
-    let prior = std::env::var_os(SOLDR_VSWHERE_ENV_VAR);
-    std::env::set_var(SOLDR_VSWHERE_ENV_VAR, r"D:\custom\vswhere.exe");
+    let prior = soldr_core::core::EnvKey::SoldrVswhere.get_os();
+    soldr_core::core::EnvKey::SoldrVswhere.set_var(r"D:\custom\vswhere.exe");
     let p = vswhere_path();
     match prior {
-        Some(v) => std::env::set_var(SOLDR_VSWHERE_ENV_VAR, v),
-        None => std::env::remove_var(SOLDR_VSWHERE_ENV_VAR),
+        Some(v) => soldr_core::core::EnvKey::SoldrVswhere.set_var(v),
+        None => soldr_core::core::EnvKey::SoldrVswhere.remove_var(),
     }
     assert_eq!(p, PathBuf::from(r"D:\custom\vswhere.exe"));
 }
 
 #[test]
 fn opted_out_recognizes_off_zero_false() {
-    let prior = std::env::var_os(SOLDR_MSVC_DISCOVERY_ENV_VAR);
+    let prior = soldr_core::core::EnvKey::SoldrMsvcDiscovery.get_os();
     for v in ["off", "OFF", "0", "false", "FALSE", "no", "  off  "] {
-        std::env::set_var(SOLDR_MSVC_DISCOVERY_ENV_VAR, v);
+        soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v);
         assert!(opted_out(), "value `{v}` should opt out");
     }
     for v in ["on", "1", "true", "auto", ""] {
-        std::env::set_var(SOLDR_MSVC_DISCOVERY_ENV_VAR, v);
+        soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v);
         assert!(!opted_out(), "value `{v}` should NOT opt out");
     }
     match prior {
-        Some(v) => std::env::set_var(SOLDR_MSVC_DISCOVERY_ENV_VAR, v),
-        None => std::env::remove_var(SOLDR_MSVC_DISCOVERY_ENV_VAR),
+        Some(v) => soldr_core::core::EnvKey::SoldrMsvcDiscovery.set_var(v),
+        None => soldr_core::core::EnvKey::SoldrMsvcDiscovery.remove_var(),
     }
 }
 

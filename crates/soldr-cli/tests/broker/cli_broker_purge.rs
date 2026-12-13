@@ -6,6 +6,7 @@
 //! wherever a test needs particular rows, so nothing here depends on -- or
 //! signals -- whatever else is running on the host.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -40,8 +41,8 @@ fn spawn_broker(home: &Path, extra_env: &[(&str, &str)]) -> TrackedChild {
     let mut command = common::isolated_soldr_command();
     command
         .args(["broker", "serve"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null());
     for (key, value) in extra_env {
         command.env(key, value);
@@ -52,11 +53,11 @@ fn spawn_broker(home: &Path, extra_env: &[(&str, &str)]) -> TrackedChild {
 fn soldr_under(home: &Path) -> Command {
     let mut command = common::isolated_soldr_command();
     command
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("SOLDR_CACHE_DIR", home.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, home.join("cache"))
         // These tests are about the inventory, not about spawning brokers.
-        .env("SOLDR_BROKER_AUTOSPAWN", "0")
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0")
         .stdin(Stdio::null());
     command
 }
@@ -204,7 +205,7 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
         command
             .current_dir(&own)
             .env(PROCESS_LIST_ENV, &table)
-            .env("SOLDR_BROKER_LEAK_TOAST", "always")
+            .env_key(soldr_cli::core::EnvKey::SoldrBrokerLeakToast, "always")
             .args(args);
         for (key, value) in extra {
             command.env(key, value);

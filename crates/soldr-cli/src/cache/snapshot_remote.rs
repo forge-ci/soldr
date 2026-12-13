@@ -81,7 +81,8 @@ impl RemoteAuthConfig {
     /// Read bearer token from `SOLDR_SNAPSHOT_REMOTE_TOKEN` (ignoring empty strings).
     #[must_use]
     pub fn from_env() -> Self {
-        let token = std::env::var(SNAPSHOT_REMOTE_TOKEN_ENV)
+        let token = crate::core::EnvKey::SoldrSnapshotRemoteToken
+            .var()
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());

@@ -882,7 +882,8 @@ impl DelegatedFixture {
         };
 
         // Archived tests run against the source checkout remapped by Nextest.
-        let workspace = std::env::var_os("SOLDR_TEST_WORKSPACE_ROOT")
+        let workspace = soldr_core::core::EnvKey::SoldrTestWorkspaceRoot
+            .get_os()
             .map(std::path::PathBuf::from)
             .or_else(|| {
                 std::env::current_dir().ok().and_then(|cwd| {

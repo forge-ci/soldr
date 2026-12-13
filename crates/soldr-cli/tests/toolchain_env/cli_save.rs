@@ -1,4 +1,5 @@
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ edition = "2021"
 
 fn native_library_events(cache_root: &Path) -> Vec<Value> {
     let mut paths = soldr_command(&["logs", "paths", "--json"]);
-    paths.env("SOLDR_CACHE_DIR", cache_root);
+    paths.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root);
     let output = run_command(paths, "resolve native compiler journal");
     let inventory: Value = serde_json::from_slice(&output.stdout).expect("parse log paths");
     let logs = inventory["paths"]
@@ -103,7 +104,7 @@ fn u64_field(json: &Value, key: &str) -> u64 {
 
 fn load_real_compiler_archive(archive: &Path, cache_root: &Path, workspace: &Path) -> Output {
     let mut load = soldr_command(&["load", "--json"]);
-    load.env("SOLDR_CACHE_DIR", cache_root)
+    load.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         .arg("--archive")
         .arg(archive)
         .arg("--cache-dir")
@@ -176,7 +177,7 @@ fn hydrate_primary_and_load_alias_restore_the_same_archive() {
         let root = archive.parent().expect("archive parent");
 
         let mut save = soldr_command(&["save", "--json", "--zstd-level", "1"]);
-        save.env("SOLDR_DURABILITY", mode)
+        save.env_key(soldr_cli::core::EnvKey::SoldrDurability, mode)
             .arg("--cache-dir")
             .arg(&cache)
             .arg("--workspace")
@@ -189,7 +190,7 @@ fn hydrate_primary_and_load_alias_restore_the_same_archive() {
             let destination = root.join(verb);
             let mut restore = soldr_command(&[verb, "--json"]);
             restore
-                .env("SOLDR_DURABILITY", mode)
+                .env_key(soldr_cli::core::EnvKey::SoldrDurability, mode)
                 .arg("--archive")
                 .arg(&archive)
                 .arg("--cache-dir")
@@ -209,7 +210,7 @@ fn hydrate_primary_and_load_alias_restore_the_same_archive() {
 fn save_profile_env_selects_ci_when_flag_absent() {
     let (ws, cache, archive) = fixture("save-ci-env-json");
     let output = Command::new(common::soldr_bin())
-        .env("SOLDR_SAVE_PROFILE", "minimal")
+        .env_key(soldr_cli::core::EnvKey::SoldrSaveProfile, "minimal")
         .args(["save", "--json", "--zstd-level", "1"])
         .arg("--cache-dir")
         .arg(&cache)
@@ -235,7 +236,7 @@ fn save_profile_env_selects_ci_when_flag_absent() {
 /// Run `soldr save --ci` over a cold compiler store and check its receipt.
 fn save_ci_archive(cold_root: &Path, cold_cache: &Path, workspace: &Path, archive: &Path) {
     let mut save = soldr_command(&["save", "--ci", "--json", "--zstd-level", "1"]);
-    save.env("SOLDR_CACHE_DIR", cold_root)
+    save.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cold_root)
         .arg("--cache-dir")
         .arg(cold_cache)
         .arg("--workspace")
@@ -279,12 +280,12 @@ fn save_ci_load_preserves_real_warm_rustc_hits() {
     let mut cold_build = soldr_command(&["cargo", "build", "--release"]);
     cold_build
         .current_dir(&workspace)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .env("SOLDR_CACHE_DIR", &cold_root);
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, &target_dir)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cold_root);
     run_command(cold_build, "cold soldr cargo build");
 
     let mut flush = soldr_command(&["cache", "flush", "--json"]);
-    flush.env("SOLDR_CACHE_DIR", &cold_root);
+    flush.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cold_root);
     run_command(flush, "cold cache flush");
 
     write(
@@ -326,15 +327,15 @@ fn save_ci_load_preserves_real_warm_rustc_hits() {
     let mut warm_build = soldr_command(&["cargo", "build", "--release"]);
     warm_build
         .current_dir(&workspace)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .env("SOLDR_CACHE_DIR", &warm_root);
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, &target_dir)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &warm_root);
     run_command(warm_build, "warm soldr cargo build");
 
     let mut flush = soldr_command(&["cache", "flush", "--json"]);
-    flush.env("SOLDR_CACHE_DIR", &warm_root);
+    flush.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &warm_root);
     run_command(flush, "warm cache flush");
     let mut shutdown = soldr_command(&["cache", "shutdown", "--json"]);
-    shutdown.env("SOLDR_CACHE_DIR", &warm_root);
+    shutdown.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &warm_root);
     run_command(shutdown, "warm cache shutdown before assertions");
     let warm_events = native_library_events(&warm_root);
     println!(

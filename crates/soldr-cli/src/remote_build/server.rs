@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -755,7 +756,7 @@ fn warm_cook(
         let result = bounded_postprocessing(
             runner_soldr(soldr, cache_root)
                 .current_dir(source)
-                .env("CARGO_TARGET_DIR", target.path())
+                .env_key(crate::core::EnvKey::CargoTargetDir, target.path())
                 .args(["cook", "--workspace", "--no-index"]),
             wait::WHOLE_COMMAND,
         )?;
@@ -894,9 +895,9 @@ fn runner_soldr(executable: &Path, cache_root: &Path) -> Command {
     outbox::remove_service_credentials(&mut command);
     attestation_v2::scrub_signing_env(&mut command);
     command
-        .env(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR, "1")
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env(super::auto::WORKER_BUILD_ENV, "1");
+        .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
+        .env_key(crate::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(crate::core::EnvKey::SoldrForgeWorkerBuild, "1");
     command
 }
 

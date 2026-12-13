@@ -16,6 +16,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::ffi::OsStr;
@@ -98,9 +99,12 @@ where
         cmd.env(k, v);
     }
     // Trampoline should not pull in zccache or the cache daemon.
-    cmd.env("SOLDR_CACHE_DIR", project.join(".soldr-cache"));
-    cmd.env_remove("SOLDR_TARGET_CACHE_MODE");
-    cmd.env_remove("SOLDR_BUILD_CACHE_MODE");
+    cmd.env_key(
+        soldr_cli::core::EnvKey::SoldrCacheDir,
+        project.join(".soldr-cache"),
+    );
+    cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode);
+    cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
     cmd.output().expect("spawn soldr")
 }
 

@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 pub(crate) async fn run_cargo_front_door(
     args: &[String],
     cache_enabled: bool,
@@ -103,7 +104,7 @@ async fn run_cargo_front_door_ungated(
     if canonical_unify {
         prepared
             .command
-            .env("CARGO_RESOLVER_FEATURE_UNIFICATION", "workspace");
+            .env_key(crate::core::EnvKey::CargoResolverFeatureUnification, "workspace");
     }
     // soldr#4211: prebuild `soldr-nextest-wrapper` outside test timeout budgets
     // before launching `cargo nextest run`.

@@ -27,16 +27,16 @@ fn xwin_prep_is_linux_host_only_and_has_no_opt_out() {
 
     // The removed toggle must stay removed: setting it changes nothing.
     let _guard = ENV_MUTEX.lock();
-    let prev = std::env::var_os("SOLDR_USE_LEGACY_XWIN");
-    std::env::set_var("SOLDR_USE_LEGACY_XWIN", "1");
+    let prev = crate::core::EnvKey::SoldrUseLegacyXwin.get_os();
+    crate::core::EnvKey::SoldrUseLegacyXwin.set_var("1");
     assert_eq!(
         should_prepare_xwin_for_target("x86_64-pc-windows-msvc"),
         crate::platform::host::facts::os() == HostOs::Linux,
         "SOLDR_USE_LEGACY_XWIN must no longer suppress blessed MSVC prep"
     );
     match prev {
-        Some(v) => std::env::set_var("SOLDR_USE_LEGACY_XWIN", v),
-        None => std::env::remove_var("SOLDR_USE_LEGACY_XWIN"),
+        Some(v) => crate::core::EnvKey::SoldrUseLegacyXwin.set_var(v),
+        None => crate::core::EnvKey::SoldrUseLegacyXwin.remove_var(),
     }
 }
 
@@ -46,11 +46,11 @@ fn native_windows_msvc_gets_no_xwin_prep() {
         return;
     }
     let _guard = ENV_MUTEX.lock();
-    let prev_sys = std::env::var_os(USE_LEGACY_VENDORED_SYS_ENV_VAR);
-    let prev_cmake = std::env::var_os(USE_SYSTEM_CMAKE_ENV_VAR);
+    let prev_sys = crate::core::EnvKey::SoldrUseLegacyVendoredSys.get_os();
+    let prev_cmake = crate::core::EnvKey::SoldrUseSystemCmake.get_os();
 
-    std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrUseLegacyVendoredSys.set_var("1");
+    crate::core::EnvKey::SoldrUseSystemCmake.set_var("1");
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
@@ -64,12 +64,12 @@ fn native_windows_msvc_gets_no_xwin_prep() {
         .block_on(prepare(&paths, target, &[]));
 
     match prev_sys {
-        Some(v) => std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, v),
-        None => std::env::remove_var(USE_LEGACY_VENDORED_SYS_ENV_VAR),
+        Some(v) => crate::core::EnvKey::SoldrUseLegacyVendoredSys.set_var(v),
+        None => crate::core::EnvKey::SoldrUseLegacyVendoredSys.remove_var(),
     }
     match prev_cmake {
-        Some(v) => std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, v),
-        None => std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR),
+        Some(v) => crate::core::EnvKey::SoldrUseSystemCmake.set_var(v),
+        None => crate::core::EnvKey::SoldrUseSystemCmake.remove_var(),
     }
 
     let prep = result.expect("native Windows MSVC target should not error");
@@ -90,15 +90,15 @@ fn linux_targets_get_no_xwin_or_sdk_prep() {
     // opt out of catalogue injection (and the managed cmake/ninja
     // injection, which is host-side and target-independent) to keep
     // this test hermetic.
-    std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrUseLegacyVendoredSys.set_var("1");
+    crate::core::EnvKey::SoldrUseSystemCmake.set_var("1");
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let result = kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(prepare(&paths, "x86_64-unknown-linux-musl", &[]));
-    std::env::remove_var(USE_LEGACY_VENDORED_SYS_ENV_VAR);
-    std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
+    crate::core::EnvKey::SoldrUseLegacyVendoredSys.remove_var();
+    crate::core::EnvKey::SoldrUseSystemCmake.remove_var();
     let prep = result.expect("linux musl target should not error");
     assert!(prep.xwin_cache_dir.is_none());
     assert!(prep.sdkroot.is_none());
@@ -187,13 +187,13 @@ fn dsymutil_override_is_added_to_child_path() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let bin = tmp.path().join("dsymutil");
     std::fs::write(&bin, b"stub").expect("stub");
-    let prior = std::env::var_os(SOLDR_DSYMUTIL_ENV_VAR);
-    std::env::set_var(SOLDR_DSYMUTIL_ENV_VAR, &bin);
+    let prior = crate::core::EnvKey::SoldrDsymutil.get_os();
+    crate::core::EnvKey::SoldrDsymutil.set_var(&bin);
     let mut prep = BlessedPrep::default();
     ensure_dsymutil_on_path(&mut prep).expect("override should satisfy preflight");
     match prior {
-        Some(value) => std::env::set_var(SOLDR_DSYMUTIL_ENV_VAR, value),
-        None => std::env::remove_var(SOLDR_DSYMUTIL_ENV_VAR),
+        Some(value) => crate::core::EnvKey::SoldrDsymutil.set_var(value),
+        None => crate::core::EnvKey::SoldrDsymutil.remove_var(),
     }
     assert_eq!(prep.path_dirs, vec![tmp.path()]);
 }
@@ -269,11 +269,11 @@ fn windows_gnu_requires_supported_mingw_host() {
         return;
     }
     let _guard = ENV_MUTEX.lock();
-    let prev_sys = std::env::var_os(USE_LEGACY_VENDORED_SYS_ENV_VAR);
-    let prev_cmake = std::env::var_os(USE_SYSTEM_CMAKE_ENV_VAR);
+    let prev_sys = crate::core::EnvKey::SoldrUseLegacyVendoredSys.get_os();
+    let prev_cmake = crate::core::EnvKey::SoldrUseSystemCmake.get_os();
 
-    std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrUseLegacyVendoredSys.set_var("1");
+    crate::core::EnvKey::SoldrUseSystemCmake.set_var("1");
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
@@ -282,12 +282,12 @@ fn windows_gnu_requires_supported_mingw_host() {
         .block_on(prepare(&paths, "x86_64-pc-windows-gnu", &[]));
 
     match prev_sys {
-        Some(v) => std::env::set_var(USE_LEGACY_VENDORED_SYS_ENV_VAR, v),
-        None => std::env::remove_var(USE_LEGACY_VENDORED_SYS_ENV_VAR),
+        Some(v) => crate::core::EnvKey::SoldrUseLegacyVendoredSys.set_var(v),
+        None => crate::core::EnvKey::SoldrUseLegacyVendoredSys.remove_var(),
     }
     match prev_cmake {
-        Some(v) => std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, v),
-        None => std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR),
+        Some(v) => crate::core::EnvKey::SoldrUseSystemCmake.set_var(v),
+        None => crate::core::EnvKey::SoldrUseSystemCmake.remove_var(),
     }
 
     let err = result.expect_err("unsupported host should fail before cargo");
@@ -353,11 +353,11 @@ fn cmake_injection_respects_system_opt_out() {
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let mut prep = BlessedPrep::default();
 
-    std::env::set_var(USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    crate::core::EnvKey::SoldrUseSystemCmake.set_var("1");
     kernal_api::rt::tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(inject_cmake_tooling(&paths, &mut prep));
-    std::env::remove_var(USE_SYSTEM_CMAKE_ENV_VAR);
+    crate::core::EnvKey::SoldrUseSystemCmake.remove_var();
 
     assert!(prep.env.is_empty(), "opt-out must inject nothing");
     assert!(prep.path_dirs.is_empty());

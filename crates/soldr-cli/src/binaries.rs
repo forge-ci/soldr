@@ -1,6 +1,7 @@
 //! Toolchain / rustup / zccache binary resolution helpers. Extracted from
 //! `main.rs` as part of issue #339.
 
+use crate::core::CommandEnvExt as _;
 use crate::core::{
     command_output_with_timeout, run_installer_command_output, suppress_windows_console_window,
     InstallerWatchdogConfig, SoldrError, SoldrPaths, TargetTriple,
@@ -97,7 +98,8 @@ pub(crate) fn resolve_toolchain_binary_for_channel(
 }
 
 fn toolchain_bin_cache_disabled() -> bool {
-    std::env::var_os(TOOLCHAIN_BIN_CACHE_ENV_VAR)
+    crate::core::EnvKey::SoldrToolchainBinCache
+        .get_os()
         .map(|value| value.to_string_lossy().trim().eq_ignore_ascii_case("off"))
         .unwrap_or(false)
 }
@@ -672,8 +674,9 @@ fn apply_managed_toolchain_library_path_if_available(
         .unwrap_or_else(|| std::env::var_os(loader_library_path));
     let mut entries = vec![library_dir];
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux {
-        if let Some(nix_library_path) =
-            std::env::var_os("NIX_LD_LIBRARY_PATH").filter(|value| !value.is_empty())
+        if let Some(nix_library_path) = crate::core::EnvKey::NixLdLibraryPath
+            .get_os()
+            .filter(|value| !value.is_empty())
         {
             entries.extend(
                 std::env::split_paths(&nix_library_path)
@@ -730,7 +733,7 @@ fn apply_managed_cargo_home_if_available_for_paths(
     {
         let managed = crate::fetch::managed_cargo_home(paths);
         if managed.is_dir() {
-            command.env(crate::core::CARGO_HOME_ENV_VAR, managed);
+            command.env_key(crate::core::EnvKey::CargoHome, managed);
         }
     }
 }
@@ -747,7 +750,7 @@ fn apply_managed_rustup_home_if_available_for_paths(
     {
         let managed = crate::fetch::managed_rustup_home(paths);
         if managed.is_dir() {
-            command.env(crate::core::RUSTUP_HOME_ENV_VAR, managed);
+            command.env_key(crate::core::EnvKey::RustupHome, managed);
         }
     }
 }

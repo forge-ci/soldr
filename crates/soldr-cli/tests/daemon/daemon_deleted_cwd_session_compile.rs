@@ -12,6 +12,7 @@
 //! `Exit` (`soldr: SESSION relay closed before Exit`).
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,18 +36,22 @@ impl Drop for BrokerDaemonCleanup {
 
 fn soldr_cmd(home: &Path, cache_root: &Path) -> Command {
     let mut cmd = common::isolated_soldr_command();
-    cmd.env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_RUNTIME_DIR", home.join(".runtime"))
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("SOLDR_DAEMON_OWN_SCOPE", "off")
-        .env_remove("SOLDR_BROKER_AUTOSPAWN");
+    cmd.env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(soldr_cli::core::EnvKey::XdgConfigHome, home.join(".config"))
+        .env_key(
+            soldr_cli::core::EnvKey::XdgRuntimeDir,
+            home.join(".runtime"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrDaemonOwnScope, "off")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn);
     cmd
 }
 
 fn resolve_rustc() -> PathBuf {
-    let rustc = std::env::var_os("RUSTC")
+    let rustc = soldr_cli::core::EnvKey::Rustc
+        .get_os()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("rustc"));
     if rustc.is_absolute() {

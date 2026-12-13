@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::CommandEnvExt as _;
 
 #[test]
 fn compile_requests_choose_source_for_lints_and_target_for_registry_dependencies() {
@@ -48,8 +49,8 @@ fn compile_requests_choose_source_for_lints_and_target_for_registry_dependencies
 fn disabled_path_remapping_keeps_the_callers_root() {
     let mut command = Command::new("fixture");
     command
-        .env("ZCCACHE_PATH_REMAP", "off")
-        .env("ZCCACHE_WORKTREE_ROOT", "caller-root");
+        .env_key(crate::core::EnvKey::ZccachePathRemap, "off")
+        .env_key(crate::core::EnvKey::ZccacheWorktreeRoot, "caller-root");
     apply_target_remap(
         &mut command,
         &["build".into(), "--target-dir=other-root".into()],
@@ -81,7 +82,7 @@ fn library_target_args_and_remap_use_the_physical_store() {
     let mut command = Command::new("fixture");
     command
         .current_dir(tmp.path())
-        .env("ZCCACHE_PATH_REMAP", "auto");
+        .env_key(crate::core::EnvKey::ZccachePathRemap, "auto");
     apply_target_remap(&mut command, &args);
     assert!(command
         .get_envs()
@@ -96,7 +97,7 @@ fn managed_dylint_binary_uses_one_registry_home_and_host_binary_keeps_caller_hom
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let mut command = Command::new("fixture");
-    command.env("CARGO_HOME", tmp.path().join("caller"));
+    command.env_key(crate::core::EnvKey::CargoHome, tmp.path().join("caller"));
     apply_homes(
         &mut command,
         &crate::fetch::managed_rustup_home(&paths).join("toolchains/nightly/bin/cargo"),
@@ -106,7 +107,7 @@ fn managed_dylint_binary_uses_one_registry_home_and_host_binary_keeps_caller_hom
     assert!(command.get_envs().any(|(name, value)| name == "CARGO_HOME"
         && value == Some(crate::fetch::managed_cargo_home(&paths).as_os_str())));
     let mut host = Command::new("fixture");
-    host.env("CARGO_HOME", tmp.path().join("caller"));
+    host.env_key(crate::core::EnvKey::CargoHome, tmp.path().join("caller"));
     apply_homes(&mut host, &tmp.path().join("host/bin/cargo"), &paths, None);
     assert!(host.get_envs().any(|(name, value)| name == "CARGO_HOME"
         && value == Some(tmp.path().join("caller").as_os_str())));
@@ -119,7 +120,7 @@ fn explicitly_selected_registry_home_is_preserved() {
     let caller = tmp.path().join("private-registry");
     let binary = crate::fetch::managed_rustup_home(&paths).join("toolchains/nightly/bin/cargo");
     let mut command = Command::new("fixture");
-    command.env("CARGO_HOME", &caller);
+    command.env_key(crate::core::EnvKey::CargoHome, &caller);
     apply_homes(&mut command, &binary, &paths, Some(caller.as_os_str()));
     assert!(command
         .get_envs()

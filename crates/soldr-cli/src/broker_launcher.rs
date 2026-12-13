@@ -5,6 +5,7 @@
 //! process-local `SOLDR_*` namespace, so the broker must apply that namespace
 //! explicitly when it creates `soldr-daemon`.
 
+use crate::core::CommandEnvExt as _;
 mod image_source;
 #[cfg(test)]
 use image_source::placed_route_image;
@@ -315,7 +316,8 @@ impl SoldrBackendLauncher {
         // soldr#4012: a shared daemon must not inherit the cgroup of the
         // session that launched the broker. `SOLDR_DAEMON_OWN_SCOPE=off`
         // keeps the direct spawn.
-        let own_scope = !std::env::var(DAEMON_OWN_SCOPE_ENV)
+        let own_scope = !crate::core::EnvKey::SoldrDaemonOwnScope
+            .var()
             .is_ok_and(|value| crate::core::env_flag::is_off_value(&value));
         let mut command = soldr_platform::process::spawn::daemon_command(
             &binary_path,
@@ -330,7 +332,7 @@ impl SoldrBackendLauncher {
         )
         .map_err(|err| BackendLaunchError::Launcher(err.to_string()))?;
         command.envs(daemon_env);
-        command.env(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &paths.root);
+        command.env_key(crate::core::EnvKey::SoldrCacheDir, &paths.root);
         // soldr#4308: one daemon per scope, and its compiler cache knows it.
         crate::core::scope::apply_scope_daemon_env(&mut command, &paths);
         configure_backend_command(&mut command, request, &endpoint);
@@ -785,12 +787,12 @@ fn configure_backend_command(
         .env(BACKEND_ENV_ENDPOINT_PATH, &endpoint.path)
         .env(BACKEND_ENV_ENDPOINT_NAMESPACE, &endpoint.namespace_id)
         .env(BACKEND_ENV_INSTANCE, request.key.instance.id());
-    command.env(
-        crate::daemon::session_endpoint::SOLDR_SESSION_ENDPOINT_PATH_ENV,
+    command.env_key(
+        crate::core::EnvKey::SoldrSessionEndpointPath,
         &endpoint.path,
     );
-    command.env(
-        crate::daemon::session_endpoint::SOLDR_CONTROL_ENDPOINT_PATH_ENV,
+    command.env_key(
+        crate::core::EnvKey::SoldrDaemonControlEndpointPath,
         crate::daemon::session_endpoint::private_control_endpoint_from_session(&endpoint.path),
     );
     if !request.trace_context.traceparent.is_empty() {

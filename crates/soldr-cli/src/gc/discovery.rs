@@ -50,7 +50,8 @@ pub(super) fn resolve_inventory_discovery_roots(
             roots = default_inventory_discovery_roots(&home);
         }
     }
-    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR")
+    if let Some(target_dir) = crate::core::EnvKey::CargoTargetDir
+        .get_os()
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
     {

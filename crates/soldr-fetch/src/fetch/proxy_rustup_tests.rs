@@ -6,13 +6,16 @@
 //! `SOLDR_PROXY_NETWORK_TESTS=1`.
 
 use kernal_api::rt::tokio;
+use soldr_core::core::CommandEnvExt as _;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use crate::fetch::proxy::{routes::Routes, store, Proxy};
 
 fn enabled() -> bool {
-    std::env::var("SOLDR_PROXY_NETWORK_TESTS").is_ok_and(|value| value == "1")
+    soldr_core::core::EnvKey::SoldrProxyNetworkTests
+        .var()
+        .is_ok_and(|value| value == "1")
 }
 
 fn install(base: &str, rustup_init: &std::path::Path) {
@@ -21,11 +24,20 @@ fn install(base: &str, rustup_init: &std::path::Path) {
     let status = Command::new(rustup_init)
         .args(["-y", "--no-modify-path", "--profile", "minimal"])
         .args(["--default-toolchain", "1.85.0"])
-        .env("RUSTUP_HOME", homes.path().join("rustup"))
-        .env("CARGO_HOME", homes.path().join("cargo"))
-        .env("RUSTUP_DIST_SERVER", format!("{base}/static.rust-lang.org"))
-        .env(
-            "RUSTUP_UPDATE_ROOT",
+        .env_key(
+            soldr_core::core::EnvKey::RustupHome,
+            homes.path().join("rustup"),
+        )
+        .env_key(
+            soldr_core::core::EnvKey::CargoHome,
+            homes.path().join("cargo"),
+        )
+        .env_key(
+            soldr_core::core::EnvKey::RustupDistServer,
+            format!("{base}/static.rust-lang.org"),
+        )
+        .env_key(
+            soldr_core::core::EnvKey::RustupUpdateRoot,
             format!("{base}/static.rust-lang.org/rustup"),
         )
         .status()
@@ -226,11 +238,17 @@ mod offline {
             command
                 .args(args)
                 .current_dir(home)
-                .env_remove("RUSTUP_TOOLCHAIN")
-                .env("RUSTUP_HOME", home.join("rustup"))
-                .env("CARGO_HOME", home.join("cargo"))
-                .env("RUSTUP_DIST_SERVER", format!("{base}/rustup"))
-                .env("RUSTUP_UPDATE_ROOT", format!("{base}/rustup/rustup"));
+                .env_remove_key(soldr_core::core::EnvKey::RustupToolchain)
+                .env_key(soldr_core::core::EnvKey::RustupHome, home.join("rustup"))
+                .env_key(soldr_core::core::EnvKey::CargoHome, home.join("cargo"))
+                .env_key(
+                    soldr_core::core::EnvKey::RustupDistServer,
+                    format!("{base}/rustup"),
+                )
+                .env_key(
+                    soldr_core::core::EnvKey::RustupUpdateRoot,
+                    format!("{base}/rustup/rustup"),
+                );
             let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(30))
                 .expect("run the rustup fixture install");
             assert!(

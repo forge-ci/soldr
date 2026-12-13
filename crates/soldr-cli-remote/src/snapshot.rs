@@ -1,3 +1,4 @@
+use soldr_core::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -32,7 +33,7 @@ fn git_command(directory: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
+        .env_key(soldr_core::core::EnvKey::GitNoReplaceObjects, "1");
     command
 }
 

@@ -7,6 +7,7 @@
 //! 3. Remote archive publish/fetch roundtrip against BOTH a local HTTP mirror
 //!    (`kernal_api::http_server::Server`) AND a `file://` mirror.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,11 +30,15 @@ const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
 
 fn caller_rustup_home() -> PathBuf {
-    if let Some(value) = std::env::var_os("RUSTUP_HOME").filter(|v| !v.is_empty()) {
+    if let Some(value) = soldr_cli::core::EnvKey::RustupHome
+        .get_os()
+        .filter(|v| !v.is_empty())
+    {
         return PathBuf::from(value);
     }
-    let real_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let real_home = soldr_cli::core::EnvKey::Home
+        .get_os()
+        .or_else(|| soldr_cli::core::EnvKey::Userprofile.get_os())
         .expect("home dir");
     PathBuf::from(real_home).join(".rustup")
 }
@@ -359,13 +364,13 @@ fn cli_snapshot_capture_and_restore_via_file_remote_mirror_e2e() {
         let out = common::isolated_soldr_command()
             .args(args)
             .current_dir(wt)
-            .env("SOLDR_CACHE_DIR", root)
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("RUSTUP_HOME", caller_rustup_home())
-            .env("CARGO_HOME", home.join("cargo"))
-            .env("SOLDR_ALLOW_UNPINNED", "1")
-            .env_remove("CARGO_TARGET_DIR")
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root)
+            .env_key(soldr_cli::core::EnvKey::Home, home)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, caller_rustup_home())
+            .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo"))
+            .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
+            .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
             .output()
             .expect("soldr");
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

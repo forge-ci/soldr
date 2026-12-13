@@ -9,6 +9,7 @@
 use crate::common;
 use crate::common::{toml_string, unique_temp_dir};
 use serde_json::Value;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,7 +17,7 @@ use std::process::Command;
 fn soldr_command(soldr_bin: &Path) -> Command {
     let mut command = Command::new(soldr_bin);
     common::scrub_outer_soldr_env(&mut command);
-    command.env_remove("SOLDR_SCOPE");
+    command.env_remove_key(soldr_cli::core::EnvKey::SoldrScope);
     command
 }
 
@@ -123,9 +124,9 @@ fn gc_purge_human_and_json_report_skip_reasons_and_counts_for_fixture() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &f_human.cache_root)
-        .env("CARGO_HOME", &f_human.cargo_home)
-        .env("RUSTUP_HOME", &f_human.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &f_human.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &f_human.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &f_human.rustup_home)
         .output()
         .expect("run soldr gc purge");
     assert!(
@@ -165,9 +166,9 @@ fn gc_purge_human_and_json_report_skip_reasons_and_counts_for_fixture() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &f_json.cache_root)
-        .env("CARGO_HOME", &f_json.cargo_home)
-        .env("RUSTUP_HOME", &f_json.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &f_json.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &f_json.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &f_json.rustup_home)
         .output()
         .expect("run soldr gc purge --json");
     assert!(
@@ -212,9 +213,9 @@ fn gc_list_human_and_json_report_thresholds_and_skip_reasons_for_fixture() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &f_human.cache_root)
-        .env("CARGO_HOME", &f_human.cargo_home)
-        .env("RUSTUP_HOME", &f_human.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &f_human.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &f_human.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &f_human.rustup_home)
         .output()
         .expect("run soldr gc list");
     assert!(
@@ -255,9 +256,9 @@ fn gc_list_human_and_json_report_thresholds_and_skip_reasons_for_fixture() {
             "--larger-than",
             "1B",
         ])
-        .env("SOLDR_CACHE_DIR", &f_json.cache_root)
-        .env("CARGO_HOME", &f_json.cargo_home)
-        .env("RUSTUP_HOME", &f_json.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &f_json.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &f_json.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &f_json.rustup_home)
         .output()
         .expect("run soldr gc list --json");
     assert!(
@@ -302,9 +303,9 @@ fn gc_status_human_and_json_report_passes_skip_reasons_and_build_active_warning(
     // Human output.
     let out = soldr_command(&common::soldr_bin())
         .args(["gc", "status"])
-        .env("SOLDR_CACHE_DIR", &fixture.cache_root)
-        .env("CARGO_HOME", &fixture.cargo_home)
-        .env("RUSTUP_HOME", &fixture.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &fixture.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &fixture.rustup_home)
         .output()
         .expect("run soldr gc status");
     assert!(
@@ -324,9 +325,9 @@ fn gc_status_human_and_json_report_passes_skip_reasons_and_build_active_warning(
     // JSON output (and verify `gc status` was read-only and did not prune missing row).
     let out_json = soldr_command(&common::soldr_bin())
         .args(["gc", "status", "--json"])
-        .env("SOLDR_CACHE_DIR", &fixture.cache_root)
-        .env("CARGO_HOME", &fixture.cargo_home)
-        .env("RUSTUP_HOME", &fixture.rustup_home)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &fixture.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &fixture.rustup_home)
         .output()
         .expect("run soldr gc status --json");
     assert!(

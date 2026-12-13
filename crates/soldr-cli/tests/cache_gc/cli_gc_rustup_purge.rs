@@ -13,6 +13,7 @@
 use crate::common;
 use crate::common::*;
 use serde_json::Value;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,14 +105,20 @@ fn purge_command(fixture: &Fixture, args: &[&str]) -> Command {
     command
         .args(["gc", "purge", "--kind", "rustup_toolchain"])
         .args(args)
-        .env("SOLDR_CACHE_DIR", &fixture.cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
         // soldr#4850: the managed rustup home is host-anchored, not
         // `<SOLDR_CACHE_DIR>/rustup`; point it at the fixture's seeded home.
-        .env("SOLDR_RUSTUP_HOME", fixture.cache_root.join("rustup"))
-        .env("CARGO_HOME", &fixture.cargo_home)
-        .env("RUSTUP_HOME", &fixture.rustup_home)
-        .env("SOLDR_TEST_RUSTUP_BIN", &fixture.fake_rustup)
-        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrRustupHome,
+            fixture.cache_root.join("rustup"),
+        )
+        .env_key(soldr_cli::core::EnvKey::CargoHome, &fixture.cargo_home)
+        .env_key(soldr_cli::core::EnvKey::RustupHome, &fixture.rustup_home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestRustupBin,
+            &fixture.fake_rustup,
+        )
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
         // The pin must come from this fixture's rust-toolchain.toml, not
         // from whatever repo the test process happens to run in.
         .current_dir(&fixture.pin_ws);
@@ -405,9 +412,9 @@ fn gc_purge_dry_run_is_rejected_for_every_non_rustup_kind() {
         let output = Command::new(common::soldr_bin())
             .args(["gc", "purge"])
             .args(&args)
-            .env("SOLDR_CACHE_DIR", &fixture.cache_root)
-            .env("CARGO_HOME", &fixture.cargo_home)
-            .env("RUSTUP_HOME", &fixture.rustup_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &fixture.cache_root)
+            .env_key(soldr_cli::core::EnvKey::CargoHome, &fixture.cargo_home)
+            .env_key(soldr_cli::core::EnvKey::RustupHome, &fixture.rustup_home)
             .current_dir(&fixture.pin_ws)
             .output()
             .expect("failed to run soldr gc purge");

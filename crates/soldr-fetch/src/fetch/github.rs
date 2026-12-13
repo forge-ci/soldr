@@ -376,11 +376,11 @@ fn github_request(
 fn github_auth_token_for_repo(repo: &RepoInfo) -> Option<String> {
     github_auth_token_for_repo_env(
         repo,
-        std::env::var("SOLDR_GITHUB_TOKEN").ok(),
-        std::env::var("GH_TOKEN").ok(),
-        std::env::var("GITHUB_TOKEN").ok(),
-        std::env::var("GITHUB_REPOSITORY").ok(),
-        std::env::var("GITHUB_ACTIONS").ok(),
+        soldr_core::core::EnvKey::SoldrGithubToken.var().ok(),
+        soldr_core::core::EnvKey::GhToken.var().ok(),
+        soldr_core::core::EnvKey::GithubToken.var().ok(),
+        soldr_core::core::EnvKey::GithubRepository.var().ok(),
+        soldr_core::core::EnvKey::GithubActions.var().ok(),
     )
 }
 

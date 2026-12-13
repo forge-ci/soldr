@@ -59,7 +59,7 @@ pub(crate) fn exported_env_pairs(
     }
     let mut path_dirs = prep.path_prefix();
     if !path_dirs.is_empty() {
-        if let Some(current) = std::env::var_os("PATH") {
+        if let Some(current) = crate::core::EnvKey::Path.get_os() {
             path_dirs.extend(std::env::split_paths(&current));
         }
         let path_value = std::env::join_paths(path_dirs)
@@ -67,7 +67,7 @@ pub(crate) fn exported_env_pairs(
             .map_err(|error| {
                 SoldrError::Other(format!("failed to build prepared PATH: {error}"))
             })?;
-        std::env::set_var("PATH", &path_value);
+        crate::core::EnvKey::Path.set_var(&path_value);
         pairs.push(("PATH".to_string(), path_value));
     }
     Ok(pairs)
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn github_env_file_matches_exported_pairs_exactly() {
         let _lock = ENV_LOCK.lock();
-        let saved_path = std::env::var_os("PATH");
+        let saved_path = crate::core::EnvKey::Path.get_os();
 
         let prep = crate::blessed_build::BlessedPrep {
             env: vec![
@@ -142,8 +142,8 @@ mod tests {
 
         // Host triple: the conventional aliases appear for external tools.
         match &saved_path {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
+            Some(value) => crate::core::EnvKey::Path.set_var(value),
+            None => crate::core::EnvKey::Path.remove_var(),
         }
         let host_pairs =
             exported_env_pairs(&prep, crate::pyo3_detect::host_triple()).expect("pairs");
@@ -152,10 +152,10 @@ mod tests {
             .any(|(key, value)| key == "CC" && value == "/toolchain/bin/cc"));
 
         match saved_path {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
+            Some(value) => crate::core::EnvKey::Path.set_var(value),
+            None => crate::core::EnvKey::Path.remove_var(),
         }
-        std::env::remove_var("CMAKE_C_COMPILER");
+        crate::core::EnvKey::CmakeCCompiler.remove_var();
         std::env::remove_var("CC_x86_64_unknown_linux_gnu");
     }
 }

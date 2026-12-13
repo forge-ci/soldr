@@ -2,6 +2,7 @@
 //! production-source ceiling.
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 use crate::linker_shim::render_windows_linker_driver_shim;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -290,8 +291,8 @@ fn linker_driver_shim_forwards_the_driver_argument_and_linker_argv() {
     materialize_linker_driver_shim(&paths, LINUX, &mut injection, Some(&clang)).unwrap();
     let status = Command::new(injection.linker.unwrap())
         .args(["first object.o", "-o", "output file"])
-        .env("PATH", &fake_bin)
-        .env("SOLDR_TEST_CLANG_LOG", &log)
+        .env_key(crate::core::EnvKey::Path, &fake_bin)
+        .env_key(crate::core::EnvKey::SoldrTestClangLog, &log)
         .status()
         .unwrap();
 

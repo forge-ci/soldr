@@ -8,6 +8,7 @@
 //! split out under soldr#2945 when the provenance work pushed this file past
 //! the hard 1,000-line ceiling in `.github/scripts/loc_ceiling.py`.
 
+use crate::core::CommandEnvExt as _;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -171,12 +172,24 @@ impl DylintToolchainPlan {
         // The toolchain name only means something relative to a home: pin the
         // one the nightly and its targets were provisioned in (soldr#3567).
         crate::dylint_rustup_home::apply_dylint_rustup_home(command);
-        command.env("RUSTUP_TOOLCHAIN", &self.channel);
-        command.env(TOOLCHAIN_ENV_VAR, &self.channel);
-        command.env(COMPILER_RELEASE_ENV_VAR, &self.compiler_release);
-        command.env(COMPILER_COMMIT_ENV_VAR, &self.compiler_commit);
-        command.env(CACHE_IDENTITY_ENV_VAR, self.cache_identity());
-        command.env(PREPARED_IDENTITY_ENV_VAR, self.cache_identity());
+        command.env_key(crate::core::EnvKey::RustupToolchain, &self.channel);
+        command.env_key(crate::core::EnvKey::SoldrDylintToolchain, &self.channel);
+        command.env_key(
+            crate::core::EnvKey::SoldrDylintRustcRelease,
+            &self.compiler_release,
+        );
+        command.env_key(
+            crate::core::EnvKey::SoldrDylintRustcCommitHash,
+            &self.compiler_commit,
+        );
+        command.env_key(
+            crate::core::EnvKey::SoldrDylintCacheIdentity,
+            self.cache_identity(),
+        );
+        command.env_key(
+            crate::core::EnvKey::SoldrDylintPreparedIdentity,
+            self.cache_identity(),
+        );
         crate::dylint_driver::apply_dylint_driver_path(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint
         // 6.2.0 skips its own post-build `lib<name>@<toolchain>` copy and
@@ -195,7 +208,8 @@ impl DylintToolchainPlan {
 pub(crate) const DYLINT_LINK_COPY_LIBRARY_ENV_VAR: &str = "DYLINT_LINK_ENABLE_COPY_LIBRARY";
 
 pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
-    let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
+    let Some(path) = crate::core::EnvKey::SoldrDylintSuccessMarker
+        .get_os()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     else {
@@ -209,7 +223,8 @@ pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), Sol
 }
 
 pub(crate) fn clear_success_marker() -> Result<(), SoldrError> {
-    let Some(path) = std::env::var_os(SUCCESS_MARKER_ENV_VAR)
+    let Some(path) = crate::core::EnvKey::SoldrDylintSuccessMarker
+        .get_os()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     else {

@@ -311,7 +311,7 @@ pub(crate) const SOLDR_DAEMON_DISPLACE_ENV: &str = "SOLDR_DAEMON_DISPLACE";
 
 /// Normal upper bound for an acknowledged graceful shutdown.
 pub(crate) fn displacement_enabled() -> bool {
-    match std::env::var(SOLDR_DAEMON_DISPLACE_ENV) {
+    match soldr_core::core::EnvKey::SoldrDaemonDisplace.var() {
         Ok(v) => {
             let v = v.trim();
             !(v.eq_ignore_ascii_case("off")
@@ -333,8 +333,7 @@ pub(crate) fn displacement_enabled() -> bool {
 /// package version, i.e. one built before this change, is stale for the
 /// same reason, and is displaced once on first contact.
 pub(crate) fn current_version_claim_matches(paths: &SoldrPaths) -> bool {
-    let service =
-        std::env::var_os(crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR);
+    let service = soldr_core::core::EnvKey::SoldrBrokerService.get_os();
     current_version_claim_matches_service(paths, service.as_deref())
 }
 
@@ -350,7 +349,10 @@ fn current_version_claim_matches_service(
     };
     let Some(service) = service else {
         #[cfg(debug_assertions)]
-        if std::env::var_os(crate::daemon::client::TEST_DIRECT_CONTROL_ENV).is_some() {
+        if soldr_core::core::EnvKey::SoldrTestDirectDaemonControl
+            .get_os()
+            .is_some()
+        {
             let current = std::env::current_exe()
                 .ok()
                 .and_then(|path| std::fs::canonicalize(path).ok());
@@ -615,8 +617,7 @@ pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>
 /// launch the current route image on the first compile request. A no-op
 /// when displacement is disabled or the running daemon is already current.
 pub fn preflight_displace_stale_daemon(paths: &SoldrPaths) {
-    let service =
-        std::env::var_os(crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR);
+    let service = soldr_core::core::EnvKey::SoldrBrokerService.get_os();
     preflight_displace_stale_daemon_for_service(paths, service.as_deref());
 }
 

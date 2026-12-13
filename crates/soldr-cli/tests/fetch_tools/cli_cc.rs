@@ -1,6 +1,7 @@
 //! Linux acceptance coverage for the standalone compiler surface (soldr#2335).
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 use std::process::{Command, Output};
 
 fn assert_success(label: &str, output: &Output) {
@@ -16,7 +17,7 @@ fn assert_success(label: &str, output: &Output) {
 #[test]
 #[ignore = "network-touching; opt in with SOLDR_TEST_NETWORK=1 soldr cargo test -p soldr-cli --test fetch_tools -- --ignored cli_cc::"]
 fn standalone_cc_compiles_direct_and_cmake_projects() {
-    if std::env::var_os("SOLDR_TEST_NETWORK").is_none() {
+    if soldr_cli::core::EnvKey::SoldrTestNetwork.get_os().is_none() {
         eprintln!("skipping: SOLDR_TEST_NETWORK not set");
         return;
     }
@@ -64,8 +65,8 @@ fn standalone_cc_compiles_direct_and_cmake_projects() {
     let configure = Command::new("cmake")
         .args(["-S", fixture.to_str().unwrap(), "-B"])
         .arg(&build)
-        .env("CC", cc)
-        .env("CXX", cxx)
+        .env_key(soldr_cli::core::EnvKey::Cc, cc)
+        .env_key(soldr_cli::core::EnvKey::Cxx, cxx)
         .output()
         .expect("run CMake configure");
     assert_success("CMake configure through soldr", &configure);

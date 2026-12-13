@@ -28,6 +28,7 @@
 //! uv-env fallback), `binary` (prebuilt only, fail hard on miss),
 //! `uv` (skip the binary fetch, go straight to the uv env).
 
+use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
@@ -77,7 +78,7 @@ impl MaturinProvisioner {
     }
 
     pub fn from_env() -> Self {
-        let raw = std::env::var(MATURIN_PROVISIONER_ENV_VAR).ok();
+        let raw = soldr_core::core::EnvKey::SoldrMaturinProvisioner.var().ok();
         Self::from_env_value(raw.as_deref())
     }
 }
@@ -218,15 +219,21 @@ pub async fn provision_pypi_tool_via_uv(
 /// stdout/stderr so download progress is visible to the user.
 fn uv_command(uv: &Path, paths: &SoldrPaths) -> std::process::Command {
     let mut command = std::process::Command::new(uv);
-    command.env("UV_CACHE_DIR", paths.root.join("uv-cache"));
-    command.env("UV_PYTHON_INSTALL_DIR", paths.root.join("uv-python"));
+    command.env_key(
+        soldr_core::core::EnvKey::UvCacheDir,
+        paths.root.join("uv-cache"),
+    );
+    command.env_key(
+        soldr_core::core::EnvKey::UvPythonInstallDir,
+        paths.root.join("uv-python"),
+    );
     // Provisioning may source-build the PyPI package. Never inherit a wrapper
     // tied to the caller's already-finished Cargo session: its broker route is
     // no longer valid by the time uv invokes rustc. An explicit CARGO command
     // still controls the source build and can enter Soldr through a fresh
     // front door of its own.
-    command.env_remove("RUSTC_WRAPPER");
-    command.env_remove("RUSTC_WORKSPACE_WRAPPER");
+    command.env_remove_key(soldr_core::core::EnvKey::RustcWrapper);
+    command.env_remove_key(soldr_core::core::EnvKey::RustcWorkspaceWrapper);
     suppress_windows_console_window(&mut command);
     command
 }

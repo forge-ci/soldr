@@ -150,7 +150,10 @@ impl OriginPlan {
     pub fn from_env() -> Self {
         Self::from_values(
             trimmed_env(TOOLCHAIN_ORIGIN_ENV_VAR),
-            std::env::var(TOOLCHAIN_REDIRECT_ENV_VAR).ok().as_deref(),
+            soldr_core::core::EnvKey::SoldrToolchainRedirect
+                .var()
+                .ok()
+                .as_deref(),
             trimmed_env(TOOLCHAIN_REDIRECT_URL_ENV_VAR),
             SoldrPaths::new()
                 .ok()

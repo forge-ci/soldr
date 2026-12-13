@@ -1,4 +1,5 @@
 //! Resolve only lint-library dependency subgraphs, including standalone lint workspaces.
+use crate::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -34,14 +35,14 @@ fn load(cargo: &Path, root: &Path) -> Result<Metadata, Box<dyn std::error::Error
         .args(["metadata", "--format-version", "1"]);
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, root);
     command
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     if let Some(rustc) = cargo
         .parent()
         .map(|p| p.join(crate::platform::executable::name::native("rustc")))
         .filter(|p| p.is_file())
     {
-        command.env("RUSTC", rustc);
+        command.env_key(crate::core::EnvKey::Rustc, rustc);
     }
     let output = crate::core::command_output_with_timeout(&mut command, "dylint store metadata")?;
     if !output.status.success() {

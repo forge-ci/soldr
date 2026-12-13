@@ -4,6 +4,7 @@
 //! also a native CLI command, so ambient RUSTC_WRAPPER alone is insufficient:
 //! a callback must prove a live Soldr ancestor and the executing wrapper image.
 
+use crate::core::CommandEnvExt as _;
 /// Native commands own route registration; true callbacks never enter here.
 pub(crate) fn run_native_compiler(raw_args: &[String]) -> Result<i32, crate::core::SoldrError> {
     if crate::cache_lib::cache_enabled_in_current_process()
@@ -29,8 +30,8 @@ pub(crate) fn capture(raw_args: &[String]) -> Result<bool, String> {
     if !crate::wrapper::is_wrapper_invocation(tool) {
         return Ok(false);
     }
-    let inherited_pid = std::env::var(crate::reentrancy_guard::IN_SOLDR_PID_ENV).ok();
-    let inherited_role = std::env::var(crate::reentrancy_guard::IN_SOLDR_ROLE_ENV).ok();
+    let inherited_pid = crate::core::EnvKey::InSoldrPid.var().ok();
+    let inherited_role = crate::core::EnvKey::InSoldrRole.var().ok();
     if inherited_pid.is_none() {
         return Ok(false);
     }
@@ -65,7 +66,7 @@ pub(crate) fn capture(raw_args: &[String]) -> Result<bool, String> {
         let Some(name) = value.to_str() else {
             return false;
         };
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
         crate::exec_cmd::find_on_path(name, &path)
             .is_some_and(|wrapper| crate::self_relocate::same_executable_image(&wrapper, &current))
     });
@@ -165,8 +166,10 @@ mod tests {
     #[test]
     #[ignore = "subprocess helper"]
     fn callback_probe() {
-        let expected = std::env::var("SOLDR_ROLE_TEST_EXPECTED").unwrap();
-        let tool = std::env::var("SOLDR_ROLE_TEST_TOOL").unwrap_or_else(|_| "rustc".into());
+        let expected = crate::core::EnvKey::SoldrRoleTestExpected.var().unwrap();
+        let tool = crate::core::EnvKey::SoldrRoleTestTool
+            .var()
+            .unwrap_or_else(|_| "rustc".into());
         let result = capture(&args(&tool));
         assert_eq!(result == Ok(true), expected == "callback", "{result:?}");
         if expected == "native" {
@@ -201,15 +204,18 @@ mod tests {
                     "--ignored",
                     "--nocapture",
                 ])
-                .env("IN_SOLDR_PID", std::process::id().to_string())
-                .env("IN_SOLDR_ROLE", "front-door")
-                .env("RUSTC_WRAPPER", wrapper)
-                .env(crate::wrapper_identity::EFFECTIVE_WRAPPER_ENV, mirror)
-                .env(
-                    crate::wrapper_identity::EFFECTIVE_WRAPPER_ORIGIN_ENV,
+                .env_key(
+                    crate::core::EnvKey::InSoldrPid,
+                    std::process::id().to_string(),
+                )
+                .env_key(crate::core::EnvKey::InSoldrRole, "front-door")
+                .env_key(crate::core::EnvKey::RustcWrapper, wrapper)
+                .env_key(crate::core::EnvKey::SoldrEffectiveRustcWrapper, mirror)
+                .env_key(
+                    crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
                     "source-build",
                 )
-                .env("SOLDR_ROLE_TEST_EXPECTED", expected)
+                .env_key(crate::core::EnvKey::SoldrRoleTestExpected, expected)
                 .output()
                 .unwrap();
             assert!(
@@ -229,16 +235,19 @@ mod tests {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("IN_SOLDR_PID", std::process::id().to_string())
-            .env("IN_SOLDR_ROLE", "front-door")
-            .env("RUSTC_WRAPPER", "cargo-llvm-cov")
+            .env_key(
+                crate::core::EnvKey::InSoldrPid,
+                std::process::id().to_string(),
+            )
+            .env_key(crate::core::EnvKey::InSoldrRole, "front-door")
+            .env_key(crate::core::EnvKey::RustcWrapper, "cargo-llvm-cov")
             .env(crate::wrapper_identity::LLVM_COV_PRE_EXISTING_ENV, &source)
-            .env(crate::wrapper_identity::EFFECTIVE_WRAPPER_ENV, &source)
-            .env(
-                crate::wrapper_identity::EFFECTIVE_WRAPPER_ORIGIN_ENV,
+            .env_key(crate::core::EnvKey::SoldrEffectiveRustcWrapper, &source)
+            .env_key(
+                crate::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
                 "source-build",
             )
-            .env("SOLDR_ROLE_TEST_EXPECTED", "callback")
+            .env_key(crate::core::EnvKey::SoldrRoleTestExpected, "callback")
             .output()
             .unwrap();
         assert!(
@@ -251,7 +260,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess helper"]
     fn legacy_native_forward_parent() {
-        let target = std::env::var_os("SOLDR_ROLE_TEST_TARGET").unwrap();
+        let target = crate::core::EnvKey::SoldrRoleTestTarget.get_os().unwrap();
         let mut command = std::process::Command::new(target);
         command
             .args([
@@ -260,9 +269,12 @@ mod tests {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("IN_SOLDR_PID", std::process::id().to_string())
-            .env("IN_SOLDR_ROLE", "front-door")
-            .env("SOLDR_ROLE_TEST_EXPECTED", "native");
+            .env_key(
+                crate::core::EnvKey::InSoldrPid,
+                std::process::id().to_string(),
+            )
+            .env_key(crate::core::EnvKey::InSoldrRole, "front-door")
+            .env_key(crate::core::EnvKey::SoldrRoleTestExpected, "native");
         let status = crate::platform::process::spawn::exec_or_status(&mut command).unwrap();
         assert!(status.success());
     }
@@ -305,8 +317,8 @@ mod tests {
                         "--ignored",
                         "--nocapture",
                     ])
-                    .env("SOLDR_ROLE_TEST_TARGET", &source)
-                    .env("SOLDR_ROLE_TEST_TOOL", tool)
+                    .env_key(crate::core::EnvKey::SoldrRoleTestTarget, &source)
+                    .env_key(crate::core::EnvKey::SoldrRoleTestTool, tool)
                     .env(edge, "1")
                     .output()
                     .unwrap();

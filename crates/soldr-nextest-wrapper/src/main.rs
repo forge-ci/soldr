@@ -19,6 +19,7 @@
 //!   external termination uses the same process-group cleanup and pipe drain;
 //! * soldr#2885's memory admission and per-test ceiling apply (`guard`).
 
+use soldr_core::core::CommandEnvExt as _;
 mod dump;
 mod guard;
 mod isolate;
@@ -38,7 +39,6 @@ use std::time::{Duration, Instant};
 use tail::OutputTail;
 
 const CHILD_EXIT_GRACE_SECS: f64 = 8.0;
-const CHILD_EXIT_GRACE_ENV: &str = "SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS";
 /// Truthy keeps a test's private TMPDIR for inspection.
 const KEEP_TMPDIR_ENV: &str = "SOLDR_NEXTEST_KEEP_TMPDIR";
 const FORBID_TARGET_CONTAINING_ENV: &str = "SOLDR_TEST_FORBID_TARGET_CONTAINING";
@@ -48,7 +48,6 @@ const NATIVE_WRAPPER_ENV: &str = "SOLDR_NEXTEST_NATIVE_WRAPPER";
 /// Exit status when the test cannot be isolated (as `nextest_wrapper.sh`).
 const ISOLATION_REFUSED: i32 = 97;
 const OUTPUT_IDLE_LIMIT: Duration = Duration::from_secs(300);
-const OUTPUT_IDLE_ENV: &str = "SOLDR_NEXTEST_OUTPUT_IDLE_SECS";
 const OUTPUT_IDLE_EXIT: i32 = 124;
 const POLL: Duration = Duration::from_millis(20);
 const DRAIN_SLICE: Duration = Duration::from_millis(100);
@@ -60,7 +59,8 @@ pub(crate) fn write_stderr(message: &str) {
 }
 
 fn child_exit_grace() -> Duration {
-    std::env::var(CHILD_EXIT_GRACE_ENV)
+    soldr_core::core::EnvKey::SoldrNextestChildExitGraceSecs
+        .var()
         .ok()
         .and_then(|raw| raw.trim().parse::<f64>().ok())
         .filter(|value| *value > 0.0 && value.is_finite())
@@ -71,7 +71,8 @@ fn child_exit_grace() -> Duration {
 }
 
 fn output_idle_limit() -> Duration {
-    std::env::var(OUTPUT_IDLE_ENV)
+    soldr_core::core::EnvKey::SoldrNextestOutputIdleSecs
+        .var()
         .ok()
         .and_then(|raw| raw.parse::<f64>().ok())
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
@@ -96,7 +97,8 @@ struct PrivateDir {
 
 fn private_dir() -> std::io::Result<PrivateDir> {
     let is_tmpdir = memory::is_linux();
-    let base = std::env::var_os("TMPDIR")
+    let base = soldr_core::core::EnvKey::Tmpdir
+        .get_os()
         .filter(|value| is_tmpdir && !value.is_empty())
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let stem = format!("snt{:x}", std::process::id());
@@ -209,7 +211,9 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     test_child::install_termination_flag();
     let mut guard = ProcessGuard::new(&command);
     let mut child_command = Command::new(program);
-    child_command.args(args).env_remove(OUTPUT_IDLE_ENV);
+    child_command
+        .args(args)
+        .env_remove_key(soldr_core::core::EnvKey::SoldrNextestOutputIdleSecs);
     for name in CONTROL_ENVS.iter().chain([&NATIVE_WRAPPER_ENV]) {
         child_command.env_remove(name);
     }
@@ -227,7 +231,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
         }
     };
     if private.is_tmpdir {
-        child_command.env("TMPDIR", &private.path);
+        child_command.env_key(soldr_core::core::EnvKey::Tmpdir, &private.path);
     }
     set_default(
         &mut child_command,
@@ -248,7 +252,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     );
     // Let the watchdog see libtest output as it is produced. Nextest still
     // captures the wrapper's pipes and uses its usual output display policy.
-    child_command.env("RUST_TEST_NOCAPTURE", "1");
+    child_command.env_key(soldr_core::core::EnvKey::RustTestNocapture, "1");
     child_command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match child_command.spawn() {
         Ok(child) => child,

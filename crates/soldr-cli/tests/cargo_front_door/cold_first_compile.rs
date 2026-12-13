@@ -9,6 +9,7 @@
 //! by the daemon: the front door's `cache N HIT, M MISS` summary reports at
 //! least one miss. A fake compiler could not produce that line.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -41,12 +42,14 @@ fn write_crate(dir: &Path) {
 /// The real rustup home, resolved before HOME is replaced, so an isolated
 /// HOME still finds the installed toolchain.
 fn real_rustup_home() -> Option<PathBuf> {
-    std::env::var_os("RUSTUP_HOME")
+    soldr_cli::core::EnvKey::RustupHome
+        .get_os()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
+            soldr_cli::core::EnvKey::Home
+                .get_os()
+                .or_else(|| soldr_cli::core::EnvKey::Userprofile.get_os())
                 .map(|home| PathBuf::from(home).join(".rustup"))
         })
 }
@@ -65,23 +68,23 @@ fn cold_run(label: &str, root: Root, args: &[&str]) -> ColdRun {
     command
         .args(args)
         .current_dir(&project)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("CARGO_HOME", home.join("cargo-home"))
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SOLDR_RUSTC_WRAPPER");
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home)
+        .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo-home"))
+        .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper);
     if let Some(rustup_home) = real_rustup_home() {
-        command.env("RUSTUP_HOME", rustup_home);
+        command.env_key(soldr_cli::core::EnvKey::RustupHome, rustup_home);
     }
     let cache_root = match root {
         Root::Default => {
-            command.env_remove("SOLDR_CACHE_DIR");
+            command.env_remove_key(soldr_cli::core::EnvKey::SoldrCacheDir);
             None
         }
         Root::Explicit => {
             let dir = common::unique_temp_dir(&format!("cold-root-{label}"));
-            command.env("SOLDR_CACHE_DIR", &dir);
+            command.env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &dir);
             Some(dir)
         }
     };

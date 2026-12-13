@@ -20,6 +20,7 @@
 //! `RUSTUP_TOOLCHAIN`, so a default-less managed home never meets a
 //! toolchain-less rustup proxy (soldr#1768).
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::binaries::HomeOrigin;
@@ -41,7 +42,7 @@ pub(crate) fn dylint_rustup_home() -> Result<PathBuf, SoldrError> {
 /// home the child keeps whatever homes it already has.
 pub(crate) fn apply_dylint_rustup_home(command: &mut std::process::Command) {
     if let Ok(home) = dylint_rustup_home() {
-        command.env(crate::core::RUSTUP_HOME_ENV_VAR, home);
+        command.env_key(crate::core::EnvKey::RustupHome, home);
     }
 }
 

@@ -285,7 +285,10 @@ pub fn print_shim_hygiene_section() {
         Some(found) => println!("{}", shadowing_report(&found)),
         None => println!("  status:    ok (no unmanaged binary shadowing the installed soldr)"),
     }
-    if let (Ok(paths), Some(search)) = (crate::core::SoldrPaths::new(), std::env::var_os("PATH")) {
+    if let (Ok(paths), Some(search)) = (
+        crate::core::SoldrPaths::new(),
+        soldr_core::core::EnvKey::Path.get_os(),
+    ) {
         let entries: Vec<PathBuf> = std::env::split_paths(&search).collect();
         let current = paths.versioned_shims_dir();
         let stale = stale_versioned_shim_dirs(&entries, &current);

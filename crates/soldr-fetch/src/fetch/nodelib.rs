@@ -51,7 +51,7 @@ pub fn asset_url_for(version: &str, slug: &str) -> String {
 }
 
 pub fn resolve_node_version() -> String {
-    if let Ok(value) = std::env::var(NODE_VERSION_ENV_VAR) {
+    if let Ok(value) = soldr_core::core::EnvKey::SoldrNodeVersion.var() {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
@@ -101,17 +101,17 @@ mod tests {
 
     #[test]
     fn resolve_node_version_env_var_serial() {
-        let prev = std::env::var_os(NODE_VERSION_ENV_VAR);
+        let prev = soldr_core::core::EnvKey::SoldrNodeVersion.get_os();
 
-        std::env::remove_var(NODE_VERSION_ENV_VAR);
+        soldr_core::core::EnvKey::SoldrNodeVersion.remove_var();
         assert_eq!(resolve_node_version(), MANAGED_NODE_VERSION);
 
-        std::env::set_var(NODE_VERSION_ENV_VAR, "20.18.0");
+        soldr_core::core::EnvKey::SoldrNodeVersion.set_var("20.18.0");
         assert_eq!(resolve_node_version(), "20.18.0");
 
         match prev {
-            Some(v) => std::env::set_var(NODE_VERSION_ENV_VAR, v),
-            None => std::env::remove_var(NODE_VERSION_ENV_VAR),
+            Some(v) => soldr_core::core::EnvKey::SoldrNodeVersion.set_var(v),
+            None => soldr_core::core::EnvKey::SoldrNodeVersion.remove_var(),
         }
     }
 }

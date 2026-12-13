@@ -1,3 +1,4 @@
+use crate::core::CommandEnvExt as _;
 /// `soldr <tool>[@version] [args...]`: a cargo shorthand, the embedded
 /// zccache surface, or a fetched tool.
 async fn run_external_command(args: Vec<String>, flags: DispatchFlags) -> Result<(), SoldrError> {
@@ -250,7 +251,7 @@ async fn prepare_maturin_child(
     // The Python PEP 517 backend must select the same effective
     // product root as this binary (#1763): an explicit SOLDR_CACHE_DIR
     // here must not be dropped by the child's own default.
-    command.env(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &paths.root);
+    command.env_key(crate::core::EnvKey::SoldrCacheDir, &paths.root);
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let maturin_build = crate::pyo3_detect::maturin_args_are_build(tool_args);
     let stamp_dir = crate::wheel_stamp::wheel_dir_for_stamp(tool_args, &workspace_root);
@@ -259,8 +260,7 @@ async fn prepare_maturin_child(
     if maturin_build {
         apply_maturin_build_target(command, &paths, &maturin_target, final_tool_args).await?;
     }
-    command.env(
-        crate::cache_lib::CACHE_ENABLED_ENV_VAR,
+    command.env_key(crate::core::EnvKey::SoldrCacheEnabled,
         crate::cache_lib::cache_enabled_env_value(cache_enabled),
     );
     apply_maturin_wrapper_env(command, &paths, cache_enabled).await?;
@@ -307,7 +307,7 @@ async fn prepare_maturin_child(
 /// Pin the maturin child's `CARGO` (and the sibling `RUSTC`) to soldr's
 /// resolved toolchain, unless the caller already set `CARGO`.
 fn pin_maturin_toolchain(command: &mut std::process::Command) {
-    if std::env::var_os("CARGO").is_some() {
+    if crate::core::EnvKey::Cargo.get_os().is_some() {
         return;
     }
     match resolve_toolchain_binary("cargo") {
@@ -318,17 +318,17 @@ fn pin_maturin_toolchain(command: &mut std::process::Command) {
             // sibling rustc of the resolved cargo so cargo and rustc always come
             // from the same toolchain; fall back to the resolver when there is
             // no sibling.
-            if std::env::var_os("RUSTC").is_none() {
+            if crate::core::EnvKey::Rustc.get_os().is_none() {
                 let sibling = cargo
                     .parent()
                     .map(|dir| dir.join(crate::platform::executable::name::native("rustc")));
                 match sibling.filter(|p| p.is_file()) {
                     Some(rustc) => {
-                        command.env("RUSTC", rustc);
+                        command.env_key(crate::core::EnvKey::Rustc, rustc);
                     }
                     None => match resolve_toolchain_binary("rustc") {
                         Ok(rustc) => {
-                            command.env("RUSTC", rustc);
+                            command.env_key(crate::core::EnvKey::Rustc, rustc);
                         }
                         Err(err) => eprintln!(
                             "soldr warning: could not resolve \
@@ -337,7 +337,7 @@ fn pin_maturin_toolchain(command: &mut std::process::Command) {
                     },
                 }
             }
-            command.env("CARGO", &cargo);
+            command.env_key(crate::core::EnvKey::Cargo, &cargo);
         }
         Err(err) => eprintln!(
             "soldr warning: could not resolve toolchain cargo for \
@@ -360,10 +360,10 @@ async fn apply_maturin_build_target(
     }
     let is_windows_host =
         crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows;
-    if std::env::var_os("CARGO_BUILD_TARGET").is_none()
+    if crate::core::EnvKey::CargoBuildTarget.get_os().is_none()
         && (is_windows_host || maturin_target != crate::pyo3_detect::host_triple())
     {
-        command.env("CARGO_BUILD_TARGET", maturin_target);
+        command.env_key(crate::core::EnvKey::CargoBuildTarget, maturin_target);
     }
 
     // Target OS/SDK preparation is orthogonal to Python ABI
@@ -400,12 +400,12 @@ async fn apply_maturin_wrapper_env(
     // drifted upstream, propagating it into a maturin/tool child
     // would bake the drift into that build. Fail first.
     crate::wrapper_identity::assert_inherited_wrapper_coherent("tool dispatch")?;
-    if std::env::var_os("RUSTC_WRAPPER").is_none() {
+    if crate::core::EnvKey::RustcWrapper.get_os().is_none() {
         if cache_enabled {
             let wrapper_plan = crate::zccache::prepare_rustc_wrapper_plan(paths, &[]).await?;
             wrapper_plan.apply_to_command(command)?;
         } else {
-            command.env_remove("RUSTC_WRAPPER");
+            command.env_remove_key(crate::core::EnvKey::RustcWrapper);
         }
         return Ok(());
     }
@@ -427,16 +427,15 @@ async fn apply_maturin_wrapper_env(
     // The route is registered for *this* image's version, so
     // a bare `soldr` wrapper must also resolve to this image
     // rather than whichever soldr PATH finds first.
-    if let (Some(inherited), Ok(exe)) = (std::env::var_os("RUSTC_WRAPPER"), std::env::current_exe())
+    if let (Some(inherited), Ok(exe)) = (crate::core::EnvKey::RustcWrapper.get_os(), std::env::current_exe())
     {
         if let Some(pinned) = crate::wrapper_identity::pin_bare_soldr_wrapper(&inherited, &exe) {
-            command.env("RUSTC_WRAPPER", pinned);
+            command.env_key(crate::core::EnvKey::RustcWrapper, pinned);
         }
     }
     match crate::zccache::register_broker_daemon_service() {
         Ok((_daemon, service_name)) => {
-            command.env(
-                crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
+            command.env_key(crate::core::EnvKey::SoldrBrokerService,
                 service_name,
             );
         }

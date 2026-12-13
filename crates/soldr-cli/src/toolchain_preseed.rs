@@ -72,7 +72,8 @@ pub(crate) fn report_lines(channel: &str, report: &PreseedReport) -> Vec<String>
 /// Pre-seed `rustup_home/downloads` for `request`. Best effort.
 pub(crate) fn preseed(rustup_home: &Path, request: PlanRequest) {
     let switch = std::env::var(EnvKey::SoldrRustupPreseed.name()).ok();
-    let fake_rustup = std::env::var_os(crate::core::TEST_RUSTUP_BIN_ENV_VAR)
+    let fake_rustup = crate::core::EnvKey::SoldrTestRustupBin
+        .get_os()
         .is_some_and(|value| !value.is_empty());
     if !preseed_enabled(switch.as_deref(), fake_rustup) {
         return;

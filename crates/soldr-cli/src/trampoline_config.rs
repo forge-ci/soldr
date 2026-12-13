@@ -128,13 +128,13 @@ fn cargo_home_dir() -> Option<PathBuf> {
 /// Cross-platform `~`. We don't pull in `dirs` for this — only one
 /// caller, and `$HOME` / `$USERPROFILE` cover the practical cases.
 fn home_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("HOME") {
+    if let Some(v) = crate::core::EnvKey::Home.get_os() {
         if !v.is_empty() {
             return Some(PathBuf::from(v));
         }
     }
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        if let Some(v) = std::env::var_os("USERPROFILE") {
+        if let Some(v) = crate::core::EnvKey::Userprofile.get_os() {
             if !v.is_empty() {
                 return Some(PathBuf::from(v));
             }

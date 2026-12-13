@@ -25,13 +25,17 @@ fn actions_cache_v4_process_compatibility() {
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 #[ignore = "child entry point for actions_cache_v4_process_compatibility"]
 async fn actions_cache_v4_proxy_child() {
-    let Some(store) = std::env::var_os("SOLDR_TEST_ACTIONS_STORE") else {
+    let Some(store) = soldr_core::core::EnvKey::SoldrTestActionsStore.get_os() else {
         return;
     };
     let proxy = Proxy::bind(
         "127.0.0.1:0".parse().unwrap(),
         store.into(),
-        Some(std::env::var("SOLDR_TEST_ACTIONS_ORIGIN").unwrap()),
+        Some(
+            soldr_core::core::EnvKey::SoldrTestActionsOrigin
+                .var()
+                .unwrap(),
+        ),
     )
     .await
     .unwrap();

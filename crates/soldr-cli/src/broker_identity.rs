@@ -121,7 +121,8 @@ impl ResolvedBrokerEndpoint {
         };
         if crate::platform::host::facts::os() == HostOs::Windows {
             let executable = executable_for("soldr-broker.exe");
-            let local_app_data = std::env::var_os("LOCALAPPDATA")
+            let local_app_data = crate::core::EnvKey::Localappdata
+                .get_os()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join("AppData").join("Local"));
@@ -132,7 +133,9 @@ impl ResolvedBrokerEndpoint {
             // soldr#4308: without `XDG_RUNTIME_DIR` the runtime dir defaults
             // to the shared `/tmp/soldr-<uid>`; a scope uses `TMPDIR` instead.
             if scoped_broker_dir.is_some()
-                && std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|value| value.is_empty())
+                && crate::core::EnvKey::XdgRuntimeDir
+                    .get_os()
+                    .is_none_or(|value| value.is_empty())
             {
                 runtime = std::env::temp_dir()
                     .join(format!("soldr-{}", crate::platform::host::user::uid()));

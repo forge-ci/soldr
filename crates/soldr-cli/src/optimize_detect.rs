@@ -261,7 +261,7 @@ pub(crate) fn detect_ci() -> Option<&'static str> {
     if env_truthy("TRAVIS") {
         return Some("travis");
     }
-    if let Ok(value) = std::env::var("JENKINS_URL") {
+    if let Ok(value) = crate::core::EnvKey::JenkinsUrl.var() {
         if !value.trim().is_empty() {
             return Some("jenkins");
         }

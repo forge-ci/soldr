@@ -1,6 +1,7 @@
 //! Hermetic Clippy workspace-wrapper routing fixture.
 
 use crate::common::*;
+use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 
 #[test]
@@ -31,13 +32,13 @@ fn cargo_clippy_routes_workspace_clippy_driver_through_zccache() {
     );
     let output = isolated_soldr_command_in(&cache_root)
         .args(["cargo", "clippy"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env("PATH", prepend_to_path(tool_dir))
-        .env("SOLDR_NO_AUTO_COMPONENT", "1")
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(tool_dir))
+        .env_key(soldr_cli::core::EnvKey::SoldrNoAutoComponent, "1")
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
         .output()
         .expect("failed to run soldr cargo clippy with fake tools");
     assert!(

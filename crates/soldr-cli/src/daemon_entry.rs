@@ -59,7 +59,7 @@ pub fn run() -> i32 {
     // in the route's stable runtime tree.  Never relocate or spawn from here:
     // doing so would replace the broker-owned child PID with an untracked
     // process and reopen the multi-process spawn race (soldr#2427).
-    let owner_env = std::env::var(OWNER_PID_ENV_VAR).ok();
+    let owner_env = crate::core::EnvKey::SoldrDaemonOwnerPid.var().ok();
     let opts = ServerOptions {
         // soldr#4335: a gate or fixture route gets a short window, since
         // nothing reuses it once its build ends.

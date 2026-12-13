@@ -33,7 +33,8 @@ fn resolved_generation_key() -> Option<String> {
     #[cfg(test)]
     let key: Option<String> = None;
     #[cfg(not(test))]
-    let key = std::env::var(super::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR)
+    let key = soldr_core::core::EnvKey::SoldrBrokerService
+        .var()
         .ok()
         .filter(|value| !value.is_empty())
         .or_else(derive_generation_key);

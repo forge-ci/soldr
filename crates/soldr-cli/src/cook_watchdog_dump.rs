@@ -291,7 +291,7 @@ fn detect_backtrace_tool() -> Option<BacktraceTool> {
 }
 
 fn which_on_path(program: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
+    let Some(path_var) = crate::core::EnvKey::Path.get_os() else {
         return false;
     };
     std::env::split_paths(&path_var).any(|dir| {

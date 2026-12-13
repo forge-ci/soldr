@@ -270,7 +270,9 @@ fn msvc_resource_headers_precede_sdk_in_both_modes_and_keep_overlay() {
 fn real_clang_cl_config_keeps_libpaths_out_of_compile_only_inputs() {
     // A host compiler wrapper (notably Nix cc-wrapper) can inject GNU flags
     // independently of Soldr. Exercise the managed, unwrapped LLVM executable.
-    let clang = std::env::var_os("SOLDR_TEST_CLANG").map(PathBuf::from);
+    let clang = crate::core::EnvKey::SoldrTestClang
+        .get_os()
+        .map(PathBuf::from);
     let Some(clang) = clang else {
         eprintln!("skip: set SOLDR_TEST_CLANG to the managed, unwrapped Clang 21+ executable");
         return;

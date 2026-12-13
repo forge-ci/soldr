@@ -47,7 +47,8 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Base URL from the environment, or the upstream default.
 pub fn crates_base_url_from_env() -> String {
-    std::env::var(CRATES_BASE_URL_ENV_VAR)
+    soldr_core::core::EnvKey::SoldrBinstallCratesBaseUrl
+        .var()
         .ok()
         .map(|raw| raw.trim().trim_end_matches('/').to_string())
         .filter(|raw| !raw.is_empty())

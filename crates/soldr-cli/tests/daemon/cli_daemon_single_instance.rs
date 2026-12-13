@@ -22,6 +22,7 @@
 //! survives — which is the property that actually failed in the field. This
 //! file closes that gap.
 
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -73,10 +74,10 @@ fn direct_sock(root: &Path) -> PathBuf {
 fn spawn_daemon(cache_root: &Path, home_root: &Path) -> TrackedChild {
     let mut cmd = common::isolated_daemon::isolated_daemon_command(&soldr_daemon_bin(), cache_root);
     cmd.args(["--foreground", "--idle-timeout-secs", "120"])
-        .env("SOLDR_CACHE_DIR", cache_root)
-        .env("HOME", home_root)
-        .env("USERPROFILE", home_root)
-        .env_remove("RUSTC_WRAPPER")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
+        .env_key(soldr_cli::core::EnvKey::Home, home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root)
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
         .stdin(Stdio::null());
     common::tracked_child::spawn_tracked(&mut cmd).expect("spawn soldr-daemon")
 }

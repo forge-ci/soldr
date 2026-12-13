@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
@@ -73,10 +74,13 @@ fn install_fake_reld() -> PathBuf {
 
 /// Prepend `dir` to `command`'s `PATH` so a fake binary there shadows the host's.
 fn prepend_to_path(command: &mut Command, dir: &Path) {
-    let mut paths =
-        std::env::split_paths(&std::env::var("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let mut paths = std::env::split_paths(&soldr_cli::core::EnvKey::Path.var().unwrap_or_default())
+        .collect::<Vec<_>>();
     paths.insert(0, dir.to_path_buf());
-    command.env("PATH", std::env::join_paths(paths).expect("join PATH"));
+    command.env_key(
+        soldr_cli::core::EnvKey::Path,
+        std::env::join_paths(paths).expect("join PATH"),
+    );
 }
 
 /// soldr#3262: reld is the default (and `fast`) linker. Assert it is injected
@@ -136,12 +140,12 @@ fn cargo_front_door_default_injects_reld_when_available() {
     daemon.configure_client(&mut command);
     let output = command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
-        .env_remove("SOLDR_LINKER")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
         .output()
         .expect("failed to run soldr cargo build with no SOLDR_LINKER");
 
@@ -176,12 +180,12 @@ fn cargo_front_door_default_falls_back_to_rust_lld_without_reld() {
     daemon.configure_client(&mut command);
     let output = command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
-        .env_remove("SOLDR_LINKER")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrLinker)
         .output()
         .expect("failed to run soldr cargo build with no SOLDR_LINKER");
 
@@ -244,12 +248,12 @@ fn cargo_front_door_rust_lld_injects_target_linker_env() {
     daemon.configure_client(&mut command);
     let output = command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
-        .env("SOLDR_LINKER", "rust-lld")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "rust-lld")
         .output()
         .expect("failed to run soldr cargo build with SOLDR_LINKER=rust-lld");
 
@@ -325,12 +329,12 @@ fn cargo_front_door_mold_on_non_linux_returns_clear_error() {
     daemon.configure_client(&mut command);
     let output = command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
-        .env("SOLDR_LINKER", "mold")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "mold")
         .output()
         .expect("failed to run soldr cargo build with SOLDR_LINKER=mold on non-linux");
 
@@ -370,12 +374,12 @@ fn cargo_front_door_fast_uses_reld() {
     daemon.configure_client(&mut command);
     let output = command
         .args(["cargo", "build"])
-        .env("SOLDR_CACHE_DIR", &cache_root)
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
-        .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-        .env_remove("SOLDR_TARGET_CACHE_MODE")
-        .env_remove("SOLDR_BUILD_CACHE_MODE")
-        .env("SOLDR_LINKER", "fast")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_key(soldr_cli::core::EnvKey::SoldrLinker, "fast")
         .output()
         .expect("failed to run soldr cargo build with SOLDR_LINKER=fast");
 
@@ -423,22 +427,22 @@ fn cargo_front_door_respects_project_target_linker_config() {
         daemon.configure_client(&mut command);
         command
             .args(["cargo", "build"])
-            .env("SOLDR_CACHE_DIR", &cache_root)
-            .env("SOLDR_TEST_CARGO_BIN", &cargo)
-            .env("SOLDR_TEST_RUSTC_BIN", &rustc)
-            .env_remove("SOLDR_TARGET_CACHE_MODE")
-            .env_remove("SOLDR_BUILD_CACHE_MODE");
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
         if let Some(value) = linker_env {
-            command.env("SOLDR_LINKER", value);
+            command.env_key(soldr_cli::core::EnvKey::SoldrLinker, value);
             if value == "reld" {
                 // soldr#4663: explicit `SOLDR_LINKER=reld` bypasses PATH and
                 // invokes `ensure_reld`, which otherwise downloads the 25+ MB
                 // managed release archive from GitHub on every test run.
-                command.env("SOLDR_RELD_BIN", &fake_reld);
+                command.env_key(soldr_cli::core::EnvKey::SoldrReldBin, &fake_reld);
             }
         } else {
-            command.env_remove("SOLDR_LINKER");
-            command.env_remove("SOLDR_RELD_BIN");
+            command.env_remove_key(soldr_cli::core::EnvKey::SoldrLinker);
+            command.env_remove_key(soldr_cli::core::EnvKey::SoldrReldBin);
         }
         let output = command
             .output()

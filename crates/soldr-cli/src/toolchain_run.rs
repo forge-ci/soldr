@@ -1,5 +1,6 @@
 //! Keep explicit Rustup runs from resolving subprocesses to an ambient toolchain.
 
+use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -109,7 +110,7 @@ fn prepend_bin(command: &mut Command, bin: &Path) -> Result<(), SoldrError> {
         .or_else(crate::core::resolve_cargo_home);
     // Rustup adds Cargo's bin to PATH when it is absent. Add it behind the
     // toolchain ourselves so even an isolated CARGO_HOME cannot shadow it.
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
     let cargo_bin = cargo_home
         .and_then(|home| std::path::absolute(home).ok())
         .map(|home| home.join("bin"))
@@ -120,6 +121,6 @@ fn prepend_bin(command: &mut Command, bin: &Path) -> Result<(), SoldrError> {
         .chain(old_paths);
     let path = std::env::join_paths(paths)
         .map_err(|error| SoldrError::Other(format!("could not set rustup run PATH: {error}")))?;
-    command.env("PATH", path);
+    command.env_key(crate::core::EnvKey::Path, path);
     Ok(())
 }

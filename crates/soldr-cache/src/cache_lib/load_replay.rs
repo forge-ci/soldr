@@ -502,7 +502,7 @@ fn replay_cache_file_mtime(cache_dir: &Path, entry: &CacheFile) -> Result<()> {
 /// combine this with the explicit `--threads` knob and rayon's default.
 /// (#575)
 fn load_worker_count_override() -> Option<usize> {
-    let raw = std::env::var(LOAD_WORKERS_ENV).ok()?;
+    let raw = soldr_core::core::EnvKey::SoldrLoadWorkers.var().ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
