@@ -39,6 +39,12 @@ OUTER_SOLDR_ENV = (
     "RUSTC_WORKSPACE_WRAPPER",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_INTERNAL_DAEMON_EXE",
+    # A runner's read-only toolchain lower and shared tools root serve the GNU
+    # toolchain in place, so the source and the restored root would be one and
+    # the same directory and the archive restore could not be proven.
+    "SOLDR_TOOLCHAIN_LOWER",
+    "SOLDR_TOOLCHAIN_LOWER_STRICT",
+    "SOLDR_SHARED_TOOLS_DIR",
 )
 
 
