@@ -118,7 +118,7 @@ def test_ci_test_dylint_domains_share_nightly_keyed_target_directories():
     for target in ('join("libraries")', 'join("target")', 'join("tests")'):
         assert target in plan
     assert '"--target-dir"' in plan
-    assert '"CARGO_TARGET_DIR"' in executor
+    assert "EnvKey::CargoTargetDir" in executor
     assert "verify_dylint_test_targets" in executor
     assert "verify_target_tree" in executor
 
