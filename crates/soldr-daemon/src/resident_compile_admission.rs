@@ -204,6 +204,11 @@ impl ResidentCompileAdmission {
         codegen: usize,
         priority: AdmissionPriority,
     ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
+        let codegen = crate::adaptive_admission::cap_codegen_at_low_limit(
+            codegen,
+            self.capacity.current_limit(),
+            self.capacity.units_per_slot(),
+        );
         let units = compile_cost(weight, metadata, self.capacity.target.adaptive(), codegen);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
         let (mut permit, host_slot) = acquire_budget_then_host(
