@@ -30,8 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (
     run_captured,  # noqa: E402 -- source-relative bootstrap precedes this import
 )
+
 # pylint: disable-next=wrong-import-position
 from soldr import _env  # noqa: E402
+
 # pylint: disable-next=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402
 
