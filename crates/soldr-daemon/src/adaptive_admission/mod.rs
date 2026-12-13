@@ -245,6 +245,21 @@ pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
     2 + workers.min(cores.max(1)).saturating_sub(1).div_ceil(8) + lto_extra
 }
 
+/// soldr#4740: at `limit <= 2` slots a normal 16-CGU compile costs 2 slots
+/// and would monopolise the whole budget, so cap the CPU-weight part at one
+/// slot and let two compiles run. Memory weight still applies via `compile_cost`.
+pub(super) fn cap_codegen_at_low_limit(
+    codegen: usize,
+    limit: usize,
+    units_per_slot: usize,
+) -> usize {
+    if limit <= 2 {
+        codegen.min(units_per_slot.max(1))
+    } else {
+        codegen
+    }
+}
+
 pub(super) fn compile_cost(
     memory_weight: u32,
     metadata: bool,

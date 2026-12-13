@@ -449,3 +449,54 @@ fn cgroup_memory_psi_is_named_in_the_decision() {
     assert_eq!(shrink.slots, 15);
     assert_eq!(shrink.reason, "cgroup memory PSI");
 }
+
+/// soldr#4740 item 1 (covered by #4895): calm memory + heavy I/O PSI recovers
+/// from 1 slot to the floor, but never bursts above it.
+#[test]
+fn heavy_io_psi_cannot_latch_below_floor_or_burst_above_it() {
+    let signals = HostPressure {
+        io: Pressure {
+            some: 80.0,
+            full: 70.0,
+        },
+        ..idle()
+    };
+    assert_eq!(decide(target(), Some(signals), 1, 5).slots, 10);
+    assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+}
+
+/// soldr#4740 item 3: at limit 2 two standard 16-CGU compiles fit together.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn two_standard_compiles_run_concurrently_at_limit_two() {
+    use std::sync::Arc;
+
+    let capacity = Arc::new(capacity::Capacity::new(Target {
+        floor: 2,
+        ceiling: 4,
+        memory: Default::default(),
+        logical_cpus: 16,
+    }));
+    assert_eq!(capacity.current_limit(), 2);
+    let args = ["-Ccodegen-units=16".to_string()];
+    let units = || {
+        let codegen = cap_codegen_at_low_limit(
+            codegen_cost(&args, 16),
+            capacity.current_limit(),
+            capacity.units_per_slot(),
+        );
+        compile_cost(1, false, true, codegen)
+    };
+    // RED without the cap: the uncapped cost takes the whole 4-unit budget.
+    assert!(codegen_cost(&args, 16) >= 3);
+    let first = capacity.acquire(units(), false).await;
+    let second = kernal_api::rt::tokio::time::timeout(
+        Duration::from_secs(2),
+        capacity.acquire(units(), false),
+    )
+    .await
+    .expect("second compile must fit at limit 2");
+    assert_eq!(capacity.status().unwrap().held_units, 4);
+    drop((first, second));
+    // Above two slots the CPU weight is untouched.
+    assert_eq!(cap_codegen_at_low_limit(4, 3, 2), 4);
+}

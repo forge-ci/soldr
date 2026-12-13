@@ -307,12 +307,25 @@ pub(crate) fn meminfo_bytes(raw: &str, field: &str) -> Option<u64> {
     })
 }
 
+/// Clean reclaimable file cache from a cgroup `memory.stat` (soldr#4740):
+/// `file - file_dirty - file_writeback`, so clean `active_file` counts as
+/// headroom too while `anon`, dirty and writeback pages stay charged as used.
+/// Falls back to `inactive_file` when the kernel reports no `file` total.
 fn inactive_file(raw: &str) -> Option<u64> {
-    raw.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        (fields.next()? == "inactive_file").then_some(())?;
-        fields.next()?.parse().ok()
-    })
+    let field = |name: &str| -> Option<u64> {
+        raw.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next()? == name).then_some(())?;
+            fields.next()?.parse().ok()
+        })
+    };
+    match field("file") {
+        Some(file) => Some(
+            file.saturating_sub(field("file_dirty").unwrap_or(0))
+                .saturating_sub(field("file_writeback").unwrap_or(0)),
+        ),
+        None => field("inactive_file"),
+    }
 }
 
 fn total_oom_kills(raw: &str) -> Option<u64> {
@@ -388,10 +401,11 @@ mod snapshot_tests {
         )
         .unwrap();
         let snapshot = HostResourceSnapshot::read_at(dir.path(), &dir.path().join("meminfo"));
-        assert_eq!(snapshot.cgroup_inactive_file_bytes, Some(11_589_472_256));
+        // soldr#4740: clean active_file counts too (file total, no dirty).
+        assert_eq!(snapshot.cgroup_inactive_file_bytes, Some(12_390_547_456));
         assert_eq!(
             snapshot.cgroup_headroom(),
-            Some(17_179_869_184 - (15_580_610_560 - 11_589_472_256))
+            Some(17_179_869_184 - (15_580_610_560 - 12_390_547_456))
         );
     }
 
@@ -414,5 +428,37 @@ mod snapshot_tests {
         let headroom = HostResourceSnapshot::ancestor_headroom_at(&leaf, root.path());
         // 12 GiB - (9 GiB - 1 GiB) = 4 GiB.
         assert_eq!(headroom, Some(4 * 1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn clean_active_file_is_headroom_but_anon_dirty_and_writeback_stay_used() {
+        // soldr#4740: 10 GiB charged = 4 GiB anon + 6 GiB file, of which
+        // 1 GiB dirty and 0.5 GiB under writeback; 3 GiB of the file is active.
+        const GIB: u64 = 1 << 30;
+        let stat = format!(
+            "anon {}\nfile {}\nactive_file {}\ninactive_file {}\nfile_dirty {}\nfile_writeback {}\n",
+            4 * GIB,
+            6 * GIB,
+            3 * GIB,
+            3 * GIB,
+            GIB,
+            GIB / 2
+        );
+        // 6 - 1 - 0.5 = 4.5 GiB reclaimable (more than inactive_file alone).
+        assert_eq!(inactive_file(&stat), Some(4 * GIB + GIB / 2));
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("cgroup fixture");
+        std::fs::write(dir.path().join("memory.max"), (16 * GIB).to_string()).unwrap();
+        std::fs::write(dir.path().join("memory.current"), (10 * GIB).to_string()).unwrap();
+        std::fs::write(dir.path().join("memory.stat"), &stat).unwrap();
+        let snapshot = HostResourceSnapshot::read_at(dir.path(), &dir.path().join("meminfo"));
+        // used = 10 - 4.5 = 5.5 GiB (anon 4 + dirty 1 + writeback 0.5).
+        assert_eq!(
+            snapshot.cgroup_headroom(),
+            Some(16 * GIB - (5 * GIB + GIB / 2))
+        );
+        // No `file` total: fall back to inactive_file; all-dirty cache is not headroom.
+        assert_eq!(inactive_file("inactive_file 123\n"), Some(123));
+        assert_eq!(inactive_file("file 100\nfile_dirty 100\n"), Some(0));
+        assert_eq!(inactive_file("file 100\nfile_dirty 300\n"), Some(0));
     }
 }
