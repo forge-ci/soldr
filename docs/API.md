@@ -1899,6 +1899,19 @@ failed pre-fetch is reported in one line and rustup downloads that archive
 itself. `SOLDR_RUSTUP_PRESEED=off` disables it. Adding a component or target
 to a toolchain that is already installed is not pre-fetched.
 
+**Archive cache (soldr#4854).** rustup empties `downloads/` after an
+install, so soldr keeps its own copy of each verified archive under
+`<toolchain store>/archives/<sha256>` (default `~/.soldr/toolchain-store`),
+with the channel manifest of a dated or versioned channel under
+`manifests/`. The pre-fetch copies from there before it downloads, so an
+install into another rustup home requests no archive. An entry is re-hashed
+on every use; one that no longer matches is deleted and downloaded again.
+Files are copied, never hardlinked. The cache is bounded by
+`SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB` (default 4096; `0` disables it); the
+oldest archives are removed first. rustup itself still reads the channel
+manifest from the dist server, so a fully offline install also needs a
+reachable `RUSTUP_DIST_SERVER`.
+
 One-shot "make sure this host can build" verb (issue #407 Phase 2):
 
 1. Auto-bootstraps `rustup` into the soldr-managed bin dir if missing

@@ -25,7 +25,10 @@ use kernal_api::rt::tokio::task::JoinSet;
 
 use crate::core::SoldrError;
 
-use super::rustup_plan::{fetch_plan, PlanRequest, PlannedArchive, RustupPlan};
+use super::rustup_archive_store::{copy_atomic, ArchiveStore};
+use super::rustup_plan::{
+    fetch_manifest, manifest_url, plan_from_manifest, PlanRequest, PlannedArchive, RustupPlan,
+};
 use super::stream_download::{
     asset_http_client, get_request, send_asset_request, stream_response_to_temp_file,
     ASSET_HEADER_TIMEOUT, ASSET_IDLE_TIMEOUT,
@@ -42,6 +45,8 @@ pub struct PreseedReport {
     pub seeded: usize,
     /// Bytes of those archives.
     pub seeded_bytes: u64,
+    /// Archives copied from soldr's archive store, with no download.
+    pub from_store: usize,
     /// Archives already in `downloads/`.
     pub already_present: usize,
     /// `(file name, reason)` for each archive left to rustup.
@@ -64,13 +69,22 @@ fn file_name(archive: &PlannedArchive) -> String {
 
 enum Seeded {
     Present,
+    Restored,
     Fetched(u64),
 }
 
-async fn seed_one(archive: &PlannedArchive, rustup_home: &Path) -> Result<Seeded, SoldrError> {
+async fn seed_one(
+    archive: &PlannedArchive,
+    rustup_home: &Path,
+    store: Option<&ArchiveStore>,
+) -> Result<Seeded, SoldrError> {
     let destination = seed_path(rustup_home, &archive.sha256);
     if destination.is_file() {
         return Ok(Seeded::Present);
+    }
+    // A store error is a miss: the archive is downloaded instead.
+    if let Some(Ok(Some(_))) = store.map(|store| store.restore(&archive.sha256, &destination)) {
+        return Ok(Seeded::Restored);
     }
     let url = archive.url.as_str();
     let client = asset_http_client("rustup pre-seed")?;
@@ -85,32 +99,33 @@ async fn seed_one(archive: &PlannedArchive, rustup_home: &Path) -> Result<Seeded
             archive.sha256
         )));
     }
-    let partial = destination.with_extension("partial");
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent)?;
+    // Keeping a copy is best effort; the seed is what the install needs.
+    if let Some(store) = store {
+        let _ = store.insert(&archive.sha256, downloaded.path());
     }
-    let promoted = std::fs::copy(downloaded.path(), &partial)
-        .and_then(|bytes| std::fs::rename(&partial, &destination).map(|()| bytes));
-    match promoted {
-        Ok(bytes) => Ok(Seeded::Fetched(bytes)),
-        Err(error) => {
-            let _ = std::fs::remove_file(&partial);
-            Err(error.into())
-        }
-    }
+    Ok(Seeded::Fetched(copy_atomic(
+        downloaded.path(),
+        &destination,
+    )?))
 }
 
-/// Fetch every archive of `plan` that `rustup_home/downloads` lacks.
-/// Never fails: see [`PreseedReport::failed`].
-pub async fn preseed(plan: &RustupPlan, rustup_home: &Path) -> PreseedReport {
+/// Place every archive of `plan` that `rustup_home/downloads` lacks: from
+/// `store` when it has the archive, else by download (which also fills the
+/// store). Never fails: see [`PreseedReport::failed`].
+pub async fn preseed(
+    plan: &RustupPlan,
+    rustup_home: &Path,
+    store: Option<&ArchiveStore>,
+) -> PreseedReport {
     let permits = Arc::new(Semaphore::new(PRESEED_PARALLEL_FILES));
     let mut tasks = JoinSet::new();
     for archive in plan.archives.clone() {
         let permits = Arc::clone(&permits);
         let home = rustup_home.to_path_buf();
+        let store = store.cloned();
         tasks.spawn(async move {
             let _permit = permits.acquire().await;
-            let outcome = seed_one(&archive, &home).await;
+            let outcome = seed_one(&archive, &home, store.as_ref()).await;
             (file_name(&archive), outcome)
         });
     }
@@ -118,6 +133,7 @@ pub async fn preseed(plan: &RustupPlan, rustup_home: &Path) -> PreseedReport {
     while let Some(joined) = tasks.join_next().await {
         match joined {
             Ok((_, Ok(Seeded::Present))) => report.already_present += 1,
+            Ok((_, Ok(Seeded::Restored))) => report.from_store += 1,
             Ok((_, Ok(Seeded::Fetched(bytes)))) => {
                 report.seeded += 1;
                 report.seeded_bytes += bytes;
@@ -129,7 +145,31 @@ pub async fn preseed(plan: &RustupPlan, rustup_home: &Path) -> PreseedReport {
         }
     }
     report.failed.sort();
+    if let Some(store) = store {
+        store.evict();
+    }
     report
+}
+
+/// The channel manifest for `request`: fetched and kept in `store`, or, when
+/// it cannot be fetched, the copy `store` kept for an immutable channel.
+async fn manifest_for(
+    request: &PlanRequest,
+    dist_server: Option<&str>,
+    store: Option<&ArchiveStore>,
+) -> Result<String, SoldrError> {
+    let url = manifest_url(&request.channel, dist_server)?;
+    match fetch_manifest(&url).await {
+        Ok(text) => {
+            if let Some(store) = store {
+                let _ = store.save_manifest(&request.channel, &text);
+            }
+            Ok(text)
+        }
+        Err(error) => store
+            .and_then(|store| store.manifest(&request.channel))
+            .ok_or(error),
+    }
 }
 
 /// Plan for `request` from the channel manifest, then [`preseed`]. The error
@@ -140,9 +180,11 @@ pub async fn preseed_request(
     request: &PlanRequest,
     dist_server: Option<&str>,
     rustup_home: &Path,
+    store: Option<&ArchiveStore>,
 ) -> Result<PreseedReport, SoldrError> {
-    let plan = fetch_plan(request, dist_server).await?;
-    Ok(preseed(&plan, rustup_home).await)
+    let manifest = manifest_for(request, dist_server, store).await?;
+    let plan = plan_from_manifest(&manifest, request, dist_server)?;
+    Ok(preseed(&plan, rustup_home, store).await)
 }
 
 /// [`preseed_request`] for synchronous callers, on a helper thread with its
@@ -151,9 +193,16 @@ pub fn preseed_request_blocking(
     request: PlanRequest,
     dist_server: Option<String>,
     rustup_home: PathBuf,
+    store: Option<ArchiveStore>,
 ) -> Result<PreseedReport, SoldrError> {
     super::rustup_init::run_blocking(async move {
-        preseed_request(&request, dist_server.as_deref(), &rustup_home).await
+        preseed_request(
+            &request,
+            dist_server.as_deref(),
+            &rustup_home,
+            store.as_ref(),
+        )
+        .await
     })
 }
 
