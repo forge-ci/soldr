@@ -18,6 +18,20 @@ pub(crate) fn read_memory_headroom() -> MemoryHeadroom {
     memory_headroom_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
 }
 
+/// Memory PSI for a caller that needs an immediate answer (soldr#4902): the
+/// caller's own cgroup hierarchy when it has one, otherwise the host.
+pub(crate) fn read_memory_pressure() -> Option<Pressure> {
+    memory_pressure_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+fn memory_pressure_at(proc: &Path, cgroup_root: &Path) -> Option<Pressure> {
+    let cgroup = fs::read_to_string(proc.join("self/cgroup"))
+        .ok()
+        .and_then(|membership| cgroup_v2_dir_from(&membership, cgroup_root));
+    cgroup_hierarchy_psi(cgroup.as_deref(), cgroup_root, "memory", false)
+        .or_else(|| pressure(&proc.join("pressure/memory"), false))
+}
+
 pub(crate) fn read_pressure(previous: &mut Option<CpuTicks>) -> Option<HostPressure> {
     let current = read_cpu_ticks();
     let last = std::mem::replace(previous, current)?;
@@ -209,6 +223,32 @@ mod cgroup_tests {
         fs::write(proc.join("pressure/memory"), psi(2, 1)).unwrap();
         fs::write(proc.join("pressure/io"), psi(3, 0)).unwrap();
         (fixture, proc, root)
+    }
+
+    #[test]
+    fn memory_pressure_prefers_the_own_cgroup_hierarchy_and_falls_back_to_host() {
+        let (_fixture, proc, root) = setup_fixture();
+        let cgroup = root.join("slice/job");
+        // Host says 2/1; the job's own hierarchy (parent slice) says 9/3.
+        fs::write(
+            root.join("slice/memory.pressure"),
+            "some avg10=9\nfull avg10=3\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("memory.pressure"),
+            "some avg10=0\nfull avg10=0\n",
+        )
+        .unwrap();
+        let own = memory_pressure_at(&proc, &root).unwrap();
+        assert_eq!((own.some, own.full), (9.0, 3.0));
+        // No cgroup membership: the host reading is used.
+        fs::write(proc.join("self/cgroup"), "").unwrap();
+        let host = memory_pressure_at(&proc, &root).unwrap();
+        assert_eq!((host.some, host.full), (2.0, 1.0));
+        // No PSI anywhere: unknown, not zero.
+        fs::remove_file(proc.join("pressure/memory")).unwrap();
+        assert!(memory_pressure_at(&proc, &root).is_none());
     }
 
     #[test]

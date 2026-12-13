@@ -663,3 +663,74 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
     assert!(text.contains("SIGABRT"), "{text}");
     assert!(text.contains("zccache: lock hold exceeded"), "{text}");
 }
+
+/// soldr#4902: a broker the kernel is throttling answers late. Under memory
+/// pressure the client waits past the plain 10 s first-response deadline.
+#[test]
+fn a_silent_broker_under_memory_pressure_gets_the_extended_first_response_deadline() {
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+        kernal_api::rt::tokio::spawn(late_negotiated_reply(
+            server,
+            Duration::from_secs(40),
+            false,
+        ));
+        let probes = std::cell::Cell::new(0_u32);
+        let route = read_negotiated_with_pressure(
+            &mut client,
+            1,
+            crate::broker_deadlines::BrokerDeadlines::defaults(),
+            || {
+                probes.set(probes.get() + 1);
+                Some(soldr_platform::host::pressure::Pressure {
+                    some: 12.0,
+                    full: 3.0,
+                })
+            },
+        )
+        .await
+        .expect("a throttled broker must not be declared dead at 10 s");
+        assert_eq!(route.backend_pipe, "late-pipe");
+        assert_eq!(probes.get(), 1, "the extension is granted once");
+    });
+}
+
+#[test]
+fn memory_pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let deadlines = crate::broker_deadlines::BrokerDeadlines::defaults();
+        // Silent forever with pressure: fails at the 60 s stretch, not later.
+        let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
+        let started = kernal_api::rt::tokio::time::Instant::now();
+        let error = read_negotiated_with_pressure(&mut client, 1, deadlines, || {
+            Some(soldr_platform::host::pressure::Pressure {
+                some: 12.0,
+                full: 3.0,
+            })
+        })
+        .await
+        .expect_err("a silent broker must still fail");
+        assert!(
+            error.to_string().contains("first-response deadline"),
+            "{error}"
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        // Silent with no pressure reading: the plain 10 s deadline.
+        let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
+        let started = kernal_api::rt::tokio::time::Instant::now();
+        read_negotiated_with_pressure(&mut client, 1, deadlines, || None)
+            .await
+            .expect_err("a silent broker must fail");
+        assert_eq!(started.elapsed(), deadlines.first_response);
+    });
+}
