@@ -113,7 +113,7 @@ pub fn assert_inherited_wrapper_coherent(boundary: &str) -> Result<(), SoldrErro
             // soldr#3504: cargo-llvm-cov is the one sanctioned mid-build
             // mutation of this pair. When its chain resolves back to the
             // mirror it is not drift; anything else still fails closed.
-            let pre_existing = crate::core::EnvKey::CargoLlvmCovRustcWrapperPreExisting.get_os();
+            let pre_existing = std::env::var_os(LLVM_COV_PRE_EXISTING_ENV);
             if llvm_cov_chain_is_coherent(&mirror, actual.as_deref(), pre_existing.as_deref()) {
                 return Ok(());
             }

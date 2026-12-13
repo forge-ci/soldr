@@ -49,6 +49,7 @@ import ast
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -96,9 +97,18 @@ def rust_count(source: str) -> int:
 ADAPTER_MODULE_ALIAS = "_env"
 ADAPTER_BUILDERS = frozenset({"child_env", "snapshot"})
 DICT_MUTATORS = frozenset({"update", "pop", "popitem", "setdefault", "clear"})
+FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _is_adapter_build(node: ast.AST) -> bool:
+@dataclass(frozen=True)
+class ScopedKeyword:
+    """An `env=` keyword and the innermost function (or module) holding it."""
+
+    keyword: ast.keyword
+    scope: ast.AST
+
+
+def _is_adapter_build(node: ast.AST | None) -> bool:
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -108,83 +118,12 @@ def _is_adapter_build(node: ast.AST) -> bool:
     )
 
 
-def _scopes(tree: ast.Module) -> dict[int, ast.AST]:
-    """Map every node to its innermost enclosing function (or the module)."""
-    owner: dict[int, ast.AST] = {}
-
-    def visit(node: ast.AST, scope: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
-            owner[id(child)] = scope
-            inner = (
-                child
-                if isinstance(
-                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-                )
-                else scope
-            )
-            visit(child, inner)
-
-    visit(tree, tree)
-    return owner
-
-
-def _adapter_built_name(name: str, scope: ast.AST) -> bool:
-    """True when every binding of `name` in `scope` is an adapter build and
-    the mapping is never mutated in place there."""
-    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        params = scope.args
-        every = [*params.posonlyargs, *params.args, *params.kwonlyargs]
-        every += [a for a in (params.vararg, params.kwarg) if a is not None]
-        if any(arg.arg == name for arg in every):
-            return False
-    bound = False
-    for node in ast.walk(scope):
-        targets: list[ast.AST] = []
-        if isinstance(node, ast.Assign):
-            targets = list(node.targets)
-            value: ast.AST | None = node.value
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            targets = [node.target]
-            value = node.value if isinstance(node, ast.AnnAssign) else None
-            if isinstance(node, ast.AugAssign) and _names(node.target, name):
-                return False
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
-            holders = (
-                [node.target]
-                if isinstance(node, (ast.For, ast.AsyncFor))
-                else [item.optional_vars for item in node.items if item.optional_vars]
-            )
-            if any(_names(holder, name) for holder in holders):
-                return False
-            continue
-        elif isinstance(node, ast.NamedExpr):
-            targets, value = [node.target], node.value
-        elif isinstance(node, ast.Delete):
-            if any(_subscripts(target, name) for target in node.targets):
-                return False
-            continue
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in DICT_MUTATORS
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == name
-        ):
-            return False
-        else:
-            continue
-        for target in targets:
-            if _subscripts(target, name):
-                return False
-            if _names(target, name):
-                if not (
-                    isinstance(target, ast.Name)
-                    and value is not None
-                    and _is_adapter_build(value)
-                ):
-                    return False
-                bound = True
-    return bound
+def _env_keywords(node: ast.AST, scope: ast.AST) -> Iterator[ScopedKeyword]:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.keyword) and child.arg == "env":
+            yield ScopedKeyword(child, scope)
+        inner = child if isinstance(child, FUNCTION_NODES) else scope
+        yield from _env_keywords(child, inner)
 
 
 def _names(target: ast.AST, name: str) -> bool:
@@ -200,15 +139,83 @@ def _subscripts(target: ast.AST, name: str) -> bool:
     )
 
 
-def _typed_child_env(
-    keyword: ast.keyword, owner: dict[int, ast.AST], tree: ast.Module
-) -> bool:
-    value = keyword.value
+def _is_parameter(name: str, scope: ast.AST) -> bool:
+    if not isinstance(scope, FUNCTION_NODES):
+        return False
+    params = scope.args
+    every = [*params.posonlyargs, *params.args, *params.kwonlyargs]
+    every += [a for a in (params.vararg, params.kwarg) if a is not None]
+    return any(arg.arg == name for arg in every)
+
+
+def _mutates(node: ast.AST, name: str) -> bool:
+    """`name` is changed in place, or rebound by a loop or `with` target."""
+    if isinstance(node, ast.Delete):
+        return any(_subscripts(target, name) for target in node.targets)
+    if isinstance(node, ast.AugAssign):
+        return _names(node.target, name)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return _names(node.target, name)
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return any(
+            item.optional_vars is not None and _names(item.optional_vars, name)
+            for item in node.items
+        )
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in DICT_MUTATORS
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == name
+    )
+
+
+@dataclass(frozen=True)
+class Binding:
+    """One assignment target and the value bound to it (None when bare)."""
+
+    target: ast.AST
+    value: ast.AST | None
+
+
+def _bindings(node: ast.AST) -> Iterator[Binding]:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield Binding(target, node.value)
+    elif isinstance(node, ast.AnnAssign):
+        yield Binding(node.target, node.value)
+    elif isinstance(node, ast.NamedExpr):
+        yield Binding(node.target, node.value)
+
+
+def _adapter_built_name(name: str, scope: ast.AST) -> bool:
+    """True when every binding of `name` in `scope` is an adapter build and
+    the mapping is never mutated in place there."""
+    if _is_parameter(name, scope):
+        return False
+    bound = False
+    for node in ast.walk(scope):
+        if _mutates(node, name):
+            return False
+        for binding in _bindings(node):
+            if _subscripts(binding.target, name):
+                return False
+            if not _names(binding.target, name):
+                continue
+            if not (
+                isinstance(binding.target, ast.Name)
+                and _is_adapter_build(binding.value)
+            ):
+                return False
+            bound = True
+    return bound
+
+
+def _typed_child_env(scoped: ScopedKeyword) -> bool:
+    value = scoped.keyword.value
     if _is_adapter_build(value):
         return True
-    if isinstance(value, ast.Name):
-        return _adapter_built_name(value.id, owner.get(id(keyword), tree))
-    return False
+    return isinstance(value, ast.Name) and _adapter_built_name(value.id, scoped.scope)
 
 
 def python_count(source: str) -> int:
@@ -216,7 +223,6 @@ def python_count(source: str) -> int:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return 0
-    owner = _scopes(tree)
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "os":
@@ -238,12 +244,9 @@ def python_count(source: str) -> int:
             and isinstance(node.ctx, ast.Load)
         ):
             count += 1
-        elif (
-            isinstance(node, ast.keyword)
-            and node.arg == "env"
-            and not _typed_child_env(node, owner, tree)
-        ):
-            count += 1
+    count += sum(
+        1 for scoped in _env_keywords(tree, tree) if not _typed_child_env(scoped)
+    )
     return count
 
 

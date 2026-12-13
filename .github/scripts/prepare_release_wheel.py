@@ -8,7 +8,6 @@ import base64
 import csv
 import hashlib
 import io
-import os
 import stat
 import subprocess
 import sys

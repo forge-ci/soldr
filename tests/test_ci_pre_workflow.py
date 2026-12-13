@@ -9,7 +9,6 @@ fast, it never blocks a build, and every trigger reaches one janitor.
 from __future__ import annotations
 
 import ast
-import os
 import shutil
 import sys
 from pathlib import Path

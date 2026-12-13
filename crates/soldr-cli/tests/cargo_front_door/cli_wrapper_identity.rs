@@ -131,8 +131,8 @@ fn cargo_llvm_cov_chained_wrapper_identity_proceeds() {
             soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
             "soldr-managed",
         )
-        .env_key(
-            soldr_cli::core::EnvKey::CargoLlvmCovRustcWrapperPreExisting,
+        .env(
+            soldr_cli::wrapper_identity::LLVM_COV_PRE_EXISTING_ENV,
             &rustc_like,
         )
         .output()
@@ -185,8 +185,8 @@ fn llvm_cov_chain_resolving_away_from_soldr_fails() {
             soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapperOrigin,
             "soldr-managed",
         )
-        .env_key(
-            soldr_cli::core::EnvKey::CargoLlvmCovRustcWrapperPreExisting,
+        .env(
+            soldr_cli::wrapper_identity::LLVM_COV_PRE_EXISTING_ENV,
             "/some/other/versioned/shims/rustc",
         )
         .output()
