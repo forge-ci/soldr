@@ -150,7 +150,7 @@ pub(crate) fn msvc_spec(
     let mut cl_config = vec!["/clang:-fuse-ld=lld".into()];
     let mut linker_args = Vec::new();
     let lib_dirs = crate::blessed_build::xwin_lib_dirs(xwin, target);
-    if let Some(overlay) = crate::fetch::xwin_case_overlay::ensure_case_overlay(xwin, &lib_dirs)? {
+    if let Some(overlay) = crate::blessed_build::xwin_case_overlay(xwin, &lib_dirs) {
         let flag = format!("/vfsoverlay:{}", overlay.display());
         linker_args.push(flag.clone());
         for config in [&mut config_lines, &mut cl_config] {

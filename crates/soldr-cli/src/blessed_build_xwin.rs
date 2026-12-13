@@ -70,8 +70,9 @@ pub(crate) fn xwin_include_dirs(cache_dir: &std::path::Path) -> Vec<std::path::P
     .collect()
 }
 
-/// soldr#3415: the case-insensitive header overlay for `include_dirs`, or
-/// `None` when it is not needed or could not be written (best-effort).
+/// soldr#3415: the case-insensitive overlay for `include_dirs` (headers or
+/// libraries), or `None` when it is not needed or could not be written
+/// (best-effort).
 pub(crate) fn xwin_case_overlay(
     cache_dir: &std::path::Path,
     include_dirs: &[std::path::PathBuf],
@@ -81,7 +82,7 @@ pub(crate) fn xwin_case_overlay(
         Err(error) => {
             eprintln!(
                 "soldr: could not write the SDK case-insensitive overlay ({error}); \
-                 mixed-case #include spellings may not resolve"
+                 mixed-case #include and library spellings may not resolve"
             );
             None
         }
@@ -149,7 +150,9 @@ fn xwin_msvc_link_args(
         return Ok(String::new());
     }
     let lib_dirs = xwin_lib_dirs(cache_dir, target_triple);
-    let overlay = crate::fetch::xwin_case_overlay::ensure_case_overlay(cache_dir, &lib_dirs)?;
+    // soldr#4886: best-effort like the include overlay; a read-only SDK must
+    // never fail env preparation (a `cargo check` never even links).
+    let overlay = xwin_case_overlay(cache_dir, &lib_dirs);
     // Exclude the CRT we are not using and name the one we are, for both the
     // UCRT and the VCRuntime. Naming without excluding is not enough: the
     // unwanted archive still arrives via another object's default-lib

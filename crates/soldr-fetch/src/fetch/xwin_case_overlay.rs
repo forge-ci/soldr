@@ -27,25 +27,38 @@ use crate::core::SoldrError;
 
 const OVERLAY_FORMAT_VERSION: &str = "v1";
 
-/// The overlay's JSON text (JSON is valid YAML, which is what clang reads) for
-/// every header under `include_roots`, in a stable order.
-fn overlay_text(base: &Path, include_roots: &[PathBuf]) -> Result<String, SoldrError> {
-    // directory -> [(file name, full path)], sorted for determinism.
-    let mut directories: BTreeMap<PathBuf, Vec<(String, PathBuf)>> = BTreeMap::new();
+/// Every header under `include_roots`: directory -> [(file name, full path)].
+type HeaderTree = BTreeMap<PathBuf, Vec<(String, PathBuf)>>;
+
+fn collect_roots(include_roots: &[PathBuf]) -> Result<HeaderTree, SoldrError> {
+    let mut directories = HeaderTree::new();
     for root in include_roots {
         collect(root, &mut directories)?;
     }
-    let roots: Vec<serde_json::Value> = directories
-        .into_iter()
-        .map(|(directory, mut files)| {
-            files.sort();
+    for files in directories.values_mut() {
+        files.sort();
+    }
+    Ok(directories)
+}
+
+/// The overlay's JSON text (JSON is valid YAML, which is what clang reads) for
+/// `tree`, in a stable order. With `relative_to`, targets under that directory
+/// are written relative to it and the overlay must live there
+/// (`overlay-relative`); without it every target is absolute, so the overlay
+/// can live anywhere.
+fn overlay_text(tree: &HeaderTree, relative_to: Option<&Path>) -> Result<String, SoldrError> {
+    let roots: Vec<serde_json::Value> = tree
+        .iter()
+        .map(|(directory, files)| {
             let contents: Vec<serde_json::Value> = files
-                .into_iter()
+                .iter()
                 .map(|(name, path)| {
                     // Relative to the overlay file's directory (see
                     // `overlay-relative` below): roughly halves the file, and
                     // clang re-parses it on every compile.
-                    let target = path.strip_prefix(base).unwrap_or(&path);
+                    let target = relative_to
+                        .and_then(|base| path.strip_prefix(base).ok())
+                        .unwrap_or(path);
                     serde_json::json!({
                         "name": name,
                         "type": "file",
@@ -63,7 +76,7 @@ fn overlay_text(base: &Path, include_roots: &[PathBuf]) -> Result<String, SoldrE
     let document = serde_json::json!({
         "version": 0,
         "case-sensitive": false,
-        "overlay-relative": true,
+        "overlay-relative": relative_to.is_some(),
         "roots": roots,
     });
     serde_json::to_string(&document)
@@ -108,24 +121,62 @@ fn collect(
 /// `include_roots`, stored beside the SDK as
 /// `<xwin_dir>/soldr-case-overlay-v1-<digest>.yaml`. `None` when there is
 /// nothing to overlay.
+///
+/// The SDK dir can be read-only: a bundle served in place from
+/// `SOLDR_TOOLCHAIN_LOWER` or a host-shared tools root never gets written
+/// (soldr#4319, soldr#4744). Then the overlay goes to the writable
+/// `<cache>/xwin-case-overlay/` with absolute targets instead (soldr#4886).
 pub fn ensure_case_overlay(
     xwin_dir: &Path,
     include_roots: &[PathBuf],
 ) -> Result<Option<PathBuf>, SoldrError> {
-    let text = overlay_text(xwin_dir, include_roots)?;
-    if !text.contains("\"external-contents\"") {
+    ensure_case_overlay_with_fallback(xwin_dir, include_roots, || {
+        crate::core::SoldrPaths::new()
+            .ok()
+            .map(|paths| paths.cache.join("xwin-case-overlay"))
+    })
+}
+
+fn ensure_case_overlay_with_fallback(
+    xwin_dir: &Path,
+    include_roots: &[PathBuf],
+    fallback_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, SoldrError> {
+    let tree = collect_roots(include_roots)?;
+    if tree.values().all(Vec::is_empty) {
         return Ok(None);
     }
+    let beside = match write_overlay(xwin_dir, &overlay_text(&tree, Some(xwin_dir))?) {
+        Ok(path) => return Ok(Some(path)),
+        Err(error) => error,
+    };
+    let Some(fallback_dir) = fallback_dir() else {
+        return Err(beside);
+    };
+    write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
+        .map(Some)
+        .map_err(|error| {
+            SoldrError::Other(format!(
+                "write SDK case overlay beside {} ({beside}) or in {} ({error})",
+                xwin_dir.display(),
+                fallback_dir.display()
+            ))
+        })
+}
+
+/// Write `text` to its content-addressed name in `dir` unless already there.
+fn write_overlay(dir: &Path, text: &str) -> Result<PathBuf, SoldrError> {
     let digest = format!("{:x}", Sha256Hasher::digest(text.as_bytes()));
-    let path = xwin_dir.join(format!(
+    let path = dir.join(format!(
         "soldr-case-overlay-{OVERLAY_FORMAT_VERSION}-{}.yaml",
         &digest[..20]
     ));
     if path.is_file() {
-        return Ok(Some(path));
+        return Ok(path);
     }
+    std::fs::create_dir_all(dir)?;
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&temporary, &text)?;
+    std::fs::write(&temporary, text)?;
     if let Err(error) = std::fs::rename(&temporary, &path) {
         let _ = std::fs::remove_file(&temporary);
         // A concurrent writer of identical content is fine.
@@ -133,7 +184,7 @@ pub fn ensure_case_overlay(
             return Err(SoldrError::Io(error));
         }
     }
-    Ok(Some(path))
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -225,6 +276,127 @@ mod tests {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let none = ensure_case_overlay(dir.path(), &[dir.path().join("absent")]).unwrap();
         assert!(none.is_none());
+    }
+
+    /// The targets an overlay file lists, as written.
+    fn listed_targets(overlay: &Path) -> (serde_json::Value, Vec<String>) {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(overlay).unwrap()).unwrap();
+        let targets = parsed["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|root| root["contents"].as_array().unwrap().iter())
+            .map(|file| file["external-contents"].as_str().unwrap().to_string())
+            .collect();
+        (parsed, targets)
+    }
+
+    /// soldr#4886: an SDK dir that cannot be written (here a path under a
+    /// regular file, which fails on every platform) puts the overlay in the
+    /// fallback dir with absolute targets, so it resolves from there.
+    #[test]
+    fn an_unwritable_sdk_dir_writes_an_absolute_overlay_to_the_fallback() {
+        let dir = sdk();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let unwritable = blocker.join("xwin");
+        let fallback = dir.path().join("writable").join("xwin-case-overlay");
+        let overlay = ensure_case_overlay_with_fallback(&unwritable, &roots(dir.path()), || {
+            Some(fallback.clone())
+        })
+        .unwrap()
+        .expect("an overlay");
+        assert_eq!(overlay.parent(), Some(fallback.as_path()));
+        let (parsed, targets) = listed_targets(&overlay);
+        assert_eq!(parsed["overlay-relative"], serde_json::Value::Bool(false));
+        assert!(!targets.is_empty());
+        assert!(
+            targets.iter().all(|target| Path::new(target).is_file()),
+            "absolute targets resolve without the overlay's dir: {targets:?}"
+        );
+        let again = ensure_case_overlay_with_fallback(&unwritable, &roots(dir.path()), || {
+            Some(fallback.clone())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            overlay, again,
+            "the fallback overlay is content-addressed too"
+        );
+    }
+
+    #[test]
+    fn an_unwritable_sdk_dir_without_a_fallback_is_an_error_not_a_panic() {
+        let dir = sdk();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        assert!(ensure_case_overlay_with_fallback(
+            &blocker.join("xwin"),
+            &roots(dir.path()),
+            || None
+        )
+        .is_err());
+    }
+
+    /// soldr#4886 as seen on CI: the SDK bundle served in place from a
+    /// read-only `SOLDR_TOOLCHAIN_LOWER`. Skips where read-only permission does
+    /// not stop a write (Windows directories, root).
+    #[test]
+    fn a_read_only_sdk_dir_is_never_written_and_falls_back() {
+        let dir = sdk();
+        let fallback = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let set_read_only = |read_only: bool| {
+            let mut permissions = std::fs::metadata(dir.path()).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(dir.path(), permissions).unwrap();
+        };
+        set_read_only(true);
+        let probe = dir.path().join("probe");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            set_read_only(false);
+            return;
+        }
+        let result = ensure_case_overlay_with_fallback(dir.path(), &roots(dir.path()), || {
+            Some(fallback.path().to_path_buf())
+        });
+        set_read_only(false);
+        let overlay = result.unwrap().expect("an overlay");
+        assert!(
+            overlay.starts_with(fallback.path()),
+            "{}",
+            overlay.display()
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("soldr-case-overlay")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "nothing written beside a read-only SDK"
+        );
+    }
+
+    /// A writable SDK dir keeps the compact relative overlay beside it, even
+    /// with a fallback available.
+    #[test]
+    fn a_writable_sdk_dir_keeps_the_overlay_beside_it() {
+        let dir = sdk();
+        let fallback = dir.path().join("fallback");
+        let overlay = ensure_case_overlay_with_fallback(dir.path(), &roots(dir.path()), || {
+            Some(fallback.clone())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(overlay.parent(), Some(dir.path()));
+        assert!(!fallback.exists());
     }
 
     /// Where a `clang-cl` can be found: `SOLDR_LLVM_DIR`, else the search path.
