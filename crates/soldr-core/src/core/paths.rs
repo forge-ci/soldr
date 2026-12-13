@@ -15,6 +15,21 @@ pub const SOLDR_CACHE_DIR_ENV_VAR: &str = "SOLDR_CACHE_DIR";
 /// (soldr#4516). When unset or empty, [`SoldrPaths::toolchain_store`] anchors
 /// at `~/.soldr/toolchain-store` independent of `SOLDR_CACHE_DIR`.
 pub const SOLDR_TOOLCHAIN_STORE_ENV_VAR: &str = "SOLDR_TOOLCHAIN_STORE";
+/// Explicit location of the soldr-managed rustup home (soldr#4850).
+pub const SOLDR_RUSTUP_HOME_ENV_VAR: &str = "SOLDR_RUSTUP_HOME";
+
+/// Why the managed rustup home is where it is (soldr#4850).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RustupHomeAnchor {
+    /// `SOLDR_RUSTUP_HOME`.
+    Override,
+    /// `~/.soldr/rustup`, shared by every `SOLDR_CACHE_DIR` root.
+    Shared,
+    /// `<root>/rustup`: scoped and synthetic roots, a lower-backed run, or a
+    /// host with no home directory.
+    Root,
+}
 /// Optional override for the host-shared immutable tools/SDK root (soldr#4744).
 /// When unset or empty, [`SoldrPaths::shared_tools_root`] anchors at `~/.soldr`
 /// independent of `SOLDR_CACHE_DIR` so distinct cache roots reuse stamped `bin/`
@@ -83,6 +98,15 @@ pub struct SoldrPaths {
     /// `root.join("toolchain-store")` so isolated runs never share writable
     /// state or write under `~/.soldr`.
     pub toolchain_store: PathBuf,
+    /// The soldr-managed rustup home (soldr#4850). `$SOLDR_RUSTUP_HOME` when
+    /// set and non-empty, otherwise `~/.soldr/rustup` independent of
+    /// `SOLDR_CACHE_DIR`, so every private root reuses one set of installed
+    /// toolchains instead of downloading its own. `<root>/rustup` for
+    /// `with_root`, `scoped`, a run with `SOLDR_TOOLCHAIN_LOWER` set (its
+    /// links are per root), and a host with no home directory. Concurrent
+    /// users are serialized by the home lock (`rustup_home_lock`).
+    rustup_home: PathBuf,
+    rustup_home_anchor: RustupHomeAnchor,
     /// Host-shared root for immutable fetched `bin/`, `sdk/`, and verified
     /// extracted-tree caches (soldr#4744). Resolves to `$SOLDR_SHARED_TOOLS_DIR`
     /// when set and non-empty (with `off`/`0` collapsing to `root`), otherwise
@@ -124,6 +148,32 @@ impl SoldrPaths {
             std::env::var_os(SOLDR_TOOLCHAIN_STORE_ENV_VAR).as_deref(),
             std::env::var_os(SOLDR_SHARED_TOOLS_DIR_ENV_VAR).as_deref(),
         )
+        .map(|paths| {
+            paths.with_rustup_home_env(
+                std::env::var_os(SOLDR_RUSTUP_HOME_ENV_VAR).as_deref(),
+                std::env::var_os(super::scope::SOLDR_TOOLCHAIN_LOWER_ENV_VAR).as_deref(),
+            )
+        })
+    }
+
+    /// Apply `SOLDR_RUSTUP_HOME` and the lower rule to an unscoped instance.
+    /// A scoped instance is left on its private `<root>/rustup`.
+    fn with_rustup_home_env(
+        mut self,
+        rustup_home_value: Option<&OsStr>,
+        lower_value: Option<&OsStr>,
+    ) -> Self {
+        if self.root != self.unscoped_root {
+            return self;
+        }
+        if let Some(explicit) = non_empty_env_path(rustup_home_value) {
+            self.rustup_home = explicit;
+            self.rustup_home_anchor = RustupHomeAnchor::Override;
+        } else if non_empty_env_path(lower_value).is_some() {
+            self.rustup_home = self.root.join("rustup");
+            self.rustup_home_anchor = RustupHomeAnchor::Root;
+        }
+        self
     }
 
     #[cfg(test)]
@@ -166,10 +216,15 @@ impl SoldrPaths {
         paths
     }
 
-    /// The soldr-managed rustup home of this root. The one spelling of
-    /// `<root>/rustup` outside scope mounting (soldr#4839).
+    /// The soldr-managed rustup home: shared across roots by default, see
+    /// the `rustup_home` field (soldr#4839, soldr#4850).
     pub fn managed_rustup_home(&self) -> PathBuf {
-        self.root.join("rustup")
+        self.rustup_home.clone()
+    }
+
+    /// Why [`Self::managed_rustup_home`] is where it is.
+    pub fn rustup_home_anchor(&self) -> RustupHomeAnchor {
+        self.rustup_home_anchor
     }
 
     /// The soldr-managed cargo home of this root (soldr#4842).
@@ -264,6 +319,12 @@ impl SoldrPaths {
             Ok(home) => home.join("bin"),
             Err(_) => root.join("bin"),
         };
+        // soldr#4850: the managed rustup home is host-anchored too, so a
+        // private SOLDR_CACHE_DIR root reuses installed toolchains.
+        let (rustup_home, rustup_home_anchor) = match &home_root {
+            Ok(home) => (home.join("rustup"), RustupHomeAnchor::Shared),
+            Err(_) => (root.join("rustup"), RustupHomeAnchor::Root),
+        };
         // Same host-anchoring rule for the toolchain store (soldr#4516),
         // with an explicit `SOLDR_TOOLCHAIN_STORE` override taking priority.
         let toolchain_store = match (toolchain_store_override, &home_root) {
@@ -288,6 +349,8 @@ impl SoldrPaths {
             bin: root.join("bin"),
             pinned_bin,
             toolchain_store,
+            rustup_home,
+            rustup_home_anchor,
             shared_tools_root,
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
@@ -307,6 +370,8 @@ impl SoldrPaths {
             // `from_env_values_with_shared` which anchors them at the user's home.
             pinned_bin: bin,
             toolchain_store: root.join("toolchain-store"),
+            rustup_home: root.join("rustup"),
+            rustup_home_anchor: RustupHomeAnchor::Root,
             shared_tools_root: root.clone(),
             cache: root.join("cache"),
             config_file: root.join("config.toml"),
@@ -323,7 +388,7 @@ impl SoldrPaths {
         // soldr#4308: mount the read-only lower only when one is configured,
         // so the default layout is untouched.
         if let Some(lower) = super::scope::toolchain_lower() {
-            super::scope::mount_lower_toolchains(&self.root, &self.root.join("rustup"), &lower)?;
+            super::scope::mount_lower_toolchains(&self.root, &self.managed_rustup_home(), &lower)?;
         }
         Ok(())
     }

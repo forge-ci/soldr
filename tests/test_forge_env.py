@@ -1079,15 +1079,21 @@ def test_scope_version_separates_soldr_generations_on_a_node_cache(
     module.scope_version(env, tmp_path)
     scoped = root / "soldr-v9.8.7-dell-x-dyn_forge_9"
     assert scoped.is_dir()
-    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+    # soldr#4850: one rustup home above the per-version subroot.
+    exported = f"SOLDR_CACHE_DIR={scoped}\nSOLDR_RUSTUP_HOME={root / 'rustup'}\n"
+    assert github_env.read_text(encoding="utf-8") == exported
 
     module.scope_version({**env, "SOLDR_CACHE_DIR": str(scoped)}, tmp_path)
     module.scope_version({"GITHUB_ENV": str(github_env)}, tmp_path)
-    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+    assert github_env.read_text(encoding="utf-8") == exported
     github_env.write_text("", encoding="utf-8")
     module.scope_version(
         {k: v for k, v in env.items() if k != "FORGE_NODE_CACHE"}, tmp_path
     )
+    assert github_env.read_text(encoding="utf-8") == exported
+    # A caller's own rustup home is not overridden.
+    github_env.write_text("", encoding="utf-8")
+    module.scope_version({**env, "SOLDR_RUSTUP_HOME": "/fleet/rustup"}, tmp_path)
     assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
 
 
@@ -1110,7 +1116,9 @@ def test_main_scope_version_uses_cwd_not_parent_github_workspace(
     assert mod.main(["scope-version", "--runner-temp", str(tmp_path / "rt")]) == 0
     scoped = root / "soldr-v0.9.66-dell-cook-1"
     assert scoped.is_dir()
-    assert github_env.read_text(encoding="utf-8") == f"SOLDR_CACHE_DIR={scoped}\n"
+    assert github_env.read_text(encoding="utf-8") == (
+        f"SOLDR_CACHE_DIR={scoped}\nSOLDR_RUSTUP_HOME={root / 'rustup'}\n"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1203,9 +1211,9 @@ def test_auto_release_build_jobs_use_forge_env_caching_contract() -> None:
         assert "forge_env.py probe" in body, f"{name} missing forge_env.py probe"
         assert "forge_env.py select" in body, f"{name} missing forge_env.py select"
         assert "forge_env.py release" in body, f"{name} missing forge_env.py release"
-        assert "cache: ${{ env.FORGE_COOK == 'on' }}" in body, (
-            f"{name} must enable forge-ci node caching via FORGE_COOK"
-        )
+        assert (
+            "cache: ${{ env.FORGE_COOK == 'on' }}" in body
+        ), f"{name} must enable forge-ci node caching via FORGE_COOK"
         assert body.index("forge_env.py probe") < body.index("zackees/setup-soldr@")
         assert body.index("zackees/setup-soldr@") < body.index("forge_env.py select")
         assert body.index("forge_env.py select") < body.index("forge_env.py release")

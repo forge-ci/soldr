@@ -39,6 +39,10 @@ pub(crate) struct HomesOutput {
     rustup_search: Vec<HomeReport>,
     /// Where a toolchain found in none of them is installed.
     rustup_install: HomeReport,
+    /// Why the soldr-managed home is where it is: `override`
+    /// (`SOLDR_RUSTUP_HOME`), `shared` (`~/.soldr/rustup`, every root) or
+    /// `root` (private to this root). soldr#4850.
+    managed_rustup_home: crate::core::RustupHomeAnchor,
     /// The pinned channel, and the searched home that holds a usable copy.
     channel: Option<String>,
     serving_rustup_home: Option<PathBuf>,
@@ -78,6 +82,7 @@ pub(crate) fn homes_output(
         command: "homes",
         rustup_search: search.candidates.iter().map(HomeReport::of).collect(),
         rustup_install: HomeReport::of(&search.install),
+        managed_rustup_home: paths.rustup_home_anchor(),
         channel,
         serving_rustup_home,
         cargo_home: HomeReport::of(&homes.cargo_home),

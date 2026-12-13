@@ -81,9 +81,9 @@ pub use installer_watchdog::{
 };
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
-    InstallConfig, PinsConfig, PruneConfig, SoldrConfig, SoldrConfigLoadError, SoldrPaths,
-    MANAGED_SHIM_VERSION, SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR,
-    SOLDR_SHARED_TOOLS_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
+    InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,
+    SoldrPaths, MANAGED_SHIM_VERSION, SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR,
+    SOLDR_RUSTUP_HOME_ENV_VAR, SOLDR_SHARED_TOOLS_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
 };
 pub use scope::{
     current_scope, toolchain_lower, ReadOnlyLowerError, ScopeId, SOLDR_SCOPE_ENV_VAR,

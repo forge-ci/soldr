@@ -2065,6 +2065,9 @@ dist server. `soldr status` prints the same lines.
   then `~/.rustup`. The first one holding a complete copy of the pinned
   toolchain serves it and nothing is downloaded.
 - `rustup_install`: where a toolchain found in none of them is installed.
+- `managed_rustup_home`: why the soldr-managed home is where it is:
+  `override` (`SOLDR_RUSTUP_HOME`), `shared` (`~/.soldr/rustup`, used by
+  every `SOLDR_CACHE_DIR` root) or `root` (private to this root).
 - `serving_rustup_home`: the searched home that holds the pinned `channel`,
   or `null`.
 - Each home is `{ "path", "origin", "exists" }`; `origin` is one of `env`,
@@ -3161,6 +3164,7 @@ Commands:
 | `SOLDR_SCOPE` (soldr#4308) | Scope id, sanitized to `[A-Za-z0-9._-]` (other characters become `_`). When set, every writable path moves under `<root>/scopes/<id>/`: the state root, `pinned_bin`, the broker directory and socket (so each scope has its own broker and daemon), the Dylint target lock (`<scope root>/locks/dylint-targets.lock`) and the zccache dir. The daemon receives `SOLDR_SCOPE`, `ZCCACHE_SCOPE=<id>` and `ZCCACHE_CACHE_DIR=<scope root>/cache/zccache`; the Cargo child receives `SOLDR_SCOPE` and `ZCCACHE_SCOPE`. Unset or empty keeps today's layout byte for byte. | unset |
 | `SOLDR_TOOLCHAIN_LOWER` (soldr#4308) | Read-only toolchain source. A toolchain at `<lower>/toolchains/<channel>[-<host>]/` with a `.soldr-toolchain-complete` stamp (the layout setup-soldr#715 writes) counts as installed: `soldr toolchain install`/`prepare` skip rustup for it, a component or target already in it is a no-op, and a missing one fails with the typed `read-only toolchain lower` error before rustup runs. A fully stamped managed LLVM bundle at `<lower>/<llvm leaf>/` is used in place. soldr never writes into the lower. Cargo registry and git checkouts stay on the writable root. | unset |
 | `SOLDR_TOOLCHAIN_STORE` (soldr#4516) | Override for the host-shared content-addressed toolchain store used for hardlink deduplication across `SOLDR_CACHE_DIR` roots. | `~/.soldr/toolchain-store` |
+| `SOLDR_RUSTUP_HOME` (soldr#4850) | Location of the soldr-managed rustup home. Default `~/.soldr/rustup`, independent of `SOLDR_CACHE_DIR`, so every private root reuses one set of installed toolchains (concurrent installs are serialized by `<home>/.soldr-rustup-home.lock`, which is also the compatibility contract between soldr versions sharing the home). Scoped roots (`SOLDR_SCOPE`) and runs with `SOLDR_TOOLCHAIN_LOWER` set keep a private `<root>/rustup`. An existing `<root>/rustup` from an older soldr is left alone and no longer used; delete it to reclaim the space. To isolate a run (a benchmark, a hermetic test), set this to a private directory. An empty value means unset. | `~/.soldr/rustup` |
 | `SOLDR_SHARED_TOOLS_DIR` (soldr#4744) | Override for the host-shared root used to reuse stamped `bin/` and `sdk/` bundles and share verified extracted trees via hardlinks across distinct unscoped `SOLDR_CACHE_DIR` roots. Set to `off` or `0` to disable host-level sharing and keep tools isolated per root. Scoped runs (`SOLDR_SCOPE`) always stay isolated. | `~/.soldr` |
 | `ZCCACHE_CACHE_SIZE_BYTES` | Exact embedded artifact budget in bytes. Mutually exclusive with `ZCCACHE_CACHE_SIZE_PERCENT`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
 | `ZCCACHE_CACHE_SIZE_PERCENT` | Embedded artifact budget as an integer percentage from 1 through 100. Mutually exclusive with `ZCCACHE_CACHE_SIZE_BYTES`. Outranks `[zccache].max_size_gb`. | `[zccache].max_size_gb` (25 GiB) |
