@@ -37,9 +37,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO
 
-from soldr import _env
-from soldr._env import EnvKey
-
 if __package__ == "soldr":
     from ._process import run_captured
 else:
@@ -312,7 +309,7 @@ def _delegate_hook(
         _config_settings,
         editable=name.endswith("_editable"),
     ):
-        with _hold_build_lease(_env.snapshot()):
+        with _hold_build_lease(dict(os.environ)):
             return getattr(backend, hook_name)(*args, **kwargs)
 
 
@@ -438,7 +435,7 @@ def _prep_env(
     *,
     editable: bool = False,
 ) -> "dict[str, str]":
-    env = _env.snapshot()
+    env = os.environ.copy()
     if not env.get("SOLDR_CACHE_DIR", "").strip():
         env["SOLDR_CACHE_DIR"] = str(_selected_soldr_root(env))
     explicit_profile = _explicit_profile(config_settings, editable=editable)
@@ -448,7 +445,7 @@ def _prep_env(
         # value is also included in the project identity below so dev/release
         # delegated builds never share an ambiguous target namespace.
         env[_FAST_PROFILE_ENV] = explicit_profile
-    identity_environment = _env.snapshot()
+    identity_environment = os.environ.copy()
     if explicit_profile:
         identity_environment[_FAST_PROFILE_ENV] = explicit_profile
     env.setdefault("RUSTC_WRAPPER", "soldr")
@@ -1158,7 +1155,7 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
     # prefixes every log line with a UTC timestamp, so there the anchor is
     # one more line per invocation that says nothing the log does not.
     if stampers["stderr"] is not None and _pep517_epoch_anchor_wanted(
-        _env.get(EnvKey.GITHUB_ACTIONS)
+        os.environ.get("GITHUB_ACTIONS")
     ):
         try:
             _write_pep517_text(

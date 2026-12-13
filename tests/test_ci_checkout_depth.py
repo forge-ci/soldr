@@ -91,6 +91,8 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     assert sparse_entries == [
         ".github/scripts/ci_path_policy.py",
         "src/soldr/__init__.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
         "src/soldr/_process.py",
     ]
     # path-selection runs stdlib Python directly without setup-uv (soldr#4548).

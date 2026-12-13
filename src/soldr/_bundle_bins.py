@@ -48,8 +48,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from soldr import _env
-
 # The native wheel verb extracts this module and its capture helper together.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 if __package__ == "soldr":
@@ -714,7 +712,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
         if not entries:
             return 0
         target_args = ["--target", args.target] if args.target else []
-        env = _env.snapshot()
+        env = dict(os.environ)
 
         def build(entry: BundleBin) -> Path:
             command = cargo_build_command(

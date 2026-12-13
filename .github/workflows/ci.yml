@@ -260,6 +260,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/ci_path_policy.py
             src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -687,6 +689,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/windows_e2e_policy.py
             src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1208,6 +1212,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/wheel_lane_policy.py
             src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false

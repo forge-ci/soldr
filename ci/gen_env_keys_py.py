@@ -35,10 +35,21 @@ class EnvKey(Enum):
 '''
 
 
+# Black's limit for this repository (pyproject.toml); members past it are
+# emitted in Black's parenthesized form so formatting never rewrites the file.
+LINE_LENGTH = 88
+
+
+def member(name: str) -> str:
+    line = f'    {name} = "{name}"'
+    if len(line) <= LINE_LENGTH:
+        return line
+    return f'    {name} = (\n        "{name}"\n    )'
+
+
 def render(registry: dict) -> str:
     names = sorted(key["name"] for key in registry["keys"])
-    lines = [f'    {name} = "{name}"' for name in names]
-    return HEADER + "\n".join(lines) + "\n"
+    return HEADER + "\n".join(member(name) for name in names) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:

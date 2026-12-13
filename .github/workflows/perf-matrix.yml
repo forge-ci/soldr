@@ -138,6 +138,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/perf_gate.py
             src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
             src/soldr/_process.py
             src/soldr/_tty_quiet.py
           sparse-checkout-cone-mode: false
