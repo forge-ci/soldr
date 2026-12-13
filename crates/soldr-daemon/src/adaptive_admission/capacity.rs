@@ -312,8 +312,8 @@ mod tests {
         capacity.update(Some(critical));
         assert_eq!(capacity.status().unwrap().limit, 1);
 
-        // Once memory recovers, an idle daemon recovers back toward floor (4)
-        // without climbing above floor.
+        // Once memory recovers, an idle daemon recovers back to the floor (4)
+        // in one step (soldr#4858) without climbing above it.
         capacity.state.lock().changed = Instant::now() - Duration::from_secs(10);
         let roomy = HostPressure {
             available_bytes: Some(64 * 1024 * 1024 * 1024),
@@ -322,7 +322,7 @@ mod tests {
             ..critical
         };
         capacity.update(Some(roomy));
-        assert_eq!(capacity.status().unwrap().limit, 2);
+        assert_eq!(capacity.status().unwrap().limit, 4);
 
         // At floor while idle, roomy telemetry must not climb above floor.
         {
