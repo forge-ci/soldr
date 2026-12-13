@@ -4,6 +4,7 @@ env_keys! {
     CargoBuildJobs = "CARGO_BUILD_JOBS": Int, foreign, public, "Cargo parallel job count inherited from caller.";
     CargoHome = "CARGO_HOME": Path, foreign, public, "Cargo home directory for registries and installed binaries.";
     Ci = "CI": Bool, foreign, public, "Generic CI environment indicator.";
+    ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
     GithubActions = "GITHUB_ACTIONS": Bool, foreign, public, "GitHub Actions runner indicator.";
     GithubEnv = "GITHUB_ENV": Path, foreign, public, "GitHub Actions environment file for exported variables.";
     GithubToken = "GITHUB_TOKEN": String, foreign, public, "GitHub API authentication token.";
