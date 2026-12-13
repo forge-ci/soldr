@@ -1,6 +1,7 @@
 //! Unit coverage for broker spawning and retirement helpers.
 
 use super::*;
+use crate::broker_skew::{skew_already_warned, skew_marker_content, BROKER_SKEW_MARKER};
 
 // soldr#2024-adjacent hazard: env::set_var/remove_var races across
 // threads within one test binary. These tests share one lock so they

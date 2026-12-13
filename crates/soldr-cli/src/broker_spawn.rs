@@ -613,8 +613,6 @@ use crate::broker_skew::warn_on_broker_image_mismatch;
 pub(crate) use crate::broker_skew::{
     broker_image_mismatch_warning, observed_broker_skew, short_broker_identity, BrokerSkew,
 };
-#[cfg(test)]
-use crate::broker_skew::{skew_already_warned, skew_marker_content, BROKER_SKEW_MARKER};
 
 /// The operator-facing recovery command for a broker image/version mismatch.
 /// Named in the front door's warning and asserted by tests so the two cannot
