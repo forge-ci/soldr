@@ -1882,6 +1882,13 @@ channel and governs the whole run (it is exported as `RUSTUP_TOOLCHAIN`);
 the manifest's lists. `--target <T>` keeps its meaning: the native cross
 toolchain for `soldr cc --target`. The JSON payload is unchanged.
 
+`--explain` (soldr#4852) installs nothing: it reads the channel manifest
+from the dist server (`RUSTUP_DIST_SERVER` honoured, `.sha256` sidecar
+checked) and prints the archives rustup would download for the declared
+toolchain as JSON: `schema_version: 1`, `channel`, `manifest_date`, `host`,
+`profile`, and `archives` of `{ package, target, url, sha256 }`. The
+`sha256` is also the file name rustup uses under `<RUSTUP_HOME>/downloads/`.
+
 One-shot "make sure this host can build" verb (issue #407 Phase 2):
 
 1. Auto-bootstraps `rustup` into the soldr-managed bin dir if missing

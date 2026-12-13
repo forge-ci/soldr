@@ -104,6 +104,10 @@ const DIST_HOST: Ban = Ban {
             "default dist server for the lower-cache image",
         ),
         (
+            "crates/soldr-fetch/src/fetch/rustup_plan.rs",
+            "the public dist server, to plan from its manifest; fetches no archive (soldr#4852)",
+        ),
+        (
             "crates/soldr-fetch/src/fetch/rustup_init.rs",
             "rustup-init bootstrap download, under the home lock (soldr#4837)",
         ),
