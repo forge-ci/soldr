@@ -35,6 +35,11 @@ pub(crate) fn read_cpu_ticks() -> Option<CpuTicks> {
     Some((total, busy))
 }
 
+/// No PSI on this platform (soldr#4902): callers fall back to a fixed deadline.
+pub(crate) fn read_memory_pressure() -> Option<Pressure> {
+    None
+}
+
 pub(crate) fn read_memory_headroom() -> MemoryHeadroom {
     MemoryHeadroom {
         available_bytes: available_physical_memory_bytes(),

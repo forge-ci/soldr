@@ -24,6 +24,50 @@ const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= 4_000);
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= DEFAULT_PROGRESS_SILENCE_MS);
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS < DEFAULT_ROUTE_CEILING_MS);
 
+/// soldr#4902: while the kernel throttles the broker's cgroup
+/// (`memory.high`), it cannot write its first progress frame, so a silent
+/// broker under memory pressure is slow, not hung. The first-response deadline
+/// is stretched to this once, still inside the route ceiling.
+const PRESSURE_FIRST_RESPONSE_MS: u64 = 60_000;
+
+/// Memory PSI at or above these (`some`, `full` avg10) matches the adaptive
+/// admission memory-shrink thresholds in `soldr-daemon`.
+const MEMORY_PSI_SOME: f64 = 4.0;
+const MEMORY_PSI_FULL: f64 = 1.0;
+
+/// The longer first-response budget to grant a silent broker, if memory
+/// pressure explains the silence. `None` keeps the plain deadline.
+pub(crate) fn pressure_first_response(
+    deadlines: &BrokerDeadlines,
+    memory: Option<soldr_platform::host::pressure::Pressure>,
+) -> Option<(Duration, soldr_platform::host::pressure::Pressure)> {
+    let memory = memory.filter(|psi| psi.at_least(MEMORY_PSI_SOME, MEMORY_PSI_FULL))?;
+    let extended = Duration::from_millis(PRESSURE_FIRST_RESPONSE_MS).min(
+        deadlines
+            .route_ceiling
+            .saturating_sub(Duration::from_millis(1)),
+    );
+    (extended > deadlines.first_response).then_some((extended, memory))
+}
+
+/// Stretch a silent broker's first-response deadline under memory pressure and
+/// log why (once: the caller only asks while the plain deadline is in force).
+pub(crate) fn stretch_first_response(
+    deadlines: &BrokerDeadlines,
+    memory: Option<soldr_platform::host::pressure::Pressure>,
+    context: &str,
+) -> Option<Duration> {
+    let (extended, psi) = pressure_first_response(deadlines, memory)?;
+    eprintln!(
+        "soldr: broker silent for {}ms under memory pressure (some={:.1} full={:.1}); extending the first-response deadline to {}ms ({context})",
+        deadlines.first_response.as_millis(),
+        psi.some,
+        psi.full,
+        extended.as_millis()
+    );
+    Some(extended)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BrokerDeadlines {
     pub(crate) busy_budget: Duration,
@@ -199,6 +243,40 @@ pub(crate) fn handshake_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn psi(some: f64, full: f64) -> soldr_platform::host::pressure::Pressure {
+        soldr_platform::host::pressure::Pressure { some, full }
+    }
+
+    #[test]
+    fn memory_pressure_stretches_the_first_response_deadline_inside_the_ceiling() {
+        let d = BrokerDeadlines::defaults();
+        for (some, full) in [(4.0, 0.0), (0.0, 1.0), (50.0, 20.0)] {
+            let (extended, seen) = pressure_first_response(&d, Some(psi(some, full))).unwrap();
+            assert_eq!(extended, Duration::from_secs(60));
+            assert_eq!((seen.some, seen.full), (some, full));
+            assert!(extended < d.route_ceiling);
+        }
+        assert!(pressure_first_response(&d, Some(psi(3.9, 0.9))).is_none());
+        assert!(pressure_first_response(&d, None).is_none());
+        // A lower route ceiling still bounds the stretch; an operator budget
+        // already above it is left alone.
+        let tight = BrokerDeadlines {
+            route_ceiling: Duration::from_secs(30),
+            ..d
+        };
+        assert_eq!(
+            pressure_first_response(&tight, Some(psi(9.0, 0.0)))
+                .unwrap()
+                .0,
+            Duration::from_millis(29_999)
+        );
+        let generous = BrokerDeadlines {
+            first_response: Duration::from_secs(90),
+            ..d
+        };
+        assert!(pressure_first_response(&generous, Some(psi(9.0, 0.0))).is_none());
+    }
 
     #[test]
     fn every_deadline_class_names_its_tuning_variable() {

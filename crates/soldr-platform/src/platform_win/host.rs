@@ -11,5 +11,5 @@ pub fn interface_addresses() -> std::io::Result<Vec<std::net::IpAddr>> {
 }
 
 pub(crate) use pressure::{
-    read_cpu_ticks, read_memory_headroom, read_pressure, PRESSURE_SUPPORTED,
+    read_cpu_ticks, read_memory_headroom, read_memory_pressure, read_pressure, PRESSURE_SUPPORTED,
 };

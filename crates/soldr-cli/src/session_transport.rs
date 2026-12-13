@@ -516,7 +516,6 @@ where
     .await
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn read_negotiated_with_deadlines<S>(
     stream: &mut S,
     expected_request_id: u64,
@@ -525,10 +524,30 @@ async fn read_negotiated_with_deadlines<S>(
 where
     S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
+    read_negotiated_with_pressure(
+        stream,
+        expected_request_id,
+        deadlines,
+        soldr_platform::host::pressure::PressureSampler::sample_memory_pressure,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+async fn read_negotiated_with_pressure<S>(
+    stream: &mut S,
+    expected_request_id: u64,
+    deadlines: crate::broker_deadlines::BrokerDeadlines,
+    memory_pressure: impl Fn() -> Option<soldr_platform::host::pressure::Pressure>,
+) -> io::Result<ReadyRoute>
+where
+    S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
+{
     use prost::Message as _;
     let started = kernal_api::rt::tokio::time::Instant::now();
     let route_ceiling = started + deadlines.route_ceiling;
-    let mut response_deadline = started + deadlines.first_response;
+    let mut first_response_limit = deadlines.first_response;
+    let mut response_deadline = started + first_response_limit;
     let mut pending_handoff: Option<(Vec<u8>, u64, ReadyRoute)> = None;
     let mut last_progress: Option<crate::broker_server::RouteProgress> = None;
     let mut buf: Vec<u8> = Vec::new();
@@ -703,10 +722,29 @@ where
             }
             Ok(Ok(n)) => n,
             Err(_) => {
+                // soldr#4902: a broker the kernel is throttling is slow, not
+                // dead. Grant one longer first-response budget, and say so.
+                let stretch = (pending_handoff.is_none()
+                    && last_progress.is_none()
+                    && deadline == response_deadline
+                    && first_response_limit == deadlines.first_response)
+                    .then(|| {
+                        crate::broker_deadlines::stretch_first_response(
+                            &deadlines,
+                            memory_pressure(),
+                            &context(),
+                        )
+                    })
+                    .flatten();
+                if let Some(extended) = stretch {
+                    first_response_limit = extended;
+                    response_deadline = started + extended;
+                    continue;
+                }
                 let reason = crate::broker_deadlines::handshake_timeout_reason(
                     pending_handoff.is_some(),
                     deadline == route_ceiling,
-                    response_deadline == started + deadlines.first_response,
+                    response_deadline == started + first_response_limit,
                     deadline - started,
                 );
                 let message = format!("{reason} ({})", context());

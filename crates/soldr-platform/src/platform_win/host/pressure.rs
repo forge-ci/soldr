@@ -30,6 +30,11 @@ pub(crate) fn read_cpu_ticks() -> Option<CpuTicks> {
     ticks_from_system_times(filetime_u64(idle), filetime_u64(kernel), filetime_u64(user))
 }
 
+/// No PSI on this platform (soldr#4902): callers fall back to a fixed deadline.
+pub(crate) fn read_memory_pressure() -> Option<Pressure> {
+    None
+}
+
 pub(crate) fn read_memory_headroom() -> MemoryHeadroom {
     memory_headroom()
 }
