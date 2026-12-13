@@ -274,6 +274,24 @@ where
     IO: AsyncRead + AsyncWrite + Unpin,
     F: Fn(&[u8]) -> LegacyClassification,
 {
+    match answer_session_probes(&mut io, mux).await? {
+        Some(buf) => serve_session_takeover(buf, io, service, paths).await,
+        None => Ok(()),
+    }
+}
+
+/// Phase one of a SESSION connection: answer `BackendHandle` probes from the
+/// mux until the peer either hangs up (`Ok(None)`) or opens a SESSION payload
+/// (`Ok(Some(undrained_buffer))`). Needs no compile service, so it can run on
+/// the control-plane runtime (soldr#4902).
+async fn answer_session_probes<IO, F>(
+    io: &mut IO,
+    mux: &BackendEndpointMux<F>,
+) -> io::Result<Option<Vec<u8>>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    F: Fn(&[u8]) -> LegacyClassification,
+{
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -284,7 +302,7 @@ where
                     // Clean EOF. If nothing is buffered the peer just hung up
                     // (e.g. a closed probe connection); a partial frame is a
                     // truncated request and is dropped the same way.
-                    return Ok(());
+                    return Ok(None);
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
@@ -295,14 +313,7 @@ where
             }
             MuxPoll::Payload { frame, .. } => {
                 debug_assert_eq!(frame.payload_protocol, SESSION_PAYLOAD_PROTOCOL);
-                // SESSION takeover: DO NOT drain. Replay the whole buffer (the
-                // SessionStart frame + any trailing bytes) so serve_session_compile
-                // can re-read the opening SessionStart via session_codec.
-                let replay = ReplayReader::new(buf, io);
-                let event_batcher = service.event_batcher.clone();
-                let service = service.wait().await?;
-                return serve_session_compile(replay, &service, paths, event_batcher.as_ref())
-                    .await;
+                return Ok(Some(buf));
             }
             MuxPoll::Legacy => {
                 return Err(io::Error::other(
@@ -311,6 +322,24 @@ where
             }
         }
     }
+}
+
+/// Phase two: SESSION takeover. DO NOT drain `buf`: replay it (the
+/// SessionStart frame + any trailing bytes) so `serve_session_compile` can
+/// re-read the opening SessionStart via session_codec.
+async fn serve_session_takeover<IO>(
+    buf: Vec<u8>,
+    io: IO,
+    service: &CompileServiceReadiness,
+    paths: &SoldrPaths,
+) -> io::Result<()>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    let replay = ReplayReader::new(buf, io);
+    let event_batcher = service.event_batcher.clone();
+    let service = service.wait().await?;
+    serve_session_compile(replay, &service, paths, event_batcher.as_ref()).await
 }
 
 /// An [`AsyncRead`] + [`AsyncWrite`] that first replays a leading byte buffer,
@@ -405,9 +434,27 @@ pub(crate) fn resolve_handoff_endpoint(paths: &SoldrPaths) -> io::Result<String>
 /// # Errors
 ///
 /// Fails only if the resolved path cannot be bound (e.g. already in use).
-pub(crate) fn resolve_session_listener(paths: &SoldrPaths) -> io::Result<Option<SessionListener>> {
+pub(crate) fn resolve_session_listener(
+    paths: &SoldrPaths,
+) -> io::Result<Option<SessionControlListener>> {
     let path = resolved_session_endpoint_path(paths)?;
-    bind_session_listener(&path).map(Some)
+    // soldr#4902: the listener is registered with the control-plane runtime
+    // that will serve it, so broker probes never queue behind compile workers.
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let listener = {
+        let _enter = runtime.enter();
+        bind_session_listener(&path)?
+    };
+    Ok(Some(SessionControlListener { runtime, listener }))
+}
+
+/// A bound SESSION listener together with the dedicated runtime it is
+/// registered with.
+pub(crate) struct SessionControlListener {
+    runtime: kernal_api::rt::tokio::runtime::Runtime,
+    listener: SessionListener,
 }
 
 /// The tokio local-socket listener type served by the SESSION endpoint.
@@ -514,30 +561,101 @@ impl HandoffControlPlane {
 /// before the SESSION task is spawned, so a failed bind leaves nothing
 /// running, exactly as when both listeners were bound up front.
 pub(crate) fn spawn_session_endpoint_servers(
-    session_listener: SessionListener,
+    session: SessionControlListener,
     handoff_endpoint: String,
     readiness: CompileServiceReadiness,
     paths: SoldrPaths,
     mux: Arc<SessionMux>,
-) -> io::Result<(
-    kernal_api::rt::tokio::task::JoinHandle<()>,
-    HandoffControlPlane,
-)> {
+) -> io::Result<(HandoffControlPlane, HandoffControlPlane)> {
+    let compile_runtime = kernal_api::rt::tokio::runtime::Handle::current();
     let handoff = spawn_handoff_control_plane(
         handoff_endpoint,
         readiness.clone(),
         paths.clone(),
         Arc::clone(&mux),
-        kernal_api::rt::tokio::runtime::Handle::current(),
+        compile_runtime.clone(),
     )?;
-    let session = kernal_api::rt::tokio::spawn(async move {
-        if let Err(error) =
-            serve_session_endpoint_with_readiness(session_listener, readiness, paths, mux).await
-        {
-            tracing::warn!(target: "soldr::daemon", "SESSION endpoint serve ended: {error}");
-        }
-    });
+    let session = spawn_session_control_plane(session, readiness, paths, mux, compile_runtime)?;
     Ok((session, handoff))
+}
+
+/// Serve the SESSION endpoint's accept loop and probe answers on a dedicated
+/// single-threaded runtime (soldr#4902). The broker's readiness probe dials
+/// this endpoint with a 500 ms budget; when every compile worker is parked
+/// (the #3102 stall) an accept loop on the compile runtime neither accepts nor
+/// answers, abandoned probe connections fill the listen backlog, and later
+/// `connect(2)` calls block until the probe reports "the listener exists but
+/// never completed the connection". Only an opened SESSION payload is
+/// scheduled onto `compile_runtime`.
+// Thread-lifetime runtime: runs until stop is signalled (soldr#3836).
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+pub(crate) fn spawn_session_control_plane(
+    session: SessionControlListener,
+    readiness: CompileServiceReadiness,
+    paths: SoldrPaths,
+    mux: Arc<SessionMux>,
+    compile_runtime: kernal_api::rt::tokio::runtime::Handle,
+) -> io::Result<HandoffControlPlane> {
+    let shutdown = Arc::new(kernal_api::rt::tokio::sync::Notify::new());
+    let stop = Arc::clone(&shutdown);
+    std::thread::Builder::new()
+        .name("soldr-daemon-session".to_owned())
+        .spawn(move || {
+            let SessionControlListener { runtime, listener } = session;
+            runtime.block_on(async move {
+                kernal_api::rt::tokio::select! {
+                    result = serve_session_endpoint_on_control_plane(
+                        listener, readiness, paths, mux, compile_runtime,
+                    ) => {
+                        if let Err(error) = result {
+                            tracing::warn!(
+                                target: "soldr::daemon",
+                                "SESSION endpoint serve ended: {error}"
+                            );
+                        }
+                    }
+                    () = stop.notified() => {}
+                }
+            });
+        })?;
+    Ok(HandoffControlPlane { shutdown })
+}
+
+pub(crate) async fn serve_session_endpoint_on_control_plane(
+    listener: SessionListener,
+    service: CompileServiceReadiness,
+    paths: SoldrPaths,
+    mux: Arc<SessionMux>,
+    compile_runtime: kernal_api::rt::tokio::runtime::Handle,
+) -> io::Result<()> {
+    use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
+
+    loop {
+        let mut stream = listener.accept().await?;
+        if !session_peer_is_current_user(&stream) {
+            tracing::warn!(target: "soldr::daemon", "rejected foreign SESSION endpoint peer");
+            continue;
+        }
+        let service = service.clone();
+        let paths = paths.clone();
+        let mux = Arc::clone(&mux);
+        let compile_runtime = compile_runtime.clone();
+        kernal_api::rt::tokio::spawn(async move {
+            match answer_session_probes(&mut stream, &*mux).await {
+                Ok(Some(buf)) => {
+                    compile_runtime.spawn(async move {
+                        if let Err(err) =
+                            serve_session_takeover(buf, stream, &service, &paths).await
+                        {
+                            eprintln!("soldr-daemon: SESSION endpoint connection ended: {err}");
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(err) => eprintln!("soldr-daemon: SESSION endpoint connection ended: {err}"),
+            }
+        });
+    }
 }
 
 /// Start the handoff control plane: a dedicated thread running a
