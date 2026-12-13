@@ -176,6 +176,59 @@ impl EnsureOverrides {
     }
 }
 
+/// The plan request for a manifest (after overrides): its channel, profile,
+/// components and targets on this host. `None` without a channel.
+pub(crate) fn plan_request(
+    manifest: &RustToolchainManifest,
+    host: &str,
+) -> Option<crate::fetch::rustup_plan::PlanRequest> {
+    Some(crate::fetch::rustup_plan::PlanRequest {
+        channel: manifest.channel.clone()?,
+        host: host.to_string(),
+        profile: manifest.profile.clone(),
+        components: manifest.components.clone().unwrap_or_default(),
+        targets: manifest.targets.clone().unwrap_or_default(),
+    })
+}
+
+/// `soldr toolchain ensure`: the plan with `--explain`, else the install.
+pub(crate) async fn run(
+    json: bool,
+    target: Option<String>,
+    overrides: EnsureOverrides,
+    explain: bool,
+) -> Result<i32, SoldrError> {
+    if explain {
+        return run_toolchain_explain(&overrides).await;
+    }
+    run_toolchain_ensure(json, target, overrides).await
+}
+
+/// `soldr toolchain ensure --explain` (soldr#4852): print the archives
+/// rustup would download for the declared toolchain, as JSON. Reads the
+/// channel manifest from the dist server; installs and changes nothing.
+pub(crate) async fn run_toolchain_explain(overrides: &EnsureOverrides) -> Result<i32, SoldrError> {
+    let cwd = std::env::current_dir().map_err(SoldrError::from)?;
+    let manifest = overrides.apply(crate::core::read_rust_toolchain_manifest_from_ancestors(
+        &cwd,
+    )?);
+    let Some(request) = plan_request(&manifest, crate::pyo3_detect::host_triple()) else {
+        return Err(SoldrError::Other(
+            "soldr toolchain ensure --explain: no channel. Declare one in rust-toolchain.toml \
+             or pass --channel."
+                .to_string(),
+        ));
+    };
+    let dist_server = crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .dist_server
+        .and_then(|value| value.into_string().ok());
+    let plan = crate::fetch::rustup_plan::fetch_plan(&request, dist_server.as_deref()).await?;
+    let payload = serde_json::to_string_pretty(&plan)
+        .map_err(|error| SoldrError::Other(format!("plan JSON: {error}")))?;
+    println!("{payload}");
+    Ok(0)
+}
+
 type PrepareFn<'a> =
     dyn Fn(&str, &RustToolchainManifest) -> Result<(i32, PrepareSummary), SoldrError> + 'a;
 
@@ -454,6 +507,27 @@ fn emit_human(output: &ToolchainEnsureOutput) {
 
 #[cfg(test)]
 mod tests {
+    /// soldr#4852: the plan request is the declared toolchain, overrides
+    /// applied; no channel means nothing to plan.
+    #[test]
+    fn the_plan_request_is_the_declared_toolchain() {
+        use super::{plan_request, EnsureOverrides};
+        use crate::core::RustToolchainManifest;
+        assert!(plan_request(&RustToolchainManifest::default(), "host").is_none());
+        let manifest = EnsureOverrides {
+            channel: Some("nightly-2026-08-15".to_string()),
+            components: vec!["clippy".to_string()],
+            rust_targets: vec!["wasm32-unknown-unknown".to_string()],
+            ..EnsureOverrides::default()
+        }
+        .apply(RustToolchainManifest::default());
+        let request = plan_request(&manifest, "x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(request.channel, "nightly-2026-08-15");
+        assert_eq!(request.profile, None);
+        assert_eq!(request.components, vec!["clippy".to_string()]);
+        assert_eq!(request.targets, vec!["wasm32-unknown-unknown".to_string()]);
+    }
+
     /// soldr#4845: command-line overrides on top of the manifest.
     #[test]
     fn overrides_replace_channel_and_profile_and_add_components_and_targets() {

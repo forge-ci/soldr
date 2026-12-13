@@ -150,6 +150,8 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
             profile,
             components,
             rust_targets,
+            explain,
+            format: _,
         } => {
             let overrides = toolchain_ensure::EnsureOverrides {
                 channel,
@@ -157,7 +159,7 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
                 components,
                 rust_targets,
             };
-            exit_with(toolchain_ensure::run_toolchain_ensure(json, target, overrides).await)
+            exit_with(toolchain_ensure::run(json, target, overrides, explain).await)
         }
         ToolchainSubcommand::Link {
             shim_dir,

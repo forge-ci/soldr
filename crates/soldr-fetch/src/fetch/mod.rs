@@ -33,6 +33,7 @@ pub mod install_api;
 mod net_guard;
 pub(crate) mod retry;
 pub mod rustup_init;
+pub mod rustup_plan;
 pub(crate) mod segmented_download;
 /// soldr#2310 — whole-source-tree acquisition via GitHub codeload zips.
 pub mod source_zip;

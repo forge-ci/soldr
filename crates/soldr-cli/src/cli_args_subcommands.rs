@@ -171,6 +171,14 @@ pub(crate) enum ToolchainSubcommand {
         /// provisions the native cross toolchain.
         #[arg(long = "rust-target", value_name = "TRIPLE")]
         rust_targets: Vec<String>,
+        /// Print the archives rustup would download for this toolchain
+        /// (channel, profile, components, targets) as JSON, computed from
+        /// the channel manifest, and install nothing (soldr#4852).
+        #[arg(long)]
+        explain: bool,
+        /// Output format for `--explain`. Only `json` exists.
+        #[arg(long, value_name = "FORMAT", requires = "explain", value_parser = ["json"])]
+        format: Option<String>,
     },
     /// Write PATH shim files into `--shim-dir` so a child process that
     /// resolves `cargo` / `rustfmt` / `clippy-driver` / `rustc` /
