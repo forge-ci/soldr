@@ -74,7 +74,10 @@ fn managed_wasm_command_artifact_survives_daemon_restart_and_fresh_target() {
     let root = common::unique_temp_dir("wasm32-wasip1-threads-materialization");
     let cache_root = root.join("cache");
     let home = root.join("home");
-    let target_required = std::env::var_os(REQUIRED_TARGET_ENV).as_deref() == Some(OsStr::new("1"));
+    let target_required = soldr_cli::core::EnvKey::SoldrRequireWasm32Wasip1ThreadsMaterialization
+        .get_os()
+        .as_deref()
+        == Some(OsStr::new("1"));
     fs::create_dir_all(&cache_root).expect("create cache root");
     fs::create_dir_all(&home).expect("create isolated home");
     let _broker = common::BrokerHomeGuard::new(&cache_root, &home);

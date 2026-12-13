@@ -1,4 +1,5 @@
 use super::*;
+use soldr_core::core::CommandEnvExt as _;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -14,9 +15,9 @@ fn profile() -> Profile {
 
 #[test]
 fn killed_extraction_recovers() {
-    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+    if let Some(root) = soldr_core::core::EnvKey::SoldrTestExtractChildRoot.get_os() {
         let root = PathBuf::from(root);
-        if let Some(dest) = std::env::var_os(CHILD_DEST) {
+        if let Some(dest) = soldr_core::core::EnvKey::SoldrTestExtractChildDest.get_os() {
             let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
@@ -80,7 +81,9 @@ fn killed_extraction_recovers() {
 
 fn extractor_command(root: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", CHILD_TEST]).env(CHILD_ROOT, root);
+    command
+        .args(["--exact", CHILD_TEST])
+        .env_key(soldr_core::core::EnvKey::SoldrTestExtractChildRoot, root);
     command
 }
 
@@ -97,7 +100,10 @@ fn concurrent_extractor_processes_publish_once() {
         for dest in &destinations {
             scope.spawn(move || {
                 let output = crate::platform::wait::output_for(
-                    extractor_command(root).env(CHILD_DEST, dest.path()),
+                    extractor_command(root).env_key(
+                        soldr_core::core::EnvKey::SoldrTestExtractChildDest,
+                        dest.path(),
+                    ),
                     CHILD_TIMEOUT,
                 )
                 .unwrap();

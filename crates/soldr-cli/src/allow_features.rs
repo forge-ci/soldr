@@ -36,7 +36,7 @@ pub(crate) fn flag_for_unit(primary_package: bool, manifest_dir: Option<&Path>) 
 
 /// The current unit's flag, read from the environment Cargo gives rustc.
 pub(crate) fn flag_for_current_unit() -> Option<String> {
-    let primary = std::env::var_os(PRIMARY_PACKAGE_ENV).is_some();
+    let primary = crate::core::EnvKey::CargoPrimaryPackage.get_os().is_some();
     let manifest_dir = crate::core::EnvKey::CargoManifestDir
         .get_os()
         .map(PathBuf::from);

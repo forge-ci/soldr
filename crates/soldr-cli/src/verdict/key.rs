@@ -489,7 +489,7 @@ fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
     command
         .args(rest)
         .current_dir(cwd)
-        .env(super::MODE_ENV, "off")
+        .env_key(crate::core::EnvKey::SoldrVerdicts, "off")
         .stdin(std::process::Stdio::null());
     let output = probe(&mut command, "verdict identity probe")?;
     if !output.status.success() {

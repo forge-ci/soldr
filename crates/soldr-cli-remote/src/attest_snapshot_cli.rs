@@ -9,9 +9,7 @@ use clap::{Args, Subcommand};
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
 
-use super::{
-    SnapshotBackend, SnapshotKey, SnapshotStore, DEFAULT_MAX_DELTA_BYTES, SNAPSHOT_STORE_ENV,
-};
+use super::{SnapshotBackend, SnapshotKey, SnapshotStore, DEFAULT_MAX_DELTA_BYTES};
 
 /// CLI subcommands exposed under `soldr attestation snapshot`.
 #[derive(Args)]
@@ -373,7 +371,9 @@ pub fn maybe_freeze_worker_target(
     branch: &str,
     tree_id: &str,
 ) -> Option<String> {
-    let store_path = std::env::var_os(SNAPSHOT_STORE_ENV).filter(|v| !v.is_empty())?;
+    let store_path = soldr_core::core::EnvKey::SoldrAttestSnapshotStore
+        .get_os()
+        .filter(|v| !v.is_empty())?;
     if !target_dir.is_dir() {
         return None;
     }

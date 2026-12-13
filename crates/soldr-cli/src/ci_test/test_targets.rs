@@ -59,7 +59,7 @@ const CONSOLIDATE_LINE: &str =
 /// makes that the only defensible reading of a malformed value: a typo in an
 /// advisory threshold must not break `soldr ci-test`.
 pub(crate) fn warn_threshold() -> u64 {
-    let Ok(raw) = std::env::var(WARN_COUNT_ENV_VAR) else {
+    let Ok(raw) = crate::core::EnvKey::SoldrTestTargetWarnCount.var() else {
         return DEFAULT_WARN_THRESHOLD;
     };
     match raw.trim().parse::<u64>() {

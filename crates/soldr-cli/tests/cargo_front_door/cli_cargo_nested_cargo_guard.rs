@@ -78,7 +78,7 @@ fn build_script(marker: &Path, nested_args: &[&str], extra_env: &[(&str, &str)])
     format!(
         r#"fn main() {{
     println!("cargo:rerun-if-changed=build.rs");
-    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let out_dir = soldr_cli::core::EnvKey::OutDir.var().expect("OUT_DIR");
     let _ = &out_dir;
     let permit = std::env::var("{NESTED_CARGO_ENV}").unwrap_or_else(|_| "<unset>".into());
     println!("cargo:warning=nested-permit-env={{permit}}");
@@ -87,7 +87,7 @@ fn build_script(marker: &Path, nested_args: &[&str], extra_env: &[(&str, &str)])
         .unwrap()
         .as_millis();
     std::fs::write({marker:?}, started.to_string()).expect("marker");
-    let cargo = std::env::var("CARGO").expect("CARGO");
+    let cargo = soldr_cli::core::EnvKey::Cargo.var().expect("CARGO");
     let status = std::process::Command::new(&cargo)
         .args([{args}])
         {envs}
@@ -232,7 +232,7 @@ fn non_locking_and_isolated_nested_cargo_are_allowed() {
     // an explicit absolute `--target-dir` distinct from the outer target.
     let build_rs = format!(
         r#"fn run(args: &[&str]) {{
-    let cargo = std::env::var("CARGO").expect("CARGO");
+    let cargo = soldr_cli::core::EnvKey::Cargo.var().expect("CARGO");
     let status = std::process::Command::new(&cargo)
         .args(args)
         .stdout(std::process::Stdio::null())

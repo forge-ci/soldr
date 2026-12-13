@@ -20,6 +20,7 @@ env_keys! {
     CargoManifestDir = "CARGO_MANIFEST_DIR": Path, foreign, public, "Foreign variable `CARGO_MANIFEST_DIR` read from or set for child tools.";
     CargoNetOffline = "CARGO_NET_OFFLINE": Bool, foreign, public, "Foreign variable `CARGO_NET_OFFLINE` read from or set for child tools.";
     CargoPkgVersion = "CARGO_PKG_VERSION": String, foreign, public, "Foreign variable `CARGO_PKG_VERSION` read from or set for child tools.";
+    CargoPrimaryPackage = "CARGO_PRIMARY_PACKAGE": String, foreign, public, "Foreign variable `CARGO_PRIMARY_PACKAGE` read from or set for child tools.";
     CargoProfileDevDebug = "CARGO_PROFILE_DEV_DEBUG": String, foreign, public, "Foreign variable `CARGO_PROFILE_DEV_DEBUG` read from or set for child tools.";
     CargoProfileTestDebug = "CARGO_PROFILE_TEST_DEBUG": String, foreign, public, "Foreign variable `CARGO_PROFILE_TEST_DEBUG` read from or set for child tools.";
     CargoResolverFeatureUnification = "CARGO_RESOLVER_FEATURE_UNIFICATION": String, foreign, public, "Foreign variable `CARGO_RESOLVER_FEATURE_UNIFICATION` read from or set for child tools.";
@@ -52,6 +53,7 @@ env_keys! {
     DocsOnly = "DOCS_ONLY": String, foreign, public, "Foreign variable `DOCS_ONLY` read from or set for child tools.";
     DylintBuildingLibraries = "DYLINT_BUILDING_LIBRARIES": String, foreign, public, "Foreign variable `DYLINT_BUILDING_LIBRARIES` read from or set for child tools.";
     DylintDriverPath = "DYLINT_DRIVER_PATH": Path, foreign, public, "Foreign variable `DYLINT_DRIVER_PATH` read from or set for child tools.";
+    DylintLinkEnableCopyLibrary = "DYLINT_LINK_ENABLE_COPY_LIBRARY": String, foreign, public, "Foreign variable `DYLINT_LINK_ENABLE_COPY_LIBRARY` read from or set for child tools.";
     ExpectedSha = "EXPECTED_SHA": String, foreign, public, "Foreign variable `EXPECTED_SHA` read from or set for child tools.";
     ForceColor = "FORCE_COLOR": Bool, foreign, public, "Foreign variable `FORCE_COLOR` read from or set for child tools.";
     ForcePypiPublish = "FORCE_PYPI_PUBLISH": String, foreign, public, "Foreign variable `FORCE_PYPI_PUBLISH` read from or set for child tools.";
@@ -105,12 +107,16 @@ env_keys! {
     InSoldrPid = "IN_SOLDR_PID": String, owned, internal, "Soldr internal variable `IN_SOLDR_PID` (tests and child plumbing).";
     InSoldrRole = "IN_SOLDR_ROLE": String, owned, internal, "Soldr internal variable `IN_SOLDR_ROLE` (tests and child plumbing).";
     JenkinsUrl = "JENKINS_URL": String, foreign, public, "Foreign variable `JENKINS_URL` read from or set for child tools.";
+    KernalApiCrashBudgetChild = "KERNAL_API_CRASH_BUDGET_CHILD": String, foreign, public, "Foreign variable `KERNAL_API_CRASH_BUDGET_CHILD` read from or set for child tools.";
+    KernalApiTlsPlatformRoots = "KERNAL_API_TLS_PLATFORM_ROOTS": String, foreign, public, "Foreign variable `KERNAL_API_TLS_PLATFORM_ROOTS` read from or set for child tools.";
     LdLibraryPath = "LD_LIBRARY_PATH": String, foreign, public, "Foreign variable `LD_LIBRARY_PATH` read from or set for child tools.";
     Lib = "LIB": String, foreign, public, "Foreign variable `LIB` read from or set for child tools.";
     Libpath = "LIBPATH": String, foreign, public, "Foreign variable `LIBPATH` read from or set for child tools.";
     Localappdata = "LOCALAPPDATA": Path, foreign, public, "Foreign variable `LOCALAPPDATA` read from or set for child tools.";
     Logname = "LOGNAME": String, foreign, public, "Foreign variable `LOGNAME` read from or set for child tools.";
+    MacosxDeploymentTarget = "MACOSX_DEPLOYMENT_TARGET": String, foreign, public, "Foreign variable `MACOSX_DEPLOYMENT_TARGET` read from or set for child tools.";
     Makeflags = "MAKEFLAGS": String, foreign, public, "Foreign variable `MAKEFLAGS` read from or set for child tools.";
+    MaturinUseXwin = "MATURIN_USE_XWIN": String, foreign, public, "Foreign variable `MATURIN_USE_XWIN` read from or set for child tools.";
     MingwW64GccRoot = "MINGW_W64_GCC_ROOT": Path, foreign, public, "Foreign variable `MINGW_W64_GCC_ROOT` read from or set for child tools.";
     NextestTestName = "NEXTEST_TEST_NAME": String, foreign, public, "Foreign variable `NEXTEST_TEST_NAME` read from or set for child tools.";
     NextestTestThreads = "NEXTEST_TEST_THREADS": Int, foreign, public, "Foreign variable `NEXTEST_TEST_THREADS` read from or set for child tools.";
@@ -159,6 +165,7 @@ env_keys! {
     SccacheDir = "SCCACHE_DIR": Path, foreign, public, "Foreign variable `SCCACHE_DIR` read from or set for child tools.";
     Sdkroot = "SDKROOT": Path, foreign, public, "Foreign variable `SDKROOT` read from or set for child tools.";
     SelectedSha = "SELECTED_SHA": String, foreign, public, "Foreign variable `SELECTED_SHA` read from or set for child tools.";
+    SetupSoldrPersistentDescriptor = "SETUP_SOLDR_PERSISTENT_DESCRIPTOR": String, foreign, public, "Foreign variable `SETUP_SOLDR_PERSISTENT_DESCRIPTOR` read from or set for child tools.";
     SetupSoldrWorkspace = "SETUP_SOLDR_WORKSPACE": String, foreign, public, "Foreign variable `SETUP_SOLDR_WORKSPACE` read from or set for child tools.";
     SoldrAdaptiveAdmission = "SOLDR_ADAPTIVE_ADMISSION": Bool = "1", owned, public, "Enable load-adaptive daemon compile admission.";
     SoldrAdaptiveMemoryPerSlotBytes = "SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES": Int = "1073741824", owned, public, "Available memory bytes required per adaptive compile slot.";
@@ -178,6 +185,7 @@ env_keys! {
     SoldrAttestationWriteToken = "SOLDR_ATTESTATION_WRITE_TOKEN": String, owned, public, "Soldr configuration variable `SOLDR_ATTESTATION_WRITE_TOKEN`.";
     SoldrAttestKeyFile = "SOLDR_ATTEST_KEY_FILE": Path, owned, internal, "Soldr configuration variable `SOLDR_ATTEST_KEY_FILE`.";
     SoldrAttestOffline = "SOLDR_ATTEST_OFFLINE": Bool, owned, internal, "Soldr configuration variable `SOLDR_ATTEST_OFFLINE`.";
+    SoldrAttestSnapshotStore = "SOLDR_ATTEST_SNAPSHOT_STORE": String, owned, internal, "Soldr internal variable `SOLDR_ATTEST_SNAPSHOT_STORE` (tests and child plumbing).";
     SoldrAutoGcDisabled = "SOLDR_AUTO_GC_DISABLED": Bool = "0", owned, public, "Disable automatic background cache garbage collection.";
     SoldrBin = "SOLDR_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_BIN` (tests and child plumbing).";
     SoldrBinstallCratesBaseUrl = "SOLDR_BINSTALL_CRATES_BASE_URL": String, owned, public, "Soldr configuration variable `SOLDR_BINSTALL_CRATES_BASE_URL`.";
@@ -222,6 +230,7 @@ env_keys! {
     SoldrConnectDeadlineSecs = "SOLDR_CONNECT_DEADLINE_SECS": DurationSecs, owned, internal, "Deadline in seconds for connecting to the compile daemon.";
     SoldrConsoleProbePid = "SOLDR_CONSOLE_PROBE_PID": String, owned, internal, "Soldr internal variable `SOLDR_CONSOLE_PROBE_PID` (tests and child plumbing).";
     SoldrCookAutoHydrate = "SOLDR_COOK_AUTO_HYDRATE": String, owned, internal, "Soldr configuration variable `SOLDR_COOK_AUTO_HYDRATE`.";
+    SoldrCookDockerHarness = "SOLDR_COOK_DOCKER_HARNESS": String, owned, internal, "Soldr internal variable `SOLDR_COOK_DOCKER_HARNESS` (tests and child plumbing).";
     SoldrCookHydrateProfile = "SOLDR_COOK_HYDRATE_PROFILE": String, owned, internal, "Soldr configuration variable `SOLDR_COOK_HYDRATE_PROFILE`.";
     SoldrCookHydrateTarget = "SOLDR_COOK_HYDRATE_TARGET": String, owned, internal, "Soldr configuration variable `SOLDR_COOK_HYDRATE_TARGET`.";
     SoldrCookIndex = "SOLDR_COOK_INDEX": String, owned, public, "Soldr configuration variable `SOLDR_COOK_INDEX`.";
@@ -315,6 +324,7 @@ env_keys! {
     SoldrJobs = "SOLDR_JOBS": Int, owned, public, "Fixed concurrent compile limit for soldr-daemon.";
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
+    SoldrLintStepReportPath = "SOLDR_LINT_STEP_REPORT_PATH": Path, owned, internal, "Soldr internal variable `SOLDR_LINT_STEP_REPORT_PATH` (tests and child plumbing).";
     SoldrLlvmDir = "SOLDR_LLVM_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_LLVM_DIR`.";
     SoldrLlvmFetchPendingDir = "SOLDR_LLVM_FETCH_PENDING_DIR": Path, owned, internal, "Soldr configuration variable `SOLDR_LLVM_FETCH_PENDING_DIR`.";
     SoldrLlvmFetchWaitSecs = "SOLDR_LLVM_FETCH_WAIT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_LLVM_FETCH_WAIT_SECS`.";
@@ -340,6 +350,7 @@ env_keys! {
     SoldrNextestNativeWrapper = "SOLDR_NEXTEST_NATIVE_WRAPPER": String, owned, public, "Soldr configuration variable `SOLDR_NEXTEST_NATIVE_WRAPPER`.";
     SoldrNextestOutputIdleSecs = "SOLDR_NEXTEST_OUTPUT_IDLE_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_OUTPUT_IDLE_SECS`.";
     SoldrNextestTestMemoryCeilingBytes = "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES": Int, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES`.";
+    SoldrNextestWrapperNoLazyBuild = "SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD": String, owned, internal, "Soldr internal variable `SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD` (tests and child plumbing).";
     SoldrNextestWrapperUnderTest = "SOLDR_NEXTEST_WRAPPER_UNDER_TEST": String, owned, internal, "Soldr internal variable `SOLDR_NEXTEST_WRAPPER_UNDER_TEST` (tests and child plumbing).";
     SoldrNodeVersion = "SOLDR_NODE_VERSION": String, owned, internal, "Soldr configuration variable `SOLDR_NODE_VERSION`.";
     SoldrNonUnicodeFixture = "SOLDR_NON_UNICODE_FIXTURE": String, owned, internal, "Soldr internal variable `SOLDR_NON_UNICODE_FIXTURE` (tests and child plumbing).";
@@ -391,10 +402,12 @@ env_keys! {
     SoldrReldBin = "SOLDR_RELD_BIN": Path, owned, public, "Soldr configuration variable `SOLDR_RELD_BIN`.";
     SoldrReleaseCi = "SOLDR_RELEASE_CI": String, owned, public, "Soldr configuration variable `SOLDR_RELEASE_CI`.";
     SoldrRelocatedExe = "SOLDR_RELOCATED_EXE": Path, owned, internal, "Soldr configuration variable `SOLDR_RELOCATED_EXE`.";
+    SoldrRemoteAttestationKeyFile = "SOLDR_REMOTE_ATTESTATION_KEY_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_REMOTE_ATTESTATION_KEY_FILE` (tests and child plumbing).";
     SoldrRemoteBuild = "SOLDR_REMOTE_BUILD": String, owned, public, "Soldr configuration variable `SOLDR_REMOTE_BUILD`.";
     SoldrRemoteBuildReprobe = "SOLDR_REMOTE_BUILD_REPROBE": Bool, owned, public, "Soldr configuration variable `SOLDR_REMOTE_BUILD_REPROBE`.";
     SoldrRemoteOnly = "SOLDR_REMOTE_ONLY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_ONLY` (tests and child plumbing).";
     SoldrRemoteWorkerPublicKey = "SOLDR_REMOTE_WORKER_PUBLIC_KEY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_WORKER_PUBLIC_KEY` (tests and child plumbing).";
+    SoldrRequireWasm32Wasip1ThreadsMaterialization = "SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION": String, owned, internal, "Soldr internal variable `SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION` (tests and child plumbing).";
     SoldrResolverOrder = "SOLDR_RESOLVER_ORDER": List, owned, public, "Comma-separated binary tool resolver priority order.";
     SoldrRoleTestExpected = "SOLDR_ROLE_TEST_EXPECTED": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_EXPECTED` (tests and child plumbing).";
     SoldrRoleTestTarget = "SOLDR_ROLE_TEST_TARGET": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_TARGET` (tests and child plumbing).";
@@ -451,6 +464,7 @@ env_keys! {
     SoldrTestBrokerPostSyncPauseMs = "SOLDR_TEST_BROKER_POST_SYNC_PAUSE_MS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_POST_SYNC_PAUSE_MS` (tests and child plumbing).";
     SoldrTestBrokerPostSyncReady = "SOLDR_TEST_BROKER_POST_SYNC_READY": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_POST_SYNC_READY` (tests and child plumbing).";
     SoldrTestBrokerPostSyncResume = "SOLDR_TEST_BROKER_POST_SYNC_RESUME": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_POST_SYNC_RESUME` (tests and child plumbing).";
+    SoldrTestBrokerProcessListFile = "SOLDR_TEST_BROKER_PROCESS_LIST_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_PROCESS_LIST_FILE` (tests and child plumbing).";
     SoldrTestBrokerPublishedMarker = "SOLDR_TEST_BROKER_PUBLISHED_MARKER": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_PUBLISHED_MARKER` (tests and child plumbing).";
     SoldrTestBuildLeaseMode = "SOLDR_TEST_BUILD_LEASE_MODE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BUILD_LEASE_MODE` (tests and child plumbing).";
     SoldrTestBuildLeaseReady = "SOLDR_TEST_BUILD_LEASE_READY": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BUILD_LEASE_READY` (tests and child plumbing).";
@@ -466,14 +480,19 @@ env_keys! {
     SoldrTestDefenderLog = "SOLDR_TEST_DEFENDER_LOG": String, owned, internal, "Soldr internal variable `SOLDR_TEST_DEFENDER_LOG` (tests and child plumbing).";
     SoldrTestDirectDaemonControl = "SOLDR_TEST_DIRECT_DAEMON_CONTROL": String, owned, internal, "Soldr internal variable `SOLDR_TEST_DIRECT_DAEMON_CONTROL` (tests and child plumbing).";
     SoldrTestDiskFreeBytes = "SOLDR_TEST_DISK_FREE_BYTES": String, owned, internal, "Soldr internal variable `SOLDR_TEST_DISK_FREE_BYTES` (tests and child plumbing).";
+    SoldrTestExtractChildDest = "SOLDR_TEST_EXTRACT_CHILD_DEST": String, owned, internal, "Soldr internal variable `SOLDR_TEST_EXTRACT_CHILD_DEST` (tests and child plumbing).";
+    SoldrTestExtractChildRoot = "SOLDR_TEST_EXTRACT_CHILD_ROOT": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_EXTRACT_CHILD_ROOT` (tests and child plumbing).";
     SoldrTestFakeCargoExit = "SOLDR_TEST_FAKE_CARGO_EXIT": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FAKE_CARGO_EXIT` (tests and child plumbing).";
     SoldrTestFakeCc = "SOLDR_TEST_FAKE_CC": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FAKE_CC` (tests and child plumbing).";
+    SoldrTestFakeDaemonSleepSecs = "SOLDR_TEST_FAKE_DAEMON_SLEEP_SECS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FAKE_DAEMON_SLEEP_SECS` (tests and child plumbing).";
     SoldrTestFixturesDir = "SOLDR_TEST_FIXTURES_DIR": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_FIXTURES_DIR` (tests and child plumbing).";
     SoldrTestForbidSourceBuild = "SOLDR_TEST_FORBID_SOURCE_BUILD": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_SOURCE_BUILD` (tests and child plumbing).";
+    SoldrTestForbidTargetContaining = "SOLDR_TEST_FORBID_TARGET_CONTAINING": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_TARGET_CONTAINING` (tests and child plumbing).";
     SoldrTestForbidToolchainInstall = "SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL` (tests and child plumbing).";
     SoldrTestForceWorkspaceTrampoline = "SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE` (tests and child plumbing).";
     SoldrTestFreeDiskBytes = "SOLDR_TEST_FREE_DISK_BYTES": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FREE_DISK_BYTES` (tests and child plumbing).";
     SoldrTestGo = "SOLDR_TEST_GO": String, owned, internal, "Soldr internal variable `SOLDR_TEST_GO` (tests and child plumbing).";
+    SoldrTestInstallerExplicitCeilingSecs = "SOLDR_TEST_INSTALLER_EXPLICIT_CEILING_SECS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_INSTALLER_EXPLICIT_CEILING_SECS` (tests and child plumbing).";
     SoldrTestIsolated = "SOLDR_TEST_ISOLATED": String, owned, internal, "Soldr internal variable `SOLDR_TEST_ISOLATED` (tests and child plumbing).";
     SoldrTestKnownBadReplacementReadyFile = "SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE` (tests and child plumbing).";
     SoldrTestKnownBadStopContinueFile = "SOLDR_TEST_KNOWN_BAD_STOP_CONTINUE_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_KNOWN_BAD_STOP_CONTINUE_FILE` (tests and child plumbing).";
@@ -489,6 +508,8 @@ env_keys! {
     SoldrTestRustcBin = "SOLDR_TEST_RUSTC_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_RUSTC_BIN` (tests and child plumbing).";
     SoldrTestRustupBin = "SOLDR_TEST_RUSTUP_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_RUSTUP_BIN` (tests and child plumbing).";
     SoldrTestSelfRelocateForce = "SOLDR_TEST_SELF_RELOCATE_FORCE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_SELF_RELOCATE_FORCE` (tests and child plumbing).";
+    SoldrTestSweepFixtureRoot = "SOLDR_TEST_SWEEP_FIXTURE_ROOT": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_SWEEP_FIXTURE_ROOT` (tests and child plumbing).";
+    SoldrTestSweepFsBarrierDir = "SOLDR_TEST_SWEEP_FS_BARRIER_DIR": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_SWEEP_FS_BARRIER_DIR` (tests and child plumbing).";
     SoldrTestTargetWarnCount = "SOLDR_TEST_TARGET_WARN_COUNT": String, owned, internal, "Soldr internal variable `SOLDR_TEST_TARGET_WARN_COUNT` (tests and child plumbing).";
     SoldrTestToolExitCode = "SOLDR_TEST_TOOL_EXIT_CODE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_TOOL_EXIT_CODE` (tests and child plumbing).";
     SoldrTestToolHang = "SOLDR_TEST_TOOL_HANG": String, owned, internal, "Soldr internal variable `SOLDR_TEST_TOOL_HANG` (tests and child plumbing).";
@@ -519,6 +540,7 @@ env_keys! {
     SoldrUseLegacyVendoredSys = "SOLDR_USE_LEGACY_VENDORED_SYS": String, owned, public, "Soldr configuration variable `SOLDR_USE_LEGACY_VENDORED_SYS`.";
     SoldrUseLegacyXwin = "SOLDR_USE_LEGACY_XWIN": String, owned, internal, "Soldr internal variable `SOLDR_USE_LEGACY_XWIN` (tests and child plumbing).";
     SoldrUseSystemCmake = "SOLDR_USE_SYSTEM_CMAKE": String, owned, internal, "Soldr configuration variable `SOLDR_USE_SYSTEM_CMAKE`.";
+    SoldrVerdicts = "SOLDR_VERDICTS": String, owned, internal, "Soldr internal variable `SOLDR_VERDICTS` (tests and child plumbing).";
     SoldrVerdictDebug = "SOLDR_VERDICT_DEBUG": Bool, owned, public, "Soldr configuration variable `SOLDR_VERDICT_DEBUG`.";
     SoldrVerdictDir = "SOLDR_VERDICT_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_VERDICT_DIR`.";
     SoldrVerdictNested = "SOLDR_VERDICT_NESTED": String, owned, internal, "Soldr configuration variable `SOLDR_VERDICT_NESTED`.";
@@ -531,6 +553,7 @@ env_keys! {
     SoldrWinvmContainer = "SOLDR_WINVM_CONTAINER": String, owned, internal, "Soldr internal variable `SOLDR_WINVM_CONTAINER` (tests and child plumbing).";
     SoldrWinvmSshKey = "SOLDR_WINVM_SSH_KEY": String, owned, internal, "Soldr internal variable `SOLDR_WINVM_SSH_KEY` (tests and child plumbing).";
     SoldrX = "SOLDR_X": String, owned, internal, "Soldr internal variable `SOLDR_X` (tests and child plumbing).";
+    SoldrZccacheBin = "SOLDR_ZCCACHE_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_ZCCACHE_BIN` (tests and child plumbing).";
     SoldrZccacheMode = "SOLDR_ZCCACHE_MODE": Enum, owned, public, "Cache hit materialization mode (auto, link, copy, reflink).";
     SoldrZccachePrivate = "SOLDR_ZCCACHE_PRIVATE": Bool, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_PRIVATE`.";
     SoldrZccacheSessionDir = "SOLDR_ZCCACHE_SESSION_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_ZCCACHE_SESSION_DIR`.";
@@ -571,4 +594,5 @@ env_keys! {
     ZccacheStagingDir = "ZCCACHE_STAGING_DIR": Path, owned, internal, "Soldr internal variable `ZCCACHE_STAGING_DIR` (tests and child plumbing).";
     ZccacheWorktreeRoot = "ZCCACHE_WORKTREE_ROOT": Path, owned, public, "Soldr configuration variable `ZCCACHE_WORKTREE_ROOT`.";
     Zig = "ZIG": String, foreign, public, "Foreign variable `ZIG` read from or set for child tools.";
+    CargoLlvmCovRustcWrapperPreExisting = "__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING": String, foreign, public, "Foreign variable `__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING` read from or set for child tools.";
 }

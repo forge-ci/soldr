@@ -7,6 +7,7 @@
 //! have bought nothing but a second copy to keep in sync.
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 
 use crate::dylint_driver::{
     driver_source_build_warning, dylint_driver_version, unavailable_driver_error,
@@ -908,7 +909,7 @@ fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
 fn apply_to_command_strips_dylint_link_copy_library_env() {
     let plan = sample_plan();
     let mut command = std::process::Command::new("does-not-matter");
-    command.env(DYLINT_LINK_COPY_LIBRARY_ENV_VAR, "1");
+    command.env_key(crate::core::EnvKey::DylintLinkEnableCopyLibrary, "1");
     plan.apply_to_command(&mut command);
 
     let value = command

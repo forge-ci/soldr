@@ -341,7 +341,10 @@ fn publish_signed_v2_and_cli_verifier_bind_exact_blobs_and_nine_target_matrix() 
 
     // Signing env scrub removes SOLDR_REMOTE_ATTESTATION_KEY_FILE.
     let mut cmd = Command::new("soldr");
-    cmd.env(ATTESTATION_KEY_ENV, "/secret/key");
+    cmd.env_key(
+        soldr_core::core::EnvKey::SoldrRemoteAttestationKeyFile,
+        "/secret/key",
+    );
     scrub_signing_env(&mut cmd);
     assert!(cmd
         .get_envs()

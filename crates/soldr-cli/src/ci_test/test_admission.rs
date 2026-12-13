@@ -201,7 +201,7 @@ fn read_descriptor_hints_from_path(path: &std::path::Path) -> DescriptorHints {
 }
 
 fn read_descriptor_hints() -> DescriptorHints {
-    let Ok(raw) = std::env::var(PERSISTENT_DESCRIPTOR_ENV) else {
+    let Ok(raw) = crate::core::EnvKey::SetupSoldrPersistentDescriptor.var() else {
         return DescriptorHints::default();
     };
     let trimmed = raw.trim();

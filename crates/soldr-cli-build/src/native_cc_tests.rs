@@ -404,7 +404,7 @@ fn inject_uses_shim_wrapper_and_absolute_compiler() {
     // cc-rs must be told the wrapper stem so it strips the shim when
     // classifying the compiler family.
     assert_eq!(
-        get(CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR).as_deref(),
+        get(soldr_core::core::EnvKey::CcKnownWrapperCustom.name()).as_deref(),
         Some(OsStr::new("zccache-soldr")),
         "CC_KNOWN_WRAPPER_CUSTOM must name the shim stem"
     );

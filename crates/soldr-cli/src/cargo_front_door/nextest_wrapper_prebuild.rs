@@ -12,6 +12,7 @@
 //! lets the front door pass `SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD=1` so the
 //! wrapper shim fails fast if the binary is still absent.
 
+use crate::core::CommandEnvExt as _;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -88,7 +89,9 @@ pub(super) fn ensure_prebuilt_if_needed(
             )));
         }
     }
-    prepared.command.env(NO_LAZY_BUILD_ENV_VAR, "1");
+    prepared
+        .command
+        .env_key(crate::core::EnvKey::SoldrNextestWrapperNoLazyBuild, "1");
     Ok(())
 }
 

@@ -152,8 +152,8 @@ pub(super) fn execute_action(
             .env_key(crate::core::EnvKey::CargoTargetDir, &target)
             .arg(action);
         if action_kind == Action::Lint {
-            command.env(
-                super::super::attestation_v2::STEP_REPORT_ENV,
+            command.env_key(
+                crate::core::EnvKey::SoldrLintStepReportPath,
                 step_report_path,
             );
         }

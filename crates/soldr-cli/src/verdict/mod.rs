@@ -41,7 +41,7 @@ pub enum Mode {
 
 impl Mode {
     pub fn from_env() -> Self {
-        Self::parse(std::env::var(MODE_ENV).ok().as_deref())
+        Self::parse(crate::core::EnvKey::SoldrVerdicts.var().ok().as_deref())
     }
 
     pub fn parse(value: Option<&str>) -> Self {

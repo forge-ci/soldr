@@ -910,7 +910,10 @@ pub(crate) fn sweep_workspace_targets(
 /// no-op below.
 #[cfg(test)]
 fn fs_phase_barrier() {
-    let Some(dir) = std::env::var_os(tests::FS_BARRIER_DIR_ENV).map(PathBuf::from) else {
+    let Some(dir) = soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir
+        .get_os()
+        .map(PathBuf::from)
+    else {
         return;
     };
     let _ = std::fs::write(dir.join("sweeping"), b"");

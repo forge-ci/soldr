@@ -35,7 +35,10 @@ const HARNESS_ENV: &str = "SOLDR_COOK_DOCKER_HARNESS";
 
 fn harness_enabled() -> bool {
     matches!(
-        std::env::var(HARNESS_ENV).ok().as_deref(),
+        soldr_cli::core::EnvKey::SoldrCookDockerHarness
+            .var()
+            .ok()
+            .as_deref(),
         Some("1") | Some("true") | Some("yes")
     )
 }
