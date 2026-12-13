@@ -8,7 +8,8 @@
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use soldr_platform::sync::Mutex;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -196,7 +197,7 @@ pub fn run_installer_command_with_stderr_tail(
         Some(&tail),
     )? {
         InstallerCommandResult::Forward(status) => {
-            let bytes = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
+            let bytes = tail.lock().clone();
             Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
         }
         InstallerCommandResult::Captured(_) => unreachable!("forwarding mode must not capture"),
@@ -212,11 +213,10 @@ struct TailWriter<W> {
 impl<W: Write> Write for TailWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let written = self.inner.write(bytes)?;
-        if let Ok(mut tail) = self.tail.lock() {
-            tail.extend_from_slice(&bytes[..written]);
-            let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
-            tail.drain(..excess);
-        }
+        let mut tail = self.tail.lock();
+        tail.extend_from_slice(&bytes[..written]);
+        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        tail.drain(..excess);
         Ok(written)
     }
 
