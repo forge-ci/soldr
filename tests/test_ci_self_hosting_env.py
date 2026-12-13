@@ -48,6 +48,19 @@ def test_gnu_proof_uses_checkout_owned_wrapper_and_daemon() -> None:
     )
 
 
+def test_gnu_proof_ignores_the_runners_toolchain_lower() -> None:
+    module = load_script_module(
+        SCRIPTS / "gnu_linux_toolchain_e2e.py", "gnu_linux_toolchain_e2e_lower"
+    )
+    source = {
+        "PATH": "/tools",
+        "SOLDR_TOOLCHAIN_LOWER": "/opt/runner/soldr-lower",
+        "SOLDR_TOOLCHAIN_LOWER_STRICT": "1",
+        "SOLDR_SHARED_TOOLS_DIR": "/opt/runner/shared-tools",
+    }
+    assert dict(module.fresh_checkout_env(source)) == {"PATH": "/tools"}
+
+
 def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:
     module = load_script_module(
         SCRIPTS / "pep517_daemon_smoke.py", "pep517_daemon_smoke_env"
