@@ -37,6 +37,16 @@ fn delegation_opted_out(value: Option<&str>) -> bool {
     value.is_some_and(crate::core::flag_value)
 }
 
+/// Whether a global soldr outranks the running one. SemVer 2.0 §10: build
+/// metadata never affects precedence, so `0.9.68+dell.x` is *equal* to `0.9.68`
+/// and must not delegate (soldr#4923: the derived `Ord` includes metadata and
+/// handed a release build to an older-commit patched build). An explicitly
+/// installed override is the global soldr on PATH, so it needs no ordering
+/// rule: it is simply the soldr that runs.
+fn global_is_newer(global: &Version, current: &Version) -> bool {
+    global.cmp_precedence(current) == std::cmp::Ordering::Greater
+}
+
 /// Hand this invocation to a newer globally-installed soldr when the current
 /// project opted in. Returns `Some(exit_code)` only when delegation occurred
 /// (or the exec failed); callers should continue their normal dispatch on
@@ -59,7 +69,7 @@ pub fn maybe_delegate(raw_args: &[String]) -> Option<i32> {
     let global_version = probe_version(&global)?;
     let current_version = Version::parse(crate::core::version()).ok()?;
 
-    if global_version <= current_version {
+    if !global_is_newer(&global_version, &current_version) {
         return None;
     }
 
@@ -214,5 +224,36 @@ mod tests {
                 "{verb} must remain delegable"
             );
         }
+    }
+
+    fn v(text: &str) -> Version {
+        Version::parse(text).expect("valid semver")
+    }
+
+    #[test]
+    fn build_metadata_never_makes_a_global_newer() {
+        // soldr#4923: the Dell patched override at the same version.
+        assert!(!global_is_newer(
+            &v("0.9.68+dell.f1417c90fc14"),
+            &v("0.9.68")
+        ));
+        assert!(!global_is_newer(
+            &v("0.9.68"),
+            &v("0.9.68+dell.f1417c90fc14")
+        ));
+        assert!(!global_is_newer(&v("0.9.68+dell.a"), &v("0.9.68+dell.b")));
+        assert!(!global_is_newer(&v("0.9.68+dell.b"), &v("0.9.68+dell.a")));
+        assert!(!global_is_newer(&v("0.9.68"), &v("0.9.68")));
+    }
+
+    #[test]
+    fn precedence_still_orders_releases_and_prereleases() {
+        assert!(global_is_newer(&v("0.9.69"), &v("0.9.68+dell.x")));
+        assert!(global_is_newer(&v("0.9.69+dell.x"), &v("0.9.68")));
+        assert!(!global_is_newer(&v("0.9.67+dell.x"), &v("0.9.68")));
+        // A prerelease is older than its release, newer than the previous one.
+        assert!(!global_is_newer(&v("0.9.68-rc.1"), &v("0.9.68")));
+        assert!(global_is_newer(&v("0.9.68"), &v("0.9.68-rc.1")));
+        assert!(global_is_newer(&v("0.9.68-rc.1"), &v("0.9.67")));
     }
 }
