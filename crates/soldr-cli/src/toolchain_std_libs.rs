@@ -312,6 +312,16 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
             if still_missing.is_empty() {
                 return Ok(Vec::new());
             }
+            // soldr#4851: a read-only lower that lacks a target gets a
+            // writable toolchain beside it rather than a failing rustup.
+            if let Some(channel) = effective_channel.as_deref() {
+                crate::toolchain_lower::provision_writable_on_lower_miss(
+                    &rustup_home,
+                    &homes.cargo_home.value,
+                    channel,
+                    &format!("target {}", still_missing.join(" ")),
+                )?;
+            }
             let rustup = crate::binaries::rustup_binary();
             let mut command = std::process::Command::new(rustup);
             command.args(["target", "add"]);

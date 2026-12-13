@@ -272,6 +272,7 @@ env_keys! {
     SoldrToolchainCatalogueV2Url = "SOLDR_TOOLCHAIN_CATALOGUE_V2_URL": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_CATALOGUE_V2_URL`.";
     SoldrToolchainCommandTimeoutSecs = "SOLDR_TOOLCHAIN_COMMAND_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_COMMAND_TIMEOUT_SECS`.";
     SoldrToolchainLower = "SOLDR_TOOLCHAIN_LOWER": Path, owned, public, "Read-only shared lower-tier toolchain directory.";
+    SoldrToolchainLowerStrict = "SOLDR_TOOLCHAIN_LOWER_STRICT": Bool, owned, public, "Fail with the read-only-lower error when SOLDR_TOOLCHAIN_LOWER lacks a requested target, instead of installing a writable toolchain.";
     SoldrToolchainOrigin = "SOLDR_TOOLCHAIN_ORIGIN": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_ORIGIN`.";
     SoldrToolchainRedirect = "SOLDR_TOOLCHAIN_REDIRECT": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_REDIRECT`.";
     SoldrToolchainRedirectUrl = "SOLDR_TOOLCHAIN_REDIRECT_URL": String, owned, public, "Soldr configuration variable `SOLDR_TOOLCHAIN_REDIRECT_URL`.";
