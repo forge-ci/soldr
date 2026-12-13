@@ -875,7 +875,7 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
             "the store pass must run while a build holds the lease: {status:?}"
         );
         assert!(
-            retired_store_reclaimed(&status),
+            retired_store_reclaimed(&status, temp.path()),
             "the retired store must be reclaimed while a build holds the lease: {status:?}"
         );
         assert!(!retired.exists());
@@ -928,8 +928,12 @@ fn pressure_tick_expires_the_host_shaped_retired_store() {
     let outcome = legacy_zccache_outcome(&paths, MaintenanceKind::Pressure, now, &actions)
         .expect("pressure tick plans the legacy sweep");
 
+    // Bytes are credited only where the volume proves the blocks were freed;
+    // an overlay workspace (gh-runner#935) never does.
+    let credits_bytes =
+        crate::zccache_embedded::retired_store_tests::volume_proves_exclusive_extents(temp.path());
     assert!(
-        outcome.bytes_reclaimed >= fixture.unlinked_artifact_bytes,
+        !credits_bytes || outcome.bytes_reclaimed >= fixture.unlinked_artifact_bytes,
         "expected at least {} bytes reclaimed (the unlinked/nlink==1 artifacts), got {}: \
          outcome={outcome:?}",
         fixture.unlinked_artifact_bytes,
@@ -1105,7 +1109,7 @@ fn deferred_full_pass_escapes_starvation_after_threshold() {
         );
         assert_eq!(status.successful_at_ms, None, "collectors stay deferred");
         assert!(status.zccache_measured_at_ms.is_some(), "{status:?}");
-        assert!(retired_store_reclaimed(&status), "{status:?}");
+        assert!(retired_store_reclaimed(&status, temp.path()), "{status:?}");
         assert!(!retired.exists());
 
         drop(build);
@@ -1129,7 +1133,7 @@ const FORCED_PRESSURE_BUDGET_BYTES: u64 = 1;
 
 /// Under the forced budget pressure, the embedded store's own pass runs first
 /// and reclaims the 7-byte retired store, leaving soldr's legacy sweep nothing.
-fn retired_store_reclaimed(status: &MaintenanceStatus) -> bool {
+fn retired_store_reclaimed(status: &MaintenanceStatus, volume: &Path) -> bool {
     let report = status.zccache.as_ref().expect("store pass report");
     assert_ne!(
         report.pressure, "none",
@@ -1139,7 +1143,10 @@ fn retired_store_reclaimed(status: &MaintenanceStatus) -> bool {
         status.legacy_zccache.items_removed, 0,
         "the store pass reclaims the retired store before the legacy sweep: {status:?}"
     );
+    // Bytes count only where the volume proves the blocks were freed; the
+    // callers assert the retired store itself is gone either way.
     report.bytes_reclaimed >= 7
+        || !crate::zccache_embedded::retired_store_tests::volume_proves_exclusive_extents(volume)
 }
 
 fn count_store_objects(store: &Path) -> usize {
