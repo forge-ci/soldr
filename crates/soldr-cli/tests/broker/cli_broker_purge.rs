@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use crate::common;
 use crate::common::tracked_child::TrackedChild;
 
-const PROCESS_LIST_ENV: &str = "SOLDR_TEST_BROKER_PROCESS_LIST_FILE";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn scripted_table(dir: &Path, rows: &[serde_json::Value]) -> PathBuf {
@@ -89,12 +88,12 @@ fn purge_dry_run_lists_other_homes_and_spares_the_own_one() {
             broker_row(me, &gone),
         ],
     );
-    let (stdout, stderr, code) = run(soldr_under(&own).env(PROCESS_LIST_ENV, &table).args([
-        "broker",
-        "purge",
-        "--dry-run",
-        "--json",
-    ]));
+    let (stdout, stderr, code) = run(soldr_under(&own)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+            &table,
+        )
+        .args(["broker", "purge", "--dry-run", "--json"]));
     assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
     assert_eq!(report["schema_version"], 1);
@@ -107,10 +106,12 @@ fn purge_dry_run_lists_other_homes_and_spares_the_own_one() {
     assert_eq!(rows[1]["home_present"], false);
     assert!(rows.iter().all(|r| r["outcome"] == "would_stop"));
 
-    let (text, _, code) =
-        run(soldr_under(&own)
-            .env(PROCESS_LIST_ENV, &table)
-            .args(["broker", "purge", "--dry-run"]));
+    let (text, _, code) = run(soldr_under(&own)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+            &table,
+        )
+        .args(["broker", "purge", "--dry-run"]));
     assert_eq!(code, 0);
     assert!(text.contains("would stop 2 of 2"), "{text}");
     assert!(text.contains("[missing]"), "{text}");
@@ -136,7 +137,10 @@ fn purge_stops_a_broker_for_another_home_and_reports_it() {
         ],
     );
     let (stdout, stderr, code) = run(soldr_under(&own)
-        .env(PROCESS_LIST_ENV, &table)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+            &table,
+        )
         .args(["broker", "purge", "--json"]));
     // Reaped here (pipes drained since spawn); the report says how it was
     // stopped.
@@ -169,7 +173,10 @@ fn doctor_reports_the_inventory_in_both_renders() {
     );
     let (stdout, stderr, code) = run(soldr_under(&own)
         .current_dir(&own)
-        .env(PROCESS_LIST_ENV, &table)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+            &table,
+        )
         .args(["doctor", "--json"]));
     assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
     let doctor: serde_json::Value = serde_json::from_str(&stdout).expect("doctor json");
@@ -180,7 +187,10 @@ fn doctor_reports_the_inventory_in_both_renders() {
 
     let (stdout, _, code) = run(soldr_under(&own)
         .current_dir(&own)
-        .env(PROCESS_LIST_ENV, &table)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+            &table,
+        )
         .arg("doctor"));
     assert_eq!(code, 0);
     assert!(
@@ -204,7 +214,10 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
         let mut command = soldr_under(&own);
         command
             .current_dir(&own)
-            .env(PROCESS_LIST_ENV, &table)
+            .env_key(
+                soldr_cli::core::EnvKey::SoldrTestBrokerProcessListFile,
+                &table,
+            )
             .env_key(soldr_cli::core::EnvKey::SoldrBrokerLeakToast, "always")
             .args(args);
         for (key, value) in extra {

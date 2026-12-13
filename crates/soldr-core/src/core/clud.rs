@@ -11,5 +11,7 @@ pub const CLUD_SESSION_ENV_VAR: &str = "CLUD_SESSION_ID";
 
 /// Is this process running inside a clud agent session?
 pub fn running_under_clud() -> bool {
-    std::env::var_os(CLUD_SESSION_ENV_VAR).is_some_and(|value| !value.is_empty())
+    crate::core::EnvKey::CludSessionId
+        .get_os()
+        .is_some_and(|value| !value.is_empty())
 }

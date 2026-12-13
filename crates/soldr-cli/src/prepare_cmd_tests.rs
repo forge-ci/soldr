@@ -250,7 +250,7 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
         "lld-link"
     );
     assert_eq!(
-        std::env::var(crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR).expect("xwin env"),
+        crate::core::EnvKey::XwinCacheDir.var().expect("xwin env"),
         xwin_dir.to_string_lossy()
     );
     assert_eq!(

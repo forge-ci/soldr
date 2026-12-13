@@ -18,6 +18,7 @@ mod generation_tests {
     use kernal_api::fs::TemporaryDirectory as TempDir;
     use running_process::broker::backend_handle::DaemonProcess;
     use running_process::broker::protocol::Endpoint;
+    use soldr_core::core::CommandEnvExt as _;
 
     use crate::daemon::backend_handle_adoption::set_generation_override;
 
@@ -86,7 +87,8 @@ mod generation_tests {
     /// an ordinary test that returns at once.
     #[test]
     fn fake_daemon_sleeper() {
-        if let Some(secs) = std::env::var(FAKE_DAEMON_SLEEP_ENV)
+        if let Some(secs) = soldr_core::core::EnvKey::SoldrTestFakeDaemonSleepSecs
+            .var()
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
         {
@@ -124,7 +126,7 @@ mod generation_tests {
                     "--test-threads=1",
                     "--quiet",
                 ])
-                .env(FAKE_DAEMON_SLEEP_ENV, "30");
+                .env_key(soldr_core::core::EnvKey::SoldrTestFakeDaemonSleepSecs, "30");
             let stdio = running_process::SpawnStdio {
                 stdin: running_process::StdioSource::Null,
                 stdout: running_process::StdioSource::Parent,

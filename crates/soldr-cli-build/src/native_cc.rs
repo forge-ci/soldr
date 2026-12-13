@@ -49,6 +49,7 @@
 //! works the same on every platform.
 
 use crate::core::SoldrError;
+use soldr_core::core::CommandEnvExt as _;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -57,13 +58,6 @@ use std::path::Path;
 /// stays on. Truthy values (`1`, `true`, `yes`, any other non-empty string)
 /// keep the default-on behaviour.
 pub const NATIVE_CACHE_ENV_VAR: &str = "SOLDR_NATIVE_CACHE";
-
-/// cc-rs honors this list to recognize wrapper-style compilers without a
-/// hardcoded match against its built-in known-wrapper set. Setting it
-/// equal to `zccache` (the basename) lets cc-rs strip the wrapper and
-/// detect the real compiler underneath — without this, cc-rs can mis-
-/// identify our wrapped `CC="zccache cc"` as the compiler itself.
-const CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR: &str = "CC_KNOWN_WRAPPER_CUSTOM";
 
 /// Basenames of compiler-cache wrappers we recognize. Used to avoid
 /// double-wrapping a `CC="<wrapper> <real-compiler>"` value that the
@@ -227,12 +221,15 @@ pub fn inject_native_cache_env(
     // existing user value — they may already have CC_KNOWN_WRAPPER_CUSTOM
     // set to a different wrapper (sccache, etc.) and we don't want to
     // clobber it.
-    if std::env::var_os(CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR).is_none() {
+    if soldr_core::core::EnvKey::CcKnownWrapperCustom
+        .get_os()
+        .is_none()
+    {
         let stem = wrapper_shim
             .file_stem()
             .and_then(OsStr::to_str)
             .unwrap_or("zccache-soldr");
-        cargo.env(CC_KNOWN_WRAPPER_CUSTOM_ENV_VAR, stem);
+        cargo.env_key(soldr_core::core::EnvKey::CcKnownWrapperCustom, stem);
     }
 
     Ok(())

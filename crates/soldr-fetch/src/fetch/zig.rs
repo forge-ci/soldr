@@ -370,7 +370,7 @@ async fn download_zig_asset_once(
 }
 
 fn zig_dir_from_env_var() -> Option<PathBuf> {
-    let value = std::env::var_os(ZIG_ENV_VAR)?;
+    let value = soldr_core::core::EnvKey::Zig.get_os()?;
     let p = PathBuf::from(value);
     if p.is_file() {
         p.parent().map(Path::to_path_buf)
@@ -640,12 +640,12 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let exe = tmp.path().join(zig_binary_filename());
         std::fs::write(&exe, b"#!/bin/sh\necho fake-zig\n").expect("write");
-        let prev = std::env::var_os(ZIG_ENV_VAR);
-        std::env::set_var(ZIG_ENV_VAR, &exe);
+        let prev = soldr_core::core::EnvKey::Zig.get_os();
+        soldr_core::core::EnvKey::Zig.set_var(&exe);
         let resolved = zig_dir_from_env_var();
         match prev {
-            Some(v) => std::env::set_var(ZIG_ENV_VAR, v),
-            None => std::env::remove_var(ZIG_ENV_VAR),
+            Some(v) => soldr_core::core::EnvKey::Zig.set_var(v),
+            None => soldr_core::core::EnvKey::Zig.remove_var(),
         }
         assert_eq!(resolved.as_deref(), exe.parent());
     }

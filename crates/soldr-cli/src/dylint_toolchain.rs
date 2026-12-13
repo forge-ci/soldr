@@ -199,7 +199,7 @@ impl DylintToolchainPlan {
         // build"). Never let the variable reach cargo-dylint, even inherited:
         // the copy then always happens after the build, independent of
         // whether the linker ran.
-        command.env_remove(DYLINT_LINK_COPY_LIBRARY_ENV_VAR);
+        command.env_remove_key(crate::core::EnvKey::DylintLinkEnableCopyLibrary);
     }
 }
 

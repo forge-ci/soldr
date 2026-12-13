@@ -44,7 +44,7 @@ pub(crate) fn clang_target(target_triple: &str) -> &'static str {
 /// The `-mmacosx-version-min` value for `target_triple`.
 pub(crate) fn deployment_target(target_triple: &str) -> String {
     let default = default_for(target_triple);
-    match std::env::var(DEPLOYMENT_TARGET_ENV_VAR) {
+    match crate::core::EnvKey::MacosxDeploymentTarget.var() {
         Ok(value) => resolve_override(&value, default),
         Err(_) => default.to_string(),
     }

@@ -241,7 +241,7 @@ pub(crate) fn render_block_message(free_bytes: u64, threshold_gib: u64) -> Strin
 pub(crate) const TEST_RECLAIM_BYTES_ENV_VAR: &str = "SOLDR_TEST_RECLAIM_BYTES";
 
 fn reclaim_bytes(volume_path: &Path) -> u64 {
-    if let Some(raw) = std::env::var_os(TEST_RECLAIM_BYTES_ENV_VAR) {
+    if let Some(raw) = crate::core::EnvKey::SoldrTestReclaimBytes.get_os() {
         return raw.to_string_lossy().trim().parse::<u64>().unwrap_or(0);
     }
     crate::gc::auto::reclaim_target_dirs_for_block(volume_path)

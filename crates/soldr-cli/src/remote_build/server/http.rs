@@ -50,7 +50,8 @@ pub(in crate::remote_build) async fn serve_with_attestation_key(
     let canonical_root = root.canonicalize()?;
     let key_path = attestation_key_file
         .or_else(|| {
-            std::env::var_os(ATTESTATION_KEY_ENV)
+            crate::core::EnvKey::SoldrRemoteAttestationKeyFile
+                .get_os()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         })

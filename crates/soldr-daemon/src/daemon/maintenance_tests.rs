@@ -4,6 +4,7 @@
 //! `#[path]` so `maintenance.rs` stays under the 1000-LOC ceiling.
 
 use super::*;
+use soldr_core::core::CommandEnvExt as _;
 
 /// Fixture directory shared between the sweep child process and the
 /// probing parent — see [`sweep_never_holds_state_db_across_filesystem_work`].
@@ -51,7 +52,10 @@ fn pressure_uses_capacity_headroom_and_preserves_custom_absolute_config() {
 // suite run treats it as a no-op case.
 #[test]
 fn sweep_fs_phase_child_holds_the_barrier() {
-    let Some(root) = std::env::var_os(FS_BARRIER_ROOT_ENV).map(PathBuf::from) else {
+    let Some(root) = soldr_core::core::EnvKey::SoldrTestSweepFixtureRoot
+        .get_os()
+        .map(PathBuf::from)
+    else {
         return;
     };
     let paths = SoldrPaths::with_root(root);
@@ -65,7 +69,10 @@ fn sweep_fs_phase_child_holds_the_barrier() {
     let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full);
     // Handed back out-of-band so the parent can assert the sweep really
     // entered its delete loop rather than no-opping past it.
-    if let Some(dir) = std::env::var_os(FS_BARRIER_DIR_ENV).map(PathBuf::from) {
+    if let Some(dir) = soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir
+        .get_os()
+        .map(PathBuf::from)
+    {
         std::fs::write(
             dir.join("sweep-outcome"),
             serde_json::to_vec(&outcome).expect("serialize sweep outcome"),
@@ -144,8 +151,11 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
     command
         .args(["--exact", SWEEP_CHILD_TEST, "--nocapture"])
-        .env(FS_BARRIER_ROOT_ENV, &root)
-        .env(FS_BARRIER_DIR_ENV, &barrier);
+        .env_key(soldr_core::core::EnvKey::SoldrTestSweepFixtureRoot, &root)
+        .env_key(
+            soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir,
+            &barrier,
+        );
     let mut child = running_process::spawn(
         &mut command,
         running_process::SpawnStdio {

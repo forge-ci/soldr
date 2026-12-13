@@ -357,24 +357,20 @@ fn shared_safety_ceiling_applies_without_an_explicit_operation_limit() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous_shared = crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.get_os();
-    let previous_explicit = std::env::var_os(TEST_EXPLICIT_CEILING_ENV_VAR);
-    unsafe {
-        crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var("123");
-        std::env::remove_var(TEST_EXPLICIT_CEILING_ENV_VAR);
-    }
+    let previous_explicit = crate::core::EnvKey::SoldrTestInstallerExplicitCeilingSecs.get_os();
+    crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var("123");
+    crate::core::EnvKey::SoldrTestInstallerExplicitCeilingSecs.remove_var();
     assert_eq!(
         InstallerWatchdogConfig::from_env(TEST_EXPLICIT_CEILING_ENV_VAR).safety_timeout,
         Duration::from_secs(123)
     );
-    unsafe {
-        match previous_shared {
-            Some(value) => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var(value),
-            None => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.remove_var(),
-        }
-        match previous_explicit {
-            Some(value) => std::env::set_var(TEST_EXPLICIT_CEILING_ENV_VAR, value),
-            None => std::env::remove_var(TEST_EXPLICIT_CEILING_ENV_VAR),
-        }
+    match previous_shared {
+        Some(value) => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.set_var(value),
+        None => crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs.remove_var(),
+    }
+    match previous_explicit {
+        Some(value) => crate::core::EnvKey::SoldrTestInstallerExplicitCeilingSecs.set_var(value),
+        None => crate::core::EnvKey::SoldrTestInstallerExplicitCeilingSecs.remove_var(),
     }
 }
 #[test]

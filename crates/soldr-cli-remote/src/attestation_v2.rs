@@ -10,6 +10,7 @@
 //! Signing credentials live outside the build workload and are scrubbed from
 //! every child environment before compilation begins.
 
+use soldr_core::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
@@ -199,7 +200,7 @@ impl AttestationSigner {
 
 /// Remove attestation signing credential env vars from build child processes.
 pub fn scrub_signing_env(command: &mut std::process::Command) {
-    command.env_remove(ATTESTATION_KEY_ENV);
+    command.env_remove_key(soldr_core::core::EnvKey::SoldrRemoteAttestationKeyFile);
 }
 
 fn current_unix_ms() -> u64 {
@@ -490,7 +491,10 @@ pub fn step_evidence_from_cargo(
 
 /// Persist per-step lint evidence when `SOLDR_LINT_STEP_REPORT_PATH` is set.
 pub fn write_step_report_if_requested(steps: &[StepEvidence]) -> io::Result<()> {
-    let Some(path) = std::env::var_os(STEP_REPORT_ENV).filter(|v| !v.is_empty()) else {
+    let Some(path) = soldr_core::core::EnvKey::SoldrLintStepReportPath
+        .get_os()
+        .filter(|v| !v.is_empty())
+    else {
         return Ok(());
     };
     let path = Path::new(&path);

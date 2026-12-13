@@ -354,9 +354,9 @@ async fn apply_maturin_build_target(
     maturin_target: &str,
     final_tool_args: &mut Vec<String>,
 ) -> Result<(), SoldrError> {
-    let explicit_maturin = std::env::var_os(MATURIN_USE_XWIN_ENV_VAR).map(|_| "set");
+    let explicit_maturin = crate::core::EnvKey::MaturinUseXwin.get_os().map(|_| "set");
     if let Some(policy) = maturin_xwin_policy(maturin_target, explicit_maturin) {
-        command.env(MATURIN_USE_XWIN_ENV_VAR, policy);
+        command.env_key(crate::core::EnvKey::MaturinUseXwin, policy);
     }
     let is_windows_host =
         crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows;
