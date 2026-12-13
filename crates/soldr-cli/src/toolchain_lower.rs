@@ -68,6 +68,42 @@ fn lower_toolchain_add(
     )))
 }
 
+/// soldr#4934: documentation components never take part in a build, so a read-only
+/// lower without one is not worth a failed job (or a writable copy of the whole
+/// toolchain, 2.4 GB per slot on the Dells). Anything else, and everything under
+/// `SOLDR_TOOLCHAIN_LOWER_STRICT`, still fails with the typed read-only error.
+const OPTIONAL_DOC_COMPONENTS: [&str; 4] = [
+    "rust-docs",
+    "rust-docs-json",
+    "rust-docs-json-preview",
+    "rustc-docs",
+];
+
+/// True (after logging which component and which lower) when `component` is a
+/// documentation component the lower toolchain `dir` lacks and the caller may
+/// skip it. A present component, a build component and strict mode are never skipped.
+fn skip_optional_component_missing_from_lower(
+    dir: &Path,
+    host: &str,
+    channel: &str,
+    component: &str,
+    strict: bool,
+) -> bool {
+    if strict
+        || !OPTIONAL_DOC_COMPONENTS.contains(&component)
+        || crate::core::scope::lower_toolchain_has_component(dir, host, component)
+    {
+        return false;
+    }
+    eprintln!(
+        "soldr: skipping optional component {component} for {channel}: the read-only toolchain lower {} \
+         does not have it, and it is not needed to build (no writable copy of the toolchain is made; \
+         set SOLDR_TOOLCHAIN_LOWER_STRICT=1 to fail instead, or add {component} to the lower image)",
+        dir.display(),
+    );
+    true
+}
+
 /// soldr#4851: make room for a writable `channel` toolchain in `home` when
 /// the one there is a link into the read-only `lower_root`.
 ///
@@ -243,6 +279,19 @@ fn rustup_component_add_at(
     let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
         !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
     });
+    if let Some(lower_dir) = &use_lower {
+        let strict = std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
+            .is_ok_and(|value| crate::core::flag_value(&value));
+        if skip_optional_component_missing_from_lower(
+            lower_dir,
+            crate::pyo3_detect::host_triple(),
+            channel,
+            component,
+            strict,
+        ) {
+            return Ok(0);
+        }
+    }
     if use_lower.is_some() {
         let host = crate::pyo3_detect::host_triple();
         if let Some(result) =
@@ -534,5 +583,42 @@ mod tests {
         assert!(!detach_lower_link(&home, channel, host, &lower, true, "x").unwrap());
         // No lower entry for the channel at all.
         assert!(!detach_lower_link(&home, "1.90.0", host, &lower, true, "x").unwrap());
+    }
+
+    /// soldr#4934: a lower without rust-docs skips it (no error, no writable copy);
+    /// build components, a present component and strict mode keep the old behaviour.
+    #[test]
+    fn a_lower_without_a_doc_component_skips_it_but_not_build_components() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let (channel, host) = ("nightly-2026-08-15", "x86_64-unknown-linux-gnu");
+        let (lower, _home, lower_dir) =
+            lower_backed_home(root.path(), &format!("{channel}-{host}"));
+        let before = listing(&lower);
+        for doc in OPTIONAL_DOC_COMPONENTS {
+            assert!(
+                skip_optional_component_missing_from_lower(&lower_dir, host, channel, doc, false),
+                "{doc}"
+            );
+            assert!(
+                !skip_optional_component_missing_from_lower(&lower_dir, host, channel, doc, true),
+                "strict keeps the typed error for {doc}"
+            );
+        }
+        for build in [
+            "clippy",
+            "rustfmt",
+            "rust-src",
+            "rustc-dev",
+            "llvm-tools-preview",
+        ] {
+            assert!(
+                !skip_optional_component_missing_from_lower(
+                    &lower_dir, host, channel, build, false
+                ),
+                "{build} is a build component"
+            );
+        }
+        // Nothing was written: no copy, no link removed.
+        assert_eq!(listing(&lower), before);
     }
 }
