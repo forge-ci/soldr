@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import random
 import re
 import subprocess
@@ -39,8 +38,9 @@ import release_completeness  # noqa: E402 -- script-relative import
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -198,7 +198,7 @@ def release_recovery_summary(repo: str, tag: str, sha: str, run_id: str) -> str:
 
 def append_summary(text: str) -> None:
     """Append to the job summary when GitHub provides one."""
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if not path:
         return
     with open(path, "a", encoding="utf-8") as handle:
@@ -207,7 +207,7 @@ def append_summary(text: str) -> None:
 
 def write_output(name: str, value: str) -> None:
     """Set a step output when GitHub provides the file."""
-    path = os.environ.get("GITHUB_OUTPUT")
+    path = _env.get(EnvKey.GITHUB_OUTPUT)
     if not path:
         return
     with open(path, "a", encoding="utf-8") as handle:
@@ -418,10 +418,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument(
-        "--repo", default=os.environ.get("GITHUB_REPOSITORY", "zackees/soldr")
+        "--repo", default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
     )
     parser.add_argument("--dist", default="dist")
-    parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    parser.add_argument("--run-id", default=_env.get(EnvKey.GITHUB_RUN_ID, ""))
     args = parser.parse_args(argv)
 
     if args.command == "write-info":

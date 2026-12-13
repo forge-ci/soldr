@@ -20,6 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from soldr import _env
+from soldr._env import EnvKey
+
 SCRIPT = Path(__file__).parents[1] / "bench" / "cook_in_docker.sh"
 
 
@@ -39,7 +42,7 @@ def find_bash() -> str | None:
     launcher, which is not a POSIX shell here.
     """
     candidates = [
-        os.environ.get("SOLDR_TEST_BASH"),
+        _env.get(EnvKey.SOLDR_TEST_BASH),
         r"C:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files\Git\usr\bin\bash.exe",
         shutil.which("bash"),
@@ -78,7 +81,7 @@ def plan_for(root: Path) -> CookPlan:
             stdout=stdout,
             stderr=stderr,
             check=False,
-            env={"SOLDR_COOK_PRINT_PLAN": "1", "PATH": os.environ.get("PATH", "")},
+            env={"SOLDR_COOK_PRINT_PLAN": "1", "PATH": _env.get(EnvKey.PATH, "")},
         )
     assert result.returncode == 0, (
         f"script failed ({result.returncode}):\n{stderr_path.read_text()}"

@@ -15,8 +15,8 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -97,7 +97,7 @@ def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:
 
 
 def main() -> int:
-    base_env = dict(os.environ)
+    base_env = _env.snapshot()
     configured = base_env.get("SOLDR_RELEASE_DRIVER", "").strip()
     candidate = configured or shutil.which("soldr", path=base_env.get("PATH"))
     if not candidate:

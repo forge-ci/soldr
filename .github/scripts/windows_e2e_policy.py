@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Sequence
@@ -46,8 +45,9 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -150,9 +150,9 @@ def _labels(event: dict) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
-    parser.add_argument("--event-path", default=os.environ.get("GITHUB_EVENT_PATH", ""))
-    parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
+    parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
+    parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
+    parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
 

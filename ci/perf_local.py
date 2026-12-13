@@ -46,8 +46,9 @@ from typing import Iterator, TypedDict
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -513,7 +514,7 @@ def container_workdir(source_root: Path, repo_root: Path) -> str:
 
 
 def tty_enabled() -> bool:
-    value = os.environ.get("SOLDR_PERF_LOCAL_TTY", "").strip().lower()
+    value = _env.get(EnvKey.SOLDR_PERF_LOCAL_TTY, "").strip().lower()
     return value in ("1", "true", "yes")
 
 

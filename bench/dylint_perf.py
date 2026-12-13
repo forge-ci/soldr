@@ -52,8 +52,8 @@ from types import ModuleType
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -132,7 +132,7 @@ class HostRunner:
         return DisplayPaths(str(self.target_dir), soldr_home, driver_dir)
 
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
+        env = _env.snapshot()
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         return run_captured(
             argv,

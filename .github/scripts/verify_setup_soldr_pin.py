@@ -12,8 +12,9 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     checked_output,
 )
 
@@ -151,9 +152,9 @@ def truthy_env(name: str) -> bool:
 def create_or_update_pin_pr(
     repo_root: Path, current_release_sha: str, errors: list[str]
 ) -> None:
-    owner_repo = os.environ["GITHUB_REPOSITORY"]
+    owner_repo = _env.require(EnvKey.GITHUB_REPOSITORY)
     owner, repo = owner_repo.split("/", 1)
-    token = os.environ["GITHUB_TOKEN"]
+    token = _env.require(EnvKey.GITHUB_TOKEN)
     run_url = github_run_url()
     branch = f"{AUTOFIX_BRANCH_PREFIX}-{current_release_sha[:12]}"
 
@@ -349,9 +350,9 @@ def issue_body(
 
 
 def github_run_url() -> str | None:
-    server_url = os.environ.get("GITHUB_SERVER_URL")
-    repository = os.environ.get("GITHUB_REPOSITORY")
-    run_id = os.environ.get("GITHUB_RUN_ID")
+    server_url = _env.get(EnvKey.GITHUB_SERVER_URL)
+    repository = _env.get(EnvKey.GITHUB_REPOSITORY)
+    run_id = _env.get(EnvKey.GITHUB_RUN_ID)
     if not (server_url and repository and run_id):
         return None
     return f"{server_url}/{repository}/actions/runs/{run_id}"

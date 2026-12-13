@@ -24,6 +24,9 @@ from unittest import mock
 
 from conftest import load_script_module
 
+from soldr import _env
+from soldr._env import EnvKey
+
 SRC = Path(__file__).parents[1] / "src" / "soldr"
 WHEEL_NAME = "demo-0.1.0-cp310-abi3-linux_x86_64.whl"
 PYPROJECT = """\
@@ -514,7 +517,7 @@ class BackendIntegrationTest(_BackendHarness):
             command[-4:], ["--profile", "dev", "--target", "x86_64-unknown-linux-gnu"]
         )
         self.assertEqual(
-            calls[0].rustc_wrapper, os.environ.get("RUSTC_WRAPPER", "soldr")
+            calls[0].rustc_wrapper, _env.get(EnvKey.RUSTC_WRAPPER, "soldr")
         )
         self.assertIsNone(
             calls[0].pyo3_python,
@@ -529,7 +532,7 @@ class BackendIntegrationTest(_BackendHarness):
     def test_maturin_default_profile_is_mirrored_when_soldr_profile_is_disabled(
         self,
     ) -> None:
-        os.environ["SOLDR_PEP517_PROFILE"] = "none"
+        _env.set_value(EnvKey.SOLDR_PEP517_PROFILE, "none")
         wheel_call = self._build("build_wheel")[0]
         self.assertEqual(wheel_call.command[-1], "--release")
         self.assertEqual(wheel_call.pyo3_python, sys.executable)

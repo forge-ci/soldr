@@ -30,7 +30,6 @@ Usage (CI):
 from __future__ import annotations
 
 import argparse
-import os
 import platform
 import subprocess
 import sys
@@ -46,8 +45,9 @@ from release_artifacts import (
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -210,7 +210,7 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
     version_json = run([str(soldr), "version", "--json"])
     problem = version_json_problem(
         version_json.stdout,
-        expected_reported_version(args.version, os.environ.get("SOLDR_VERSION_SUFFIX")),
+        expected_reported_version(args.version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)),
     )
     if problem:
         raise SmokeError(problem)

@@ -6,11 +6,13 @@ wrapper on that step must never be the reason the step fails, and must
 never swallow a failure that did happen.
 """
 
-import os
 import sys
 from pathlib import Path
 
 from conftest import load_script_module
+
+from soldr import _env
+from soldr._env import EnvKey
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -37,13 +39,13 @@ def test_a_failing_command_still_fails_the_step() -> None:
 def test_duration_is_appended_to_the_job_step_summary(tmp_path) -> None:
     module = _module()
     summary = tmp_path / "summary.md"
-    os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(summary))
     try:
         module.main(
             ["--label", "target / soldr ci-test", "--", sys.executable, "-c", "pass"]
         )
     finally:
-        del os.environ["GITHUB_STEP_SUMMARY"]
+        _env.delete(EnvKey.GITHUB_STEP_SUMMARY)
     body = summary.read_text(encoding="utf-8")
     assert "**target / soldr ci-test**" in body
     assert body.rstrip().endswith("s")
@@ -53,7 +55,7 @@ def test_summary_is_written_even_when_the_command_failed(tmp_path) -> None:
     """A slow step that then failed is exactly when the timing is worth having."""
     module = _module()
     summary = tmp_path / "summary.md"
-    os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(summary))
     try:
         code = module.main(
             [
@@ -66,7 +68,7 @@ def test_summary_is_written_even_when_the_command_failed(tmp_path) -> None:
             ]
         )
     finally:
-        del os.environ["GITHUB_STEP_SUMMARY"]
+        _env.delete(EnvKey.GITHUB_STEP_SUMMARY)
     assert code == 3
     assert "**failed step**" in summary.read_text(encoding="utf-8")
 
@@ -76,15 +78,17 @@ def test_an_unwritable_summary_never_fails_the_lane(tmp_path) -> None:
     module = _module()
     # A path whose parent does not exist -- open() raises, and the wrapper
     # is required to swallow it.
-    os.environ["GITHUB_STEP_SUMMARY"] = str(tmp_path / "missing-dir" / "summary.md")
+    _env.set_value(
+        EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "missing-dir" / "summary.md")
+    )
     try:
         assert module.main(["--label", "x", "--", sys.executable, "-c", "pass"]) == 0
     finally:
-        del os.environ["GITHUB_STEP_SUMMARY"]
+        _env.delete(EnvKey.GITHUB_STEP_SUMMARY)
 
 
 def test_absent_summary_env_is_not_an_error() -> None:
     """Runs outside Actions (a developer shell) must work unchanged."""
     module = _module()
-    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    _env.unset(EnvKey.GITHUB_STEP_SUMMARY)
     assert module.main(["--label", "x", "--", sys.executable, "-c", "pass"]) == 0

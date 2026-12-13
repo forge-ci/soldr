@@ -17,6 +17,8 @@ from types import ModuleType
 
 import pytest
 
+from soldr import _env
+from soldr._env import EnvKey
 from soldr._process import run_captured
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -549,7 +551,7 @@ def test_subprocess_push_exec_contract(tmp_path: Path) -> None:
     def run_push(argv: list[str], extra_env: dict[str, str]) -> PushRun:
         log_file = tmp_path / f"log-{len(list(tmp_path.glob('log-*')))}.jsonl"
         env = {
-            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PATH": f"{fake_bin}{os.pathsep}{_env.get(EnvKey.PATH, '')}",
             "FAKE_LOG": str(log_file),
             **extra_env,
         }

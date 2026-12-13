@@ -11,6 +11,9 @@ from pathlib import Path
 
 from conftest import load_script_module
 
+from soldr import _env
+from soldr._env import EnvKey
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 
@@ -58,9 +61,9 @@ def test_truthy_only_accepts_the_actions_spelling() -> None:
 def test_reporter_never_fails_the_lane(tmp_path) -> None:
     """A reporter that can fail the build it reports on is worse than none."""
     module = _module()
-    os.environ["COOK_RAN"] = "false"
-    os.environ["COOK_HIT"] = "false"
-    os.environ["GITHUB_STEP_SUMMARY"] = str(tmp_path / "missing" / "summary.md")
+    _env.set_value(EnvKey.COOK_RAN, "false")
+    _env.set_value(EnvKey.COOK_HIT, "false")
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "missing" / "summary.md"))
     try:
         assert module.main(["--target", "x86_64-pc-windows-gnu"]) == 0
     finally:
@@ -71,10 +74,10 @@ def test_reporter_never_fails_the_lane(tmp_path) -> None:
 def test_summary_records_the_target_and_outcome(tmp_path) -> None:
     module = _module()
     summary = tmp_path / "summary.md"
-    os.environ["COOK_RAN"] = "true"
-    os.environ["COOK_HIT"] = "false"
-    os.environ["COOK_LAYER"] = "delta"
-    os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+    _env.set_value(EnvKey.COOK_RAN, "true")
+    _env.set_value(EnvKey.COOK_HIT, "false")
+    _env.set_value(EnvKey.COOK_LAYER, "delta")
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(summary))
     try:
         module.main(["--target", "x86_64-unknown-linux-gnu"])
     finally:

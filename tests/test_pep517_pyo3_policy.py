@@ -16,6 +16,9 @@ from unittest import mock
 
 from conftest import load_script_module
 
+from soldr import _env
+from soldr._env import EnvKey
+
 
 def _load_backend() -> Any:
     path = Path(__file__).parents[1] / "src" / "soldr" / "__init__.py"
@@ -46,7 +49,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.addCleanup(lease_patcher.stop)
 
     def test_native_env_never_forces_no_python(self) -> None:
-        previous = os.environ.pop("PYO3_NO_PYTHON", None)
+        previous = _env.unset(EnvKey.PYO3_NO_PYTHON)
         try:
             with mock.patch.dict(
                 os.environ, {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"}, clear=False
@@ -54,7 +57,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 env = self.backend._prep_env()
         finally:
             if previous is not None:
-                os.environ["PYO3_NO_PYTHON"] = previous
+                _env.set_value(EnvKey.PYO3_NO_PYTHON, previous)
         self.assertNotIn("PYO3_NO_PYTHON", env)
 
     def test_local_profile_defaults_to_explicit_fast_dev(self) -> None:
@@ -456,8 +459,8 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             "",
         )
         environment = {
-            "PATH": os.environ.get("PATH", ""),
-            "PATHEXT": os.environ.get("PATHEXT", ""),
+            "PATH": _env.get(EnvKey.PATH, ""),
+            "PATHEXT": _env.get(EnvKey.PATHEXT, ""),
             "HOME": "/same/home",
             "USERPROFILE": "C:/same/home",
         }
@@ -841,14 +844,14 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         def get_requires(config_settings):
             observed["requires"] = config_settings
-            observed["requires_wrapper"] = os.environ.get("RUSTC_WRAPPER")
+            observed["requires_wrapper"] = _env.get(EnvKey.RUSTC_WRAPPER)
             return ["setuptools"]
 
         def build_wheel(wheel_directory, config_settings, metadata_directory):
             observed["wheel"] = (wheel_directory, config_settings, metadata_directory)
-            observed["wheel_wrapper"] = os.environ.get("RUSTC_WRAPPER")
-            observed["wheel_target"] = os.environ.get("CARGO_TARGET_DIR")
-            observed["wheel_profile"] = os.environ.get("SOLDR_PEP517_PROFILE")
+            observed["wheel_wrapper"] = _env.get(EnvKey.RUSTC_WRAPPER)
+            observed["wheel_target"] = _env.get(EnvKey.CARGO_TARGET_DIR)
+            observed["wheel_profile"] = _env.get(EnvKey.SOLDR_PEP517_PROFILE)
             return "demo-0.1.0-py3-none-any.whl"
 
         def build_editable(wheel_directory, config_settings, metadata_directory):
@@ -889,7 +892,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         self.backend.prepare_metadata_for_build_wheel("meta", None),
                         "demo-0.1.0.dist-info",
                     )
-                    self.assertEqual(os.environ["RUSTC_WRAPPER"], "caller")
+                    self.assertEqual(_env.require(EnvKey.RUSTC_WRAPPER), "caller")
 
         self.assertEqual(observed["requires_wrapper"], "caller")
         self.assertEqual(observed["wheel_wrapper"], "caller")
@@ -912,7 +915,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         state that perturbs the idle-watchdog tests later in this file.
         """
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ZCCACHE_STAGED_ARTIFACTS", None)
+            _env.unset(EnvKey.ZCCACHE_STAGED_ARTIFACTS)
             env = self.backend._prep_env({"profile": "dev"})
 
         self.assertEqual(env.get("ZCCACHE_STAGED_ARTIFACTS"), "off")
@@ -992,11 +995,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         delegate: Any = types.ModuleType("pep517_profile_delegate_test")
 
         def build_wheel(wheel_directory, config_settings, metadata_directory):
-            observed["wheel_profile"] = os.environ.get("SOLDR_PEP517_PROFILE")
+            observed["wheel_profile"] = _env.get(EnvKey.SOLDR_PEP517_PROFILE)
             return "demo-0.1.0-py3-none-any.whl"
 
         def build_editable(wheel_directory, config_settings, metadata_directory):
-            observed["editable_profile"] = os.environ.get("SOLDR_PEP517_PROFILE")
+            observed["editable_profile"] = _env.get(EnvKey.SOLDR_PEP517_PROFILE)
             return "demo-0.1.0-py3-none-any.whl"
 
         delegate.build_wheel = build_wheel
@@ -1016,7 +1019,9 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     self.backend.build_editable(
                         "wheel", {"editable-profile": "dev"}, None
                     )
-                    self.assertEqual(os.environ["SOLDR_PEP517_PROFILE"], "caller")
+                    self.assertEqual(
+                        _env.require(EnvKey.SOLDR_PEP517_PROFILE), "caller"
+                    )
 
         self.assertEqual(observed["wheel_profile"], "release")
         self.assertEqual(observed["editable_profile"], "dev")
@@ -1049,7 +1054,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
         self.assertEqual(resolve({env_var: "not-a-number"}), default)
 
     def _child_env(self, idle_secs: str) -> "dict[str, str]":
-        env = dict(os.environ)
+        env = _env.snapshot()
         env[self.backend._PEP517_IDLE_TIMEOUT_ENV] = idle_secs
         # These exercise the relay mechanics (decoding, watchdog, child env),
         # not the presentation layer, and assert on exact relayed bytes. Pin

@@ -33,8 +33,8 @@ from catalogue_http import (
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -889,7 +889,7 @@ def smoke_version(binary: Path, *, tool: str, version: str, target: str) -> str:
     arguments = [str(binary), "--version"]
     if tool == "cargo-dylint":
         arguments = [str(binary), "dylint", "--version"]
-    environment = os.environ.copy()
+    environment = _env.snapshot()
     if tool == "dylint-link":
         environment["RUSTUP_TOOLCHAIN"] = f"nightly-{target}"
     result = run_captured(

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import re
 import sys
 import urllib.parse
@@ -18,8 +17,9 @@ from typing import TypeAlias, cast
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -233,7 +233,7 @@ def main() -> int:
         repository=args.repository,
         release_ref=args.release_ref,
         source_dir=args.source_dir.resolve(),
-        token=os.environ.get("GH_TOKEN"),
+        token=_env.get(EnvKey.GH_TOKEN),
     )
     print(f"validated immutable npm recovery release v{version}")
     return 0

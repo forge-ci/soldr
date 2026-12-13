@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -14,8 +13,9 @@ from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     checked_output,
 )
 
@@ -134,7 +134,7 @@ def main() -> int:
         raise GateError("candidate_sha must be a full lowercase commit SHA")
     if args.ci_run_id <= 0:
         raise GateError("ci_run_id must be positive")
-    token = os.environ["GH_TOKEN"]
+    token = _env.require(EnvKey.GH_TOKEN)
     base = (
         f"https://api.github.com/repos/{args.repository}/actions/runs/{args.ci_run_id}"
     )

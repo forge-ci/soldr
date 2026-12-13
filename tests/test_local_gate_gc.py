@@ -10,6 +10,8 @@ from types import ModuleType
 import pytest
 from conftest import load_script_module
 
+from soldr import _env
+
 fcntl: ModuleType | None
 try:
     import fcntl as _fcntl
@@ -371,7 +373,7 @@ def test_prepare_host_locks_current_sandbox_and_prunes_stale_siblings(
     monkeypatch.setenv("SOLDR_LOCAL_GATE_MIN_AGE_SECS", "0")
     monkeypatch.setattr(WS, "absolute_git_dir", lambda _repo: git_dir)
 
-    saved_env = dict(os.environ)
+    saved_env = _env.snapshot()
     run = None
     try:
         run = WS.prepare_host(repo_dir)

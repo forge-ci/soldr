@@ -59,8 +59,9 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -289,7 +290,7 @@ def trial_trim(
         started = time.monotonic()
         shutil.copytree(store, copy, symlinks=True)
         copy_seconds = time.monotonic() - started
-        env = dict(os.environ)
+        env = _env.snapshot()
         env.pop("ZCCACHE_CACHE_SIZE_PERCENT", None)
         env.pop("ZCCACHE_CACHE_DIR", None)
         env["ZCCACHE_CACHE_SIZE_BYTES"] = str(cap_bytes)
@@ -329,7 +330,7 @@ def trim_store(store: pathlib.Path, soldr: pathlib.Path, cap_bytes: int) -> dict
     """
     root = store.parents[2]
     try:
-        env = dict(os.environ)
+        env = _env.snapshot()
         env.pop("ZCCACHE_CACHE_SIZE_PERCENT", None)
         env.pop("ZCCACHE_CACHE_DIR", None)
         env["ZCCACHE_CACHE_SIZE_BYTES"] = str(cap_bytes)
@@ -527,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
 
     text = render(walk, verdict, cap_bytes, trial, pruned, trim=trim)
     print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(text)

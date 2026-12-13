@@ -29,8 +29,8 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -123,7 +123,7 @@ def main() -> int:
         )
 
         invocation_log = pathlib.Path(tmp) / "reld-invocations.jsonl"
-        env = dict(os.environ)
+        env = _env.snapshot()
         env["SOLDR_LINKER"] = "reld"
         env.pop("SOLDR_RELD_BIN", None)
         # reld's own evidence that it performed the link: the route line on

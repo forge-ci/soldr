@@ -12,8 +12,9 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -137,7 +138,7 @@ def main() -> int:
 
     if not args.target.endswith("-pc-windows-msvc"):
         raise SystemExit(f"cache roundtrip only supports Windows MSVC: {args.target}")
-    if not os.environ.get("ZCCACHE_CACHE_DIR"):
+    if not _env.get(EnvKey.ZCCACHE_CACHE_DIR):
         raise SystemExit("ZCCACHE_CACHE_DIR must select the job-local cache")
 
     if args.phase == "build":

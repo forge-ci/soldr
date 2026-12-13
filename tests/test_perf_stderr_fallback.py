@@ -19,8 +19,9 @@ from conftest import load_script_module
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -42,7 +43,7 @@ def fake_soldr(tmp_path: Path, code: int, stdout: str, stderr: str) -> dict:
         encoding="utf-8",
     )
     tool.chmod(0o755)
-    env = dict(os.environ)
+    env = _env.snapshot()
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     return env
 
@@ -100,7 +101,7 @@ def fake_docker(monkeypatch, tmp_path: Path, code: int, stderr: str) -> None:
     tool = bin_dir / "docker"
     tool.write_text(f"#!/bin/sh\necho '{stderr}' >&2\nexit {code}\n", encoding="utf-8")
     tool.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{_env.require(EnvKey.PATH)}")
 
 
 def test_perf_local_buildx_failure_warns_with_stderr(monkeypatch, tmp_path, capsys):
@@ -132,7 +133,7 @@ def test_teardown_work_dir_shuts_down_each_registered_root_once(tmp_path):
         encoding="utf-8",
     )
     tool.chmod(0o755)
-    env = dict(os.environ)
+    env = _env.snapshot()
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     env["CALLS_LOG"] = str(log)
     work = tmp_path / "work"

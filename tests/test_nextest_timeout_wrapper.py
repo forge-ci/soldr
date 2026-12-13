@@ -12,8 +12,9 @@ from conftest import nextest_wrapper_argv
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -85,12 +86,12 @@ def _start_wrapper(child: str, env: dict[str, str]) -> subprocess.Popen[str]:
 
 @pytest.mark.skipif(os.name != "posix", reason="uses the Unix Nextest wrapper")
 @pytest.mark.skipif(
-    not os.environ.get("SOLDR_NEXTEST_WRAPPER_UNDER_TEST"),
+    not _env.get(EnvKey.SOLDR_NEXTEST_WRAPPER_UNDER_TEST),
     reason="requires the wrapper explicitly built by the tests lane",
 )
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_output_watchdog_allows_progress_then_stops_silent_child(stream: str) -> None:
-    env = os.environ.copy()
+    env = _env.snapshot()
     env["SOLDR_NEXTEST_OUTPUT_IDLE_SECS"] = "2"
     child = f"""
 import sys
@@ -162,7 +163,7 @@ class SignalWindowRaw(io.RawIOBase):
 sys.stdout = io.TextIOWrapper(io.BufferedWriter(SignalWindowRaw()))
 print("child output before timeout", flush=True)""",
         )
-    env = os.environ.copy()
+    env = _env.snapshot()
     env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
     env["SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS"] = "0.5"
     process = _start_wrapper(child, env)
@@ -214,7 +215,7 @@ print("direct child ready", flush=True)
 while True:
     time.sleep(0.1)
 """
-    env = os.environ.copy()
+    env = _env.snapshot()
     env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
     process = _start_wrapper(child, env)
     assert process.stdout is not None
@@ -264,7 +265,7 @@ while True:
 subprocess.Popen([sys.executable, "-c", grandchild, str(os.getpid())])
 print("direct child exiting normally", flush=True)
 """
-    env = os.environ.copy()
+    env = _env.snapshot()
     env["SOLDR_NEXTEST_DISABLE_DEBUGGER"] = "1"
     env["SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS"] = "0.5"
     process = _start_wrapper(child, env)

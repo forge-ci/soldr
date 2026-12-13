@@ -36,8 +36,8 @@ import pytest
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -191,7 +191,7 @@ def _run_install(tmp: Path, *, with_assets: bool, extra_args: list[str] | None =
     assert BASH is not None
 
     install_dir = tmp / "target-bin"
-    env = dict(os.environ)
+    env = _env.snapshot()
     env["PATH"] = f"{stub_bin}{os.pathsep}{env['PATH']}"
     env.pop("SOLDR_INSTALL_DIR", None)
 

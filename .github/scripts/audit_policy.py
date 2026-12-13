@@ -25,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -33,8 +32,9 @@ from pathlib import Path
 
 # File-backed capture (PY-003): no capture-then-wait through a pipe.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -95,7 +95,7 @@ def main(
     code = audit()
     if code == 0:
         return 0
-    event = os.environ.get("GITHUB_EVENT_NAME") or None
+    event = _env.get(EnvKey.GITHUB_EVENT_NAME) or None
     changed = None if event and event != "pull_request" else diff(args.base_ref)
     if finding_blocks(event, changed):
         return code

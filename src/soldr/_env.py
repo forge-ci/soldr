@@ -1,0 +1,93 @@
+"""Typed environment access for soldr's Python tooling (soldr#4856, forge-ci/ci.yml#647).
+
+Every read or write of the process environment, and every child environment
+handed to ``subprocess``, goes through :class:`soldr._env_keys.EnvKey`. The
+key set is generated from ``docs/env.json`` -- the same registry the Rust
+``EnvKey`` exports -- so both languages agree on spelling and ownership.
+
+This module is the reviewed adapter: it is the only place the ENV-002 ratchet
+allows raw ``os.environ`` access.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from typing import overload
+
+from soldr._env_keys import EnvKey
+
+__all__ = [
+    "EnvKey",
+    "child_env",
+    "delete",
+    "get",
+    "is_set",
+    "require",
+    "set_value",
+    "snapshot",
+    "unset",
+]
+
+
+@overload
+def get(key: EnvKey) -> str | None: ...
+
+
+@overload
+def get(key: EnvKey, default: str) -> str: ...
+
+
+@overload
+def get(key: EnvKey, default: None) -> str | None: ...
+
+
+def get(key: EnvKey, default: str | None = None) -> str | None:
+    """``os.environ.get(key, default)``."""
+    return os.environ.get(key.value, default)
+
+
+def require(key: EnvKey) -> str:
+    """``os.environ[key]``: raises ``KeyError`` when unset."""
+    return os.environ[key.value]
+
+
+def is_set(key: EnvKey) -> bool:
+    """``key in os.environ``."""
+    return key.value in os.environ
+
+
+def set_value(key: EnvKey, value: str) -> None:
+    """``os.environ[key] = value``."""
+    os.environ[key.value] = value
+
+
+def unset(key: EnvKey) -> str | None:
+    """``os.environ.pop(key, None)``: returns the removed value, if any."""
+    return os.environ.pop(key.value, None)
+
+
+def delete(key: EnvKey) -> None:
+    """``del os.environ[key]``: raises ``KeyError`` when unset."""
+    del os.environ[key.value]
+
+
+def snapshot() -> dict[str, str]:
+    """An immutable-by-convention copy of the whole process environment."""
+    return dict(os.environ)
+
+
+def child_env(
+    base: Mapping[str, str] | None = None,
+    *,
+    values: Mapping[EnvKey, str] | None = None,
+    remove: Iterable[EnvKey] = (),
+) -> dict[str, str]:
+    """A child-process environment: ``base`` (default: this process's
+    environment) with typed ``values`` set and typed ``remove`` keys dropped."""
+    env = dict(os.environ if base is None else base)
+    for key, value in (values or {}).items():
+        env[key.value] = value
+    for key in remove:
+        env.pop(key.value, None)
+    return env

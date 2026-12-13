@@ -5,10 +5,12 @@ runs inside the 41-minute host lane. It therefore has to be accurate about
 the three trees separately and incapable of failing the lane.
 """
 
-import os
 from pathlib import Path
 
 from conftest import load_script_module
+
+from soldr import _env
+from soldr._env import EnvKey
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -64,11 +66,11 @@ def test_a_missing_tree_is_labelled_rather_than_skipped(tmp_path) -> None:
 def test_summary_write_failure_never_fails_the_lane(tmp_path) -> None:
     module = _module()
     _tree(tmp_path, "target", b"x" * 10)
-    os.environ["GITHUB_STEP_SUMMARY"] = str(tmp_path / "nope" / "summary.md")
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "nope" / "summary.md"))
     try:
         assert module.main(["--target-root", str(tmp_path)]) == 0
     finally:
-        del os.environ["GITHUB_STEP_SUMMARY"]
+        _env.delete(EnvKey.GITHUB_STEP_SUMMARY)
 
 
 def test_human_units_are_readable() -> None:

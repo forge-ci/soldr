@@ -60,7 +60,6 @@ The script only handles the `push:main` and `schedule` code paths.
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 import time
@@ -77,8 +76,9 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -125,7 +125,7 @@ def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
 
 def emit_output(should_run: bool, reason: str) -> None:
     print(reason)
-    out_path = os.environ.get("GITHUB_OUTPUT")
+    out_path = _env.get(EnvKey.GITHUB_OUTPUT)
     if not out_path:
         return
     with open(out_path, "a", encoding="utf-8") as fh:

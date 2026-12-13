@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import os
 import re
 import subprocess
 import sys
@@ -24,6 +23,8 @@ from pathlib import Path
 
 import pytest
 from conftest import load_script_module
+
+from soldr import _env
 
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "soldr" / "__init__.py"
 
@@ -130,7 +131,7 @@ def test_anchor_line_carries_the_absolute_epoch(backend):
 
 
 def _relay_env(backend, tmp_path: Path, timestamps: str) -> "dict[str, str]":
-    env = dict(os.environ)
+    env = _env.snapshot()
     env[backend._PEP517_IDLE_TIMEOUT_ENV] = "5"
     env[backend._TIMESTAMP_LINES_ENV_VAR] = timestamps
     env["SOLDR_CACHE_DIR"] = str(tmp_path)

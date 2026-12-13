@@ -30,8 +30,9 @@ from typing import Protocol, cast
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -134,10 +135,10 @@ def isolated_environment(root: Path) -> MappingProxyType[str, str]:
 
     home = root / "home"
     inherited_cargo_home = Path(
-        os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
+        _env.get(EnvKey.CARGO_HOME, str(Path.home() / ".cargo"))
     ).resolve()
     inherited_cargo_bin = str(inherited_cargo_home / "bin").casefold()
-    environment = os.environ.copy()
+    environment = _env.snapshot()
     # This must inspect the *published* binary's own resolution. Scrub every
     # Soldr setting except its authentication token, every Dylint override and
     # prepared marker, and every cargo/rustup/wrapper steering variable before

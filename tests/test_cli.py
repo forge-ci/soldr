@@ -29,8 +29,9 @@ from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -56,7 +57,7 @@ def _resolve_soldr_cli() -> Path | None:
     override the Rust integration tests honour), then a repo-local build, then
     PATH.
     """
-    override = os.environ.get("SOLDR_BIN")
+    override = _env.get(EnvKey.SOLDR_BIN)
     if override and Path(override).is_file():
         return Path(override)
 

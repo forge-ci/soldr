@@ -9,8 +9,8 @@ from conftest import load_script_module
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
 
@@ -40,7 +40,7 @@ def test_allowed_cargo_reenters_source_soldr_while_bare_cargo_fails_closed(
         output_dir=tmp_path / "guard",
         platform="posix",
     )
-    environment = os.environ.copy()
+    environment = _env.snapshot()
     environment.update(
         {
             "CARGO": str(paths.allowed_cargo),
@@ -94,7 +94,7 @@ def test_nextest_runner_restores_cargo_after_cargo_overwrites_it(
     probe = tmp_path / "test-process"
     probe.write_text("#!/bin/sh\nprintf '%s\\n' \"$CARGO\"\n", encoding="utf-8")
     probe.chmod(0o755)
-    cargo_overwritten = os.environ.copy()
+    cargo_overwritten = _env.snapshot()
     # Cargo documents that it replaces an inherited CARGO value with the
     # binary performing the build before crates and test tooling run.
     cargo_overwritten["CARGO"] = str(real_cargo)
