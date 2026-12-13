@@ -1192,7 +1192,7 @@ def test_windows_wheel_packages_the_authenticode_signed_executable() -> None:
     native_builder = (
         REPO_ROOT / ".github" / "scripts" / "native_release_build.py"
     ).read_text(encoding="utf-8")
-    assert 'RUNNER_OS") == "Windows"' in native_builder
+    assert 'EnvKey.RUNNER_OS) == "Windows"' in native_builder
     assert 'f"soldr{suffix}"' in native_builder
 
     assert release.index("Authenticode-sign staged Windows binaries") < release.index(
