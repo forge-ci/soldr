@@ -622,15 +622,15 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         {
-            let _guard = EnvVarGuard::remove(WARN_COUNT_ENV_VAR);
+            let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrTestTargetWarnCount);
             assert_eq!(warn_threshold(), DEFAULT_WARN_THRESHOLD);
         }
         {
-            let _guard = EnvVarGuard::set(WARN_COUNT_ENV_VAR, " 12 ");
+            let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrTestTargetWarnCount, " 12 ");
             assert_eq!(warn_threshold(), 12, "trimmed, then parsed");
         }
         {
-            let _guard = EnvVarGuard::set(WARN_COUNT_ENV_VAR, "0");
+            let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrTestTargetWarnCount, "0");
             assert_eq!(warn_threshold(), 0);
             let threshold = warn_threshold();
             assert!(render_warning(999, threshold, false, false).is_none());
@@ -638,7 +638,7 @@ mod tests {
         // Warn, never fail: a malformed or empty threshold falls back to the
         // default rather than erroring out of `soldr ci-test`.
         for garbage in ["", "   ", "fifty", "-1", "12.5"] {
-            let _guard = EnvVarGuard::set(WARN_COUNT_ENV_VAR, garbage);
+            let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrTestTargetWarnCount, garbage);
             assert_eq!(
                 warn_threshold(),
                 DEFAULT_WARN_THRESHOLD,

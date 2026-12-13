@@ -149,9 +149,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Exercise the explicit deferred sink independently of the caller's
         // switches, which otherwise disable the tail before it sees the sink.
-        let _porcelain = crate::EnvVarGuard::remove(super::super::porcelain::PORCELAIN_ENV_VAR);
-        let _cache_states =
-            crate::EnvVarGuard::remove(super::super::cache_states::NO_CACHE_STATES_ENV_VAR);
+        let _porcelain = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrPorcelain);
+        let _cache_states = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrNoCacheStates);
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let journal = dir.path().join("compile_journal.jsonl");
         std::fs::write(

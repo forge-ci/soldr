@@ -581,7 +581,10 @@ mod tests {
         } else {
             ("/managed/bin", "/host/bin", "/other")
         };
-        let _path = crate::EnvVarGuard::set("PATH", std::env::join_paths([host, other]).unwrap());
+        let _path = crate::EnvVarGuard::set(
+            crate::core::EnvKey::Path,
+            std::env::join_paths([host, other]).unwrap(),
+        );
         let value = path_with_prepend(Path::new(managed)).unwrap();
         let entries = std::env::split_paths(&value).collect::<Vec<_>>();
         assert_eq!(entries.first(), Some(&PathBuf::from(managed)));

@@ -14,7 +14,8 @@ fn replacement_ready_marker_is_emitted_only_after_wait_success() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let marker = root.path().join("replacement-ready");
-    let _marker_env = crate::EnvVarGuard::remove(MARKER_ENV);
+    let _marker_env =
+        crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrTestKnownBadReplacementReadyFile);
 
     test_mark_replacement_ready_after_wait(Ok(())).expect("unconfigured marker is a no-op");
     assert!(
@@ -22,7 +23,10 @@ fn replacement_ready_marker_is_emitted_only_after_wait_success() {
         "a successful replacement must not create a marker without its test-only env"
     );
 
-    let _marker_env = crate::EnvVarGuard::set(MARKER_ENV, &marker);
+    let _marker_env = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrTestKnownBadReplacementReadyFile,
+        &marker,
+    );
     let error = test_mark_replacement_ready_after_wait(Err(
         "stable broker did not answer readiness".to_string(),
     ))

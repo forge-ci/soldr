@@ -807,8 +807,7 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _porcelain =
-            crate::EnvVarGuard::remove(crate::cargo_front_door::porcelain::PORCELAIN_ENV_VAR);
+        let _porcelain = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrPorcelain);
         crate::core::EnvKey::SoldrNoCacheStates.remove_var();
         assert!(enabled(), "on by default");
         crate::core::EnvKey::SoldrNoCacheStates.set_var("1");

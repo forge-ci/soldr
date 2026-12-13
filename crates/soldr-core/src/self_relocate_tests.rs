@@ -3,10 +3,7 @@
 
 use super::*;
 use kernal_api::fs::TemporaryDirectory as TempDir;
-use std::{
-    ffi::{OsStr, OsString},
-    sync::Mutex,
-};
+use std::{ffi::OsStr, sync::Mutex};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -26,28 +23,7 @@ fn executable_image_identity_accepts_copies_and_rejects_other_images() {
     ));
 }
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.previous {
-            std::env::set_var(self.key, value);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvVarGuard = crate::test_util::ScopedEnv;
 
 fn seed_runtime_dir(root: &Path, name: &str, last_used: u64) -> PathBuf {
     let dir = root.join(name);
@@ -59,8 +35,8 @@ fn seed_runtime_dir(root: &Path, name: &str, last_used: u64) -> PathBuf {
 #[test]
 fn relocation_guard_prevents_recursive_reexec_even_when_forced() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _force = EnvVarGuard::set(FORCE_RELOCATION_ENV_VAR, "1");
-    let _marker = EnvVarGuard::set(RELOCATED_EXE_ENV_VAR, "1");
+    let _force = EnvVarGuard::set(crate::core::EnvKey::SoldrTestSelfRelocateForce, "1");
+    let _marker = EnvVarGuard::set(crate::core::EnvKey::SoldrRelocatedExe, "1");
 
     let result = maybe_reexec_from_runtime(&["soldr".to_string(), "version".to_string()]).unwrap();
 

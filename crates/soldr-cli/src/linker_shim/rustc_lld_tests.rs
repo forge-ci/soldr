@@ -108,7 +108,8 @@ mod config_scan {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _home = crate::EnvVarGuard::set("CARGO_HOME", dir.join("no-cargo-home"));
+        let _home =
+            crate::EnvVarGuard::set(crate::core::EnvKey::CargoHome, dir.join("no-cargo-home"));
         let previous = std::env::current_dir().unwrap();
         std::env::set_current_dir(dir).unwrap();
         f();

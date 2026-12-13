@@ -69,6 +69,7 @@ from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes
 ADAPTERS = frozenset(
     {
         "crates/soldr-core/src/core/env.rs",
+        "crates/soldr-core/src/core/env_family.rs",
         "crates/soldr-core/src/core/env_flag.rs",
     }
 )

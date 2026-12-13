@@ -88,39 +88,7 @@ fn write_host_script(path: &Path, windows: &str, unix: &str) {
     crate::platform::fs::permissions::make_executable(path).expect("make host script executable");
 }
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        unsafe {
-            std::env::remove_var(key);
-        }
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 /// Scrub the ambient compiler-flag globals that `target_lifecycle::resolved_env`
 /// deliberately folds into a `CARGO_TARGET_*_RUSTFLAGS` / `CFLAGS_*` / `CXXFLAGS_*`
@@ -131,10 +99,15 @@ impl Drop for EnvVarGuard {
 /// process that inherits the CI lane's env, where they are not (soldr#2521 B3).
 #[must_use]
 fn scrub_flag_globals() -> Vec<EnvVarGuard> {
-    ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CFLAGS", "CXXFLAGS"]
-        .into_iter()
-        .map(EnvVarGuard::remove)
-        .collect()
+    [
+        crate::core::EnvKey::Rustflags,
+        crate::core::EnvKey::CargoEncodedRustflags,
+        crate::core::EnvKey::Cflags,
+        crate::core::EnvKey::Cxxflags,
+    ]
+    .into_iter()
+    .map(EnvVarGuard::remove)
+    .collect()
 }
 
 // soldr#1663 follow-up: one shared cwd guard at the crate root, for the
@@ -162,8 +135,9 @@ fn append_env_no_op_when_none() {
 fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
     let _lock = ENV_LOCK.lock();
     let _flag_globals = scrub_flag_globals();
-    let _mingw = EnvVarGuard::remove("MINGW_W64_GCC_ROOT");
-    let _pkg_config = EnvVarGuard::remove("PKG_CONFIG_PATH_x86_64-pc-windows-gnu");
+    let _mingw = EnvVarGuard::remove(crate::core::EnvKey::MingwW64GccRoot);
+    let _pkg_config =
+        EnvVarGuard::remove(crate::core::EnvFamily::PkgConfigPath.target("x86_64-pc-windows-gnu"));
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let github_env = tmp.path().join("github-env");
@@ -211,13 +185,20 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
 fn apply_blessed_prep_env_exports_msvc_target_env() {
     let _lock = ENV_LOCK.lock();
     let _flag_globals = scrub_flag_globals();
-    let _cc = EnvVarGuard::remove("CC_x86_64_pc_windows_msvc");
-    let _cxx = EnvVarGuard::remove("CXX_x86_64_pc_windows_msvc");
-    let _ar = EnvVarGuard::remove("AR_x86_64_pc_windows_msvc");
-    let _linker = EnvVarGuard::remove("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER");
-    let _rustflags = EnvVarGuard::remove("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS");
-    let _xwin = EnvVarGuard::remove(crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR);
-    let _path = EnvVarGuard::set("PATH", "");
+    let _cc =
+        EnvVarGuard::remove(crate::core::EnvFamily::Cc.with_segment("x86_64_pc_windows_msvc"));
+    let _cxx =
+        EnvVarGuard::remove(crate::core::EnvFamily::Cxx.with_segment("x86_64_pc_windows_msvc"));
+    let _ar =
+        EnvVarGuard::remove(crate::core::EnvFamily::Ar.with_segment("x86_64_pc_windows_msvc"));
+    let _linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("X86_64_PC_WINDOWS_MSVC"),
+    );
+    let _rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("X86_64_PC_WINDOWS_MSVC"),
+    );
+    let _xwin = EnvVarGuard::remove(crate::core::EnvKey::XwinCacheDir);
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "");
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let github_env = tmp.path().join("github-env");
@@ -335,17 +316,18 @@ fn darwin_prepare_exports_blessed_env_for_deferred_cook() {
         "#!/bin/sh\nexit 0\n",
     );
 
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
-    let _zig = EnvVarGuard::set("ZIG", &fake_zig);
-    let _sdkroot = EnvVarGuard::set("SDKROOT", &sdk);
-    let _llvm = EnvVarGuard::set("SOLDR_LLVM_DIR", &llvm_bin);
-    let _dsymutil = EnvVarGuard::set("SOLDR_DSYMUTIL", &fake_dsymutil);
-    let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    let rustup_home = fake_rustup.with_file_name("rustup-home");
+    let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, rustup_home);
+    let _zig = EnvVarGuard::set(crate::core::EnvKey::Zig, &fake_zig);
+    let _sdkroot = EnvVarGuard::set(crate::core::EnvKey::Sdkroot, &sdk);
+    let _llvm = EnvVarGuard::set(crate::core::EnvKey::SoldrLlvmDir, &llvm_bin);
+    let _dsymutil = EnvVarGuard::set(crate::core::EnvKey::SoldrDsymutil, &fake_dsymutil);
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
 
     kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
@@ -477,19 +459,25 @@ fn rustup_add_target_uses_soldr_managed_rustup_state() {
                  } >> \"$SOLDR_RUSTUP_LOG\"\n",
     );
 
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
-    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
-    let _cargo_home = EnvVarGuard::remove(crate::core::CARGO_HOME_ENV_VAR);
-    let _rustup_home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
+    let _cargo_home = EnvVarGuard::remove(crate::core::EnvKey::CargoHome);
+    let _rustup_home = EnvVarGuard::remove(crate::core::EnvKey::RustupHome);
     // soldr#4855: an installed toolchain is now found before anything is
     // fetched. Keep this host's own homes and pin out of the search: no
     // standard home, and a working directory with no pin or `.rustup` above.
-    let _home = EnvVarGuard::set("HOME", tmp.path().join("no-user-home"));
-    let _profile = EnvVarGuard::set("USERPROFILE", tmp.path().join("no-user-home"));
+    let _home = EnvVarGuard::set(crate::core::EnvKey::Home, tmp.path().join("no-user-home"));
+    let _profile = EnvVarGuard::set(
+        crate::core::EnvKey::Userprofile,
+        tmp.path().join("no-user-home"),
+    );
     let _cwd_guard = CwdGuard::enter(Path::new(std::path::MAIN_SEPARATOR_STR));
 
     // A triple that is never a CI host: the soldr#2613 host short-circuit
@@ -520,9 +508,9 @@ fn rustup_add_target_uses_soldr_managed_rustup_state() {
     let explicit_cargo = tmp.path().join("action-cargo");
     let explicit_toolchain = tmp.path().join("action-toolchain");
     {
-        let _cargo_home = EnvVarGuard::set(crate::core::CARGO_HOME_ENV_VAR, &explicit_cargo);
+        let _cargo_home = EnvVarGuard::set(crate::core::EnvKey::CargoHome, &explicit_cargo);
         let _toolchain_home =
-            EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &explicit_toolchain);
+            EnvVarGuard::set(crate::core::EnvKey::RustupHome, &explicit_toolchain);
         rustup_add_target("i686-pc-windows-gnu").expect("explicit target add");
     }
     let body = std::fs::read_to_string(&log).expect("read explicit toolchain log");
@@ -560,12 +548,15 @@ fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
     );
 
     let _cwd_guard = CwdGuard::enter(&project);
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     // soldr#3793: the fake rustup installs nothing, so keep the post-add
     // rust-std file check off the real managed home.
-    let _rh = EnvVarGuard::set("RUSTUP_HOME", fake_rustup.with_file_name("rustup-home"));
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
-    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
+    let _rh = EnvVarGuard::set(
+        crate::core::EnvKey::RustupHome,
+        fake_rustup.with_file_name("rustup-home"),
+    );
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
     rustup_add_target("x86_64-pc-windows-gnu").expect("rustup target add");
 
@@ -611,10 +602,10 @@ fn rustup_add_target_skips_spawn_when_std_libcore_already_present() {
     std::fs::write(std_dir.join("libcore-test.rlib"), b"rlib").expect("libcore");
 
     let _cwd_guard = CwdGuard::enter(&project);
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
-    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
-    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
     rustup_add_target("x86_64-pc-windows-gnu").expect("warm target must skip rustup");
     assert!(
@@ -651,10 +642,10 @@ fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
     let rustup_home = tmp.path().join("rustup-home");
 
     let _cwd_guard = CwdGuard::enter(&project);
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
-    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
-    let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, &soldr_root);
-    let _log = EnvVarGuard::set("SOLDR_RUSTUP_LOG", &log);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
     rustup_add_targets(&[
         "x86_64-pc-windows-gnu".to_string(),
@@ -730,13 +721,13 @@ fn lint_provisions_the_pin_and_all_targets_once_before_fanout() {
     );
 
     let _cwd_guard = CwdGuard::enter(&project);
-    let _rustup = EnvVarGuard::set(crate::TEST_RUSTUP_BIN_ENV_VAR, &fake_rustup);
-    let _rh = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &rustup_home);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
     let _root = EnvVarGuard::set(
-        crate::core::SOLDR_CACHE_DIR_ENV_VAR,
+        crate::core::EnvKey::SoldrCacheDir,
         tmp.path().join("soldr-root"),
     );
-    let _offline = EnvVarGuard::remove("CARGO_NET_OFFLINE");
+    let _offline = EnvVarGuard::remove(crate::core::EnvKey::CargoNetOffline);
 
     let step = |words: &[&str]| -> Vec<String> { words.iter().map(|w| (*w).to_string()).collect() };
     let steps = [
@@ -780,21 +771,21 @@ fn lint_provisions_the_pin_and_all_targets_once_before_fanout() {
 fn rustup_target_add_timeout_is_an_explicit_safety_ceiling() {
     let _lock = ENV_LOCK.lock();
     {
-        let _guard = EnvVarGuard::set(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR, "19");
+        let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupTargetAddTimeoutSecs, "19");
         assert_eq!(
             InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR).safety_timeout,
             Duration::from_secs(19)
         );
     }
     for value in ["", "0", "-1", "abc"] {
-        let _guard = EnvVarGuard::set(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR, value);
+        let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupTargetAddTimeoutSecs, value);
         assert_eq!(
             InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR).safety_timeout,
             Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS),
             "invalid override {value:?} should use default"
         );
     }
-    let _guard = EnvVarGuard::remove(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR);
+    let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrRustupTargetAddTimeoutSecs);
     assert_eq!(
         InstallerWatchdogConfig::from_env(RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR).safety_timeout,
         Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS)

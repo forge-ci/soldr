@@ -105,10 +105,14 @@ fn apply_from_project_with_config(body: &str) -> std::process::Command {
 #[test]
 fn automatic_linker_defers_to_project_target_linker() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let command = apply_from_project_with_config(&format!("[target.{TARGET}]\nlinker = \"cc\"\n"));
 
@@ -130,10 +134,14 @@ fn automatic_linker_defers_to_project_target_linker() {
 #[test]
 fn automatic_linker_defers_to_project_target_rustflags() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let command = apply_from_project_with_config(&format!(
         "[target.{TARGET}]\nrustflags = [\"-C\", \"target-cpu=native\"]\n"
@@ -148,10 +156,14 @@ fn automatic_linker_defers_to_project_target_rustflags() {
 #[test]
 fn automatic_linker_still_injects_for_an_unrelated_target_section() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let command =
         apply_from_project_with_config("[target.x86_64-pc-windows-msvc]\nlinker = \"cc\"\n");
@@ -168,10 +180,14 @@ fn automatic_linker_still_injects_for_an_unrelated_target_section() {
 #[test]
 fn explicit_linker_request_still_overrides_project_target_config() {
     let _lock = ENV_LOCK.lock();
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
-    let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _soldr_linker = EnvVarGuard::set(crate::core::EnvKey::SoldrLinker, "fast");
 
     let command = apply_from_project_with_config(&format!("[target.{TARGET}]\nlinker = \"cc\"\n"));
 
@@ -201,7 +217,7 @@ fn apply_from_project_with_cargo_toml_metadata_linker(reld_bin: &Path) -> std::p
     .expect("write Cargo.toml");
 
     let _reld_bin = EnvVarGuard::set(
-        crate::fetch::RELD_BIN_ENV_VAR,
+        crate::core::EnvKey::SoldrReldBin,
         reld_bin.to_str().expect("utf8 reld path"),
     );
 
@@ -234,10 +250,14 @@ fn apply_from_project_with_cargo_toml_metadata_linker(reld_bin: &Path) -> std::p
 #[test]
 fn cargo_toml_metadata_linker_reld_resolves_absolute_path_end_to_end() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let reld_dir = kernal_api::fs::TemporaryDirectory::new().expect("reld tempdir");
     let reld_bin = reld_dir.path().join(format!(
@@ -312,10 +332,14 @@ fn workspace_with_declared_lint(project: &Path) -> std::path::PathBuf {
 #[test]
 fn dylint_scope_resolves_through_the_declared_lint_library_config() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
@@ -353,10 +377,14 @@ fn dylint_scope_resolves_through_the_declared_lint_library_config() {
 #[test]
 fn dylint_scope_never_injects_the_automatic_linker() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
@@ -400,10 +428,14 @@ fn dylint_scope_never_injects_the_automatic_linker() {
 #[test]
 fn dylint_scope_without_any_declared_config_still_injects_nothing() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
@@ -436,10 +468,14 @@ fn dylint_scope_without_any_declared_config_still_injects_nothing() {
 #[test]
 fn dylint_scope_still_honors_an_explicit_linker_request() {
     let _lock = ENV_LOCK.lock();
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
-    let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _soldr_linker = EnvVarGuard::set(crate::core::EnvKey::SoldrLinker, "fast");
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
@@ -474,10 +510,14 @@ fn dylint_scope_still_honors_an_explicit_linker_request() {
 #[test]
 fn plain_builds_do_not_read_lint_library_configs() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::remove("SOLDR_LINKER");
-    let _build_target = EnvVarGuard::remove("CARGO_BUILD_TARGET");
-    let _parent_linker = EnvVarGuard::remove(LINKER_KEY);
-    let _parent_rustflags = EnvVarGuard::remove(RUSTFLAGS_KEY);
+    let _soldr_linker = EnvVarGuard::remove(crate::core::EnvKey::SoldrLinker);
+    let _build_target = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+    let _parent_linker = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
+    let _parent_rustflags = EnvVarGuard::remove(
+        crate::core::EnvFamily::CargoTargetRustflags.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
+    );
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));

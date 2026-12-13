@@ -496,34 +496,7 @@ mod tests {
         paths
     }
 
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(value) = &self.previous {
-                std::env::set_var(self.key, value);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
+    type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
     #[test]
     fn cargo_install_timeout_is_an_explicit_safety_ceiling() {
@@ -532,7 +505,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         {
-            let _guard = EnvVarGuard::set(CARGO_INSTALL_TIMEOUT_ENV_VAR, "11");
+            let _guard = EnvVarGuard::set(
+                crate::core::EnvKey::SoldrBuildFromSourceInstallTimeoutSecs,
+                "11",
+            );
             assert_eq!(
                 InstallerWatchdogConfig::from_env(CARGO_INSTALL_TIMEOUT_ENV_VAR).safety_timeout,
                 Duration::from_secs(11)
@@ -540,14 +516,18 @@ mod tests {
         }
 
         for value in ["0", "-1", "not-a-number"] {
-            let _guard = EnvVarGuard::set(CARGO_INSTALL_TIMEOUT_ENV_VAR, value);
+            let _guard = EnvVarGuard::set(
+                crate::core::EnvKey::SoldrBuildFromSourceInstallTimeoutSecs,
+                value,
+            );
             assert_eq!(
                 InstallerWatchdogConfig::from_env(CARGO_INSTALL_TIMEOUT_ENV_VAR).safety_timeout,
                 Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS)
             );
         }
 
-        let _guard = EnvVarGuard::remove(CARGO_INSTALL_TIMEOUT_ENV_VAR);
+        let _guard =
+            EnvVarGuard::remove(crate::core::EnvKey::SoldrBuildFromSourceInstallTimeoutSecs);
         assert_eq!(
             InstallerWatchdogConfig::from_env(CARGO_INSTALL_TIMEOUT_ENV_VAR).safety_timeout,
             Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS)

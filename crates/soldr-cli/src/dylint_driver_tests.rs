@@ -143,7 +143,7 @@ fn sample_driver_dir(paths: &SoldrPaths, plan: &DylintToolchainPlan) -> PathBuf 
 #[test]
 fn skip_is_refused_when_marker_matches_but_binary_is_absent() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
@@ -169,7 +169,7 @@ fn skip_is_refused_when_binary_exists_but_fails_the_probe() {
     // skip either -- `require_prebuilt_driver`'s `-V` probe is what
     // ultimately gates it, not file presence alone.
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
@@ -190,7 +190,7 @@ fn skip_is_refused_when_binary_exists_but_fails_the_probe() {
 #[test]
 fn skip_is_refused_when_marker_is_absent_even_if_something_is_on_disk() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
@@ -211,7 +211,7 @@ fn skip_is_refused_when_marker_is_absent_even_if_something_is_on_disk() {
 #[test]
 fn fallback_defaults_on_when_unset() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove(DYLINT_DRIVER_FALLBACK_ENV_VAR);
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintDriverFallback);
     assert!(local_driver_build_fallback_enabled());
 }
 
@@ -219,7 +219,7 @@ fn fallback_defaults_on_when_unset() {
 fn fallback_off_spellings_disable_it() {
     let _g = ENV_LOCK.lock();
     for value in ["0", "false", "no", "off", "OFF"] {
-        let _set = crate::EnvVarGuard::set(DYLINT_DRIVER_FALLBACK_ENV_VAR, value);
+        let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintDriverFallback, value);
         assert!(
             !local_driver_build_fallback_enabled(),
             "{value:?} must disable the fallback"
@@ -233,7 +233,7 @@ fn fallback_unrecognised_values_stay_on() {
     // explicit off spelling turns them off (env_flag's `is_off_value`
     // contract; see the doc comment on DYLINT_DRIVER_FALLBACK_ENV_VAR).
     let _g = ENV_LOCK.lock();
-    let _set = crate::EnvVarGuard::set(DYLINT_DRIVER_FALLBACK_ENV_VAR, "maybe");
+    let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintDriverFallback, "maybe");
     assert!(local_driver_build_fallback_enabled());
 }
 
@@ -241,7 +241,7 @@ fn fallback_unrecognised_values_stay_on() {
 fn fallback_on_spellings_stay_on() {
     let _g = ENV_LOCK.lock();
     for value in ["1", "true", "yes", "on"] {
-        let _set = crate::EnvVarGuard::set(DYLINT_DRIVER_FALLBACK_ENV_VAR, value);
+        let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintDriverFallback, value);
         assert!(
             local_driver_build_fallback_enabled(),
             "{value:?} must stay on"
@@ -256,7 +256,7 @@ fn fallback_on_spellings_stay_on() {
 #[test]
 fn strict_trust_mode_refuses_the_local_build_fallback() {
     let _g = ENV_LOCK.lock();
-    let _set = crate::EnvVarGuard::set(crate::fetch::TRUST_MODE_ENV_VAR, "strict");
+    let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTrustMode, "strict");
 
     let error = refuse_local_build_under_strict_trust()
         .expect_err("strict trust mode must refuse the local-build fallback");
@@ -271,14 +271,14 @@ fn strict_trust_mode_refuses_the_local_build_fallback() {
 #[test]
 fn permissive_trust_mode_permits_the_local_build_fallback() {
     let _g = ENV_LOCK.lock();
-    let _set = crate::EnvVarGuard::set(crate::fetch::TRUST_MODE_ENV_VAR, "permissive");
+    let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTrustMode, "permissive");
     refuse_local_build_under_strict_trust().expect("permissive mode must permit the fallback");
 }
 
 #[test]
 fn absent_trust_mode_defaults_to_permitting_the_local_build_fallback() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove(crate::fetch::TRUST_MODE_ENV_VAR);
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrTrustMode);
     refuse_local_build_under_strict_trust().expect("default trust mode must permit the fallback");
 }
 
@@ -418,14 +418,14 @@ fn linux_driver_runtime_path_puts_toolchain_then_nix_then_inherited_loader_paths
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
-    let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
+    let _rustc = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustcBin, &rustc);
     let nix_paths = vec![temp.path().join("nix-a"), temp.path().join("nix-b")];
     let inherited_paths = vec![temp.path().join("loader-a"), temp.path().join("loader-b")];
     let nix_value = std::env::join_paths(&nix_paths).expect("valid Nix loader path");
     let inherited_value =
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
-    let _nix = crate::EnvVarGuard::set("NIX_LD_LIBRARY_PATH", &nix_value);
-    let _inherited = crate::EnvVarGuard::set("LD_LIBRARY_PATH", &inherited_value);
+    let _nix = crate::EnvVarGuard::set(crate::core::EnvKey::NixLdLibraryPath, &nix_value);
+    let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
     let mut command = std::process::Command::new("dylint-driver");
 
     apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
@@ -450,12 +450,12 @@ fn linux_driver_runtime_path_ignores_an_empty_nix_loader_path() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
-    let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
+    let _rustc = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustcBin, &rustc);
     let inherited_paths = vec![temp.path().join("loader-a"), temp.path().join("loader-b")];
     let inherited_value =
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
-    let _nix = crate::EnvVarGuard::set("NIX_LD_LIBRARY_PATH", "");
-    let _inherited = crate::EnvVarGuard::set("LD_LIBRARY_PATH", &inherited_value);
+    let _nix = crate::EnvVarGuard::set(crate::core::EnvKey::NixLdLibraryPath, "");
+    let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
     let mut command = std::process::Command::new("dylint-driver");
 
     apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
@@ -479,12 +479,12 @@ fn linux_driver_runtime_path_ignores_an_unset_nix_loader_path() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let plan = sample_plan();
     let rustc = fake_rustc_for_driver_runtime(&temp);
-    let _rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &rustc);
+    let _rustc = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustcBin, &rustc);
     let inherited_paths = vec![temp.path().join("loader-a"), temp.path().join("loader-b")];
     let inherited_value =
         std::env::join_paths(&inherited_paths).expect("valid inherited loader path");
-    let _nix = crate::EnvVarGuard::remove("NIX_LD_LIBRARY_PATH");
-    let _inherited = crate::EnvVarGuard::set("LD_LIBRARY_PATH", &inherited_value);
+    let _nix = crate::EnvVarGuard::remove(crate::core::EnvKey::NixLdLibraryPath);
+    let _inherited = crate::EnvVarGuard::set(crate::core::EnvKey::LdLibraryPath, &inherited_value);
     let mut command = std::process::Command::new("dylint-driver");
 
     apply_driver_runtime_environment(&mut command, &plan).expect("configure driver environment");
@@ -594,7 +594,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
 #[test]
 fn absent_driver_probes_as_no_usable_driver() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
@@ -620,14 +620,14 @@ struct ProbeFixture {
 }
 
 fn probe_fixture(script: &str) -> ProbeFixture {
-    let unset = crate::EnvVarGuard::remove("DYLINT_DRIVER_PATH");
+    let unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
     let plan = sample_plan();
     let fake_rustc = temp.path().join("toolchain").join("bin").join("rustc");
     std::fs::create_dir_all(fake_rustc.parent().unwrap()).unwrap();
     std::fs::write(&fake_rustc, b"").unwrap();
-    let rustc = crate::EnvVarGuard::set(crate::TEST_RUSTC_BIN_ENV_VAR, &fake_rustc);
+    let rustc = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustcBin, &fake_rustc);
     let driver_dir = sample_driver_dir(&paths, &plan);
     std::fs::create_dir_all(&driver_dir).unwrap();
     let driver = driver_dir.join("dylint-driver");
@@ -649,7 +649,7 @@ fn is_windows() -> bool {
 #[test]
 fn probe_deadline_defaults_to_ten_seconds() {
     let _g = ENV_LOCK.lock();
-    let _unset = crate::EnvVarGuard::remove(DYLINT_PROBE_TIMEOUT_ENV_VAR);
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs);
     assert_eq!(probe_deadline(), std::time::Duration::from_secs(10));
 }
 
@@ -664,7 +664,7 @@ fn probe_deadline_honours_a_positive_override_and_ignores_the_rest() {
         ("soon", 10),
         ("", 10),
     ] {
-        let _set = crate::EnvVarGuard::set(DYLINT_PROBE_TIMEOUT_ENV_VAR, value);
+        let _set = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs, value);
         assert_eq!(
             probe_deadline(),
             std::time::Duration::from_secs(expected),
@@ -681,7 +681,7 @@ fn hanging_driver_probes_as_timed_out_and_stays_bounded() {
         return;
     }
     let _g = ENV_LOCK.lock();
-    let _deadline = crate::EnvVarGuard::set(DYLINT_PROBE_TIMEOUT_ENV_VAR, "1");
+    let _deadline = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
     let fixture = probe_fixture("#!/bin/sh\nsleep 60\n");
 
     let started = std::time::Instant::now();
@@ -721,7 +721,7 @@ fn slow_first_probe_is_retried_and_the_driver_is_usable() {
         return;
     }
     let _g = ENV_LOCK.lock();
-    let _deadline = crate::EnvVarGuard::set(DYLINT_PROBE_TIMEOUT_ENV_VAR, "1");
+    let _deadline = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
     let version = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
         .and_then(|spec| spec.pinned_version)
         .expect("cargo-dylint registry pin");
@@ -810,7 +810,7 @@ fn replace_installed_file_falls_back_to_remove_then_rename_when_rename_refuses()
 #[test]
 fn published_driver_nightly_passes_the_pin_check_everywhere() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _clud = crate::EnvVarGuard::set(crate::core::CLUD_SESSION_ENV_VAR, "test-session");
+    let _clud = crate::EnvVarGuard::set(crate::core::EnvKey::CludSessionId, "test-session");
     let plan = DylintToolchainPlan::identity(
         format!(
             "{}-x86_64-unknown-linux-gnu",
@@ -825,7 +825,7 @@ fn published_driver_nightly_passes_the_pin_check_everywhere() {
 #[test]
 fn unpublished_driver_pin_is_an_error_under_clud() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _clud = crate::EnvVarGuard::set(crate::core::CLUD_SESSION_ENV_VAR, "test-session");
+    let _clud = crate::EnvVarGuard::set(crate::core::EnvKey::CludSessionId, "test-session");
     let error = unpublished_driver_pin_check(&sample_plan(), "6.2.0")
         .expect_err("an unpublished pin must fail under clud")
         .to_string();
@@ -847,6 +847,6 @@ fn unpublished_driver_pin_is_an_error_under_clud() {
 #[test]
 fn unpublished_driver_pin_only_warns_outside_clud() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _clud = crate::EnvVarGuard::remove(crate::core::CLUD_SESSION_ENV_VAR);
+    let _clud = crate::EnvVarGuard::remove(crate::core::EnvKey::CludSessionId);
     unpublished_driver_pin_check(&sample_plan(), "6.2.0").expect("warning, not error");
 }

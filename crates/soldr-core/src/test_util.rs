@@ -173,6 +173,53 @@ pub fn format_leaked_daemons(daemons: &[LeakedDaemonInfo]) -> Option<String> {
 #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
 pub static TEST_PROCESS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The one panic-safe test env guard (soldr#1663, soldr#4856): sets or
+/// removes a typed name and restores the previous value on drop, unwinding
+/// included. Hold [`TEST_PROCESS_ENV_LOCK`] for the guard's whole lifetime;
+/// this type makes restoration safe, not the mutation atomic.
+///
+/// Takes an [`EnvName`](crate::core::EnvName) -- a registered `EnvKey` or a
+/// computed family name -- so test env mutation stays on the typed surface.
+#[must_use = "the variable is restored when the guard drops"]
+pub struct ScopedEnv {
+    name: crate::core::EnvName,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnv {
+    /// Set `name` to `value` until the guard drops.
+    pub fn set(name: impl Into<crate::core::EnvName>, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let name = name.into();
+        let previous = name.get_os();
+        name.set_var(value);
+        Self { name, previous }
+    }
+
+    /// Remove `name` until the guard drops.
+    pub fn remove(name: impl Into<crate::core::EnvName>) -> Self {
+        let name = name.into();
+        let previous = name.get_os();
+        name.remove_var();
+        Self { name, previous }
+    }
+
+    /// Restore `name` to `previous` on drop, without changing it now.
+    pub fn restore_on_drop(name: impl Into<crate::core::EnvName>) -> Self {
+        let name = name.into();
+        let previous = name.get_os();
+        Self { name, previous }
+    }
+}
+
+impl Drop for ScopedEnv {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => self.name.set_var(value),
+            None => self.name.remove_var(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

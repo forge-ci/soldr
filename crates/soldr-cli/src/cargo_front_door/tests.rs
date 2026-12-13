@@ -74,37 +74,14 @@ use std::path::{Path, PathBuf};
 /// they don't race under parallel `cargo test`.
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.previous {
-            std::env::set_var(self.key, value);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
+type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
 fn remove_env_vars(keys: &[&'static str]) -> Vec<EnvVarGuard> {
-    keys.iter().map(|&key| EnvVarGuard::remove(key)).collect()
+    keys.iter()
+        .map(|&key| {
+            EnvVarGuard::remove(crate::core::EnvName::parse(key).expect("registered env name"))
+        })
+        .collect()
 }
 
 fn command_env_override(
@@ -287,18 +264,18 @@ fn target_registry_memo_does_not_export_a_client_side_marker() {
 fn cargo_wait_timeout_is_disabled_when_unset_or_zero() {
     let _lock = ENV_LOCK.lock();
 
-    let _guard = EnvVarGuard::remove(CARGO_WAIT_TIMEOUT_ENV_VAR);
+    let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrCargoWaitTimeoutSecs);
     assert_eq!(cargo_wait_timeout().expect("unset timeout"), None);
     drop(_guard);
 
-    let _guard = EnvVarGuard::set(CARGO_WAIT_TIMEOUT_ENV_VAR, "0");
+    let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrCargoWaitTimeoutSecs, "0");
     assert_eq!(cargo_wait_timeout().expect("zero timeout"), None);
 }
 
 #[test]
 fn cargo_wait_timeout_accepts_positive_seconds() {
     let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::set(CARGO_WAIT_TIMEOUT_ENV_VAR, "7");
+    let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrCargoWaitTimeoutSecs, "7");
 
     assert_eq!(
         cargo_wait_timeout().expect("positive timeout"),
@@ -311,7 +288,7 @@ fn cargo_wait_timeout_rejects_invalid_values() {
     let _lock = ENV_LOCK.lock();
 
     for value in ["", "-1", "not-a-number", "18446744073709551616"] {
-        let _guard = EnvVarGuard::set(CARGO_WAIT_TIMEOUT_ENV_VAR, value);
+        let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrCargoWaitTimeoutSecs, value);
         let message = cargo_wait_timeout()
             .expect_err("invalid timeout must fail")
             .to_string();
@@ -418,7 +395,7 @@ fn timeout_error_mentions_cleanup_and_recovery() {
 #[test]
 fn cargo_timeout_retry_policy_is_compile_like_and_cache_enabled() {
     let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::remove(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR);
+    let _guard = EnvVarGuard::remove(crate::core::EnvKey::SoldrNoCargoTimeoutRetry);
 
     for verb in [
         "build", "b", "check", "c", "test", "t", "clippy", "doc", "d",
@@ -443,7 +420,7 @@ fn cargo_timeout_retry_policy_is_compile_like_and_cache_enabled() {
 #[test]
 fn cargo_timeout_retry_policy_honors_disable_env() {
     let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::set(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR, "1");
+    let _guard = EnvVarGuard::set(crate::core::EnvKey::SoldrNoCargoTimeoutRetry, "1");
 
     assert!(
         !cargo_timeout_retry_allowed(true, &[String::from("build")]),
@@ -598,10 +575,13 @@ fn child_cargo_scrubs_soldr_cache_lifecycle_controls() {
 #[test]
 fn fresh_workspace_env_guard_removes_and_restores_soldr_workspace_state() {
     let _lock = ENV_LOCK.lock();
-    let _zccache = EnvVarGuard::set(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, "/old/zccache");
-    let _target_bundle = EnvVarGuard::set(crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR, "/old/bundle");
-    let _setup = EnvVarGuard::set("SETUP_SOLDR_WORKSPACE", "/old/workspace");
-    let _cache_dir = EnvVarGuard::set("SOLDR_CACHE_DIR", "/intentional/cache");
+    let _zccache = EnvVarGuard::set(crate::core::EnvKey::ZccacheCacheDir, "/old/zccache");
+    let _target_bundle = EnvVarGuard::set(
+        crate::core::EnvKey::SoldrTargetCacheBundleDir,
+        "/old/bundle",
+    );
+    let _setup = EnvVarGuard::set(crate::core::EnvKey::SetupSoldrWorkspace, "/old/workspace");
+    let _cache_dir = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, "/intentional/cache");
 
     {
         let _guard = FreshSoldrWorkspaceEnvGuard::apply_unless_trusted(false);
@@ -634,7 +614,7 @@ fn fresh_workspace_env_guard_removes_and_restores_soldr_workspace_state() {
 #[test]
 fn trusted_workspace_env_guard_leaves_inherited_soldr_state_available() {
     let _lock = ENV_LOCK.lock();
-    let _zccache = EnvVarGuard::set(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR, "/old/zccache");
+    let _zccache = EnvVarGuard::set(crate::core::EnvKey::ZccacheCacheDir, "/old/zccache");
 
     let _guard = FreshSoldrWorkspaceEnvGuard::apply_unless_trusted(true);
 
@@ -647,7 +627,7 @@ fn trusted_workspace_env_guard_leaves_inherited_soldr_state_available() {
 #[test]
 fn child_cargo_scrubs_inherited_soldr_workspace_state() {
     let _lock = ENV_LOCK.lock();
-    let _setup = EnvVarGuard::set("SETUP_SOLDR_WORKSPACE", "/old/workspace");
+    let _setup = EnvVarGuard::set(crate::core::EnvKey::SetupSoldrWorkspace, "/old/workspace");
     let mut command = std::process::Command::new("cargo");
     command.env_key(crate::core::EnvKey::ZccacheCacheDir, "/old/zccache");
     command.env_key(
@@ -1472,7 +1452,7 @@ fn nextest_archive_linux_bootstrap_reconstructs_zig_linker_env() {
         .path()
         .join(crate::platform::executable::name::native("zig"));
     std::fs::write(&zig, b"fake zig").unwrap();
-    let _zig = EnvVarGuard::set("ZIG", &zig);
+    let _zig = EnvVarGuard::set(crate::core::EnvKey::Zig, &zig);
 
     let targets = [
         (
@@ -1536,10 +1516,13 @@ fn arm_cross_linker_preflight_rejects_missing_or_host_fallback() {
 fn build_env_cache_inputs_include_cross_toolchain_identity() {
     let _lock = ENV_LOCK.lock();
     let _linker = EnvVarGuard::set(
-        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
         "/tmp/arm-linker",
     );
-    let _cc = EnvVarGuard::set("CC_aarch64_unknown_linux_gnu", "/tmp/arm-cc");
+    let _cc = EnvVarGuard::set(
+        crate::core::EnvFamily::Cc.with_segment("aarch64_unknown_linux_gnu"),
+        "/tmp/arm-cc",
+    );
 
     let first_inputs = build_env_inputs(None);
     let first_hash = stable_hash_json(&first_inputs);
@@ -1579,11 +1562,11 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
     std::fs::create_dir_all(&llvm_bin).unwrap();
     std::fs::write(&fake_dsymutil, b"fake dsymutil").unwrap();
 
-    let _sdkroot = EnvVarGuard::set("SDKROOT", &sdk);
-    let _llvm = EnvVarGuard::set("SOLDR_LLVM_DIR", &llvm_bin);
-    let _dsymutil = EnvVarGuard::set("SOLDR_DSYMUTIL", &fake_dsymutil);
-    let _legacy_sys = EnvVarGuard::set(crate::blessed_build::USE_LEGACY_VENDORED_SYS_ENV_VAR, "1");
-    let _system_cmake = EnvVarGuard::set(crate::blessed_build::USE_SYSTEM_CMAKE_ENV_VAR, "1");
+    let _sdkroot = EnvVarGuard::set(crate::core::EnvKey::Sdkroot, &sdk);
+    let _llvm = EnvVarGuard::set(crate::core::EnvKey::SoldrLlvmDir, &llvm_bin);
+    let _dsymutil = EnvVarGuard::set(crate::core::EnvKey::SoldrDsymutil, &fake_dsymutil);
+    let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
+    let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
 
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let mut bin_dirs = Vec::new();
@@ -1638,7 +1621,7 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
 #[test]
 fn explicit_cross_linker_and_rustflags_override_soldr_fast() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
+    let _soldr_linker = EnvVarGuard::set(crate::core::EnvKey::SoldrLinker, "fast");
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
 
@@ -1682,10 +1665,10 @@ fn explicit_cross_linker_and_rustflags_override_soldr_fast() {
 fn command_target_linker_overrides_parent_environment() {
     let _lock = ENV_LOCK.lock();
     let _parent = EnvVarGuard::set(
-        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
+        crate::core::EnvFamily::CargoTargetLinker.with_segment("AARCH64_UNKNOWN_LINUX_GNU"),
         "/tmp/parent-linker",
     );
-    let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "fast");
+    let _soldr_linker = EnvVarGuard::set(crate::core::EnvKey::SoldrLinker, "fast");
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let mut command = std::process::Command::new("cargo");
@@ -1711,7 +1694,7 @@ fn command_target_linker_overrides_parent_environment() {
 #[test]
 fn known_cargo_build_target_uses_explicit_target_arg() {
     let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::remove("CARGO_BUILD_TARGET");
+    let _guard = EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
 
     assert_eq!(
         target::known_cargo_build_target(
@@ -1732,7 +1715,10 @@ fn known_cargo_build_target_uses_explicit_target_arg() {
 #[test]
 fn known_cargo_build_target_prefers_defaulted_target_then_env() {
     let _lock = ENV_LOCK.lock();
-    let _guard = EnvVarGuard::set("CARGO_BUILD_TARGET", "x86_64-unknown-linux-musl");
+    let _guard = EnvVarGuard::set(
+        crate::core::EnvKey::CargoBuildTarget,
+        "x86_64-unknown-linux-musl",
+    );
 
     assert_eq!(
         target::known_cargo_build_target(&argvec("build"), Some("x86_64-pc-windows-msvc")),
@@ -2505,12 +2491,12 @@ mod log_summary_tests;
 #[test]
 fn explicit_reld_replaces_the_blessed_msvc_lld_link_default() {
     let _lock = ENV_LOCK.lock();
-    let _soldr_linker = EnvVarGuard::set("SOLDR_LINKER", "reld");
+    let _soldr_linker = EnvVarGuard::set(crate::core::EnvKey::SoldrLinker, "reld");
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let fake = root.path().join("reld-bin").join("reld");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
     std::fs::write(&fake, "#!/bin/sh\n").unwrap();
-    let _reld = EnvVarGuard::set("SOLDR_RELD_BIN", fake.to_str().unwrap());
+    let _reld = EnvVarGuard::set(crate::core::EnvKey::SoldrReldBin, fake.to_str().unwrap());
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER";
 

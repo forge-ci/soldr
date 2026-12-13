@@ -118,9 +118,12 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _pid = crate::EnvVarGuard::remove("IN_SOLDR_PID");
-        let _role = crate::EnvVarGuard::remove("IN_SOLDR_ROLE");
-        let _wrapper = crate::EnvVarGuard::set("RUSTC_WRAPPER", std::env::current_exe().unwrap());
+        let _pid = crate::EnvVarGuard::remove(crate::core::EnvKey::InSoldrPid);
+        let _role = crate::EnvVarGuard::remove(crate::core::EnvKey::InSoldrRole);
+        let _wrapper = crate::EnvVarGuard::set(
+            crate::core::EnvKey::RustcWrapper,
+            std::env::current_exe().unwrap(),
+        );
         assert_eq!(capture(&args("rustc")), Ok(false));
         assert_eq!(capture(&args("clippy-driver")), Ok(false));
     }
@@ -130,14 +133,14 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _role = crate::EnvVarGuard::set("IN_SOLDR_ROLE", "front-door");
+        let _role = crate::EnvVarGuard::set(crate::core::EnvKey::InSoldrRole, "front-door");
         for value in [
             "garbage".to_string(),
             u32::MAX.to_string(),
             "1".to_string(),
             std::process::id().to_string(),
         ] {
-            let _pid = crate::EnvVarGuard::set("IN_SOLDR_PID", value);
+            let _pid = crate::EnvVarGuard::set(crate::core::EnvKey::InSoldrPid, value);
             assert!(capture(&args("rustc")).is_err());
         }
     }
@@ -147,7 +150,7 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _pid = crate::EnvVarGuard::set("IN_SOLDR_PID", "garbage");
+        let _pid = crate::EnvVarGuard::set(crate::core::EnvKey::InSoldrPid, "garbage");
         assert_eq!(capture(&args("/toolchain/bin/rustc")), Ok(true));
         assert_eq!(capture(&args("dylint-driver.exe")), Ok(true));
     }
@@ -157,9 +160,9 @@ mod tests {
         let _lock = crate::TEST_PROCESS_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _pid = crate::EnvVarGuard::set("IN_SOLDR_PID", "1");
-        let _role = crate::EnvVarGuard::set("IN_SOLDR_ROLE", "front-door");
-        let _edge = crate::EnvVarGuard::set("SOLDR_GLOBAL_DELEGATING", "1");
+        let _pid = crate::EnvVarGuard::set(crate::core::EnvKey::InSoldrPid, "1");
+        let _role = crate::EnvVarGuard::set(crate::core::EnvKey::InSoldrRole, "front-door");
+        let _edge = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrGlobalDelegating, "1");
         assert!(capture(&args("rustc")).is_err());
     }
 

@@ -103,7 +103,7 @@ fn prepend_path_dirs_preserves_declared_priority() {
     let llvm = tmp.path().join("llvm").join("bin");
     let inherited = tmp.path().join("inherited").join("bin");
     let inherited_path = std::env::join_paths([&inherited]).expect("inherited PATH");
-    let _path = EnvVarGuard::set("PATH", inherited_path);
+    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, inherited_path);
 
     prepend_path_dirs_to_env(&[shim.clone(), llvm.clone()]);
 
@@ -157,7 +157,7 @@ fn gc_cli_parses_summary_and_purge_modes() {
 #[test]
 fn self_relocate_gate_targets_managed_cacheable_cargo_builds() {
     let _lock = ENV_LOCK.lock();
-    let _wrapper = EnvVarGuard::remove(RUSTC_WRAPPER_OVERRIDE_ENV_VAR);
+    let _wrapper = EnvVarGuard::remove(crate::core::EnvKey::SoldrRustcWrapper);
 
     assert!(should_self_relocate_for_invocation(&[
         "soldr".into(),
@@ -203,7 +203,7 @@ fn self_relocate_gate_targets_managed_cacheable_cargo_builds() {
         "version".into(),
     ]));
 
-    let _custom = EnvVarGuard::set(RUSTC_WRAPPER_OVERRIDE_ENV_VAR, "sccache");
+    let _custom = EnvVarGuard::set(crate::core::EnvKey::SoldrRustcWrapper, "sccache");
     assert!(!should_self_relocate_for_invocation(&[
         "soldr".into(),
         "cargo".into(),

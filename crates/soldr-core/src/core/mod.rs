@@ -27,6 +27,7 @@ pub mod clud;
 pub mod cpu_topology;
 /// soldr#4200 — central typed environment-variable key registry (`EnvKey`).
 pub mod env;
+pub mod env_family;
 pub mod env_flag;
 pub mod git;
 pub mod installer_watchdog;
@@ -72,6 +73,7 @@ pub use env::{
     CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError, EnvValue, EnvValueKind,
     EnvVisibility,
 };
+pub use env_family::{cargo_target_segment, CommandTargetEnvExt, EnvFamily, EnvName, TargetEnvKey};
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,

@@ -6,11 +6,11 @@ fn library_timeout_never_switches_to_an_uncached_retry() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _retry = crate::EnvVarGuard::remove(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR);
-    let _library = crate::EnvVarGuard::set(crate::dylint_library_cache::BUILDING_LIBRARIES, "1");
+    let _retry = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrNoCargoTimeoutRetry);
+    let _library = crate::EnvVarGuard::set(crate::core::EnvKey::DylintBuildingLibraries, "1");
     let args = ["build".to_string(), "--release".to_string()];
     assert!(!cargo_timeout_retry_allowed(true, &args));
-    let _ordinary = crate::EnvVarGuard::set(crate::dylint_library_cache::BUILDING_LIBRARIES, "0");
+    let _ordinary = crate::EnvVarGuard::set(crate::core::EnvKey::DylintBuildingLibraries, "0");
     assert!(cargo_timeout_retry_allowed(true, &args));
 }
 
@@ -19,8 +19,8 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _native = crate::EnvVarGuard::set(crate::native_cc::NATIVE_CACHE_ENV_VAR, "0");
-    let _library = crate::EnvVarGuard::set(crate::dylint_library_cache::BUILDING_LIBRARIES, "1");
+    let _native = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrNativeCache, "0");
+    let _library = crate::EnvVarGuard::set(crate::core::EnvKey::DylintBuildingLibraries, "1");
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
     let target = tmp.path().join("store/toolchain");
