@@ -263,11 +263,30 @@ pub fn write_explicit_client_receipt(
     }
 }
 
+/// Columns added after the original nine-column schema, in migration order.
+const ADDED_COLUMNS: [(&str, &str); 7] = [
+    ("lock_ms", "INTEGER"),
+    ("preparation_ms", "INTEGER"),
+    ("postprocessing_ms", "INTEGER"),
+    ("repo", "TEXT"),
+    ("branch", "TEXT"),
+    ("commit_sha", "TEXT"),
+    ("outcome_kind", "TEXT"),
+];
+
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     crate::cache_lib::sqlite_open::open_wal_with_setup(
         path,
-        std::time::Duration::from_secs(2),
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         |database| {
+            // Inspect before writing. DDL takes the write lock even when it
+            // changes nothing, so running it on every open made concurrent
+            // openers queue behind each other's fsyncs; under I/O pressure that
+            // queue outlasted the busy budget (`database is locked`). A database
+            // whose schema is already current is now opened with reads only.
+            if schema_is_current(database)? {
+                return Ok(());
+            }
             database.execute_batch(
                 "CREATE TABLE IF NOT EXISTS completions (
                      worker TEXT NOT NULL, session TEXT NOT NULL,
@@ -281,31 +300,14 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
                  );
                  CREATE INDEX IF NOT EXISTS completions_started ON completions(started_ms);",
             )?;
-            // Read the columns first: an ALTER takes the write lock even when
-            // it only fails with "duplicate column name", so running all of
-            // them on every open serialized concurrent openers past the busy
-            // budget (`database is locked` under load).
-            let existing = {
-                let mut statement = database.prepare("PRAGMA table_info(completions)")?;
-                let names = statement
-                    .query_map([], |row| row.get::<_, String>(1))?
-                    .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-                names
-            };
-            for (column, ty) in [
-                ("lock_ms", "INTEGER"),
-                ("preparation_ms", "INTEGER"),
-                ("postprocessing_ms", "INTEGER"),
-                ("repo", "TEXT"),
-                ("branch", "TEXT"),
-                ("commit_sha", "TEXT"),
-                ("outcome_kind", "TEXT"),
-            ] {
+            let existing = table_columns(database)?;
+            for (column, ty) in ADDED_COLUMNS {
                 if existing.contains(column) {
                     continue;
                 }
                 let sql = format!("ALTER TABLE completions ADD COLUMN {column} {ty}");
                 if let Err(error) = database.execute(&sql, []) {
+                    // A concurrent opener may have added it since we looked.
                     if !error.to_string().contains("duplicate column name") {
                         return Err(error);
                     }
@@ -313,6 +315,32 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
             }
             Ok(())
         },
+    )
+}
+
+fn table_columns(database: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut statement = database.prepare("PRAGMA table_info(completions)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(columns)
+}
+
+/// True when the table, every added column and the index already exist.
+fn schema_is_current(database: &Connection) -> rusqlite::Result<bool> {
+    let columns = table_columns(database)?;
+    if columns.is_empty()
+        || !ADDED_COLUMNS
+            .iter()
+            .all(|(column, _)| columns.contains(*column))
+    {
+        return Ok(false);
+    }
+    database.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'index' AND name = 'completions_started')",
+        [],
+        |row| row.get(0),
     )
 }
 
