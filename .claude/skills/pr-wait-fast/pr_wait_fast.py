@@ -69,11 +69,10 @@ def fetch_checks(pr: str, repo: str | None) -> list[Check]:
         raise SystemExit(3)
     # `gh pr checks` exits 8 when checks are pending and 1 when any failed,
     # but still prints the JSON payload; only an empty payload is an error.
-    checks = [
+    return [
         Check(name=row["name"], bucket=row["bucket"], link=row["link"])
         for row in json.loads(proc.stdout or "[]")
     ]
-    return checks
 
 
 def head_sha(pr: str, repo: str | None) -> str:

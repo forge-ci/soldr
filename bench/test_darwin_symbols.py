@@ -27,7 +27,9 @@ from pathlib import Path
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # pylint: disable-next=wrong-import-position
-from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap precedes this import
+from soldr._process import (
+    run_captured,  # noqa: E402 -- source-relative bootstrap precedes this import
+)
 
 DEFAULT_TARGET = "x86_64-apple-darwin"
 
@@ -37,7 +39,9 @@ def tool(name: str) -> str:
     candidates = [override] if override else []
     llvm_dir = os.environ.get("SOLDR_LLVM_DIR")
     if llvm_dir:
-        candidates.append(str(Path(llvm_dir) / (name + (".exe" if os.name == "nt" else ""))))
+        candidates.append(
+            str(Path(llvm_dir) / (name + (".exe" if os.name == "nt" else "")))
+        )
     managed_bin = Path.home() / ".soldr" / "bin"
     executable = name + (".exe" if os.name == "nt" else "")
     candidates.extend(
@@ -54,7 +58,9 @@ def tool(name: str) -> str:
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return candidate
-    raise RuntimeError(f"{name} is required; install LLVM or set LLVM_* / SOLDR_LLVM_DIR")
+    raise RuntimeError(
+        f"{name} is required; install LLVM or set LLVM_* / SOLDR_LLVM_DIR"
+    )
 
 
 def run(command: list[str], *, cwd: Path) -> str:
@@ -95,11 +101,21 @@ def check_target(target: str) -> None:
                 path.unlink()
 
         nm = run(
-            [tool("llvm-nm"), "--defined-only", "--demangle", "--numeric-sort", str(binary)],
+            [
+                tool("llvm-nm"),
+                "--defined-only",
+                "--demangle",
+                "--numeric-sort",
+                str(binary),
+            ],
             cwd=project,
         )
         address = next(
-            (line.split()[0] for line in nm.splitlines() if "symbol_probe" in line and line[:1].isalnum()),
+            (
+                line.split()[0]
+                for line in nm.splitlines()
+                if "symbol_probe" in line and line[:1].isalnum()
+            ),
             None,
         )
         if not address:

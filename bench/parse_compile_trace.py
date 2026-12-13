@@ -68,7 +68,14 @@ def main(argv: List[str]) -> int:  # noqa: C901
         print("no records parsed", file=sys.stderr)
         return 1
 
-    timing_keys = {"inner_compile", "wire_stdout", "wire_stderr", "wire_done", "total_dispatch", "inner_compile_err"}
+    timing_keys = {
+        "inner_compile",
+        "wire_stdout",
+        "wire_stderr",
+        "wire_done",
+        "total_dispatch",
+        "inner_compile_err",
+    }
     counter_keys = {"stdout_bytes", "stderr_bytes"}
 
     total_dispatch = phase_values.get("total_dispatch", [])
@@ -79,7 +86,9 @@ def main(argv: List[str]) -> int:  # noqa: C901
     print(f"compiles         : {len(total_dispatch)}")
     print(f"total dispatch s : {total_grand_us / 1e6:.3f}")
     print()
-    print(f"{'phase':<22} {'count':>7} {'sum_ms':>10} {'p50_us':>9} {'p95_us':>9} {'p99_us':>9} {'%total':>7}")
+    print(
+        f"{'phase':<22} {'count':>7} {'sum_ms':>10} {'p50_us':>9} {'p95_us':>9} {'p99_us':>9} {'%total':>7}"
+    )
     print("-" * 80)
 
     for phase in sorted(timing_keys):
@@ -90,7 +99,7 @@ def main(argv: List[str]) -> int:  # noqa: C901
         pct = (s / total_grand_us * 100.0) if total_grand_us else 0.0
         print(
             f"{phase:<22} {len(vals):>7} "
-            f"{s/1000:>10.1f} "
+            f"{s / 1000:>10.1f} "
             f"{percentile(vals, 0.50):>9.0f} "
             f"{percentile(vals, 0.95):>9.0f} "
             f"{percentile(vals, 0.99):>9.0f} "
@@ -105,7 +114,7 @@ def main(argv: List[str]) -> int:  # noqa: C901
             continue
         s = sum(vals)
         print(
-            f"  {phase:<20} count={len(vals):>6}  total={s/1e6:>8.2f} MB  "
+            f"  {phase:<20} count={len(vals):>6}  total={s / 1e6:>8.2f} MB  "
             f"p50={percentile(vals, 0.50):>9.0f} B  "
             f"p99={percentile(vals, 0.99):>9.0f} B"
         )
