@@ -1,0 +1,100 @@
+use super::*;
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn an_archive_survives_the_home_deleting_its_copy() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), DEFAULT_MAX_BYTES);
+    let bytes = b"archive".repeat(100);
+    let sha = hex(&bytes);
+    let source = file(tmp.path(), "source", &bytes);
+    let seed = tmp.path().join("home/downloads").join(&sha);
+
+    assert_eq!(
+        store.restore(&sha, &seed).unwrap(),
+        None,
+        "empty store misses"
+    );
+    store.insert(&sha, &source).unwrap();
+    assert_eq!(
+        store.restore(&sha, &seed).unwrap(),
+        Some(bytes.len() as u64)
+    );
+    assert_eq!(std::fs::read(&seed).unwrap(), bytes);
+
+    // rustup deletes the seed; the store still has the archive.
+    std::fs::remove_file(&seed).unwrap();
+    assert_eq!(
+        store.restore(&sha, &seed).unwrap(),
+        Some(bytes.len() as u64)
+    );
+    assert_eq!(std::fs::read(&seed).unwrap(), bytes);
+}
+
+#[test]
+fn an_entry_that_no_longer_matches_its_name_is_deleted_and_misses() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), DEFAULT_MAX_BYTES);
+    let sha = hex(b"good");
+    store
+        .insert(&sha, &file(tmp.path(), "source", b"good"))
+        .unwrap();
+    std::fs::write(store.archive_path(&sha), b"rotted").unwrap();
+
+    let seed = tmp.path().join("seed");
+    assert_eq!(store.restore(&sha, &seed).unwrap(), None);
+    assert!(!seed.exists());
+    assert!(!store.archive_path(&sha).exists());
+}
+
+#[test]
+fn eviction_removes_the_oldest_archives_down_to_the_bound() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), 250);
+    let mut names = Vec::new();
+    for index in 0u8..4 {
+        let bytes = vec![index; 100];
+        let sha = hex(&bytes);
+        store
+            .insert(&sha, &file(tmp.path(), "source", &bytes))
+            .unwrap();
+        names.push(sha);
+        // Distinct modification times on coarse-grained filesystems.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(store.evict(), 200);
+    let kept: Vec<bool> = names
+        .iter()
+        .map(|sha| store.archive_path(sha).exists())
+        .collect();
+    assert_eq!(kept, [false, false, true, true]);
+    assert_eq!(store.evict(), 0);
+}
+
+#[test]
+fn only_immutable_channel_manifests_are_kept() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), DEFAULT_MAX_BYTES);
+    assert_eq!(store.manifest("nightly-2026-08-15"), None);
+    store.save_manifest("nightly-2026-08-15", "dated").unwrap();
+    store.save_manifest("1.90.0", "version").unwrap();
+    store.save_manifest("nightly", "moving").unwrap();
+    assert_eq!(
+        store.manifest("nightly-2026-08-15").as_deref(),
+        Some("dated")
+    );
+    assert_eq!(store.manifest("1.90.0").as_deref(), Some("version"));
+    assert_eq!(store.manifest("nightly"), None);
+}

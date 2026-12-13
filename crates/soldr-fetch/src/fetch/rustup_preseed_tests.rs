@@ -145,7 +145,74 @@ fn request() -> PlanRequest {
 }
 
 fn run(server: &DistServer, home: &Path) -> Result<PreseedReport, SoldrError> {
-    preseed_request_blocking(request(), Some(server.root.clone()), home.to_path_buf())
+    preseed_request_blocking(
+        request(),
+        Some(server.root.clone()),
+        home.to_path_buf(),
+        None,
+    )
+}
+
+fn run_with_store(root: &str, home: &Path, store: &ArchiveStore) -> PreseedReport {
+    preseed_request_blocking(
+        request(),
+        Some(root.to_string()),
+        home.to_path_buf(),
+        Some(store.clone()),
+    )
+    .unwrap()
+}
+
+/// soldr#4854: with a warm store, an install into a fresh home requests no
+/// archive; the store survives the home's seeds being deleted; and with the
+/// dist server unreachable the seeds are still restored, from the kept
+/// manifest and archives.
+#[test]
+fn a_warm_store_seeds_a_fresh_home_without_requesting_an_archive() {
+    let fixture = fixture(None);
+    let server = DistServer::start(fixture.files.clone());
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), u64::MAX);
+    let archives = [
+        format!("/dist/2026-08-15/rustc-nightly-{HOST}.tar.xz"),
+        format!("/dist/2026-08-15/rust-std-nightly-{HOST}.tar.xz"),
+    ];
+    let archive_hits =
+        |server: &DistServer| -> usize { archives.iter().map(|path| server.hits(path)).sum() };
+
+    let first = tmp.path().join("home-1");
+    let cold = run_with_store(&server.root, &first, &store);
+    assert_eq!((cold.seeded, cold.from_store), (2, 0));
+    assert_eq!(archive_hits(&server), 2);
+    // rustup empties downloads/ after its install.
+    std::fs::remove_dir_all(first.join("downloads")).unwrap();
+
+    let second = tmp.path().join("home-2");
+    let warm = run_with_store(&server.root, &second, &store);
+    assert_eq!((warm.seeded, warm.from_store, warm.failed.len()), (0, 2, 0));
+    assert_eq!(
+        archive_hits(&server),
+        2,
+        "no archive request with a warm store"
+    );
+    for bytes in [&fixture.rustc, &fixture.std_lib] {
+        assert_eq!(
+            &std::fs::read(seed_path(&second, &sha256_hex(bytes))).unwrap(),
+            bytes
+        );
+    }
+
+    // Nothing listens here: the manifest and both archives come from the store.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let third = tmp.path().join("home-3");
+    let offline = run_with_store(&dead, &third, &store);
+    assert_eq!(
+        (offline.seeded, offline.from_store, offline.failed.len()),
+        (0, 2, 0)
+    );
+    assert!(seed_path(&third, &sha256_hex(&fixture.rustc)).is_file());
 }
 
 /// The whole plan is in `downloads/`, under the names rustup looks for and
