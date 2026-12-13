@@ -13,6 +13,10 @@ use std::time::UNIX_EPOCH;
 
 pub(crate) const LINK_MODE_HARDLINK: &str = "hardlink";
 pub(crate) const LINK_MODE_COPY: &str = "copy";
+/// A copy-on-write clone (FICLONE, clonefile): its own inode and no second
+/// copy of the data on disk, for source and target on one filesystem but not
+/// one mount (a bind mount, an overlay), where a hardlink fails with EXDEV.
+pub(crate) const LINK_MODE_REFLINK: &str = "reflink";
 pub(crate) const LINK_MODE_HARDLINK_OR_COPY: &str = "hardlink-or-copy";
 /// Reported for position-dependent sources (#1908), which get a
 /// `#!/bin/sh` trampoline rather than a hardlink. Distinct from the others
@@ -144,7 +148,48 @@ fn materialize_trampoline(source: &Path, target: &Path) -> Result<MaterializeRes
     })
 }
 
-/// Install `target` as a hardlink to `source`, falling back to a copy.
+/// The three ways to put `source`'s bytes at `tmp`, cheapest first. A trait so
+/// the order and the fallbacks are testable without a filesystem that has the
+/// capabilities (gh-runner#1235).
+pub(crate) trait LinkOps {
+    fn hard_link(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
+    fn reflink(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
+    fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
+}
+
+pub(crate) struct StdLinkOps;
+
+impl LinkOps for StdLinkOps {
+    fn hard_link(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(source, tmp)
+    }
+    fn reflink(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+        crate::platform::fs::reflink::reflink_file(source, tmp)
+    }
+    fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+        std::fs::copy(source, tmp).map(|_| ())
+    }
+}
+
+/// Hardlink when the filesystem allows it, else a reflink, else a byte copy.
+/// A failed reflink may leave a partial `tmp`; it is removed before the copy.
+pub(crate) fn place_file(
+    ops: &dyn LinkOps,
+    source: &Path,
+    tmp: &Path,
+) -> Result<&'static str, SoldrError> {
+    if ops.hard_link(source, tmp).is_ok() {
+        return Ok(LINK_MODE_HARDLINK);
+    }
+    if ops.reflink(source, tmp).is_ok() {
+        return Ok(LINK_MODE_REFLINK);
+    }
+    let _ = std::fs::remove_file(tmp);
+    ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    Ok(LINK_MODE_COPY)
+}
+
+/// Install `target` as a hardlink to `source`, falling back to a reflink, then a copy.
 /// Returns `created=false` when the existing target already has identical
 /// bytes.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
@@ -205,13 +250,7 @@ pub(crate) fn materialize_executable(
 
     let tmp = tmp_path_for(target);
     let _ = std::fs::remove_file(&tmp);
-    let link_mode = match std::fs::hard_link(source, &tmp) {
-        Ok(()) => LINK_MODE_HARDLINK,
-        Err(_) => {
-            std::fs::copy(source, &tmp).map_err(SoldrError::Io)?;
-            LINK_MODE_COPY
-        }
-    };
+    let link_mode = place_file(&StdLinkOps, source, &tmp)?;
 
     let source_meta = std::fs::metadata(source).map_err(SoldrError::Io)?;
     // The platform applies publish permissions: fixed 0o755 where exec
@@ -219,7 +258,7 @@ pub(crate) fn materialize_executable(
     crate::platform::fs::permissions::make_executable_from(&tmp, &source_meta.permissions())
         .map_err(SoldrError::Io)?;
 
-    if link_mode == LINK_MODE_COPY {
+    if link_mode != LINK_MODE_HARDLINK {
         if let Ok(mtime) = source_meta.modified() {
             std::fs::File::options()
                 .write(true)
