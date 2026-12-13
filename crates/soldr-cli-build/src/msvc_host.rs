@@ -625,7 +625,7 @@ fn linker_is_rust_lld(linker: &str) -> bool {
 /// Returns `true` if `SOLDR_MSVC_DISCOVERY` is set to `off`, `0`, or
 /// `false`. Anything else (including missing) keeps discovery on.
 pub fn opted_out() -> bool {
-    match soldr_core::core::EnvKey::SoldrMsvcDiscovery.var() {
+    match std::env::var("SOLDR_MSVC_DISCOVERY") {
         Ok(v) => crate::core::is_off_value(&v),
         Err(_) => false,
     }
@@ -637,8 +637,7 @@ pub fn opted_out() -> bool {
 /// link.exe, or vice versa) still triggers discovery so we end up in
 /// a consistent state.
 pub fn already_in_msvc_env() -> bool {
-    let lib_set = soldr_core::core::EnvKey::Lib
-        .get_os()
+    let lib_set = std::env::var_os("LIB")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     let link_on_path = which_on_path("link.exe").is_some();
@@ -649,7 +648,7 @@ pub fn already_in_msvc_env() -> bool {
 /// the first match, or `None`. Kept dep-free (no `which` crate)
 /// because we only need bare-name lookup with `.is_file()`.
 pub fn which_on_path(name: &str) -> Option<PathBuf> {
-    let path = soldr_core::core::EnvKey::Path.get_os()?;
+    let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         let candidate = dir.join(name);
         if candidate.is_file() {
@@ -683,7 +682,7 @@ pub fn discover_msvc_layout() -> Result<MsvcHostLayout, MsvcDetectionError> {
 /// [`SOLDR_VSWHERE_ENV_VAR`] for overrides; otherwise points at the
 /// canonical install path that ships with every VS 2017+ installer.
 pub fn vswhere_path() -> PathBuf {
-    if let Some(p) = soldr_core::core::EnvKey::SoldrVswhere.get_os() {
+    if let Some(p) = std::env::var_os("SOLDR_VSWHERE") {
         return PathBuf::from(p);
     }
     let pf86 = std::env::var_os("ProgramFiles(x86)")
@@ -740,7 +739,7 @@ fn read_vc_tools_version(install: &Path) -> Result<String, MsvcDetectionError> {
 }
 
 fn probe_windows_sdk() -> Result<(PathBuf, String), MsvcDetectionError> {
-    if let Some(root_override) = soldr_core::core::EnvKey::SoldrWindowsSdkRoot.get_os() {
+    if let Some(root_override) = std::env::var_os("SOLDR_WINDOWS_SDK_ROOT") {
         let root = PathBuf::from(root_override);
         let version = pick_highest_sdk_version(&root)?;
         return Ok((root, version));
@@ -792,17 +791,17 @@ pub fn pick_highest_sdk_version(root: &Path) -> Result<String, MsvcDetectionErro
 }
 
 fn apply_to_process(env: &MsvcHostEnv) {
-    soldr_core::core::EnvKey::Lib.set_var(&env.lib);
-    soldr_core::core::EnvKey::Include.set_var(&env.include);
-    soldr_core::core::EnvKey::Libpath.set_var(&env.libpath);
-    let existing = soldr_core::core::EnvKey::Path.get_os().unwrap_or_default();
+    std::env::set_var("LIB", &env.lib);
+    std::env::set_var("INCLUDE", &env.include);
+    std::env::set_var("LIBPATH", &env.libpath);
+    let existing = std::env::var_os("PATH").unwrap_or_default();
     let mut new_path = std::ffi::OsString::new();
     new_path.push(&env.path_prepend);
     if !env.path_prepend.ends_with(';') {
         new_path.push(";");
     }
     new_path.push(&existing);
-    soldr_core::core::EnvKey::Path.set_var(new_path);
+    std::env::set_var("PATH", new_path);
 }
 
 #[cfg(test)]

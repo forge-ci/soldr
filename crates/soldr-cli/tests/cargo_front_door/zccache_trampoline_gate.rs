@@ -66,10 +66,7 @@ impl EntryEnv {
                 soldr_cli::core::EnvKey::ZccacheCacheDir,
                 self.cache_dir.path(),
             )
-            .env_key(
-                soldr_cli::core::EnvKey::ZccacheDaemonNamespace,
-                &self.namespace,
-            )
+            .env("ZCCACHE_DAEMON_NAMESPACE", &self.namespace)
             .env_remove_key(soldr_cli::core::EnvKey::ForgeNodeCache);
         command
     }

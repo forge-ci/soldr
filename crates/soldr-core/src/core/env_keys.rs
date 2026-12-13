@@ -421,7 +421,6 @@ env_keys! {
     SoldrTestToolExitCode = "SOLDR_TEST_TOOL_EXIT_CODE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_TOOL_EXIT_CODE` (tests and child plumbing).";
     SoldrTestToolHang = "SOLDR_TEST_TOOL_HANG": String, owned, internal, "Soldr internal variable `SOLDR_TEST_TOOL_HANG` (tests and child plumbing).";
     SoldrTestWorkspaceRoot = "SOLDR_TEST_WORKSPACE_ROOT": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_WORKSPACE_ROOT` (tests and child plumbing).";
-    SoldrTestZccacheBin = "SOLDR_TEST_ZCCACHE_BIN": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_ZCCACHE_BIN` (tests and child plumbing).";
     SoldrTestZccacheScanRoot = "SOLDR_TEST_ZCCACHE_SCAN_ROOT": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_ZCCACHE_SCAN_ROOT` (tests and child plumbing).";
     SoldrTestZthreadsAttemptMarker = "SOLDR_TEST_ZTHREADS_ATTEMPT_MARKER": String, owned, internal, "Soldr internal variable `SOLDR_TEST_ZTHREADS_ATTEMPT_MARKER` (tests and child plumbing).";
     SoldrTestZthreadsRetryFail = "SOLDR_TEST_ZTHREADS_RETRY_FAIL": String, owned, internal, "Soldr internal variable `SOLDR_TEST_ZTHREADS_RETRY_FAIL` (tests and child plumbing).";
@@ -481,7 +480,6 @@ env_keys! {
     ZccacheCacheDir = "ZCCACHE_CACHE_DIR": Path, owned, public, "Cache directory used by the embedded zccache service.";
     ZccacheCacheSizeBytes = "ZCCACHE_CACHE_SIZE_BYTES": Int, owned, public, "Maximum embedded zccache disk cache size in bytes.";
     ZccacheCacheSizePercent = "ZCCACHE_CACHE_SIZE_PERCENT": Int, owned, public, "Maximum embedded zccache disk cache size as filesystem percent.";
-    ZccacheDaemonNamespace = "ZCCACHE_DAEMON_NAMESPACE": String, owned, internal, "Soldr internal variable `ZCCACHE_DAEMON_NAMESPACE` (tests and child plumbing).";
     ZccacheDisable = "ZCCACHE_DISABLE": Bool = "0", owned, public, "Kill-switch disabling the embedded zccache compilation cache.";
     ZccacheDylintCacheInputHash = "ZCCACHE_DYLINT_CACHE_INPUT_HASH": String, owned, internal, "Soldr configuration variable `ZCCACHE_DYLINT_CACHE_INPUT_HASH`.";
     ZccacheFrontendJobs = "ZCCACHE_FRONTEND_JOBS": Int, owned, public, "Parallel rustc frontend width the daemon may add to nightly compiles (soldr#4778); soldr seeds min(physical cores, 8), 1 disables.";

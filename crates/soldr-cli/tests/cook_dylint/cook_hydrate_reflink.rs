@@ -56,7 +56,7 @@ fn write_cooked_dep_fixture(repo: &Path, vendor: &Path) {
         count += 1;
         std::fs::write(&marker, count.to_string()).expect("write marker");
     }
-    let out = soldr_cli::core::EnvKey::OutDir.var().expect("OUT_DIR");
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     std::fs::write(
         std::path::Path::new(&out).join("gen.rs"),
         "pub const COOKED_VAL: u32 = 99;\n",

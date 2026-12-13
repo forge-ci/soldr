@@ -231,9 +231,7 @@ pub(crate) fn run_observed_inheriting_stdio(
     let argv = render_argv(command);
     // `with_observer_and_command` consumes the Command; the config's own
     // command field is ignored in favor of the override.
-    let grouped = crate::core::EnvKey::SoldrInternalInheritProcessGroup
-        .get_os()
-        .is_none();
+    let grouped = std::env::var_os("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP").is_none();
     let _signals = super::prepare_cargo_child(command)?;
     let owned = std::mem::replace(command, Command::new("soldr-debug-trace-consumed"));
     let config = ProcessConfig {

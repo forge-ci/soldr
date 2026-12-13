@@ -130,6 +130,35 @@ fn barrier_of(text: &str) -> Barrier {
 /// segment so `USE_LEGACY_XWIN_ENV_VAR` and
 /// `crate::blessed_build::USE_LEGACY_XWIN_ENV_VAR` compare equal —
 /// missing that is precisely how the original overlap stayed hidden.
+/// Env name for a typed `EnvKey::<Symbol>` reference, so typed mutations
+/// (`EnvKey::X.set_var(..)`, `Guard::set(EnvKey::X, ..)`) are tracked under
+/// the same name as their raw spellings (soldr#4856).
+fn typed_env_name(symbol: &str) -> Option<&'static str> {
+    soldr_cli::core::EnvKey::ALL
+        .iter()
+        .find(|key| key.symbol() == symbol)
+        .map(|key| key.name())
+}
+
+/// `EnvKey::X.set_var(..)` / `EnvKey::X.remove_var()`: the key precedes the
+/// method, so take the symbol just before the `.`.
+fn typed_method_receiver(before: &str) -> Option<&'static str> {
+    let receiver = before.trim_end().strip_suffix('.')?.trim_end();
+    let symbol: String = receiver
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    receiver
+        .strip_suffix(symbol.as_str())?
+        .ends_with("EnvKey::")
+        .then(|| typed_env_name(&symbol))
+        .flatten()
+}
+
 fn mutated_vars(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     // `.set("NAME", ..)` catches guard helpers whose own `set_var(key, ..)`
@@ -138,6 +167,18 @@ fn mutated_vars(text: &str) -> Vec<String> {
     for marker in ["set_var(", "remove_var(", ".set("] {
         let mut rest = text;
         while let Some(idx) = rest.find(marker) {
+            if marker != ".set(" {
+                if let Some(name) = typed_method_receiver(&rest[..idx]) {
+                    found.push(name.to_string());
+                    rest = &rest[idx + marker.len()..];
+                    continue;
+                }
+                if rest[..idx].trim_end().ends_with('.') {
+                    // Some other receiver's method, not a process env write.
+                    rest = &rest[idx + marker.len()..];
+                    continue;
+                }
+            }
             rest = &rest[idx + marker.len()..];
             let arg: String = rest
                 .chars()
@@ -147,7 +188,8 @@ fn mutated_vars(text: &str) -> Vec<String> {
                 .trim_matches('"')
                 .trim_start_matches('&')
                 .to_string();
-            let name = arg.rsplit("::").next().unwrap_or(&arg).to_string();
+            let tail = arg.rsplit("::").next().unwrap_or(&arg);
+            let name = typed_env_name(tail).map_or_else(|| tail.to_string(), str::to_string);
             let looks_like_a_name = !name.is_empty()
                 && name
                     .chars()

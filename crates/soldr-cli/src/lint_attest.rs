@@ -355,7 +355,7 @@ fn resolve_destination(path: &Path) -> Result<PathBuf, SoldrError> {
 }
 
 fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
-    let home = match crate::core::EnvKey::SoldrHome.get_os() {
+    let home = match std::env::var_os("SOLDR_HOME") {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => SoldrPaths::new()?.root,
     };
@@ -460,13 +460,10 @@ async fn run_at(cwd: &Path, cache: bool, trust: bool) -> Result<i32, SoldrError>
 
 fn offline_child(command: &mut Command) {
     command
-        .env_key(crate::core::EnvKey::CargoNetOffline, "true")
-        .env_key(crate::core::EnvKey::SoldrAttestOffline, "1")
-        .env_key(crate::core::EnvKey::SoldrNoAutoComponent, "1")
-        .env_key(
-            crate::core::EnvKey::RustupDistServer,
-            "file:///soldr-offline",
-        )
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("SOLDR_ATTEST_OFFLINE", "1")
+        .env("SOLDR_NO_AUTO_COMPONENT", "1")
+        .env("RUSTUP_DIST_SERVER", "file:///soldr-offline")
         .env_key(
             crate::core::EnvKey::RustupUpdateRoot,
             "file:///soldr-offline",

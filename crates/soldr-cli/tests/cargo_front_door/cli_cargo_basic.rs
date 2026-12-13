@@ -1205,7 +1205,7 @@ fn cargo_build_warns_in_yellow_when_git_autocrlf_is_true() {
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestZccacheBin, &zccache)
+        .env("SOLDR_TEST_ZCCACHE_BIN", &zccache)
         .env_key(
             soldr_cli::core::EnvKey::SoldrTestFreeDiskBytes,
             "100000000000",

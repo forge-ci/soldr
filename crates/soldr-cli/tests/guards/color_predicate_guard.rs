@@ -117,7 +117,15 @@ fn no_color_is_read_in_exactly_one_file() {
         };
         // Only a real read spells this. Doc prose saying "`NO_COLOR` is
         // honored" does not, which is why the substring includes the call.
-        for marker in ["var_os(\"NO_COLOR\")", "var(\"NO_COLOR\")"] {
+        // The typed spellings (soldr#4856) read the same variable.
+        for marker in [
+            "var_os(\"NO_COLOR\")",
+            "var(\"NO_COLOR\")",
+            "EnvKey::NoColor.get_os()",
+            "EnvKey::NoColor.var()",
+            "EnvKey::NoColor.get",
+            "EnvKey::NoColor.flag()",
+        ] {
             if body.contains(marker) {
                 offenders.push(format!("{relative}: {marker}"));
             }
