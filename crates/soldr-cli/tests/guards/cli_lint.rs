@@ -526,15 +526,15 @@ fn run_porcelain_lint(
         .args(["--no-cache", "lint", "rust"])
         .args(extra)
         .current_dir(&workspace)
-        .env_remove("CI")
+        .env_remove_key(soldr_cli::core::EnvKey::Ci)
         // The fixture runs outside CI mode, where a build volume under 5 GiB
         // free blocks the build; a runner's small workspace pool must not
         // decide what a lint-output test sees.
-        .env("SOLDR_TARGET_BLOCK_FREE_GB", "0")
-        .env("SOLDR_PORCELAIN", "1")
-        .env("SOLDR_CACHE_DIR", root.join("cache"))
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env("SOLDR_TEST_CARGO_BIN", &cargo)
+        .env_key(soldr_cli::core::EnvKey::SoldrTargetBlockFreeGb, "0")
+        .env_key(soldr_cli::core::EnvKey::SoldrPorcelain, "1")
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .output()
         .expect("run soldr lint");
     (output, root)

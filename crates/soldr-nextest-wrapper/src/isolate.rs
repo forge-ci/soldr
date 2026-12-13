@@ -41,8 +41,6 @@ use std::process::Command;
 #[cfg(test)]
 pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 
-/// Opts every test out of the global-soldr delegation probe (soldr#2785).
-const NO_GLOBAL_DELEGATION_ENV: &str = "SOLDR_NO_GLOBAL_DELEGATION";
 
 /// What an outer `soldr cargo` front door exports to Cargo, which Nextest
 /// hands on to every test: the outer build's route, session and wrapper
@@ -223,7 +221,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(&path)?;
         command.env(name, path);
     }
-    command.env(ISOLATED_ENV, "1");
+    command.env_key(soldr_core::core::EnvKey::SoldrTestIsolated, "1");
     // A test's `soldr` is the build under test. A runner's globally installed
     // soldr on PATH (a patched `+dell.<sha>` build of an older commit) compares
     // as "newer" by semver build metadata and would take over the invocation,
@@ -231,7 +229,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // exercise the wrong binary. The disable switch is not the delegation
     // marker, so the re-entrancy guard still applies; `cli_global_upgrade`
     // removes it to test delegation itself.
-    command.env(NO_GLOBAL_DELEGATION_ENV, "1");
+    command.env_key(soldr_core::core::EnvKey::SoldrNoGlobalDelegation, "1");
     Ok(())
 }
 
