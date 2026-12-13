@@ -44,7 +44,7 @@ async fn repeated_test_harness_compiles_hit_the_cache() {
     .expect("write source");
 
     // A client that asks zccache to refuse harnesses must not win.
-    let mut compile_env: Vec<(String, String)> = std::env::vars().collect();
+    let mut compile_env: Vec<(String, String)> = soldr_core::core::snapshot_vars().collect();
     compile_env.push(("ZCCACHE_CACHE_TEST_BINS".into(), "0".into()));
 
     // The two `--test` shapes cargo produces: the harness link (`cargo test`)

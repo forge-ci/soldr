@@ -100,7 +100,7 @@ async fn resource_waiters_do_not_take_host_compiler_capacity() {
                     path.display().to_string(),
                 ],
                 cwd: root.path().into(),
-                env: std::env::vars().collect(),
+                env: soldr_core::core::snapshot_vars().collect(),
                 stdin: Vec::new(),
             };
             let service = service.clone();

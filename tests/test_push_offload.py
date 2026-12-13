@@ -478,7 +478,7 @@ def test_remote_gate_host_env_override(tmp_path: Path) -> None:
     ran: list[list[str]] = []
     code = push.main(
         [],
-        env={"SOLDR_REMOTE_GATE_HOST": "dell-jw22zc3"},
+        env=_env.child_env({}, values={EnvKey.SOLDR_REMOTE_GATE_HOST: "dell-jw22zc3"}),
         repo_root=repo_root,
         run_cmd=lambda cmd: (ran.append(cmd), 0)[1],
         exec_prooft=lambda _cmd, _child_env: 0,
@@ -666,7 +666,9 @@ def test_paired_soldr_enables_remote_build_unless_local(tmp_path: Path) -> None:
     envs: list[dict[str, str]] = []
     code = push.main(
         ["--no-pr"],
-        env={"SOLDR_HOME": str(soldr_home), "SOLDR_PORCELAIN": "1"},
+        env=_env.child_env(
+            {}, values={EnvKey.SOLDR_HOME: str(soldr_home), EnvKey.SOLDR_PORCELAIN: "1"}
+        ),
         repo_root=repo_root,
         run_cmd=lambda _cmd: 0,
         exec_prooft=lambda _cmd, child_env: (envs.append(dict(child_env)), 0)[1],
@@ -677,7 +679,7 @@ def test_paired_soldr_enables_remote_build_unless_local(tmp_path: Path) -> None:
 
     code = push.main(
         ["--local", "--no-pr"],
-        env={"SOLDR_HOME": str(soldr_home)},
+        env=_env.child_env({}, values={EnvKey.SOLDR_HOME: str(soldr_home)}),
         repo_root=repo_root,
         run_cmd=lambda _cmd: 0,
         exec_prooft=lambda _cmd, child_env: (envs.append(dict(child_env)), 0)[1],

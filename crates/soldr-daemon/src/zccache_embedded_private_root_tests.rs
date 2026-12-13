@@ -437,7 +437,7 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
         "target/debug/deps".into(),
         "src/lib.rs".into(),
     ];
-    let mut compile_env: Vec<(String, String)> = std::env::vars()
+    let mut compile_env: Vec<(String, String)> = soldr_core::core::snapshot_vars()
         .filter(|(key, _)| key != "RUSTUP_TOOLCHAIN")
         .collect();
     compile_env.push(("RUSTUP_TOOLCHAIN".into(), pinned_toolchain));

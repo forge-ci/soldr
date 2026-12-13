@@ -105,12 +105,15 @@ def _commit(repo: Path, email: str, hours_ago: int, message: str) -> None:
         "-q",
         "-m",
         message,
-        env={
-            "GIT_AUTHOR_EMAIL": email,
-            "GIT_COMMITTER_EMAIL": email,
-            "GIT_AUTHOR_DATE": f"{when} +0000",
-            "GIT_COMMITTER_DATE": f"{when} +0000",
-        },
+        env=_env.child_env(
+            {},
+            values={
+                EnvKey.GIT_AUTHOR_EMAIL: email,
+                EnvKey.GIT_COMMITTER_EMAIL: email,
+                EnvKey.GIT_AUTHOR_DATE: f"{when} +0000",
+                EnvKey.GIT_COMMITTER_DATE: f"{when} +0000",
+            },
+        ),
     )
 
 

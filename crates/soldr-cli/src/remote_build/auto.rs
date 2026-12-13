@@ -155,7 +155,7 @@ async fn try_run_remote(
     };
     if parsed.toolchain.is_some()
         || crate::core::flag("CARGO_NET_OFFLINE")
-        || std::env::vars_os().any(|(name, _)| {
+        || crate::core::snapshot_vars_os().any(|(name, _)| {
             let name = name.to_string_lossy();
             name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER")
         })

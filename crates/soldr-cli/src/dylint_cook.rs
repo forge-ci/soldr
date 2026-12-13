@@ -674,7 +674,7 @@ fn semantic_input_hash(root: &Path, args: &DylintCookArgs) -> Result<String, Sol
         }
     })?;
     let mut environment = BTreeMap::new();
-    for (key, value) in std::env::vars() {
+    for (key, value) in crate::core::snapshot_vars() {
         if matches!(
             key.as_str(),
             "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_TARGET" | "SOLDR_RUSTC_WRAPPER"

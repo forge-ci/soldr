@@ -11,6 +11,7 @@ import io
 import os
 import stat
 import subprocess
+import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,6 +19,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from release_artifacts import binary_suffix, normalized_release_version
 from release_completeness import PYPI_PROJECT, REPO_ROOT, WHEEL_TAGS, wheel_filename
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def package_metadata(root: Path, version: str) -> bytes:
@@ -126,7 +131,7 @@ def build_wheel_canary(driver: Path, target: str, expected_version: str) -> None
             "dist",
         ],
         check=True,
-        env={**os.environ, "SOLDR_RELEASE_CI": "1"},
+        env=_env.child_env(values={EnvKey.SOLDR_RELEASE_CI: "1"}),
     )
 
 

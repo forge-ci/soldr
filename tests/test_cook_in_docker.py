@@ -81,7 +81,13 @@ def plan_for(root: Path) -> CookPlan:
             stdout=stdout,
             stderr=stderr,
             check=False,
-            env={"SOLDR_COOK_PRINT_PLAN": "1", "PATH": _env.get(EnvKey.PATH, "")},
+            env=_env.child_env(
+                {},
+                values={
+                    EnvKey.SOLDR_COOK_PRINT_PLAN: "1",
+                    EnvKey.PATH: _env.get(EnvKey.PATH, ""),
+                },
+            ),
         )
     assert result.returncode == 0, (
         f"script failed ({result.returncode}):\n{stderr_path.read_text()}"

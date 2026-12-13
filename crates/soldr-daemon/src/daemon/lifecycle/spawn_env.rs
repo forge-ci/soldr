@@ -70,7 +70,7 @@ pub(crate) fn daemon_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)
 
 pub(crate) fn forwarded_soldr_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     route_env(
-        std::env::vars_os(),
+        soldr_core::core::snapshot_vars_os(),
         crate::cache_lib::forge_node_zccache_dir(),
     )
 }

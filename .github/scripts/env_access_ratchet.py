@@ -16,7 +16,11 @@ the tree onto it; this check stops the debt from growing while that happens.
   `cmd.env_remove_key(..)`) are not counted.
 * **Python** (`*.py`, AST): `os.environ`, `os.getenv`, `os.putenv`,
   `os.unsetenv`, the same names imported from `os`, and `env=` keyword
-  arguments.
+  arguments -- except an `env=` the adapter built: a direct
+  `_env.child_env(...)` / `_env.snapshot()` call, or a local name every
+  binding of which is such a call and which is never mutated in place
+  (subscript store or delete, `.update`, `.pop`, `.setdefault`, `.clear`,
+  `|=`). Those keys went through `EnvKey`, so they are typed access.
 
 The count is lexical and overcounts (a `.env(` on a non-`Command` type
 counts). That is fine for a ratchet: the number only has to be comparable
@@ -89,11 +93,130 @@ def rust_count(source: str) -> int:
     )
 
 
+ADAPTER_MODULE_ALIAS = "_env"
+ADAPTER_BUILDERS = frozenset({"child_env", "snapshot"})
+DICT_MUTATORS = frozenset({"update", "pop", "popitem", "setdefault", "clear"})
+
+
+def _is_adapter_build(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ADAPTER_BUILDERS
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == ADAPTER_MODULE_ALIAS
+    )
+
+
+def _scopes(tree: ast.Module) -> dict[int, ast.AST]:
+    """Map every node to its innermost enclosing function (or the module)."""
+    owner: dict[int, ast.AST] = {}
+
+    def visit(node: ast.AST, scope: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            owner[id(child)] = scope
+            inner = (
+                child
+                if isinstance(
+                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+                )
+                else scope
+            )
+            visit(child, inner)
+
+    visit(tree, tree)
+    return owner
+
+
+def _adapter_built_name(name: str, scope: ast.AST) -> bool:
+    """True when every binding of `name` in `scope` is an adapter build and
+    the mapping is never mutated in place there."""
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        params = scope.args
+        every = [*params.posonlyargs, *params.args, *params.kwonlyargs]
+        every += [a for a in (params.vararg, params.kwarg) if a is not None]
+        if any(arg.arg == name for arg in every):
+            return False
+    bound = False
+    for node in ast.walk(scope):
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+            value: ast.AST | None = node.value
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+            value = node.value if isinstance(node, ast.AnnAssign) else None
+            if isinstance(node, ast.AugAssign) and _names(node.target, name):
+                return False
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+            holders = (
+                [node.target]
+                if isinstance(node, (ast.For, ast.AsyncFor))
+                else [item.optional_vars for item in node.items if item.optional_vars]
+            )
+            if any(_names(holder, name) for holder in holders):
+                return False
+            continue
+        elif isinstance(node, ast.NamedExpr):
+            targets, value = [node.target], node.value
+        elif isinstance(node, ast.Delete):
+            if any(_subscripts(target, name) for target in node.targets):
+                return False
+            continue
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in DICT_MUTATORS
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == name
+        ):
+            return False
+        else:
+            continue
+        for target in targets:
+            if _subscripts(target, name):
+                return False
+            if _names(target, name):
+                if not (
+                    isinstance(target, ast.Name)
+                    and value is not None
+                    and _is_adapter_build(value)
+                ):
+                    return False
+                bound = True
+    return bound
+
+
+def _names(target: ast.AST, name: str) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(target))
+
+
+def _subscripts(target: ast.AST, name: str) -> bool:
+    return any(
+        isinstance(n, ast.Subscript)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == name
+        for n in ast.walk(target)
+    )
+
+
+def _typed_child_env(
+    keyword: ast.keyword, owner: dict[int, ast.AST], tree: ast.Module
+) -> bool:
+    value = keyword.value
+    if _is_adapter_build(value):
+        return True
+    if isinstance(value, ast.Name):
+        return _adapter_built_name(value.id, owner.get(id(keyword), tree))
+    return False
+
+
 def python_count(source: str) -> int:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return 0
+    owner = _scopes(tree)
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "os":
@@ -115,7 +238,11 @@ def python_count(source: str) -> int:
             and isinstance(node.ctx, ast.Load)
         ):
             count += 1
-        elif isinstance(node, ast.keyword) and node.arg == "env":
+        elif (
+            isinstance(node, ast.keyword)
+            and node.arg == "env"
+            and not _typed_child_env(node, owner, tree)
+        ):
             count += 1
     return count
 

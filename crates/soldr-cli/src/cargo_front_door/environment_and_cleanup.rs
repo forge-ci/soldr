@@ -44,7 +44,7 @@ impl FreshSoldrWorkspaceEnvGuard {
             .map(OsString::from)
             .collect();
         keys.extend(
-            std::env::vars_os()
+            crate::core::snapshot_vars_os()
                 .map(|(key, _)| key)
                 .filter(|key| key.to_string_lossy().starts_with("SETUP_SOLDR_")),
         );
@@ -382,7 +382,7 @@ fn scrub_inherited_soldr_workspace_env_for_child_cargo(command: &mut std::proces
     if let Some(path) = node_cache {
         command.env_key(crate::core::EnvKey::ZccacheCacheDir, path);
     }
-    for key in std::env::vars_os()
+    for key in crate::core::snapshot_vars_os()
         .map(|(key, _)| key)
         .filter(|key| key.to_string_lossy().starts_with("SETUP_SOLDR_"))
     {

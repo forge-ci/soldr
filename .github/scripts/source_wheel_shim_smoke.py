@@ -24,6 +24,7 @@ from pathlib import Path
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -157,8 +158,7 @@ def main() -> int:
         run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
 
         soldr = venv_bin(venv) / "soldr.exe"
-        env = _env.snapshot()
-        env["SOLDR_CACHE_DIR"] = str(tmp / "soldr-cache")
+        env = _env.child_env(values={EnvKey.SOLDR_CACHE_DIR: str(tmp / "soldr-cache")})
         path_entry = shims_path(soldr, env)
         cargo_shim = path_entry / "cargo.exe"
         if not cargo_shim.is_file():

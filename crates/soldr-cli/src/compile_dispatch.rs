@@ -15,7 +15,11 @@ pub fn build_compile_request(rustc_argv: &[String]) -> CompileRequest {
     let cwd = std::env::current_dir()
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_default();
-    crate::daemon::compile_request::build_compile_request_from(rustc_argv, cwd, std::env::vars())
+    crate::daemon::compile_request::build_compile_request_from(
+        rustc_argv,
+        cwd,
+        crate::core::snapshot_vars(),
+    )
 }
 
 /// Re-export the shared environment predicate for existing contract tests.

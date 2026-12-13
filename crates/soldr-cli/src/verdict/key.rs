@@ -369,7 +369,7 @@ fn env_component(
         .collect();
     let all: Vec<(String, String)> = match recorded {
         Some(env) => env.clone().into_iter().collect(),
-        None => std::env::vars_os()
+        None => crate::core::snapshot_vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
             .collect(),
     };

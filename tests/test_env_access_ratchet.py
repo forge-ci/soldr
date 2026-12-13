@@ -84,6 +84,42 @@ def test_python_counts_os_environ_getenv_imports_and_env_kwarg(mod):
     assert mod.python_count(source) == 4
 
 
+def test_python_env_kwarg_built_by_the_adapter_is_typed(mod):
+    source = (
+        "def run(cmd):\n"
+        "    env = _env.child_env(values={EnvKey.CI: '1'})\n"
+        "    subprocess.run(cmd, env=env)\n"
+        "    subprocess.run(cmd, env=_env.snapshot())\n"
+        "    subprocess.run(cmd, env=_env.child_env(remove=[EnvKey.CI]))\n"
+    )
+    assert mod.python_count(source) == 0
+
+
+def test_python_env_kwarg_still_counts_untyped_or_mutated_maps(mod):
+    source = (
+        "def mutated(cmd):\n"
+        "    env = _env.snapshot()\n"
+        "    env['RAW'] = '1'\n"
+        "    subprocess.run(cmd, env=env)\n"
+        "def updated(cmd):\n"
+        "    env = _env.snapshot()\n"
+        "    env.update(RAW='1')\n"
+        "    subprocess.run(cmd, env=env)\n"
+        "def rebound(cmd, flag):\n"
+        "    env = _env.snapshot()\n"
+        "    if flag:\n"
+        "        env = {'RAW': '1'}\n"
+        "    subprocess.run(cmd, env=env)\n"
+        "def parameter(cmd, env):\n"
+        "    subprocess.run(cmd, env=env)\n"
+        "def literal(cmd):\n"
+        "    subprocess.run(cmd, env={'RAW': '1'})\n"
+        "def other_module(cmd):\n"
+        "    subprocess.run(cmd, env=helpers.child_env())\n"
+    )
+    assert mod.python_count(source) == 6
+
+
 def test_adapters_are_exempt(mod):
     assert mod.count("crates/soldr-core/src/core/env.rs", RAW_RUST) == 0
     assert mod.count("crates/x/src/lib.rs", RAW_RUST) == 1

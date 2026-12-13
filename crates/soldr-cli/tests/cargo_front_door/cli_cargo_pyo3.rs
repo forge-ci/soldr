@@ -35,7 +35,7 @@ fn cargo_front_door_probes_pyo3_only_without_caller_configuration() {
             .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
             .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
             .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default");
-        for (name, _) in std::env::vars_os() {
+        for (name, _) in soldr_cli::core::snapshot_vars_os() {
             if name.to_string_lossy().starts_with("PYO3_") {
                 command.env_remove(name);
             }
