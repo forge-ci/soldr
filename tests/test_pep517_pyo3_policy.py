@@ -15,6 +15,7 @@ from typing import Any
 from unittest import mock
 
 from conftest import load_script_module
+
 from soldr import _env
 from soldr._env import EnvKey
 
@@ -1018,7 +1019,9 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     self.backend.build_editable(
                         "wheel", {"editable-profile": "dev"}, None
                     )
-                    self.assertEqual(_env.require(EnvKey.SOLDR_PEP517_PROFILE), "caller")
+                    self.assertEqual(
+                        _env.require(EnvKey.SOLDR_PEP517_PROFILE), "caller"
+                    )
 
         self.assertEqual(observed["wheel_profile"], "release")
         self.assertEqual(observed["editable_profile"], "dev")

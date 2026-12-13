@@ -42,8 +42,10 @@ def render(registry: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="fail when the module is stale")
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument(
+        "--check", action="store_true", help="fail when the module is stale"
+    )
     args = parser.parse_args(argv)
     rendered = render(json.loads(REGISTRY.read_text(encoding="utf-8")))
     if args.check:

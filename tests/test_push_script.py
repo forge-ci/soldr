@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import threading
 import tomllib
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import yaml
 from conftest import load_script_module
+
 from soldr import _env
 from soldr._env import EnvKey
 

@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,14 +36,20 @@ def test_python_keys_are_exactly_the_rust_registry():
     rust = set(
         re.findall(
             r'^\s*[A-Z][A-Za-z0-9]* = "([A-Za-z_][A-Za-z0-9_]*)":',
-            (REPO / "crates/soldr-core/src/core/env_keys.rs").read_text(encoding="utf-8"),
+            (REPO / "crates/soldr-core/src/core/env_keys.rs").read_text(
+                encoding="utf-8"
+            ),
             re.M,
         )
     )
-    exported = {key["name"] for key in json.loads((REPO / "docs/env.json").read_text())["keys"]}
-    python = {key.value for key in EnvKey}
+    exported = {
+        key["name"] for key in json.loads((REPO / "docs/env.json").read_text())["keys"]
+    }
+    # Typed as Any: 500+ literal members make a checker's union explode.
+    members: list[Any] = list(EnvKey)
+    python = {member.value for member in members}
     assert python == exported == rust
-    assert all(key.name == key.value for key in EnvKey)
+    assert all(member.name == member.value for member in members)
 
 
 KEY = EnvKey.SOLDR_TEST_NO_NETWORK

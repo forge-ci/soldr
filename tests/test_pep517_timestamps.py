@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import os
 import re
 import subprocess
 import sys
@@ -24,8 +23,8 @@ from pathlib import Path
 
 import pytest
 from conftest import load_script_module
+
 from soldr import _env
-from soldr._env import EnvKey
 
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "soldr" / "__init__.py"
 

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 import time
@@ -13,13 +12,14 @@ from pathlib import Path
 # Dependency-free capture also works when this script is invoked by absolute path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 
 def docker_info_command() -> list[str]:

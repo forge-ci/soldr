@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
+from typing import overload
 
 from soldr._env_keys import EnvKey
 
@@ -27,6 +28,18 @@ __all__ = [
     "snapshot",
     "unset",
 ]
+
+
+@overload
+def get(key: EnvKey) -> str | None: ...
+
+
+@overload
+def get(key: EnvKey, default: str) -> str: ...
+
+
+@overload
+def get(key: EnvKey, default: None) -> str | None: ...
 
 
 def get(key: EnvKey, default: str | None = None) -> str | None:

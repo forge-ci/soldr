@@ -25,13 +25,14 @@ from conftest import load_script_module
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "perf_gate.py"
 
@@ -213,7 +214,6 @@ def test_no_human_commits_at_all_biases_each_mode_safely(gate, repo, tmp_path):
 def test_emit_output_is_a_noop_without_github_output(gate, capsys):
     # Running the script locally (no $GITHUB_OUTPUT) must print the reason
     # and not raise -- the gate is also a human-readable diagnostic.
-    import os
 
     _env.unset(EnvKey.GITHUB_OUTPUT)
     gate.emit_output(True, "some reason")

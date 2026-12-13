@@ -38,13 +38,14 @@ from pathlib import Path
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 # Upstream dockur/windows v6.03, commit f6fcb46958fb9635df49e2af09f7c800b65a89e3.
 # Pin the published multi-arch image digest, not the moving tag or stale fork.

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import re
 import sys
 import urllib.parse
@@ -19,13 +18,14 @@ from typing import TypeAlias, cast
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 _completeness_path = Path(__file__).resolve().with_name("release_completeness.py")
 _completeness_spec = importlib.util.spec_from_file_location(

@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Sequence
@@ -45,13 +44,14 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 # The cells the lane runs, both from an x86_64 ubuntu-24.04 host: a cross
 # target, and (soldr#3432) the host target itself, which must get the same

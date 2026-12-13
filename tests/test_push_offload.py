@@ -17,9 +17,9 @@ from types import ModuleType
 
 import pytest
 
-from soldr._process import run_captured
 from soldr import _env
 from soldr._env import EnvKey
+from soldr._process import run_captured
 
 ROOT = Path(__file__).resolve().parents[1]
 PUSH_SCRIPT = ROOT / "push"

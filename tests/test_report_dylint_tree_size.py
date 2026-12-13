@@ -5,10 +5,10 @@ runs inside the 41-minute host lane. It therefore has to be accurate about
 the three trees separately and incapable of failing the lane.
 """
 
-import os
 from pathlib import Path
 
 from conftest import load_script_module
+
 from soldr import _env
 from soldr._env import EnvKey
 

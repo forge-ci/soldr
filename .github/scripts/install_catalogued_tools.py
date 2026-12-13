@@ -34,13 +34,13 @@ from catalogue_http import (
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 CATALOGUE_V2_DOC_NAME = "catalogue.v2.json"
 CATALOGUE_V2_URL_ENV_VAR = "SOLDR_TOOLCHAIN_CATALOGUE_V2_URL"

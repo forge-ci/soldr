@@ -60,7 +60,6 @@ The script only handles the `push:main` and `schedule` code paths.
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 import time
@@ -78,13 +77,14 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
-# pylint: disable-next=wrong-import-position
-from soldr import _env  # noqa: E402
-# pylint: disable-next=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402
 
 BOT_EMAIL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^github-actions\[bot\]@", re.IGNORECASE),

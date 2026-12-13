@@ -6,11 +6,11 @@ wrapper on that step must never be the reason the step fails, and must
 never swallow a failure that did happen.
 """
 
-import os
 import sys
 from pathlib import Path
 
 from conftest import load_script_module
+
 from soldr import _env
 from soldr._env import EnvKey
 
@@ -78,7 +78,9 @@ def test_an_unwritable_summary_never_fails_the_lane(tmp_path) -> None:
     module = _module()
     # A path whose parent does not exist -- open() raises, and the wrapper
     # is required to swallow it.
-    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "missing-dir" / "summary.md"))
+    _env.set_value(
+        EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "missing-dir" / "summary.md")
+    )
     try:
         assert module.main(["--label", "x", "--", sys.executable, "-c", "pass"]) == 0
     finally:
