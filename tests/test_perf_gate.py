@@ -28,6 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "perf_gate.py"
 
@@ -124,7 +128,7 @@ def _run(
     out.write_text("", encoding="utf-8")
     argv = sys.argv[:]
     cwd = Path.cwd()
-    os.environ["GITHUB_OUTPUT"] = str(out)
+    _env.set_value(EnvKey.GITHUB_OUTPUT, str(out))
     sys.argv = ["perf_gate.py", "--mode", mode, "--hours", str(hours)]
     os.chdir(repo)
     try:
@@ -132,7 +136,7 @@ def _run(
     finally:
         os.chdir(cwd)
         sys.argv = argv
-        os.environ.pop("GITHUB_OUTPUT", None)
+        _env.unset(EnvKey.GITHUB_OUTPUT)
 
     text = out.read_text(encoding="utf-8")
     should_run = "should_run=true" in text
@@ -211,6 +215,6 @@ def test_emit_output_is_a_noop_without_github_output(gate, capsys):
     # and not raise -- the gate is also a human-readable diagnostic.
     import os
 
-    os.environ.pop("GITHUB_OUTPUT", None)
+    _env.unset(EnvKey.GITHUB_OUTPUT)
     gate.emit_output(True, "some reason")
     assert "some reason" in capsys.readouterr().out

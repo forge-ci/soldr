@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 from unittest import mock
+from soldr import _env
+from soldr._env import EnvKey
 
 _PATH = Path(__file__).resolve().parents[1] / "ci" / "reclaim_runner_disk.py"
 _SPEC = importlib.util.spec_from_file_location("reclaim_runner_disk", _PATH)
@@ -33,7 +35,7 @@ def _run(tmp_path, free_after_gib):
     env = {
         "GITHUB_ACTIONS": "true",
         "RUNNER_ENVIRONMENT": "github-hosted",
-        "PATH": os.environ.get("PATH", os.defpath),
+        "PATH": _env.get(EnvKey.PATH, os.defpath),
     }
     with (
         mock.patch.dict(reclaim.os.environ, env, clear=True),

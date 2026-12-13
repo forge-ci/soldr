@@ -132,6 +132,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 # ci-pre.yml runs this with the runner image's own `python3` (no setup-python,
 # no uv), so it must stay standard-library only and say so if the image's
@@ -435,8 +439,8 @@ def load_from_json(path: pathlib.Path) -> Listing:
 
 def _github_token() -> str:
     return (
-        os.environ.get("GH_TOKEN", "").strip()
-        or os.environ.get("GITHUB_TOKEN", "").strip()
+        _env.get(EnvKey.GH_TOKEN, "").strip()
+        or _env.get(EnvKey.GITHUB_TOKEN, "").strip()
     )
 
 
@@ -1567,7 +1571,7 @@ def report_warnings(problems: list[str]) -> None:
     """Surface non-blocking problems as annotations and in the job summary."""
     for problem in problems:
         print(f"::warning title=Actions cache budget::{problem}")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary and problems:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write("### Actions cache budget (warning, not blocking)\n\n")

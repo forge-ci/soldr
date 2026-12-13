@@ -51,6 +51,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 JSIGN_VERSION = "7.6"
 JSIGN_URL = f"https://github.com/ebourg/jsign/releases/download/{JSIGN_VERSION}/jsign-{JSIGN_VERSION}.jar"
@@ -177,7 +181,7 @@ def access_token() -> str:
     token = completed.stdout.strip()
     if not token:
         raise SigningError("az returned an empty code-signing access token")
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    if _env.get(EnvKey.GITHUB_ACTIONS) == "true":
         print(f"::add-mask::{token}", flush=True)
     return token
 
@@ -313,7 +317,7 @@ def rebuild_wheel(wheel: Path, replaced: dict[str, bytes]) -> None:
 def run_jsign(jar: Path, config: SigningConfig, files: list[Path], token: str) -> None:
     if not files:
         raise SigningError("no Windows PE files found to sign")
-    env = dict(os.environ)
+    env = _env.snapshot()
     env[TOKEN_ENV] = token
     print(f"jsign: signing {len(files)} file(s) with {config.account}/{config.profile}")
     run_captured(jsign_command(jar, config, files), env=env, check=True)
@@ -343,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        config = config_from_env(dict(os.environ))
+        config = config_from_env(_env.snapshot())
         if args.mode == "sign":
             jar = fetch_jsign(args.jsign_dir)
             token = access_token()

@@ -18,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 def run_npm(
@@ -49,8 +53,8 @@ def trusted_publisher_identity(
     package_name: str, environment: str
 ) -> TrustedPublisherIdentity:
     """Claims this job's GitHub OIDC token presents to npm's exchange."""
-    repository = os.environ.get("GITHUB_REPOSITORY", "<unset GITHUB_REPOSITORY>")
-    workflow_ref = os.environ.get("GITHUB_WORKFLOW_REF", "")
+    repository = _env.get(EnvKey.GITHUB_REPOSITORY, "<unset GITHUB_REPOSITORY>")
+    workflow_ref = _env.get(EnvKey.GITHUB_WORKFLOW_REF, "")
     workflow_path = workflow_ref.split("@", 1)[0].split("/", 2)[-1]
     workflow_file = Path(workflow_path).name or "<unset GITHUB_WORKFLOW_REF>"
     owner, _, repo = repository.partition("/")
@@ -83,7 +87,7 @@ def print_identity(identity: TrustedPublisherIdentity) -> None:
 
 
 def write_step_summary(text: str) -> None:
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(text + "\n")

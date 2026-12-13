@@ -70,6 +70,7 @@ ADAPTERS = frozenset(
     {
         "crates/soldr-core/src/core/env.rs",
         "crates/soldr-core/src/core/env_family.rs",
+        "src/soldr/_env.py",
         "crates/soldr-core/src/core/env_flag.rs",
     }
 )

@@ -18,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     checked_output,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 class GateError(RuntimeError):
@@ -134,7 +138,7 @@ def main() -> int:
         raise GateError("candidate_sha must be a full lowercase commit SHA")
     if args.ci_run_id <= 0:
         raise GateError("ci_run_id must be positive")
-    token = os.environ["GH_TOKEN"]
+    token = _env.require(EnvKey.GH_TOKEN)
     base = (
         f"https://api.github.com/repos/{args.repository}/actions/runs/{args.ci_run_id}"
     )

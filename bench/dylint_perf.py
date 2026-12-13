@@ -56,6 +56,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = Path(__file__).resolve().parent / "dylint_fixture"
@@ -132,7 +136,7 @@ class HostRunner:
         return DisplayPaths(str(self.target_dir), soldr_home, driver_dir)
 
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
+        env = _env.snapshot()
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         return run_captured(
             argv,

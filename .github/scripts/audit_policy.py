@@ -37,6 +37,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 AUDIT_COMMAND = ("soldr", "cargo", "audit")
 
@@ -95,7 +99,7 @@ def main(
     code = audit()
     if code == 0:
         return 0
-    event = os.environ.get("GITHUB_EVENT_NAME") or None
+    event = _env.get(EnvKey.GITHUB_EVENT_NAME) or None
     changed = None if event and event != "pull_request" else diff(args.base_ref)
     if finding_blocks(event, changed):
         return code

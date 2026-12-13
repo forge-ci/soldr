@@ -16,6 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 def docker_info_command() -> list[str]:
@@ -34,7 +38,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout-seconds", type=int, default=120)
     args = parser.parse_args()
-    cli = docker_cli_path(os.environ.get("ProgramFiles"))
+    cli = docker_cli_path(_env.get(EnvKey.ProgramFiles))
     if not cli.is_file():
         parser.error(f"Docker Desktop CLI not found: {cli}")
     subprocess.run([str(cli), "-SwitchLinuxEngine"], check=True)

@@ -34,6 +34,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 PHASE_PATTERNS = {
     "packaging": re.compile(r"wheel|editable|dist-info|setuptools|maturin", re.I),
@@ -274,7 +278,7 @@ def _sample(
     install_args.append(str(project))
 
     started = time.perf_counter()
-    env = os.environ.copy()
+    env = _env.snapshot()
     if backend_source:
         source_root = str(backend_source / "src")
         env["PYTHONPATH"] = os.pathsep.join(
@@ -341,12 +345,12 @@ def _metadata(
         versions=Versions(uv=tool_versions[0], soldr=tool_versions[1]),
         caches_preserved=True,
         cache_environment=CacheEnvironment(
-            cargo_home=os.environ.get("CARGO_HOME"),
-            rustup_home=os.environ.get("RUSTUP_HOME"),
-            cargo_target_dir=os.environ.get("CARGO_TARGET_DIR"),
-            rustc_wrapper=os.environ.get("RUSTC_WRAPPER"),
-            zccache_cache_dir=os.environ.get("ZCCACHE_CACHE_DIR"),
-            zccache_path_remap=os.environ.get("ZCCACHE_PATH_REMAP"),
+            cargo_home=_env.get(EnvKey.CARGO_HOME),
+            rustup_home=_env.get(EnvKey.RUSTUP_HOME),
+            cargo_target_dir=_env.get(EnvKey.CARGO_TARGET_DIR),
+            rustc_wrapper=_env.get(EnvKey.RUSTC_WRAPPER),
+            zccache_cache_dir=_env.get(EnvKey.ZCCACHE_CACHE_DIR),
+            zccache_path_remap=_env.get(EnvKey.ZCCACHE_PATH_REMAP),
         ),
         frontend=frontend,
         no_build_isolation=no_build_isolation,

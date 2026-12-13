@@ -41,6 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 # Upstream dockur/windows v6.03, commit f6fcb46958fb9635df49e2af09f7c800b65a89e3.
 # Pin the published multi-arch image digest, not the moving tag or stale fork.
@@ -1238,7 +1242,7 @@ def _load_manifest(path: Path) -> CacheManifest:
 
 
 def _set_output(name: str, value: str) -> None:
-    if output_path := os.environ.get("GITHUB_OUTPUT"):
+    if output_path := _env.get(EnvKey.GITHUB_OUTPUT):
         with Path(output_path).open("a", encoding="utf-8") as output:
             output.write(f"{name}={value}\n")
 
@@ -1382,9 +1386,7 @@ def _remove_container(name: str) -> str | None:
 
 def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
     mode = getattr(args, "mode", "cold")
-    repository = getattr(args, "repository", None) or os.environ.get(
-        "GITHUB_REPOSITORY"
-    )
+    repository = getattr(args, "repository", None) or _env.get(EnvKey.GITHUB_REPOSITORY)
     if mode == "delete-artifact":
         if not repository:
             raise ValueError("delete-artifact needs --repository or GITHUB_REPOSITORY")
@@ -1533,7 +1535,7 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
         json.dumps(report, indent=2, default=_json_default) + "\n", encoding="utf-8"
     )
     _write_summary(report, output.with_suffix(".md"))
-    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+    if summary_path := _env.get(EnvKey.GITHUB_STEP_SUMMARY):
         with Path(summary_path).open("a", encoding="utf-8") as summary:
             summary.write(output.with_suffix(".md").read_text(encoding="utf-8"))
     return 1 if host.cleanup_error else 0

@@ -58,9 +58,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "zackees/soldr")
+GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
 
 VERSION_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$")
 
@@ -265,7 +269,7 @@ def tag_exists(version: str) -> bool:
 
 def fetch_release_json(version: str) -> dict | None:
     headers = {"Accept": "application/vnd.github+json"}
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
@@ -330,26 +334,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--commit-sha",
-        default=os.environ.get("GITHUB_SHA", ""),
+        default=_env.get(EnvKey.GITHUB_SHA, ""),
         help="commit the release describes (echoed to outputs)",
     )
     args = parser.parse_args(argv)
 
     try:
-        state = collect_state(truthy(os.environ.get("FORCE_PYPI_PUBLISH")))
+        state = collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH)))
     except DetectionError as error:
         print(str(error), file=sys.stderr)
         return 1
 
-    decisions = decide(state, dry_run=truthy(os.environ.get("RELEASE_DRY_RUN")))
+    decisions = decide(state, dry_run=truthy(_env.get(EnvKey.RELEASE_DRY_RUN)))
     outputs = render_outputs(state, decisions, args.commit_sha)
     summary = render_summary(state, decisions)
 
-    output_path = os.environ.get("GITHUB_OUTPUT")
+    output_path = _env.get(EnvKey.GITHUB_OUTPUT)
     if output_path:
         with open(output_path, "a", encoding="utf-8") as handle:
             handle.write(outputs)
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary_path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write(summary)

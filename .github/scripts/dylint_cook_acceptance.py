@@ -17,6 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -251,7 +255,7 @@ def main() -> int:  # noqa: C901
             "docker",
             "cp",
             f"{runner_container}:/tmp/dylint-cook/diagnostics/.",
-            os.environ.get("RUNNER_TEMP", str(ROOT / "target"))
+            _env.get(EnvKey.RUNNER_TEMP, str(ROOT / "target"))
             + "/dylint-cook-diagnostics",
         ],
         check=False,
@@ -298,7 +302,7 @@ def main() -> int:  # noqa: C901
     }:
         print(f"unexpected outcomes: {rows}", file=sys.stderr)
         return 3
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as output:
             output.write("## Dylint dependency cook\n\n")

@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 NEXTEST_WRAPPER_UNDER_TEST_ENV = "SOLDR_NEXTEST_WRAPPER_UNDER_TEST"
 NEXTEST_WRAPPER_NAME = "soldr-nextest-wrapper"
@@ -43,7 +47,7 @@ def nextest_wrapper_argv() -> list[str]:
                 f"{NEXTEST_WRAPPER_UNDER_TEST_ENV}={named} names no file", pytrace=False
             )
         return [named]
-    target = os.environ.get("CARGO_TARGET_DIR", "").strip() or str(
+    target = _env.get(EnvKey.CARGO_TARGET_DIR, "").strip() or str(
         Path(__file__).resolve().parents[1] / "target"
     )
     built = Path(target) / "debug" / NEXTEST_WRAPPER_NAME

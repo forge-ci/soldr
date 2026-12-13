@@ -22,6 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 _completeness_path = Path(__file__).resolve().with_name("release_completeness.py")
 _completeness_spec = importlib.util.spec_from_file_location(
@@ -233,7 +237,7 @@ def main() -> int:
         repository=args.repository,
         release_ref=args.release_ref,
         source_dir=args.source_dir.resolve(),
-        token=os.environ.get("GH_TOKEN"),
+        token=_env.get(EnvKey.GH_TOKEN),
     )
     print(f"validated immutable npm recovery release v{version}")
     return 0

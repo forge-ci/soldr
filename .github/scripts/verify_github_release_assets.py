@@ -23,6 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 def load_release_completeness() -> Any:
@@ -88,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True, help="release tag, e.g. v0.9.1")
     parser.add_argument(
         "--repo",
-        default=os.environ.get("GITHUB_REPOSITORY", "zackees/soldr"),
+        default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr"),
         help="GitHub owner/repository (defaults to GITHUB_REPOSITORY)",
     )
     parser.add_argument(

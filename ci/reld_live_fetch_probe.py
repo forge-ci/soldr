@@ -33,6 +33,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -123,7 +127,7 @@ def main() -> int:
         )
 
         invocation_log = pathlib.Path(tmp) / "reld-invocations.jsonl"
-        env = dict(os.environ)
+        env = _env.snapshot()
         env["SOLDR_LINKER"] = "reld"
         env.pop("SOLDR_RELD_BIN", None)
         # reld's own evidence that it performed the link: the route line on

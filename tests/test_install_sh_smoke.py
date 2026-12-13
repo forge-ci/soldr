@@ -40,6 +40,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -191,7 +195,7 @@ def _run_install(tmp: Path, *, with_assets: bool, extra_args: list[str] | None =
     assert BASH is not None
 
     install_dir = tmp / "target-bin"
-    env = dict(os.environ)
+    env = _env.snapshot()
     env["PATH"] = f"{stub_bin}{os.pathsep}{env['PATH']}"
     env.pop("SOLDR_INSTALL_DIR", None)
 

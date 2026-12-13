@@ -41,6 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
@@ -176,7 +180,7 @@ GITHUB_REMOTE_RE = re.compile(
 def _github_repo_slug(remote_url: str | None = None) -> str | None:
     """Resolve `owner/repo` from `GITHUB_REPOSITORY` or git `origin`."""
     if remote_url is None:
-        env_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        env_repo = _env.get(EnvKey.GITHUB_REPOSITORY, "").strip()
         if "/" in env_repo:
             return env_repo
         remote = run_captured(
@@ -216,8 +220,8 @@ def _is_published_release_tag(
         token
         if token is not None
         else (
-            os.environ.get("GITHUB_TOKEN", "").strip()
-            or os.environ.get("GH_TOKEN", "").strip()
+            _env.get(EnvKey.GITHUB_TOKEN, "").strip()
+            or _env.get(EnvKey.GH_TOKEN, "").strip()
         )
     )
     headers = {

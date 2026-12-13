@@ -30,6 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (
     run_captured,  # noqa: E402 -- source-relative bootstrap precedes this import
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 DEFAULT_TARGET = "x86_64-apple-darwin"
 
@@ -37,7 +41,7 @@ DEFAULT_TARGET = "x86_64-apple-darwin"
 def tool(name: str) -> str:
     override = os.environ.get(f"LLVM_{name.removeprefix('llvm-').upper()}")
     candidates = [override] if override else []
-    llvm_dir = os.environ.get("SOLDR_LLVM_DIR")
+    llvm_dir = _env.get(EnvKey.SOLDR_LLVM_DIR)
     if llvm_dir:
         candidates.append(
             str(Path(llvm_dir) / (name + (".exe" if os.name == "nt" else "")))
@@ -134,7 +138,7 @@ def check_target(target: str) -> None:
 def main() -> int:
     targets = [
         value.strip()
-        for value in os.environ.get("DARWIN_TARGETS", DEFAULT_TARGET).split(",")
+        for value in _env.get(EnvKey.DARWIN_TARGETS, DEFAULT_TARGET).split(",")
         if value.strip()
     ]
     for target in targets:

@@ -19,6 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = REPO_ROOT / "contracts" / "zccache-runtime.v1.json"
@@ -97,7 +101,7 @@ def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:
 
 
 def main() -> int:
-    base_env = dict(os.environ)
+    base_env = _env.snapshot()
     configured = base_env.get("SOLDR_RELEASE_DRIVER", "").strip()
     candidate = configured or shutil.which("soldr", path=base_env.get("PATH"))
     if not candidate:

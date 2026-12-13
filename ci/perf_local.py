@@ -50,6 +50,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 IMAGE = "soldr-cook-dev"
 DOCKERFILE = "docker/cook-shared-cache/Dockerfile"
@@ -513,7 +517,7 @@ def container_workdir(source_root: Path, repo_root: Path) -> str:
 
 
 def tty_enabled() -> bool:
-    value = os.environ.get("SOLDR_PERF_LOCAL_TTY", "").strip().lower()
+    value = _env.get(EnvKey.SOLDR_PERF_LOCAL_TTY, "").strip().lower()
     return value in ("1", "true", "yes")
 
 

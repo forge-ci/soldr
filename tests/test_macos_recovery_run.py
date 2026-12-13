@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE = load_script_module(
@@ -117,7 +121,7 @@ def _run_mem_sample(tmp_path: Path, stub_dir: Path) -> str:
         encoding="utf-8",
     )
     # Stubs shadow `sysctl`/`ps`; the text tools resolve from the real PATH.
-    path = f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    path = f"{stub_dir}{os.pathsep}{_env.get(EnvKey.PATH, '')}"
     result = run_captured(
         ["sh", str(runner)],
         capture_output=True,
@@ -721,7 +725,7 @@ def test_guest_phase_timing_runs_under_posix_sh(tmp_path: Path) -> None:
             ["sh", str(guest)],
             env={
                 **os.environ,
-                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "PATH": f"{bin_dir}:{_env.require(EnvKey.PATH)}",
                 "DATE_STATE": str(tmp_path / "date-state"),
             },
             stdout=output,

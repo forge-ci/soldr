@@ -81,6 +81,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 BOT_EMAIL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^github-actions\[bot\]@", re.IGNORECASE),
@@ -125,7 +129,7 @@ def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
 
 def emit_output(should_run: bool, reason: str) -> None:
     print(reason)
-    out_path = os.environ.get("GITHUB_OUTPUT")
+    out_path = _env.get(EnvKey.GITHUB_OUTPUT)
     if not out_path:
         return
     with open(out_path, "a", encoding="utf-8") as fh:

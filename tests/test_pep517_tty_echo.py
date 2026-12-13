@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 from conftest import load_script_module
+from soldr import _env
+from soldr._env import EnvKey
 
 quiet_tty_echo = load_script_module(
     Path(__file__).resolve().parents[1] / "src" / "soldr" / "_tty_quiet.py"
@@ -36,7 +38,7 @@ class QuietTtyEchoTest(unittest.TestCase):
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("SOLDR_PEP517_TTY_ECHO", None)
+        _env.unset(EnvKey.SOLDR_PEP517_TTY_ECHO)
 
     def lflag(self) -> int:
         return int(termios.tcgetattr(self.slave)[3])
@@ -54,7 +56,7 @@ class QuietTtyEchoTest(unittest.TestCase):
             os.read(self.slave, 64)
 
     def test_opt_out_keeps_echo(self) -> None:
-        os.environ["SOLDR_PEP517_TTY_ECHO"] = "1"
+        _env.set_value(EnvKey.SOLDR_PEP517_TTY_ECHO, "1")
         with quiet_tty_echo():
             self.assertTrue(self.lflag() & termios.ECHO)
 

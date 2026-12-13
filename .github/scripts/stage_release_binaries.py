@@ -68,6 +68,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
 # import: this script lives in `.github/scripts/` and `check_linked_libs.py`
@@ -242,12 +246,12 @@ def _managed_llvm_search_dirs() -> list[Path]:
     """
     dirs: list[Path] = []
 
-    explicit = os.environ.get("SOLDR_LLVM_DIR")
+    explicit = _env.get(EnvKey.SOLDR_LLVM_DIR)
     if explicit:
         dirs.append(Path(explicit))
 
     soldr_roots: list[Path] = []
-    cache_dir = os.environ.get("SOLDR_CACHE_DIR")
+    cache_dir = _env.get(EnvKey.SOLDR_CACHE_DIR)
     if cache_dir:
         soldr_roots.append(Path(cache_dir) / "bin")
     soldr_roots.append(Path.home() / ".soldr" / "bin")
@@ -259,7 +263,7 @@ def _managed_llvm_search_dirs() -> list[Path]:
         ):
             dirs.extend(sorted(root.glob(pattern)))
 
-    rustup_home = os.environ.get("RUSTUP_HOME")
+    rustup_home = _env.get(EnvKey.RUSTUP_HOME)
     rustup_roots = [Path(rustup_home)] if rustup_home else [Path.home() / ".rustup"]
     for root in rustup_roots:
         dirs.extend(sorted(root.glob("toolchains/*/lib/rustlib/*/bin")))

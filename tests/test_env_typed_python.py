@@ -1,0 +1,96 @@
+"""Typed Python environment access (soldr#4856, forge-ci/ci.yml#647).
+
+``soldr._env`` is the one reviewed adapter for ``os.environ``; its keys come
+from ``soldr._env_keys``, generated from ``docs/env.json`` -- the Rust
+registry's export -- so the two languages cannot drift.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from soldr import _env
+from soldr._env import EnvKey
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_generated_module_matches_the_registry():
+    result = subprocess.run(
+        [sys.executable, str(REPO / "ci" / "gen_env_keys_py.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_python_keys_are_exactly_the_rust_registry():
+    rust = set(
+        re.findall(
+            r'^\s*[A-Z][A-Za-z0-9]* = "([A-Za-z_][A-Za-z0-9_]*)":',
+            (REPO / "crates/soldr-core/src/core/env_keys.rs").read_text(encoding="utf-8"),
+            re.M,
+        )
+    )
+    exported = {key["name"] for key in json.loads((REPO / "docs/env.json").read_text())["keys"]}
+    python = {key.value for key in EnvKey}
+    assert python == exported == rust
+    assert all(key.name == key.value for key in EnvKey)
+
+
+KEY = EnvKey.SOLDR_TEST_NO_NETWORK
+
+
+@pytest.fixture(autouse=True)
+def _isolated_key(monkeypatch):
+    monkeypatch.delenv(KEY.value, raising=False)
+
+
+def test_reads_match_os_environ(monkeypatch):
+    assert _env.get(KEY) is None
+    assert _env.get(KEY, "fallback") == "fallback"
+    assert not _env.is_set(KEY)
+    with pytest.raises(KeyError):
+        _env.require(KEY)
+    monkeypatch.setenv(KEY.value, "1")
+    assert _env.get(KEY) == _env.snapshot()[KEY.value] == "1"
+    assert _env.is_set(KEY)
+    assert _env.require(KEY) == "1"
+
+
+def test_writes_match_os_environ(monkeypatch):
+    monkeypatch.setenv(KEY.value, "seed")
+    monkeypatch.delenv(KEY.value)
+    _env.set_value(KEY, "on")
+    assert _env.snapshot()[KEY.value] == "on"
+    assert _env.unset(KEY) == "on"
+    assert _env.unset(KEY) is None
+    assert KEY.value not in _env.snapshot()
+    _env.set_value(KEY, "again")
+    _env.delete(KEY)
+    with pytest.raises(KeyError):
+        _env.delete(KEY)
+
+
+def test_snapshot_is_a_detached_copy(monkeypatch):
+    monkeypatch.setenv(KEY.value, "before")
+    snap = _env.snapshot()
+    monkeypatch.setenv(KEY.value, "after")
+    assert snap[KEY.value] == "before"
+
+
+def test_child_env_sets_and_removes_typed_keys(monkeypatch):
+    monkeypatch.setenv(EnvKey.SOLDR_CACHE_DIR.value, "/parent")
+    env = _env.child_env(values={KEY: "1"}, remove=[EnvKey.SOLDR_CACHE_DIR])
+    assert env[KEY.value] == "1"
+    assert EnvKey.SOLDR_CACHE_DIR.value not in env
+    assert _env.get(EnvKey.SOLDR_CACHE_DIR) == "/parent"
+    base = _env.child_env({"ONLY": "x"}, values={KEY: "2"})
+    assert base == {"ONLY": "x", KEY.value: "2"}

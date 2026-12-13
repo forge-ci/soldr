@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -444,7 +448,7 @@ fi
 
 
 def main() -> int:  # noqa: C901
-    mode = os.environ.get("SOLDR_DYLINT_ACCEPTANCE_MODE", "full")
+    mode = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
     if mode not in {"full", "sibling-diagnostic"}:
         print(f"error: unsupported Dylint acceptance mode: {mode}", file=sys.stderr)
         return 5
@@ -500,7 +504,7 @@ def main() -> int:  # noqa: C901
         "-s",
     ]
     diagnostics = (
-        Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
+        Path(_env.get(EnvKey.RUNNER_TEMP, tempfile.gettempdir()))
         / "soldr-dylint-diagnostics"
     )
     shutil.rmtree(diagnostics, ignore_errors=True)
@@ -606,7 +610,7 @@ def main() -> int:  # noqa: C901
             if not passed:
                 print(f"error: {message}: {rows}", file=sys.stderr)
                 return 3
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
         if summary:
             with open(summary, "a", encoding="utf-8") as output:
                 output.write("## Dylint 6.0.3 cache acceptance\n\n")

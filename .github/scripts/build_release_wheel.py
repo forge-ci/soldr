@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 RELEASE_TARGETS = frozenset(
     {
@@ -328,7 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional soldr prepare --github-env file for local/Docker reproduction.",
     )
     args = parser.parse_args(argv)
-    base_env = dict(os.environ)
+    base_env = _env.snapshot()
     if args.github_env:
         base_env.update(read_github_env(args.github_env))
     run_hook(target=args.target, hook=args.hook, base_env=base_env)

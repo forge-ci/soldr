@@ -59,6 +59,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 ZCCACHE_REPO_URL = "https://github.com/zackees/zccache"
 DEFAULT_THRESHOLD = 5.0
@@ -89,7 +93,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=float(os.environ.get("THRESHOLD", DEFAULT_THRESHOLD)),
+        default=float(_env.get(EnvKey.THRESHOLD, DEFAULT_THRESHOLD)),
         help=f"Minimum speedup ratio to pass (default {DEFAULT_THRESHOLD}).",
     )
     parser.add_argument(
@@ -100,7 +104,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--stall-profile-seconds",
         type=int,
-        default=int(os.environ.get("STALL_PROFILE_SECONDS", 600)),
+        default=int(_env.get(EnvKey.STALL_PROFILE_SECONDS, 600)),
         help=(
             "Once a stage has been running this long without finishing, start "
             "snapshotting process CPU/memory/IO every 30s so it's possible to "
@@ -211,7 +215,7 @@ def run_streaming(
 
     Raises CalledProcessError on non-zero exit.
     """
-    full_env = os.environ.copy()
+    full_env = _env.snapshot()
     if env:
         full_env.update(env)
     proc = subprocess.Popen(
@@ -423,14 +427,14 @@ def append_github_outputs(
     threshold: float,
 ) -> None:
     """If running under GitHub Actions, write the standard output files."""
-    out = os.environ.get("GITHUB_OUTPUT")
+    out = _env.get(EnvKey.GITHUB_OUTPUT)
     if out:
         with open(out, "a", encoding="utf-8") as fh:
             fh.write(f"a_seconds={a.seconds:.2f}\n")
             fh.write(f"b_seconds={b.seconds:.2f}\n")
             fh.write(f"c_seconds={c.seconds:.2f}\n")
             fh.write(f"ratio={ratio:.2f}\n")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write("### Parent-cache benchmark (issue #352)\n\n")
@@ -472,7 +476,7 @@ def main() -> int:  # noqa: C901
     # comes from worktree A's build. Without this, a cache left over from
     # earlier local builds would mask whether worktree B is hitting the
     # parent cache or its own warm cache.
-    os.environ["SOLDR_CACHE_DIR"] = str(soldr_cache_isolated)
+    _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(soldr_cache_isolated))
 
     try:
         # If a non-self target was selected, clone the source into the

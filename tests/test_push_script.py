@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 from conftest import load_script_module
+from soldr import _env
+from soldr._env import EnvKey
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -320,11 +322,11 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
     monkeypatch.setattr(
         runner,
         "_run_checks",
-        lambda *_a: seen.update(SOLDR=os.environ["SOLDR_CACHE_DIR"]) or 0,
+        lambda *_a: seen.update(SOLDR=_env.require(EnvKey.SOLDR_CACHE_DIR)) or 0,
     )
     try:
         assert runner.run_rust_lint() == 0
     finally:
-        os.environ.pop("SOLDR_CACHE_DIR", None)
+        _env.unset(EnvKey.SOLDR_CACHE_DIR)
     assert not any("shutdown" in c or "remove" in c for c in calls), calls
     assert seen["SOLDR"] == str(tmp_path / "target" / "lint-targets" / "soldr-root")

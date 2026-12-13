@@ -50,6 +50,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 # soldr#1202: real soldr is ~13-15 MB on every platform. Two MiB is far below
 # that and far above any conceivable stub, so it rejects the regression
@@ -210,7 +214,7 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
     version_json = run([str(soldr), "version", "--json"])
     problem = version_json_problem(
         version_json.stdout,
-        expected_reported_version(args.version, os.environ.get("SOLDR_VERSION_SUFFIX")),
+        expected_reported_version(args.version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)),
     )
     if problem:
         raise SmokeError(problem)

@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
+# pylint: disable-next=wrong-import-position
+from soldr import _env  # noqa: E402
+# pylint: disable-next=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -157,7 +161,7 @@ def main() -> int:
         run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
 
         soldr = venv_bin(venv) / "soldr.exe"
-        env = os.environ.copy()
+        env = _env.snapshot()
         env["SOLDR_CACHE_DIR"] = str(tmp / "soldr-cache")
         path_entry = shims_path(soldr, env)
         cargo_shim = path_entry / "cargo.exe"
