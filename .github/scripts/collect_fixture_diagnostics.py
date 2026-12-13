@@ -39,11 +39,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # Fixture root name prefixes, matched against the *directory name* directly
 # under a scanned root. `unique_temp_dir("rss-breach-home")` in the fixture
@@ -114,7 +117,7 @@ def default_roots() -> list[Path]:
     """
 
     roots = [Path(tempfile.gettempdir())]
-    runner_temp = os.environ.get("RUNNER_TEMP")
+    runner_temp = _env.get(EnvKey.RUNNER_TEMP)
     if runner_temp:
         roots.append(Path(runner_temp))
     return roots

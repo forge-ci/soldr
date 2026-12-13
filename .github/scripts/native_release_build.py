@@ -18,9 +18,14 @@ import argparse
 import os
 import shlex
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TOOLCHAIN = "nightly-2026-08-15"
 
@@ -111,7 +116,7 @@ def build_binary(driver: Path, target: str) -> None:
 
 def matrix_driver() -> Path:
     """The just-built release driver, by runner OS."""
-    suffix = ".exe" if os.environ.get("RUNNER_OS") == "Windows" else ""
+    suffix = ".exe" if _env.get(EnvKey.RUNNER_OS) == "Windows" else ""
     return Path("target") / "release" / f"soldr{suffix}"
 
 
@@ -178,7 +183,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
         clean, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
 
-    env = dict(os.environ)
+    env = _env.snapshot()
     if target.endswith("-apple-darwin"):
         env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
 
@@ -203,7 +208,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     )
 
     if target.endswith("-unknown-linux-gnu"):
-        github_env = os.environ.get("GITHUB_ENV")
+        github_env = _env.get(EnvKey.GITHUB_ENV)
         if github_env:
             run(
                 [str(driver), "prepare", "--target", target, "--github-env", github_env]
@@ -236,7 +241,7 @@ def build_dev_binary(driver: Path, target: str) -> None:
     `target/<target>/debug/`.
     """
     restore_version_manifests()
-    env = dict(os.environ)
+    env = _env.snapshot()
     for key in ("CARGO_BUILD_JOBS", "SOLDR_JOBS", "SOLDR_RELEASE_CI"):
         env.pop(key, None)
     env["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
@@ -244,7 +249,7 @@ def build_dev_binary(driver: Path, target: str) -> None:
         [str(driver), *HOST_CI_DRIVER_BUILD, "--bin", "soldr", "--target", target],
         env=env,
     )
-    github_env = os.environ.get("GITHUB_ENV")
+    github_env = _env.get(EnvKey.GITHUB_ENV)
     if target.endswith("-unknown-linux-gnu") and github_env:
         run([str(driver), "prepare", "--target", target, "--github-env", github_env])
 

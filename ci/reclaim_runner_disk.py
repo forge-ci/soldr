@@ -24,6 +24,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 # Preinstalled runner-image toolsets this lane never touches. Rust, uv and
 # PowerShell (the lane's pwsh steps) are deliberately absent.
 RECLAIM_DIRS: tuple[str, ...] = (
@@ -69,11 +73,11 @@ def remove_dir(path: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--volume", default=os.environ.get("GITHUB_WORKSPACE", "."))
+    parser.add_argument("--volume", default=_env.get(EnvKey.GITHUB_WORKSPACE, "."))
     parser.add_argument("--require-gib", type=float, default=20.0)
     args = parser.parse_args(argv)
 
-    if not is_github_hosted_linux(dict(os.environ)):
+    if not is_github_hosted_linux(_env.snapshot()):
         sys.stderr.write("reclaim: refusing: not a GitHub-hosted Linux runner\n")
         return 2
 

@@ -78,6 +78,11 @@ import os
 import pathlib
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TREES = ("libraries", "target", "tests")
 
@@ -254,7 +259,7 @@ def cache_layer_lines(
 def emit_github_output(name: str, value: str) -> None:
     """Append `name=value` to `$GITHUB_OUTPUT` when it is set (for a step
     with an `id:` to read back as `steps.<id>.outputs.<name>`)."""
-    target = os.environ.get("GITHUB_OUTPUT")
+    target = _env.get(EnvKey.GITHUB_OUTPUT)
     if not target:
         return
     with pathlib.Path(target).open("a", encoding="utf-8") as handle:
@@ -321,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     body = "\n".join(lines)
     print(body)
 
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         try:
             with pathlib.Path(summary).open("a", encoding="utf-8") as handle:

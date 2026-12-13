@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
-import os
 import subprocess
 import sys
 import time
@@ -13,6 +12,10 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def emitted_gates(bundle: object) -> set[str]:
@@ -31,21 +34,21 @@ def emitted_gates(bundle: object) -> set[str]:
 
 def sign_ci(output: Path) -> int:
     """Sign and verify the lint job's exact, already-tested CI commit."""
-    if not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL") or not os.environ.get(
-        "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+    if not _env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL) or not _env.get(
+        EnvKey.ACTIONS_ID_TOKEN_REQUEST_TOKEN
     ):
         raise RuntimeError("CI signing requires GitHub OIDC credentials")
     prooft = importlib.import_module("prooft")
     repo = prooft.open(".")
     identity = [
         "--repository",
-        os.environ["GITHUB_REPOSITORY"],
+        _env.require(EnvKey.GITHUB_REPOSITORY),
         "--workflow",
-        os.environ["GITHUB_WORKFLOW_REF"],
+        _env.require(EnvKey.GITHUB_WORKFLOW_REF),
         "--ref",
-        os.environ["GITHUB_REF"],
+        _env.require(EnvKey.GITHUB_REF),
         "--head",
-        os.environ["GITHUB_SHA"],
+        _env.require(EnvKey.GITHUB_SHA),
     ]
     for lane in ("rust", "py-static"):
         directory = output / lane
@@ -58,13 +61,13 @@ def sign_ci(output: Path) -> int:
             # local diff-based unchanged marker from the signed predicate.
             signing = importlib.import_module("prooft.signing")
             head = repo.commit()
-            if head.sha != os.environ["GITHUB_SHA"]:
+            if head.sha != _env.require(EnvKey.GITHUB_SHA):
                 raise ValueError("Python signing requires the exact GITHUB_SHA")
             payload = signing.statement(
                 tree=head.tree,
                 parents=head.parents,
                 predicate={
-                    "scope": os.environ["GITHUB_REPOSITORY_ID"],
+                    "scope": _env.require(EnvKey.GITHUB_REPOSITORY_ID),
                     "head": head.sha,
                     "lane": lane,
                     "gates": sorted(gates),
@@ -113,7 +116,7 @@ def read_back(root: Path, sha: str, required: set[str], *, strict: bool) -> bool
     Lanes this run executed must leave a complete attestation: a lane that
     exits 0 yet stamps nothing is a failure, not a warning.
     """
-    strict = strict or os.environ.get("PUSH_REQUIRE_ATTESTATION") == "1"
+    strict = strict or _env.get(EnvKey.PUSH_REQUIRE_ATTESTATION) == "1"
     try:
         return check_emitted(root, sha, required, strict=strict)
     except ValueError as exc:

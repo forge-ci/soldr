@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
-from typing import overload
+from typing import TypeVar, overload
 
 from soldr._env_keys import EnvKey
+
+_T = TypeVar("_T")
 
 __all__ = [
     "EnvKey",
@@ -42,7 +44,11 @@ def get(key: EnvKey, default: str) -> str: ...
 def get(key: EnvKey, default: None) -> str | None: ...
 
 
-def get(key: EnvKey, default: str | None = None) -> str | None:
+@overload
+def get(key: EnvKey, default: _T) -> str | _T: ...
+
+
+def get(key: EnvKey, default: object = None) -> object:
     """``os.environ.get(key, default)``."""
     return os.environ.get(key.value, default)
 

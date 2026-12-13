@@ -8,13 +8,16 @@ that the doctor succeeds before the dogfood test suite starts.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TARGET = "x86_64-pc-windows-gnu"
 
@@ -78,7 +81,7 @@ def main() -> int:
         )
         return 1
 
-    rustup_home = Path(os.environ.get("RUSTUP_HOME", ""))
+    rustup_home = Path(_env.get(EnvKey.RUSTUP_HOME, ""))
     if (
         rustup_home.name not in ("rustup-home", "rustup")
         or rustup_home.parent.name != "setup-soldr-action-state"
@@ -89,7 +92,7 @@ def main() -> int:
     with Path("rust-toolchain.toml").open("rb") as stream:
         toolchain = tomllib.load(stream)["toolchain"]
     channel = toolchain["channel"]
-    if channel != os.environ.get("RUSTUP_TOOLCHAIN"):
+    if channel != _env.get(EnvKey.RUSTUP_TOOLCHAIN):
         raise RuntimeError("setup action toolchain differs from rust-toolchain.toml")
 
     print(f"reinstalling cached toolchain {channel} for {TARGET}", flush=True)

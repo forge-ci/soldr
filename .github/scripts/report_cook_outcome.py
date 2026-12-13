@@ -32,10 +32,14 @@ worse than no reporter.
 from __future__ import annotations
 
 import argparse
-import os
 import pathlib
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def truthy(value: str | None) -> bool:
@@ -72,9 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", required=True)
     args = parser.parse_args(argv)
 
-    ran = truthy(os.environ.get("COOK_RAN"))
-    hit = truthy(os.environ.get("COOK_HIT"))
-    layer = (os.environ.get("COOK_LAYER") or "").strip()
+    ran = truthy(_env.get(EnvKey.COOK_RAN))
+    hit = truthy(_env.get(EnvKey.COOK_HIT))
+    layer = (_env.get(EnvKey.COOK_LAYER) or "").strip()
 
     outcome = classify(ran, hit, layer)
     level, message = outcome.level, outcome.message
@@ -85,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"::{level} title=cook {args.target}::{message}")
     print(line)
 
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         try:
             with pathlib.Path(summary).open("a", encoding="utf-8") as handle:

@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import stat
@@ -46,6 +45,10 @@ from catalogue_http import (
     with_origin_failover,
 )
 from release_artifacts import binary_suffix
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 @dataclass(frozen=True)
@@ -528,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--issue-url", default=DEFAULT_ISSUE_URL)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    parser.add_argument("--github-env", type=Path, default=os.environ.get("GITHUB_ENV"))
+    parser.add_argument("--github-env", type=Path, default=_env.get(EnvKey.GITHUB_ENV))
     args = parser.parse_args(argv)
     if args.github_env is None:
         parser.error("--github-env is required outside GitHub Actions")

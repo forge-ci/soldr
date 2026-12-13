@@ -51,6 +51,9 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
     sys.exit(
@@ -1338,7 +1341,7 @@ def _dispatch_lifecycle(
 def main(argv: list[str]) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    env = dict(os.environ)
+    env = _env.snapshot()
     # Default `--workspace` to `Path.cwd()` (not `GITHUB_WORKSPACE`): jobs like
     # `cook-size-gate.yml` check out soldr into a subdirectory and invoke
     # `scope-version` with `working-directory: soldr`.

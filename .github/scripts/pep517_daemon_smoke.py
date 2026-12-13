@@ -20,6 +20,10 @@ import tempfile
 from pathlib import Path
 from typing import TextIO
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 DEFAULT_RUST_TOOLCHAIN = "nightly-2026-08-15"
 OUTER_SOLDR_ENV = (
     "RUSTC_WRAPPER",
@@ -96,7 +100,7 @@ def write_project(project: Path) -> None:
     (project / "rust-toolchain.toml").write_text(
         f"""\
 [toolchain]
-channel = "{os.environ.get("RUSTUP_TOOLCHAIN") or DEFAULT_RUST_TOOLCHAIN}"
+channel = "{_env.get(EnvKey.RUSTUP_TOOLCHAIN) or DEFAULT_RUST_TOOLCHAIN}"
 profile = "minimal"
 """,
         encoding="utf-8",
@@ -329,7 +333,7 @@ def main() -> int:
 
         write_project(project)
         wheelhouse.mkdir()
-        env = os.environ.copy()
+        env = _env.snapshot()
         scrub_outer_soldr_env(env)
         env["PATH"] = str(venv_bin(venv)) + os.pathsep + env.get("PATH", "")
         env["SOLDR_DAEMON_REQUIRED"] = "1"

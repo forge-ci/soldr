@@ -37,11 +37,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 # --- baked-in configuration -------------------------------------------------
 
@@ -172,9 +175,9 @@ def build_wheel(*, release: bool) -> int:
             # lane's budget. Override via the same env vars if your Docker
             # has more memory.
             "-e",
-            f"CARGO_BUILD_JOBS={os.environ.get('CARGO_BUILD_JOBS', '2')}",
+            f"CARGO_BUILD_JOBS={_env.get(EnvKey.CARGO_BUILD_JOBS, '2')}",
             "-e",
-            f"SOLDR_JOBS={os.environ.get('SOLDR_JOBS', '2')}",
+            f"SOLDR_JOBS={_env.get(EnvKey.SOLDR_JOBS, '2')}",
             "-w",
             "/work",
             IMAGE,

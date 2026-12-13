@@ -17,16 +17,20 @@ then failed is exactly when the timing is worth having.
 from __future__ import annotations
 
 import argparse
-import os
 import pathlib
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def append_summary(label: str, seconds: float) -> None:
     """Append one bullet to $GITHUB_STEP_SUMMARY, if the runner provided it."""
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if not summary:
         return
     line = f"- **{label}**: {seconds:.3f}s\n"
