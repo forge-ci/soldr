@@ -274,9 +274,9 @@ fn wrapper_mode_stdin_source_propagates_nonzero_exit_code() {
     let rustc = rustup_which("rustc");
     let out_dir = unique_temp_dir("wrapper-stdin-exit");
 
-    // A source that is valid Rust but uses an unstable feature gate.
-    // On stable rustc this must fail with E0554 (exit != 0).
-    let probe_source = b"#![allow(stable_features)]\n#![feature(rustc_attrs)]\n";
+    // A source that fails on every compiler, stable or nightly. (A feature
+    // gate stopped failing when the pin moved to a dated nightly, soldr#4777.)
+    let probe_source = b"compile_error!(\"soldr wrapper exit-code probe\");\n";
 
     // Invoke soldr as RUSTC_WRAPPER: soldr <rustc-path> - <flags...>
     // Disable the cache to avoid a zccache binary being required.
