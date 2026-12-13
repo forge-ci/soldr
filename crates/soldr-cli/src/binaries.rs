@@ -418,9 +418,14 @@ fn find_ancestor_dir_bounded(
     loop {
         // A project may live below the user's home, but the home directory's
         // own `.cargo` / `.rustup` is global state, not a repository-local
-        // toolchain. Stop before inspecting it so an explicit rustup resolver
-        // (including the test seam) can choose the intended tool instead.
-        if user_home.as_deref() == Some(current.as_path()) {
+        // toolchain, and nothing at or above the home is either -- the same
+        // rule as `soldr_core`'s `repo_local_rustup_home` (soldr#4855). Stop
+        // before inspecting it so an explicit rustup resolver (including the
+        // test seam) can choose the intended tool instead.
+        if user_home
+            .as_deref()
+            .is_some_and(|home| home.starts_with(&current))
+        {
             return None;
         }
         let candidate = current.join(relative);

@@ -862,6 +862,9 @@ fn dylint_readiness_reads_the_home_the_install_writes_to() {
     let managed = root.path().join("rustup");
     std::fs::create_dir_all(&managed).expect("managed rustup home");
     let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
+    // soldr#4850: the managed home is host-anchored, not `<root>/rustup`;
+    // name it explicitly rather than depend on the caller's real home.
+    let _managed = EnvVarGuard::set(crate::core::SOLDR_RUSTUP_HOME_ENV_VAR, &managed);
     let _home = EnvVarGuard::unset(crate::core::RUSTUP_HOME_ENV_VAR);
 
     let mut install = std::process::Command::new("rustup");

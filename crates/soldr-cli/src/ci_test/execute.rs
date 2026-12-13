@@ -590,12 +590,15 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+fn tree_populated(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
 fn verify_target_tree(label: &str, directory: &str) -> Result<(), SoldrError> {
     let path = std::path::Path::new(directory);
-    let populated = std::fs::read_dir(path)
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false);
-    if populated {
+    if tree_populated(path) {
         return Ok(());
     }
     Err(SoldrError::Other(format!(
@@ -606,7 +609,14 @@ fn verify_target_tree(label: &str, directory: &str) -> Result<(), SoldrError> {
 
 fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
     let shared = std::path::Path::new(&plan.dylint_target_trees.tests);
-    let deps = shared.join("debug").join("deps");
+    // Legacy Cargo layout keeps dependency artifacts in `debug/deps`; the
+    // build-dir layout the pinned nightly uses keeps them under `debug/build`.
+    let debug = shared.join("debug");
+    let deps = ["deps", "build"]
+        .into_iter()
+        .map(|leaf| debug.join(leaf))
+        .find(|dir| tree_populated(dir))
+        .unwrap_or_else(|| debug.join("deps"));
     verify_target_tree("Dylint UI-test dependencies", &deps.display().to_string())?;
 
     let dylints = std::path::Path::new(&plan.workspace_root).join("dylints");

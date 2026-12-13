@@ -97,6 +97,11 @@ fn dylint_child_runs_under_the_home_its_targets_are_provisioned_in() {
         crate::core::SOLDR_CACHE_DIR_ENV_VAR,
         fixture.managed_rustup.parent().expect("soldr root"),
     );
+    // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
+    let _managed = EnvVarGuard::set(
+        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        &fixture.managed_rustup,
+    );
     let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
     let _driver = EnvVarGuard::remove("DYLINT_DRIVER_PATH");
 
@@ -137,6 +142,11 @@ fn ordinary_cargo_child_keeps_the_callers_homes() {
         crate::core::SOLDR_CACHE_DIR_ENV_VAR,
         fixture.managed_rustup.parent().expect("soldr root"),
     );
+    // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
+    let _managed = EnvVarGuard::set(
+        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        &fixture.managed_rustup,
+    );
     let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
 
     // soldr#1799/#1768: a host Cargo outside Dylint scope never inherits the
@@ -162,6 +172,11 @@ fn an_explicit_caller_home_is_the_dylint_home() {
     let _root = EnvVarGuard::set(
         crate::core::SOLDR_CACHE_DIR_ENV_VAR,
         fixture.managed_rustup.parent().expect("soldr root"),
+    );
+    // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
+    let _managed = EnvVarGuard::set(
+        crate::core::SOLDR_RUSTUP_HOME_ENV_VAR,
+        &fixture.managed_rustup,
     );
     let _home = EnvVarGuard::set(crate::core::RUSTUP_HOME_ENV_VAR, &caller);
     let _driver = EnvVarGuard::remove("DYLINT_DRIVER_PATH");

@@ -166,6 +166,31 @@ fn ambient_rustup_home_by_environment_and_directory() {
     );
 }
 
+/// A `.rustup` at or above the user's home is the standard home, never a
+/// repository's: the ambient walk stops below the home (soldr#4855), the same
+/// rule the install search uses. Before this, a checkout or temp dir under
+/// `$HOME` resolved the caller's real `~/.rustup` as "repo-local".
+#[test]
+fn ambient_rustup_home_walk_stops_below_the_user_home() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let user = temp.path().join("user");
+    let project = user.join("dev/project/src");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(user.join(".rustup")).unwrap();
+    // A `.rustup` above the home is ignored too.
+    std::fs::create_dir_all(temp.path().join(".rustup")).unwrap();
+
+    let resolved =
+        ToolchainHomes::ambient_rustup_home(&env(None, None), Some(&project), Some(&user));
+    assert_eq!(
+        resolved,
+        Some(Resolved {
+            value: user.join(".rustup"),
+            origin: HomeOrigin::UserDefault,
+        })
+    );
+}
+
 /// soldr#4855: where to look for an installed toolchain, and where to
 /// install one that is nowhere.
 #[test]

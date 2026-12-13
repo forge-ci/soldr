@@ -10,21 +10,21 @@ requests run against loopback fixtures.
 """
 
 import base64
+import json
+import os
+import select
+import socket
+import subprocess
+import sys
+import time
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from itertools import pairwise
-import json
-import os
 from pathlib import Path
-import select
-import socket
-import subprocess
-import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread
-import time
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -81,7 +81,9 @@ def process(*args, **kwargs):
 def startup_line(child, stream, marker):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        ready, _, _ = select.select([stream], [], [], max(0, deadline - time.monotonic()))
+        ready, _, _ = select.select(
+            [stream], [], [], max(0, deadline - time.monotonic())
+        )
         if not ready:
             break
         line = stream.readline()
@@ -93,7 +95,9 @@ def startup_line(child, stream, marker):
 
 
 def token(reference):
-    claims = base64.urlsafe_b64encode(json.dumps({"scp": "Actions.Results:1:2"}).encode())
+    claims = base64.urlsafe_b64encode(
+        json.dumps({"scp": "Actions.Results:1:2"}).encode()
+    )
     return f"e30.{claims.decode().rstrip('=')}.{sha256(reference.encode()).hexdigest()}"
 
 
@@ -187,7 +191,9 @@ class Origin(BaseHTTPRequestHandler):
     def do_POST(self):
         raw_body = self.rfile.read(int(self.headers["Content-Length"]))
         body = json.loads(raw_body)
-        self.server.requests.append((self.path, body, self.headers.get("Authorization")))
+        self.server.requests.append(
+            (self.path, body, self.headers.get("Authorization"))
+        )
         response = {"ok": False}
         if self.path == LOOKUP and body["key"] == "outage":
             proxy = self.server.proxy
@@ -216,7 +222,10 @@ class Origin(BaseHTTPRequestHandler):
         byte_range = self.headers.get("x-ms-range") or self.headers.get("range")
         if byte_range:
             start, end = byte_range.removeprefix("bytes=").split("-")
-            start, end = int(start), min(int(end) if end else len(data) - 1, len(data) - 1)
+            start, end = (
+                int(start),
+                min(int(end) if end else len(data) - 1, len(data) - 1),
+            )
             self.reply(
                 206,
                 data[start : end + 1],
@@ -274,7 +283,9 @@ def scenario(root, executable, module):
             )
         )
         origin.proxy = proxy
-        backend = startup_line(proxy, proxy.stdout, b"proxy=").split(b"=", 1)[1].decode()
+        backend = (
+            startup_line(proxy, proxy.stdout, b"proxy=").split(b"=", 1)[1].decode()
+        )
         # The fixture uses the runner gateway's named-location 502/503/504
         # fallback. Route saves locally here to exercise Soldr's save API.
         local = f"proxy_pass http://{backend};"
@@ -339,7 +350,10 @@ def exercise(root, store, fallback, gateway, proxy, requests, uploads):
     for ref in (PR2, MAIN):
         run_action(root, "restore-only", gateway, ref, "pr-cache", expect_hit=False)
         assert not payload.exists()
-    assert [request[2] for request in requests] == [f"Bearer {token(PR2)}", f"Bearer {token(MAIN)}"]
+    assert [request[2] for request in requests] == [
+        f"Bearer {token(PR2)}",
+        f"Bearer {token(MAIN)}",
+    ]
 
     run_action(root, "restore-only", gateway, PR1, "outage", expect_hit=True)
     assert proxy.poll() is not None and payload.read_text() == "default archive"

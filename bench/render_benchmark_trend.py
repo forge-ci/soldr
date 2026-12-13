@@ -15,9 +15,9 @@ stdlib + matplotlib only. matplotlib is installed in the workflow via
 import json
 import sys
 from pathlib import Path
-from benchmark_models import HistoryRow
 
 import matplotlib
+from benchmark_models import HistoryRow
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

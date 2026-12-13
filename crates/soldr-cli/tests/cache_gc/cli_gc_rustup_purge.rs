@@ -105,6 +105,9 @@ fn purge_command(fixture: &Fixture, args: &[&str]) -> Command {
         .args(["gc", "purge", "--kind", "rustup_toolchain"])
         .args(args)
         .env("SOLDR_CACHE_DIR", &fixture.cache_root)
+        // soldr#4850: the managed rustup home is host-anchored, not
+        // `<SOLDR_CACHE_DIR>/rustup`; point it at the fixture's seeded home.
+        .env("SOLDR_RUSTUP_HOME", fixture.cache_root.join("rustup"))
         .env("CARGO_HOME", &fixture.cargo_home)
         .env("RUSTUP_HOME", &fixture.rustup_home)
         .env("SOLDR_TEST_RUSTUP_BIN", &fixture.fake_rustup)

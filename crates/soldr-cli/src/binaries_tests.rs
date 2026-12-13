@@ -115,6 +115,21 @@ fn ancestor_search_canonicalizes_the_user_home_boundary() {
     );
 }
 
+/// A start directory outside the user's home that shares an ancestor with it
+/// (a temp dir beside an isolated test home, under the caller's real home)
+/// must not walk past that shared ancestor into a global `.rustup`.
+#[test]
+fn ancestor_search_stops_at_any_ancestor_of_the_user_home() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join(".rustup")).expect("global rustup home");
+    let home = temp.path().join("private/home");
+    let fixture = temp.path().join("private/tmp/fixture");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::create_dir_all(&fixture).expect("fixture");
+
+    assert!(find_ancestor_dir_bounded(&fixture, ".rustup", Some(&home)).is_none());
+}
+
 #[test]
 fn parse_tool_spec_defaults_to_latest_version() {
     let (tool, version) = parse_tool_spec("maturin");
@@ -456,6 +471,8 @@ fn toolchain_bin_cache_scope_keys_on_the_home_the_lookup_runs_under() {
     let managed = root.path().join("rustup");
     std::fs::create_dir_all(&managed).expect("managed rustup home");
     let _root = EnvVarGuard::set(crate::core::SOLDR_CACHE_DIR_ENV_VAR, root.path());
+    // soldr#4850: the managed home is host-anchored, not `<root>/rustup`.
+    let _managed = EnvVarGuard::set(crate::core::SOLDR_RUSTUP_HOME_ENV_VAR, &managed);
     let _home = EnvVarGuard::remove(crate::core::RUSTUP_HOME_ENV_VAR);
 
     let mut lookup = std::process::Command::new("rustup");

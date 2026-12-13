@@ -111,16 +111,26 @@ fn copy_dir_all(src: &Path, dst: &Path) {
     }
 }
 
+/// The compiled build script under `<debug>/build`, in either Cargo layout:
+/// the legacy `build/<pkg>-<hash>/build-script-build` or the build-dir layout
+/// (`build/<pkg>/<hash>/out/build_script_build`) newer nightlies emit.
 fn find_build_script_binary(debug_dir: &Path) -> Option<PathBuf> {
-    let build_dir = debug_dir.join("build");
-    for entry in fs::read_dir(build_dir).ok()?.flatten() {
-        let candidate = entry.path().join("build-script-build");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        let candidate_exe = entry.path().join("build-script-build.exe");
-        if candidate_exe.is_file() {
-            return Some(candidate_exe);
+    const NAMES: [&str; 4] = [
+        "build-script-build",
+        "build-script-build.exe",
+        "build_script_build",
+        "build_script_build.exe",
+    ];
+    let mut pending = vec![debug_dir.join("build")];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).ok()?.flatten() {
+            let path = entry.path();
+            let file_type = entry.file_type().ok()?;
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file() && NAMES.iter().any(|name| entry.file_name() == *name) {
+                return Some(path);
+            }
         }
     }
     None

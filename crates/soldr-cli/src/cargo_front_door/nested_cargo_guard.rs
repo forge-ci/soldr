@@ -189,7 +189,9 @@ impl Role {
             CargoDescendant::NonLocking => return Self::Cargo(None),
             CargoDescendant::Locking(locking) => return Self::Cargo(Some(locking)),
         }
-        if stem.starts_with("build-script-") {
+        // Legacy layout: `build/<pkg>-<hash>/build-script-build`; Cargo's
+        // build-dir layout: `build/<pkg>/<hash>/out/build_script_build`.
+        if stem.starts_with("build-script-") || stem.starts_with("build_script_") {
             return Self::BuildScript {
                 evidence: absolute(exe),
             };
