@@ -134,7 +134,12 @@ jobs:
         with:
           fetch-depth: 250
           filter: blob:none
-          sparse-checkout: .github/scripts/perf_gate.py
+          # perf_gate.py imports soldr._process from the source tree.
+          sparse-checkout: |
+            .github/scripts/perf_gate.py
+            src/soldr/__init__.py
+            src/soldr/_process.py
+            src/soldr/_tty_quiet.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Evaluate activity gate
