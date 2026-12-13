@@ -174,6 +174,10 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     if slots > slots_max {
         return memory_constrained(slots_max);
     }
+    // soldr#4858: memory headroom is fine here, so a limit below the floor is
+    // stale (an earlier throttle, or a PSI shrink under the old policy) and
+    // must recover to the floor rather than staying pinned.
+    let slots = slots.max(target.floor.min(slots_max));
     if history.dwell < Duration::from_secs(5) {
         return keep(slots, "minimum dwell");
     }
@@ -194,14 +198,13 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        // Memory pressure can throttle below the CPU topology floor down to 1
-        // slot; CPU/I/O saturation floors at the topology default (or keeps the
-        // current memory-throttled slot count if already below floor).
-        let floor = if memory_pressure {
-            1
-        } else {
-            target.floor.min(slots)
-        };
+        // soldr#4858: every PSI-driven shrink stops at the topology floor (or
+        // the current count when memory headroom already put it lower). Only
+        // real memory headroom (`memory_slots_max`, `critical`) may take the
+        // limit below the floor; a PSI reading alone, which a busy neighbour
+        // in a shared cgroup hierarchy can hold above threshold forever,
+        // pinned fresh idle daemons at 1 slot.
+        let floor = target.floor.min(slots);
         let mut decision = keep(slots.saturating_sub((slots / 4).max(1)).max(floor), reason);
         decision.report_constraint = memory_pressure;
         return decision;
