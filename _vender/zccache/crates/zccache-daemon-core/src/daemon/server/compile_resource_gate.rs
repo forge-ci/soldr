@@ -169,6 +169,7 @@ pub trait HostAdmissionClassifier: Send + Sync + 'static {
 #[derive(Default)]
 pub struct HostAdmissionPermit {
     _guard: Option<Box<dyn Send + Sync + 'static>>,
+    frontend: Option<Box<dyn FnMut() -> usize + Send + Sync>>,
 }
 
 impl HostAdmissionPermit {
@@ -176,6 +177,17 @@ impl HostAdmissionPermit {
     pub fn new(guard: impl Send + Sync + 'static) -> Self {
         Self {
             _guard: Some(Box::new(guard)),
+            frontend: None,
+        }
+    }
+
+    /// A lease captured by the callback lives through compiler exit. Invoke
+    /// it once, only for a parallel-capable rustc after compiler admission.
+    #[must_use]
+    pub fn with_frontend_budget(budget: impl FnMut() -> usize + Send + Sync + 'static) -> Self {
+        Self {
+            _guard: None,
+            frontend: Some(Box::new(budget)),
         }
     }
 }
@@ -215,6 +227,12 @@ pub(super) struct CompilerAdmission {
 }
 
 impl CompilerAdmission {
+    pub(super) fn frontend_budget(
+        &mut self,
+    ) -> Option<&mut (dyn FnMut() -> usize + Send + Sync + 'static)> {
+        self.admission.host.frontend.as_deref_mut()
+    }
+
     pub(super) fn is_exclusive(&self) -> bool {
         matches!(
             self.admission.resource,

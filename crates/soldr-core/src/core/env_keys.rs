@@ -747,7 +747,7 @@ env_keys! {
     ZccacheDaemonNamespace = "ZCCACHE_DAEMON_NAMESPACE": String, owned, internal, "Child fixture variable `ZCCACHE_DAEMON_NAMESPACE`.";
     ZccacheDisable = "ZCCACHE_DISABLE": Bool = "0", owned, public, "Kill-switch disabling the embedded zccache compilation cache.";
     ZccacheDylintCacheInputHash = "ZCCACHE_DYLINT_CACHE_INPUT_HASH": String, owned, internal, "Soldr configuration variable `ZCCACHE_DYLINT_CACHE_INPUT_HASH`.";
-    ZccacheFrontendJobs = "ZCCACHE_FRONTEND_JOBS": Int, owned, public, "Parallel rustc frontend width the daemon may add to nightly compiles (soldr#4778); soldr seeds min(physical cores, 8), 1 disables.";
+    ZccacheFrontendJobs = "ZCCACHE_FRONTEND_JOBS": String, owned, public, "Managed nightly frontend width. Default min(physical cores, 8). Use 1 to disable or adaptive to trial per-request admission (#4980).";
     ZccacheInnerTrace = "ZCCACHE_INNER_TRACE": Bool, owned, internal, "Soldr configuration variable `ZCCACHE_INNER_TRACE`.";
     ZccacheLockWatchdog = "ZCCACHE_LOCK_WATCHDOG": String, owned, internal, "Lock watchdog setting forwarded to the embedded daemon.";
     ZccacheLogFile = "ZCCACHE_LOG_FILE": Path, owned, internal, "Soldr internal variable `ZCCACHE_LOG_FILE` (tests and child plumbing).";

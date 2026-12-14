@@ -32,6 +32,7 @@ pub(crate) mod ci_test_report;
 pub(crate) mod compile_limit;
 mod compiler_exit;
 pub mod daemon;
+pub mod frontend_budget;
 pub(crate) mod history_admission;
 pub(crate) mod host_slot_pool;
 pub(crate) mod memory_estimate;

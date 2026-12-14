@@ -573,7 +573,7 @@ fn frontend_jobs_seed_is_skipped_on_single_core_or_unknown_hosts() {
 
 #[test]
 fn frontend_jobs_caller_value_is_never_overwritten() {
-    for value in ["1", "4", "off"] {
+    for value in ["1", "4", "off", "adaptive"] {
         assert_eq!(
             resolve_frontend_jobs_env(Some(value), Some(16)),
             None,

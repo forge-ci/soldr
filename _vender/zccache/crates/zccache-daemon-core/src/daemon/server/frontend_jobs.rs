@@ -42,7 +42,7 @@ pub(crate) fn release_accepts_unstable_flags(version: &str) -> bool {
 }
 
 /// Whether this argv is a real crate compile that may run a parallel frontend.
-fn is_parallel_frontend_candidate(args: &[String]) -> bool {
+pub(crate) fn is_parallel_frontend_candidate(args: &[String]) -> bool {
     let mut crate_name = None;
     for (index, arg) in args.iter().enumerate() {
         if arg == "-"
