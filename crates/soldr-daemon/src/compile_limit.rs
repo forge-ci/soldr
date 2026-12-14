@@ -92,7 +92,7 @@ pub(crate) fn resolve_and_announce(
     if let Some(bytes) = target.memory.limit_bytes {
         eprintln!(
             "soldr-daemon: memory budget = {bytes} bytes; startup compile slots = {}",
-            target.startup_floor(),
+            target.floor,
         );
     }
     eprintln!(

@@ -1,6 +1,6 @@
 //! Cross-platform pressure and memory headroom policy for the daemon's weighted compiler budget.
 
-use crate::platform::host::pressure::{HostPressure, MemoryHeadroom};
+use crate::platform::host::pressure::HostPressure;
 use soldr_core::core::jobs::{JobsSource, ResolvedJobs};
 use std::borrow::Cow;
 use std::time::Duration;
@@ -13,6 +13,7 @@ const PER_SLOT_BYTES: u64 = GIB;
 /// tick. At 10% the quota is the bottleneck (shrink); above 2% do not grow.
 const CPU_THROTTLED_SHRINK: f64 = 0.10;
 const CPU_THROTTLED_GROW: f64 = 0.02;
+const LIMIT_DWELL: Duration = Duration::from_secs(5);
 
 pub(crate) mod capacity;
 #[cfg(test)]
@@ -87,120 +88,141 @@ impl Target {
     pub(crate) fn adaptive(self) -> bool {
         self.ceiling > self.floor
     }
+}
 
-    pub(super) fn startup_floor(self) -> usize {
-        self.floor.min(memory_slots_max(self, u64::MAX, 0))
+// Keep the raw slot count private even to the admission and capacity modules.
+mod limit {
+    use super::Target;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) struct CompileLimit(usize);
+
+    impl CompileLimit {
+        pub(super) fn new(slots: usize, target: Target) -> Self {
+            Self(slots.clamp(target.floor, target.ceiling))
+        }
+
+        pub(super) fn slots(self) -> usize {
+            self.0
+        }
+    }
+}
+
+use limit::CompileLimit;
+
+#[derive(Clone, Copy)]
+struct History {
+    limit: CompileLimit,
+    dwell: Duration,
+    quiet_for: Duration,
+}
+
+struct Decision {
+    limit: CompileLimit,
+    reason: Cow<'static, str>,
+}
+
+impl Decision {
+    fn new(target: Target, slots: usize, reason: impl Into<Cow<'static, str>>) -> Self {
+        let limit = CompileLimit::new(slots, target);
+        let mut reason = reason.into();
+        if slots < limit.slots() {
+            reason = Cow::Owned(format!("topology floor ({reason})"));
+        }
+        Self { limit, reason }
     }
 }
 
 #[derive(Clone, Copy)]
-struct History {
-    slots: usize,
-    dwell: Duration,
+enum MemoryInput {
+    Headroom,
+    EffectiveLimit,
+    ConfiguredBudget,
 }
 
-struct Decision {
-    slots: usize,
-    reason: Cow<'static, str>,
-    report_constraint: bool,
-}
-
-/// Maximum total codegen-equivalent slots supported by current memory headroom
-/// and the governing memory limit. Always at least 1 so forward progress cannot
-/// deadlock, and allowed to drop below `target.floor` when memory is tight.
-pub(super) fn memory_slots_max(target: Target, available: u64, memory_limit: u64) -> usize {
-    let per_slot = target.memory.per_slot_bytes.max(1);
-    let avail_slots = available.saturating_sub(target.memory.reserve_bytes) / per_slot;
-    let memory_limit = (memory_limit > 0).then_some(memory_limit);
-    let total_cap = memory_limit
-        .into_iter()
-        .chain(target.memory.limit_bytes)
-        .min()
-        .map_or(u64::MAX, |bytes| {
-            bytes.saturating_sub(target.memory.reserve_bytes) / per_slot
-        });
-    let bounded = usize::try_from(avail_slots.min(total_cap)).unwrap_or(usize::MAX);
-    bounded.clamp(1, target.ceiling.max(1))
-}
-
-/// Immediate memory cap for startup (before the first CPU/PSI tick arrives).
-pub(super) fn startup_memory_cap(
-    target: Target,
-    headroom: MemoryHeadroom,
-) -> Option<(usize, Cow<'static, str>)> {
-    if !target.adaptive() {
-        return None;
+impl MemoryInput {
+    fn reason(self, signals: HostPressure) -> &'static str {
+        match self {
+            Self::Headroom if signals.available_is_cgroup => "cgroup memory headroom",
+            Self::Headroom => "host memory headroom",
+            Self::EffectiveLimit => "effective memory limit",
+            Self::ConfiguredBudget => "configured memory budget",
+        }
     }
-    let available = headroom.available_bytes?;
-    let memory_limit = headroom.effective_memory_limit_bytes.unwrap_or(0);
-    let critical = GIB.max(memory_limit / 20);
-    let slots = if available < critical {
-        1
-    } else {
-        memory_slots_max(target, available, memory_limit)
-    };
-    if slots >= target.startup_floor() {
-        return None;
-    }
-    Some((
-        slots,
-        memory_headroom_reason(available, headroom.available_is_cgroup),
-    ))
 }
 
-fn memory_headroom_reason(available: u64, is_cgroup: bool) -> Cow<'static, str> {
-    Cow::Owned(format!(
-        "{} memory headroom {:.1} GiB",
-        if is_cgroup { "cgroup" } else { "host" },
-        available as f64 / GIB as f64,
-    ))
+/// Raw memory estimate. The topology floor is applied when this becomes a
+/// compile limit, so a small estimate can only suppress growth above the floor.
+fn memory_cap(target: Target, available: u64, memory_limit: Option<u64>) -> (usize, MemoryInput) {
+    let (bytes, input) = [
+        (available, MemoryInput::Headroom),
+        (
+            memory_limit.unwrap_or(u64::MAX),
+            MemoryInput::EffectiveLimit,
+        ),
+        (
+            target.memory.limit_bytes.unwrap_or(u64::MAX),
+            MemoryInput::ConfiguredBudget,
+        ),
+    ]
+    .into_iter()
+    .min_by_key(|(bytes, _)| *bytes)
+    .expect("memory estimates include headroom");
+    let slots =
+        bytes.saturating_sub(target.memory.reserve_bytes) / target.memory.per_slot_bytes.max(1);
+    (usize::try_from(slots).unwrap_or(usize::MAX), input)
+}
+
+fn low_pressure(signals: HostPressure) -> bool {
+    signals.available_bytes.is_some()
+        && signals.cpu_busy < 72.0
+        && !signals.cpu.at_least(15.0, 1.0)
+        && !signals.memory.at_least(1.0, 0.25)
+        && !signals
+            .cgroup_memory
+            .is_some_and(|psi| psi.at_least(1.0, 0.25))
+        && !signals.io.at_least(5.0, 1.0)
+        && !signals
+            .cpu_throttled
+            .is_some_and(|share| share > CPU_THROTTLED_GROW)
 }
 
 /// Pure policy. Limits are in codegen-equivalent slots.
 fn admission(target: Target, signals: Option<HostPressure>, history: History) -> Decision {
-    let keep = |slots, reason| Decision {
-        slots,
-        reason: Cow::Borrowed(reason),
-        report_constraint: false,
-    };
+    let keep = |slots, reason| Decision::new(target, slots, reason);
     if !target.adaptive() {
-        return keep(target.startup_floor(), "fixed compile budget");
+        return keep(target.floor, "fixed compile budget");
     }
-    let slots = history.slots.clamp(1, target.ceiling);
+    let slots = history.limit.slots();
     let Some(signals) = signals else {
-        return keep(target.startup_floor(), "host telemetry unavailable");
+        return keep(target.floor, "host telemetry unavailable");
     };
     let Some(available) = signals.available_bytes else {
-        return keep(target.startup_floor(), "memory headroom unavailable");
+        return keep(target.floor, "memory headroom unavailable");
     };
-    let memory_limit = signals.effective_memory_limit_bytes.unwrap_or(0);
-    let critical = GIB.max(memory_limit / 20);
-    let growth_min = (2 * GIB).max(memory_limit.saturating_mul(15) / 100);
-    let slots_max = memory_slots_max(target, available, memory_limit);
-    let memory_constrained = |slots| Decision {
-        slots,
-        reason: memory_headroom_reason(available, signals.available_is_cgroup),
-        report_constraint: true,
-    };
+    let memory_limit = signals
+        .effective_memory_limit_bytes
+        .filter(|bytes| *bytes > 0);
+    let total = memory_limit.unwrap_or(0);
+    let critical = GIB.max(total / 20);
+    let growth_min = (2 * GIB).max(total.saturating_mul(15) / 100);
+    let (slots_max, input) = memory_cap(target, available, memory_limit);
+    let memory_constrained =
+        |slots, input: MemoryInput| Decision::new(target, slots, input.reason(signals));
 
     if available < critical {
-        return memory_constrained(1);
+        return memory_constrained(1, MemoryInput::Headroom);
     }
     if slots > slots_max {
-        return memory_constrained(slots_max);
+        return memory_constrained(slots_max, input);
     }
-    // soldr#4858: memory headroom is fine here, so a limit below the floor is
-    // stale (an earlier throttle, or a PSI shrink under the old policy) and
-    // must recover to the floor rather than staying pinned.
-    let slots = slots.max(target.floor.min(slots_max));
-    if history.dwell < Duration::from_secs(5) {
+    if history.dwell < LIMIT_DWELL {
         return keep(slots, "minimum dwell");
     }
 
     let cgroup_memory_pressure = signals
         .cgroup_memory
         .is_some_and(|psi| psi.at_least(4.0, 1.0));
-    let memory_pressure = cgroup_memory_pressure || signals.memory.at_least(4.0, 1.0);
     let saturation = if cgroup_memory_pressure {
         Some("cgroup memory PSI")
     } else if signals.memory.at_least(4.0, 1.0) {
@@ -218,32 +240,16 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        // soldr#4858: every PSI-driven shrink stops at the topology floor (or
-        // the current count when memory headroom already put it lower). Only
-        // real memory headroom (`memory_slots_max`, `critical`) may take the
-        // limit below the floor; a PSI reading alone, which a busy neighbour
-        // in a shared cgroup hierarchy can hold above threshold forever,
-        // pinned fresh idle daemons at 1 slot.
-        let floor = target.floor.min(slots);
-        let mut decision = keep(slots.saturating_sub((slots / 4).max(1)).max(floor), reason);
-        decision.report_constraint = memory_pressure;
-        return decision;
+        return keep(slots.saturating_sub((slots / 4).max(1)), reason);
     }
 
-    if signals.cpu_busy < 72.0
-        && !signals.cpu.at_least(15.0, 1.0)
-        && !signals.memory.at_least(1.0, 0.25)
-        && !signals.io.at_least(5.0, 1.0)
-        && !signals
-            .cpu_throttled
-            .is_some_and(|share| share > CPU_THROTTLED_GROW)
-    {
+    if history.quiet_for >= LIMIT_DWELL {
         if available < growth_min {
-            return memory_constrained(slots);
+            return memory_constrained(slots, MemoryInput::Headroom);
         }
-        let next = (slots + (slots / 4).max(1)).min(target.ceiling);
-        if next > slots_max {
-            return memory_constrained(slots_max);
+        let next = slots.saturating_add((slots / 4).max(1));
+        if slots_max < next && slots_max < target.ceiling {
+            return memory_constrained(slots_max, input);
         }
         return keep(next, "CPU and memory headroom and low PSI");
     }

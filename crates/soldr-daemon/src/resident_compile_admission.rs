@@ -142,7 +142,7 @@ impl ResidentCompileAdmission {
         &self,
         permits: u32,
     ) -> Result<ResidentPermit, ResidentCapacityError> {
-        let max = self.capacity.target.startup_floor();
+        let max = self.capacity.target.floor;
         if permits == 0 {
             return Err(ResidentCapacityError::Zero);
         }

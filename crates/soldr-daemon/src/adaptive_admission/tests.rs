@@ -33,22 +33,27 @@ fn decide(target: Target, signals: Option<HostPressure>, slots: usize, seconds: 
         target,
         signals,
         History {
-            slots,
+            limit: CompileLimit::new(slots, target),
             dwell: Duration::from_secs(seconds),
+            quiet_for: if signals.is_some_and(low_pressure) {
+                Duration::from_secs(seconds)
+            } else {
+                Duration::ZERO
+            },
         },
     )
 }
 
 #[test]
 fn idle_grows_with_dwell_and_stops_at_the_ceiling() {
-    assert_eq!(decide(target(), Some(idle()), 10, 2).slots, 10);
-    assert!(decide(target(), Some(idle()), 10, 5).slots > 10);
-    assert_eq!(decide(target(), Some(idle()), 63, 5).slots, 64);
-    assert_eq!(decide(target(), Some(idle()), 64, 5).slots, 64);
+    assert_eq!(decide(target(), Some(idle()), 10, 2).limit.slots(), 10);
+    assert!(decide(target(), Some(idle()), 10, 5).limit.slots() > 10);
+    assert_eq!(decide(target(), Some(idle()), 63, 5).limit.slots(), 64);
+    assert_eq!(decide(target(), Some(idle()), 64, 5).limit.slots(), 64);
 }
 
 #[test]
-fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_throttle_below() {
+fn cpu_io_and_memory_pressure_shrink_without_crossing_the_floor() {
     for signals in [
         HostPressure {
             cpu_busy: 95.0,
@@ -83,14 +88,14 @@ fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_th
             ..idle()
         },
     ] {
-        assert_eq!(decide(target(), Some(signals), 20, 2).slots, 20);
-        assert!(decide(target(), Some(signals), 20, 5).slots < 20);
+        assert_eq!(decide(target(), Some(signals), 20, 2).limit.slots(), 20);
+        assert!(decide(target(), Some(signals), 20, 5).limit.slots() < 20);
         assert_ne!(
             decide(target(), Some(signals), 20, 5).reason,
             "minimum dwell"
         );
-        assert_eq!(decide(target(), Some(signals), 11, 5).slots, 10);
-        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 11, 5).limit.slots(), 10);
+        assert_eq!(decide(target(), Some(signals), 10, 5).limit.slots(), 10);
     }
 
     // soldr#4858: memory PSI shrinks toward the floor but never below it.
@@ -110,13 +115,13 @@ fn cpu_and_io_pressure_shrink_without_crossing_the_floor_while_memory_psi_can_th
             ..idle()
         },
     ] {
-        assert_eq!(decide(target(), Some(signals), 20, 2).slots, 20);
-        assert_eq!(decide(target(), Some(signals), 20, 5).slots, 15);
-        assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 20, 2).limit.slots(), 20);
+        assert_eq!(decide(target(), Some(signals), 20, 5).limit.slots(), 15);
+        assert_eq!(decide(target(), Some(signals), 10, 5).limit.slots(), 10);
         // A limit already stuck below the floor recovers to it.
-        assert_eq!(decide(target(), Some(signals), 2, 5).slots, 10);
-        assert_eq!(decide(target(), Some(signals), 1, 5).slots, 10);
-        assert_eq!(decide(target(), Some(signals), 1, 0).slots, 10);
+        assert_eq!(decide(target(), Some(signals), 2, 5).limit.slots(), 10);
+        assert_eq!(decide(target(), Some(signals), 1, 5).limit.slots(), 10);
+        assert_eq!(decide(target(), Some(signals), 1, 0).limit.slots(), 10);
     }
 }
 
@@ -146,7 +151,7 @@ fn limit_stays_between_floor_and_ceiling_for_every_psi_combination() {
                     };
                     for start in [1, 2, 9, 10, 11, 32, 64] {
                         for dwell in [0, 4, 5, 600] {
-                            let slots = decide(t, Some(signals), start, dwell).slots;
+                            let slots = decide(t, Some(signals), start, dwell).limit.slots();
                             assert!(
                                 (t.floor..=t.ceiling).contains(&slots),
                                 "start={start} dwell={dwell} mem={mem_some}/{mem_full} \
@@ -172,9 +177,9 @@ fn a_fresh_idle_daemon_under_low_host_psi_never_leaves_the_floor() {
         cgroup_memory: Some(psi),
         ..idle()
     };
-    let mut slots = target().startup_floor();
+    let mut slots = target().floor;
     for _ in 0..600 {
-        slots = decide(target(), Some(signals), slots, 5).slots;
+        slots = decide(target(), Some(signals), slots, 5).limit.slots();
         assert!(slots >= 10, "limit fell to {slots}");
     }
 }
@@ -185,8 +190,8 @@ fn neutral_band_holds_and_missing_telemetry_returns_to_floor() {
         cpu_busy: 78.0,
         ..idle()
     };
-    assert_eq!(decide(target(), Some(neutral), 20, 5).slots, 20);
-    assert_eq!(decide(target(), None, 20, 5).slots, 10);
+    assert_eq!(decide(target(), Some(neutral), 20, 5).limit.slots(), 20);
+    assert_eq!(decide(target(), None, 20, 5).limit.slots(), 10);
 }
 
 #[test]
@@ -194,7 +199,7 @@ fn explicit_soldr_jobs_pins_even_below_the_floor() {
     let jobs = soldr_core::core::jobs::resolve_compile_jobs_from(Some("3"), Some(5), Some("7"), 10);
     let target = Target::new(jobs, true, true, 16, None);
     assert!(!target.adaptive());
-    assert_eq!(decide(target, Some(idle()), 3, 5).slots, 3);
+    assert_eq!(decide(target, Some(idle()), 3, 5).limit.slots(), 3);
 }
 
 #[test]
@@ -203,7 +208,7 @@ fn opt_out_and_unsupported_hosts_use_the_floor() {
     for (enabled, supported) in [(false, true), (true, false)] {
         let target = Target::new(jobs, enabled, supported, 16, Some(40));
         assert!(!target.adaptive());
-        assert_eq!(decide(target, Some(idle()), 10, 5).slots, 10);
+        assert_eq!(decide(target, Some(idle()), 10, 5).limit.slots(), 10);
     }
 }
 
@@ -289,16 +294,16 @@ async fn a_waiting_resident_lease_cannot_block_the_current_leases_compilers() {
 }
 
 #[test]
-fn cgroup_headroom_throttles_below_floor_with_idle_host() {
+fn cgroup_headroom_shrinks_to_the_floor_with_idle_host() {
     // 16-thread host (floor=10) inside a tight cgroup with only 3 GiB free:
-    // (3 GiB - 2 GiB reserve) / 1 GiB = 1 slot, not 10 slots.
+    // The raw estimate is 1 slot. The compile limit still stops at 10.
     let mut signals = idle();
     signals.available_bytes = Some(3 * GIB);
     signals.effective_memory_limit_bytes = Some(8 * GIB);
     signals.available_is_cgroup = true;
-    let throttled = decide(target(), Some(signals), 10, 0);
-    assert_eq!(throttled.slots, 1);
-    assert!(throttled.reason.contains("cgroup memory headroom 3.0 GiB"));
+    let throttled = decide(target(), Some(signals), 20, 0);
+    assert_eq!(throttled.limit.slots(), 10);
+    assert_eq!(throttled.reason, "topology floor (cgroup memory headroom)");
 
     // Growth is also blocked when available < 15% of effective limit even when
     // slots_max would allow more slots (e.g. 12 GiB free of 100 GiB limit).
@@ -307,44 +312,43 @@ fn cgroup_headroom_throttles_below_floor_with_idle_host() {
     pct_blocked.effective_memory_limit_bytes = Some(100 * GIB);
     pct_blocked.available_is_cgroup = true;
     let blocked = decide(target(), Some(pct_blocked), 10, 5);
-    assert_eq!(blocked.slots, 10);
-    assert!(blocked.reason.contains("cgroup memory headroom 12.0 GiB"));
+    assert_eq!(blocked.limit.slots(), 10);
+    assert!(blocked.reason.contains("cgroup memory headroom"));
 }
 
 #[test]
-fn critical_cgroup_headroom_bypasses_dwell_and_drops_to_one_slot() {
+fn critical_cgroup_headroom_bypasses_dwell_and_stops_at_the_floor() {
     let signals = HostPressure {
         available_bytes: Some(GIB),
         effective_memory_limit_bytes: Some(32 * GIB),
         available_is_cgroup: true,
         ..idle()
     };
-    assert_eq!(decide(target(), Some(signals), 20, 0).slots, 1);
-    assert_eq!(decide(target(), Some(signals), 10, 0).slots, 1);
+    assert_eq!(decide(target(), Some(signals), 20, 0).limit.slots(), 10);
+    assert_eq!(decide(target(), Some(signals), 10, 0).limit.slots(), 10);
 }
 
 #[test]
 fn headroom_bounds_total_slots_without_double_counting_floor() {
-    // 5 GiB available with 2 GiB reserve and 1 GiB/slot fits 3 total slots,
-    // never floor (10) + 3 = 13.
+    // The 3-slot estimate from headroom is bounded by the topology floor.
     let mut tight = idle();
     tight.available_bytes = Some(5 * GIB);
-    assert_eq!(decide(target(), Some(tight), 11, 5).slots, 3);
-    assert_eq!(decide(target(), Some(tight), 20, 0).slots, 3);
+    assert_eq!(decide(target(), Some(tight), 11, 5).limit.slots(), 10);
+    assert_eq!(decide(target(), Some(tight), 20, 0).limit.slots(), 10);
 
     // 15 GiB available fits 13 total slots: grows from 11 to 13, shrinks 20 -> 13.
     let mut roomy = idle();
     roomy.available_bytes = Some(15 * GIB);
-    assert_eq!(decide(target(), Some(roomy), 11, 5).slots, 13);
-    assert_eq!(decide(target(), Some(roomy), 20, 0).slots, 13);
+    assert_eq!(decide(target(), Some(roomy), 11, 5).limit.slots(), 13);
+    assert_eq!(decide(target(), Some(roomy), 20, 0).limit.slots(), 13);
 
     // Total memory limit also caps total slots (16 GiB limit -> max 14 slots).
     let mut limited = idle();
     limited.available_bytes = Some(16 * GIB);
     limited.effective_memory_limit_bytes = Some(16 * GIB);
-    assert_eq!(decide(target(), Some(limited), 13, 5).slots, 14);
+    assert_eq!(decide(target(), Some(limited), 13, 5).limit.slots(), 14);
     limited.available_bytes = Some(20 * GIB);
-    assert_eq!(decide(target(), Some(limited), 13, 5).slots, 14);
+    assert_eq!(decide(target(), Some(limited), 13, 5).limit.slots(), 14);
 }
 
 #[test]
@@ -356,44 +360,27 @@ fn host_memory_limit_also_sets_the_growth_threshold() {
         ..idle()
     };
     let decision = decide(target(), Some(signals), 10, 5);
-    assert_eq!(decision.slots, 10);
+    assert_eq!(decision.limit.slots(), 10);
     assert!(decision.reason.contains("host memory headroom"));
 }
 
 #[test]
-fn startup_memory_cap_throttles_before_first_psi_tick() {
-    use crate::platform::host::pressure::MemoryHeadroom;
+fn configured_and_effective_memory_limits_cannot_override_the_floor() {
+    let effective_limit = HostPressure {
+        effective_memory_limit_bytes: Some(3 * GIB),
+        ..idle()
+    };
+    let limited = decide(target(), Some(effective_limit), 20, 0);
+    assert_eq!(limited.limit.slots(), 10);
+    assert_eq!(limited.reason, "topology floor (effective memory limit)");
 
-    let capacity = std::sync::Arc::new(capacity::Capacity::new(target()));
-    assert_eq!(capacity.status().unwrap().limit, 10);
-    capacity.apply_initial_memory_cap(MemoryHeadroom {
-        available_bytes: Some(5 * GIB),
-        effective_memory_limit_bytes: Some(8 * GIB),
-        available_is_cgroup: true,
-    });
-    let status = capacity.status().unwrap();
-    assert_eq!(status.limit, 3);
-    assert!(status.reason.contains("cgroup memory headroom 5.0 GiB"));
-}
-
-#[test]
-fn configured_budget_caps_startup_and_growth_on_an_unbounded_runner() {
     let mut target = target();
     target.memory.limit_bytes = Some(16 * GIB);
     target.memory.reserve_bytes = 8 * GIB;
     target.memory.per_slot_bytes = 2 * GIB;
-    let capacity = capacity::Capacity::new(target);
-    assert_eq!(capacity.status().unwrap().limit, 4);
-    assert_eq!(decide(target, None, 4, 5).slots, 4);
-    assert_eq!(decide(target, Some(idle()), 4, 5).slots, 4);
-
-    let constrained = HostPressure {
-        available_bytes: Some(10 * GIB),
-        effective_memory_limit_bytes: Some(12 * GIB),
-        available_is_cgroup: true,
-        ..idle()
-    };
-    assert_eq!(decide(target, Some(constrained), 4, 5).slots, 1);
+    let limited = decide(target, Some(idle()), 20, 5);
+    assert_eq!(limited.limit.slots(), 10);
+    assert_eq!(limited.reason, "topology floor (configured memory budget)");
 }
 
 #[test]
@@ -432,7 +419,7 @@ fn adaptive_env_opt_out_pins_default_floor() {
         16,
         None,
     );
-    assert_eq!(decide(disabled, Some(idle()), 20, 5).slots, 10);
+    assert_eq!(decide(disabled, Some(idle()), 20, 5).limit.slots(), 10);
 }
 
 #[test]
@@ -447,7 +434,7 @@ fn cgroup_memory_psi_is_named_in_the_decision() {
         ..idle()
     };
     let shrink = decide(target(), Some(signals), 20, 5);
-    assert_eq!(shrink.slots, 15);
+    assert_eq!(shrink.limit.slots(), 15);
     assert_eq!(shrink.reason, "cgroup memory PSI");
 }
 
@@ -462,8 +449,8 @@ fn heavy_io_psi_cannot_latch_below_floor_or_burst_above_it() {
         },
         ..idle()
     };
-    assert_eq!(decide(target(), Some(signals), 1, 5).slots, 10);
-    assert_eq!(decide(target(), Some(signals), 10, 5).slots, 10);
+    assert_eq!(decide(target(), Some(signals), 1, 5).limit.slots(), 10);
+    assert_eq!(decide(target(), Some(signals), 10, 5).limit.slots(), 10);
 }
 
 /// soldr#4740 item 3: at limit 2 two standard 16-CGU compiles fit together.
@@ -544,7 +531,7 @@ fn every_branch_lifts_a_below_floor_limit_when_memory_allows() {
         for signals in mixes {
             for limit in 1..target.floor {
                 for seconds in [0, 2, 5, 60] {
-                    let got = decide(target, signals, limit, seconds).slots;
+                    let got = decide(target, signals, limit, seconds).limit.slots();
                     assert!(
                         got >= target.floor,
                         "floor {} limit {limit} dwell {seconds}s signals {signals:?} stayed at {got}",
@@ -573,9 +560,9 @@ fn a_cpu_quota_caps_the_ceiling_at_quota_plus_two() {
     assert_eq!(host.capped_to_cpu_quota(Some(f64::NAN)).ceiling, 128);
     // The capped target stops growing at 9 slots.
     let capped = host.capped_to_cpu_quota(Some(7.0));
-    assert_eq!(decide(capped, Some(idle()), 9, 5).slots, 9);
-    assert_eq!(decide(capped, Some(idle()), 7, 5).slots, 8);
-    assert_eq!(decide(capped, Some(idle()), 8, 5).slots, 9);
+    assert_eq!(decide(capped, Some(idle()), 9, 5).limit.slots(), 9);
+    assert_eq!(decide(capped, Some(idle()), 7, 5).limit.slots(), 8);
+    assert_eq!(decide(capped, Some(idle()), 8, 5).limit.slots(), 9);
 }
 
 /// soldr#4937: rising `nr_throttled` is a saturation signal like PSI: it
@@ -587,13 +574,22 @@ fn cfs_throttling_shrinks_toward_the_floor_and_blocks_growth() {
         ..idle()
     };
     // 24% of periods throttled (the failing CI-full job): shrink.
-    assert_eq!(decide(target(), Some(throttled(0.24)), 20, 5).slots, 15);
-    assert_eq!(decide(target(), Some(throttled(0.24)), 10, 5).slots, 10);
+    assert_eq!(
+        decide(target(), Some(throttled(0.24)), 20, 5).limit.slots(),
+        15
+    );
+    assert_eq!(
+        decide(target(), Some(throttled(0.24)), 10, 5).limit.slots(),
+        10
+    );
     let reason = decide(target(), Some(throttled(0.24)), 20, 5).reason;
     assert!(reason.contains("throttling"), "{reason}");
     // Mild throttling: hold, do not grow.
-    assert_eq!(decide(target(), Some(throttled(0.05)), 12, 5).slots, 12);
+    assert_eq!(
+        decide(target(), Some(throttled(0.05)), 12, 5).limit.slots(),
+        12
+    );
     // None and ~0 keep the idle growth.
-    assert!(decide(target(), Some(throttled(0.0)), 12, 5).slots > 12);
-    assert!(decide(target(), Some(idle()), 12, 5).slots > 12);
+    assert!(decide(target(), Some(throttled(0.0)), 12, 5).limit.slots() > 12);
+    assert!(decide(target(), Some(idle()), 12, 5).limit.slots() > 12);
 }
