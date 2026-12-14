@@ -167,3 +167,24 @@ across threads and is separate from scored wall time.
 
 Continue with the [dependency analysis](graph.md) and [comparison
 protocol](scoring.md).
+
+### Bosn control at 15c597c9c
+
+Bosn 0.1.32 assigned a four-CPU slot. The cook image used Soldr 0.9.67,
+the same pinned nightly and no incremental compilation. This separate
+cache-control experiment ran alongside host activity. Compare it only
+within its own pair.
+
+| Run | Wall seconds | Hits | Misses | Cargo-fresh outputs |
+| --- | ---: | ---: | ---: | ---: |
+| [New root](baseline/bosn-cold.json.gz) | 234.85 | 4 | 700 | 0 |
+| [Replay](baseline/bosn-replay.json.gz) | 71.56 | 699 | 5 | 0 |
+
+The four cold hits were BLAKE3 assembly objects (SSE2, SSE4.1, AVX2 and
+AVX512) with identical earlier misses in the same build. The repeat used
+the same cache with another empty target. Both streams contain 563
+compiler artifacts and 68 executed build scripts. The original combined
+log joined three cold JSON messages to cache annotations. Reprocessing
+from the start of each JSON message verified all 563 and corrected the
+artifact count in the published sample. The driver now records stdout
+and stderr separately and verifies the total against Cargo timing units.

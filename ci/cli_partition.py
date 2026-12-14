@@ -230,11 +230,10 @@ def main() -> None:
     previous = timing.stat().st_mtime_ns if timing.exists() else None
     log = dest / "build.log"
     load = os.getloadavg()[0]
-    with log.open("w") as stream:
+    stdout = dest / "cargo.stdout"
+    with log.open("w") as stream, stdout.open("w") as messages:
         start = time.monotonic()
-        subprocess.run(
-            cmd, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=1800
-        )
+        subprocess.run(cmd, stdout=messages, stderr=stream, check=True, timeout=1800)
         wall = time.monotonic() - start
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     if timing.stat().st_mtime_ns == previous:
@@ -244,7 +243,12 @@ def main() -> None:
     report = parse_report(timing.read_text(), text, opts.managed)
     verified = None
     if opts.empty_target:
-        verified = verify_rebuild(text, target)
+        events = stdout.read_text()
+        verified = verify_rebuild(events, target)
+        if verified + events.count('"reason":"build-script-executed"') != len(
+            report.units
+        ):
+            raise ValueError("incomplete artifact stream for empty target")
     if opts.cold_cache:
         root = Path(_env.require(EnvKey.SOLDR_CACHE_DIR))
         verify_cold_journal(root / "cache/zccache/history", report.hits, report.misses)
