@@ -16,6 +16,7 @@ parent `handle_compile.rs` need no changes.
 | `request_prep.rs` | Validate request inputs, prepare Dylint identity/environment, reject time macros, discover system includes, and parse single- vs multi-file invocations |
 | `system_includes.rs` | Per-compiler system include discovery + initial watch |
 | `hash_verify.rs` | Hash source + headers in parallel, run depgraph verdict |
+| `out_dir_defines.rs` | Key `-D` values naming a build script's `OUT_DIR` by a placeholder; the object bytes pick the shared or exact key (soldr#3860) |
 | `compile_exec.rs` | Prepare depfile / response file, spawn compiler, parse output |
 | `store_outcome.rs` | Successful-compile post path: scan deps, hash all, store artifact, emit miss profiles, schedule background watcher updates |
 | `time_macros.rs` | Detect nondeterministic C/C++ time macros before any cache lookup |

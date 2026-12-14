@@ -59,6 +59,8 @@ use std::sync::Arc;
 #[cfg(feature = "native")]
 use zccache_core::NormalizedPath;
 
+#[cfg(feature = "native")]
+pub use detect::is_source_file;
 pub use detect::{detect_family, dylint_inner_rustc_args, is_dylint_driver, is_msvc_cl};
 #[cfg(feature = "native")]
 pub use dylint::{

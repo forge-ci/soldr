@@ -489,7 +489,7 @@ fn new_archived_session_stats(
         })
 }
 
-fn archived_session_stats(cache_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn archived_session_stats(cache_dir: &Path) -> Vec<PathBuf> {
     let history_dir = cache_dir.join("cache").join("zccache").join("history");
     let mut sessions: Vec<_> = fs::read_dir(&history_dir)
         .unwrap_or_else(|error| panic!("read {}: {error}", history_dir.display()))
@@ -503,13 +503,13 @@ fn archived_session_stats(cache_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn read_json(path: &Path) -> Value {
+pub(crate) fn read_json(path: &Path) -> Value {
     let raw = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     serde_json::from_str(raw.trim())
         .unwrap_or_else(|e| panic!("parse {}: {e}\n{raw}", path.display()))
 }
 
-fn u64_field(stats: &Value, key: &str) -> u64 {
+pub(crate) fn u64_field(stats: &Value, key: &str) -> u64 {
     stats
         .get(key)
         .and_then(Value::as_u64)

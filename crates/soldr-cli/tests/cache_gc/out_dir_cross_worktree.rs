@@ -273,7 +273,7 @@ embed-dep = "0.1.0"
 
 /// Runs `soldr cargo check` and returns soldr's combined output. The target
 /// dir stays inside the worktree unless `target_dir` names one outside it.
-fn soldr_cargo_check(
+pub(crate) fn soldr_cargo_check(
     worktree: &Path,
     cache_dir: &Path,
     home: &Path,
