@@ -58,6 +58,9 @@ permissions:
   contents: read
 
 env:
+  # gh-runner#1379: use the portable public tree until managed Rustup
+  # stops embedding the publisher host’s Nix loader in Ubuntu job tools.
+  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"
   # zackees/ci.yml#6: every cache this workflow can save in PR context
   # carries `pr-<N>` in its key, so the ci-pre janitor can delete it once
   # the PR closes. Empty outside a pull request, so main keys are

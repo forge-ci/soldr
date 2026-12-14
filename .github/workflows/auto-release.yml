@@ -57,6 +57,9 @@ permissions:
   id-token: write
 
 env:
+  # gh-runner#1379: use the portable public tree until managed Rustup
+  # stops embedding the publisher host’s Nix loader in Ubuntu job tools.
+  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   # soldr#1322 — soldr's zccache/crgx fetch reads SOLDR_GITHUB_TOKEN
   # for authenticated GitHub Releases lookups (5,000/hr) instead of
