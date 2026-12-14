@@ -18,7 +18,7 @@ git archive "$revision" | tar -xf - -C "$dest"
     for package in crates/*/Cargo.toml; do
         packages+=(-p "$(basename "$(dirname "$package")")")
     done
-    sample cold build -p soldr-cli
+    uv run --no-project --python 3.13 python "$runner" --empty-target "$revision" results/cold build -p soldr-cli
     sample tests test --workspace --no-run
     # Edits accumulate in this archive only. Each change has unique bytes.
     for n in 1 2 3; do
@@ -31,6 +31,7 @@ git archive "$revision" | tar -xf - -C "$dest"
         printf '\npub const PARTITION_PROBE_%s: usize = %s;\n' "$n" "$n" >> crates/soldr-core/src/cargo_args.rs
         sample "core$n" build -p soldr-cli
     done
+    export SOLDR_CACHE_DIR="$PWD/managed-cache"
     for n in 1 2; do
         soldr --no-cache cargo clean "${packages[@]}"
         uv run --no-project --python 3.13 python "$runner" --managed "$revision" "results/managed$n" build -p soldr-cli

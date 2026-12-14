@@ -109,3 +109,60 @@ For example, to inspect the CLI units with their outgoing unlock edges:
 ```bash
 gzip -dc perf/cli-partition/baseline/tests.json.gz | jq '.report.units[] | select(.package == "soldr-cli")'
 ```
+
+## Verifying a cold build with Bosn
+
+Use a new scratch directory and run the actual workspace build in the
+repository's cook image. The launcher adds a task only to the archive.
+Bosn manages the Docker resources. The image's smoke-test profile and
+two-job defaults are removed. Record the slot CPU quota printed by Bosn
+separately from the affinity count in the sample.
+
+```bash
+bash perf/cli-partition/bosn.sh /tmp/soldr-isolated-4961 15c597c9c
+```
+
+The task requires a previously absent Soldr root and target, disables
+cook auto-hydration, and rejects a cold run unless Soldr records misses
+and zero hits. It moves the first target aside, builds at the same empty
+target path with the same private cache and requires a replay hit. Both
+runs reject Cargo-fresh artifacts and outputs outside that path. See
+`partition-results/*/{cold,replay}/sample.json` in the archive. The
+first run can include tool acquisition and dependency downloads. Use
+primed package sources on both sides of a layout comparison.
+
+An independent unscored trace on Linux verified the baseline with
+`strace -f -e trace=execve` around the uncached build, a new target
+and Soldr root, hydration off, and Cargo JSON artifact messages enabled.
+All 563 compiler-artifact messages had fresh=false. Matching the multiset
+of normalized target names to the pinned toolchain's rustc executions
+accounted for all 563, plus two autocfg probes. The other 68 timing units
+were build-script executions. The tracer remained attached after the
+successful build and was stopped separately.
+
+The original managed host samples are retained for diagnosis only.
+Their summaries were contaminated by concurrent builds (#4966).
+Filtering the archived journal by compiler output under the target root
+gave 4 hits, 186 misses and 10 passthroughs in managed1, then 7 hits,
+0 misses and 6 passthroughs in managed2. The first run includes 140
+native compiler requests. Cargo unit counts cannot be equated to cache
+event counts. The baseline script now selects a private managed root
+and explicitly disables auto-hydration.
+
+## Self-profile observations
+
+The two compressed profile summaries in this directory's baseline folder
+were produced with measureme summarize 12.0.3. For each profile run
+`summarize summarize --json <file-prefix>` with the .mm_profdata suffix
+removed. The test invocation passed --test. Query self time sums work
+across threads and is separate from scored wall time.
+
+| Query | Library seconds | Test library seconds |
+| --- | ---: | ---: |
+| typeck_root | 3.38 | 4.65 |
+| mir_borrowck | 2.11 | 3.10 |
+| codegen_module | 4.44 | 4.66 |
+| LLVM_module_codegen_emit_obj | 11.25 | 12.68 |
+
+Continue with the [dependency analysis](graph.md) and [comparison
+protocol](scoring.md).

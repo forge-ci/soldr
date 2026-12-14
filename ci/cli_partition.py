@@ -53,7 +53,9 @@ def parse_report(html: str, log: str, managed: bool) -> Report:
     for row in rows:
         phases: dict[str, float] = {}
         for key, interval in row["sections"] or []:
-            phases[key] = phases.get(key, 0.0) + interval["end"] - interval["start"]
+            phases[key] = phases.get(key, 0.0) + max(
+                0.0, interval["end"] - interval["start"]
+            )
         units.append(
             Unit(
                 row["i"],
@@ -81,6 +83,30 @@ def parse_report(html: str, log: str, managed: bool) -> Report:
         int(stats[2]) if stats else None,
         units,
     )
+
+
+def verify_rebuild(log: str, target: Path) -> int:
+    """A new Cargo target must produce every output, even on a Soldr hit."""
+    count = 0
+    for line in log.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        if message.get("reason") != "compiler-artifact":
+            continue
+        if message["fresh"]:
+            raise ValueError(
+                f"unexpected fresh artifact for {message['target']['name']}"
+            )
+        if any(
+            not Path(path).resolve().is_relative_to(target)
+            for path in message["filenames"]
+        ):
+            raise ValueError("artifact outside selected target")
+        count += 1
+    if not count:
+        raise ValueError("missing artifacts")
+    return count
 
 
 def output(*args: str) -> str:
@@ -129,6 +155,22 @@ class Sample:
     max_child_rss_kib: int
     cpu_seconds: float
     report: Report
+    verified_artifacts: int | None
+
+
+def prepare_target(opts: argparse.Namespace) -> Path:
+    target = opts.target_root.resolve()
+    if opts.empty_target and target.exists():
+        raise ValueError("expected a new target directory")
+    if opts.cold_cache:
+        if not opts.managed or not opts.empty_target:
+            raise ValueError("cold-cache requires managed and empty-target")
+        if Path(_env.require(EnvKey.SOLDR_CACHE_DIR)).exists():
+            raise ValueError("expected a new Soldr cache directory")
+    _env.set_value(EnvKey.SOLDR_COOK_AUTO_HYDRATE, "0")
+    _env.set_value(EnvKey.CARGO_TARGET_DIR, str(target))
+    _env.set_value(EnvKey.CARGO_INCREMENTAL, "0")
+    return target
 
 
 def main() -> None:
@@ -137,15 +179,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", help="source SHA of the disposable archive")
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--empty-target", action="store_true")
+    parser.add_argument("--cold-cache", action="store_true")
+    parser.add_argument("--target-root", type=Path, default=Path("target"))
     parser.add_argument("--managed", action="store_true")
     parser.add_argument("--expect", default="soldr-cli")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
     dest: Path = opts.destination
     dest.mkdir(parents=True)
-    target = Path("target").resolve()
-    _env.set_value(EnvKey.CARGO_TARGET_DIR, str(target))
-    _env.set_value(EnvKey.CARGO_INCREMENTAL, "0")
+    target = prepare_target(opts)
     binary = shutil.which("soldr")
     if not binary:
         raise RuntimeError("soldr missing")
@@ -158,6 +201,8 @@ def main() -> None:
         "--timings",
         "-Zsection-timings",
     ]
+    if opts.empty_target:
+        cmd.append("--message-format=json-render-diagnostics")
     timing = target / "cargo-timings/cargo-timing.html"
     previous = timing.stat().st_mtime_ns if timing.exists() else None
     log = dest / "build.log"
@@ -172,7 +217,13 @@ def main() -> None:
     if timing.stat().st_mtime_ns == previous:
         raise ValueError("stale timing report")
     shutil.copyfile(timing, dest / "timing.html")
-    report = parse_report(timing.read_text(), log.read_text(), opts.managed)
+    text = log.read_text()
+    report = parse_report(timing.read_text(), text, opts.managed)
+    verified = None
+    if opts.empty_target:
+        verified = verify_rebuild(text, target)
+    if opts.cold_cache and (report.hits != 0 or not report.misses):
+        raise ValueError("cold run unexpectedly reused cache or reported no misses")
     if opts.expect not in {u.package for u in report.units}:
         raise ValueError(f"expected rebuild of {opts.expect}")
     sample = Sample(
@@ -195,6 +246,7 @@ def main() -> None:
         usage.ru_maxrss,
         usage.ru_utime + usage.ru_stime,
         report,
+        verified,
     )
     (dest / "sample.json").write_text(json.dumps(asdict(sample), indent=2) + "\n")
     print(

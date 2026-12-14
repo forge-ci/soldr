@@ -69,3 +69,19 @@ def test_cache_and_phase_data_are_not_inferred():
     assert sample.units[0].link is None
     with pytest.raises(ValueError, match="cache"):
         parse_report(html, "soldr: cache 1 HIT, 0 MISS", False)
+
+
+def test_reject_hidden_reuse(tmp_path):
+    module = load_script_module(Path(__file__).parents[1] / "ci" / "cli_partition.py")
+    event = {
+        "reason": "compiler-artifact",
+        "filenames": [str(tmp_path / "lib.rlib")],
+        "target": {"name": "soldr_cli"},
+        "fresh": False,
+    }
+    events = json.dumps(event)
+    assert module.verify_rebuild(events, tmp_path) == 1
+    with pytest.raises(ValueError, match="outside"):
+        module.verify_rebuild(events, tmp_path / "other")
+    with pytest.raises(ValueError, match="fresh"):
+        module.verify_rebuild(json.dumps({**event, "fresh": True}), tmp_path)
