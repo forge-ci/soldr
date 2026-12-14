@@ -38,6 +38,10 @@ pub struct Profile {
     /// prefix match.
     #[serde(default)]
     pub env: Vec<String>,
+    /// Exact variable names removed from `env`'s matches: scheduling knobs a
+    /// prefix pattern would otherwise sweep into the key.
+    #[serde(default)]
+    pub env_exclude: Vec<String>,
     /// Version probes. `toolchain` is always implied; `soldr` adds the soldr
     /// version; anything else is a command line whose stdout is hashed.
     #[serde(default)]
@@ -81,6 +85,7 @@ fn row(
         forbids: owned(forbids),
         inputs: owned(inputs),
         env: Vec::new(),
+        env_exclude: Vec::new(),
         identity: owned(identity),
         replay: true,
         pure,
@@ -126,6 +131,13 @@ pub fn builtin() -> Vec<Profile> {
     );
     // Test runners, profiles, wrappers and fixture scripts all affect a pass.
     nextest.env.push("NEXTEST_*".into());
+    // soldr#4637: the thread count only schedules tests. `soldr ci-test`
+    // picks it from live memory each run, so keying on it meant the stage
+    // never replayed. A test whose result depends on it is flaky, and keying
+    // on the count would hide that rather than protect against it.
+    nextest
+        .env_exclude
+        .push(crate::ci_test::test_admission::NEXTEST_TEST_THREADS_ENV.into());
     vec![
         clippy,
         fmt,

@@ -5,7 +5,8 @@ use std::path::Path;
 use super::context::Context;
 use super::gate::strip_cargo_status;
 use super::key::{
-    digest_components, is_exact_channel, normalize_args, parse_ls_files, parse_status, Dirty,
+    digest_components, env_component, is_exact_channel, normalize_args, parse_ls_files,
+    parse_status, probe_command, Dirty,
 };
 use super::profiles::{self, match_invocation, Match};
 use super::record::{Record, MAX_OUTPUT_BYTES, SCHEMA};
@@ -116,6 +117,65 @@ fn normalization_drops_presentation_flags_only() {
     assert_eq!(
         normalize_args(&argv("clippy --color=never --workspace")),
         normalize_args(&argv("clippy --workspace")),
+    );
+}
+
+#[test]
+fn nextest_thread_count_is_not_part_of_the_key() {
+    // soldr#4637: the ci-test nextest stage argv, at two thread counts.
+    let stage =
+        "nextest run --no-fail-fast --workspace --lib --tests --target x86_64-unknown-linux-gnu";
+    assert_eq!(
+        normalize_args(&argv(&format!("{stage} --test-threads 4"))),
+        normalize_args(&argv(&format!("{stage} --test-threads 8"))),
+    );
+    assert_eq!(
+        normalize_args(&argv(&format!("{stage} --test-threads=4"))),
+        normalize_args(&argv(stage)),
+    );
+    assert_ne!(
+        normalize_args(&argv(&format!("{stage} --test-threads 4"))),
+        normalize_args(&argv(&format!("{stage} --test-threads 4 --ignored"))),
+        "a real selection flag still changes the key"
+    );
+}
+
+#[test]
+fn nextest_env_key_ignores_thread_count_but_not_other_nextest_vars() {
+    let profiles = profiles::builtin();
+    let nextest = profiles.iter().find(|p| p.name == "nextest").unwrap();
+    let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    assert_eq!(
+        env_component(nextest, Some(&env(&[("NEXTEST_TEST_THREADS", "4")]))),
+        env_component(nextest, Some(&env(&[("NEXTEST_TEST_THREADS", "8")]))),
+    );
+    assert_ne!(
+        env_component(nextest, Some(&env(&[("NEXTEST_PROFILE", "ci")]))),
+        env_component(nextest, Some(&env(&[("NEXTEST_PROFILE", "default")]))),
+        "every other NEXTEST_* variable stays in the key"
+    );
+}
+
+#[test]
+fn cargo_identity_probe_carries_the_sanctioned_self_spawn_edge() {
+    // soldr#4637: without the edge the re-entrancy guard rejected
+    // `soldr cargo nextest --version`, so the nextest adapter never gated.
+    let edge = std::ffi::OsStr::new(soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR);
+    let has_edge = |line: &str| {
+        probe_command(line, Path::new("."))
+            .unwrap()
+            .get_envs()
+            .any(|(key, value)| key == edge && value.is_some())
+    };
+    assert!(has_edge("cargo nextest --version"));
+    assert!(
+        !has_edge("git --version"),
+        "only a soldr self-spawn gets it"
     );
 }
 
