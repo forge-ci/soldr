@@ -112,7 +112,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          sparse-checkout: .github/scripts/forge_route.py
+          sparse-checkout: |
+            .github/scripts/forge_route.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
           sparse-checkout-cone-mode: false
       - name: Decide runner routing policy
         id: policy
