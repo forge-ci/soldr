@@ -18,7 +18,10 @@ impl Drop for Cleanup {
     }
 }
 
-fn install_signal_script(cargo: &std::path::Path, signal: TestSignal, ignore: bool) {
+/// The fake Cargo's shell body: record its pid, announce readiness, then
+/// either exec `sleep` (for SIGKILL) or trap the catchable signal. A
+/// non-ignoring run also starts a descendant that ignores TERM/INT.
+fn fake_cargo_body(signal: TestSignal, ignore: bool) -> String {
     // `wait` returns as soon as a trapped signal arrives, so the handler runs
     // immediately instead of after a foreground `sleep` finishes.
     let script = if signal == TestSignal::Kill {
@@ -28,12 +31,11 @@ fn install_signal_script(cargo: &std::path::Path, signal: TestSignal, ignore: bo
         let action = if ignore { ":" } else { "exit 0" };
         format!("trap 'echo TERM > \"$CARGO_LIFETIME_FORWARDED\"; {action}' TERM; trap 'echo INT > \"$CARGO_LIFETIME_FORWARDED\"; {action}' INT; echo $$ > \"$CARGO_LIFETIME_PID\"; echo lifetime-ready; while :; do sleep 60 & wait $!; done")
     };
-    let script = if signal != TestSignal::Kill && !ignore {
+    if signal != TestSignal::Kill && !ignore {
         format!("sh -c 'trap \"\" TERM INT; echo $$ > \"$CARGO_LIFETIME_DESCENDANT\"; echo descendant-ready; exec sleep 60' &\n{script}")
     } else {
         script
-    };
-    write_fake_script(cargo, &format!("#!/bin/sh\ncase \"$1\" in --version) echo 'cargo 1.0.0-test'; exit 0;; metadata) echo '{{}}'; exit 0;; esac\n{script}\n"));
+    }
 }
 
 fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
@@ -44,7 +46,8 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
     let descendant_file = root.join("descendant.pid");
     let forwarded = root.join("forwarded");
     let (cargo, rustc, _) = install_fake_toolchain(&root.join("tools.log"));
-    install_signal_script(&cargo, signal, ignore);
+    let script = fake_cargo_body(signal, ignore);
+    write_fake_script(&cargo, &format!("#!/bin/sh\ncase \"$1\" in --version) echo 'cargo 1.0.0-test'; exit 0;; metadata) echo '{{}}'; exit 0;; esac\n{script}\n"));
     let mut command = isolated_soldr_command();
     command
         .args(["--no-cache", "cargo", "build"])

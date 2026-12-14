@@ -160,7 +160,6 @@ pub fn resolve_plan(
     })
 }
 
-/// Source-build result returned to [`run`] for printing.
 /// Kill switch for routing source-build rustc invocations through
 /// soldr's managed zccache wrapper. Falsy values (`0` / `false` / `no` /
 /// `off`, case-insensitive) restore the historical fully-uncached
@@ -227,6 +226,7 @@ pub(crate) fn apply_source_build_cache_wrapper(command: &mut std::process::Comma
     }
 }
 
+/// Source-build result returned to [`run`] for printing.
 #[derive(Debug, Clone)]
 pub struct BuildReport {
     pub binary: PathBuf,

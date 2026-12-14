@@ -13,14 +13,35 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-fn poison_compiler_path(root: &Path, tool: &str) -> PathBuf {
-    let poison = root.join("poison-path");
-    fs::create_dir_all(&poison).unwrap();
-    write_fake_script(
-        &poison.join(tool),
-        "#!/bin/sh\necho unexpected-PATH-compiler >&2\nexit 77\n",
-    );
-    poison
+/// Route the compile through a newer Soldr: a global `soldr` on PATH that the
+/// manifest prefers (`forward == "global"`), or a versioned install selected
+/// with `--as`.
+fn configure_forwarding(
+    command: &mut Command,
+    forward: &str,
+    project: &std::path::Path,
+    poison: &std::path::Path,
+    cache: &std::path::Path,
+) {
+    let script = format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'soldr 999.0.0'; exit 0; fi\nexec '{}' \"$@\"\n", common::soldr_bin().display());
+    if forward == "global" {
+        write_fake_script(&poison.join("soldr"), &script);
+        let mut manifest = fs::OpenOptions::new()
+            .append(true)
+            .open(project.join("Cargo.toml"))
+            .unwrap();
+        writeln!(
+            manifest,
+            "\n[package.metadata.soldr]\nprefer_newer_global = true"
+        )
+        .unwrap();
+        command.env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation);
+    } else {
+        let bin = cache.join("bin/soldr-99.0.0");
+        fs::create_dir_all(&bin).unwrap();
+        write_fake_script(&bin.join("soldr"), &script);
+        command.args(["--as", "99.0.0"]);
+    }
 }
 
 fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward: Option<&str>) {
@@ -37,8 +58,13 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
     let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = fixture.path().join("cache");
     let home = fixture.path().join("home");
+    let poison = fixture.path().join("poison-path");
     fs::create_dir_all(&home).unwrap();
-    let poison = poison_compiler_path(fixture.path(), tool);
+    fs::create_dir_all(&poison).unwrap();
+    write_fake_script(
+        &poison.join(tool),
+        "#!/bin/sh\necho unexpected-PATH-compiler >&2\nexit 77\n",
+    );
     let source = fixture.path().join("probe.rs");
     let artifact = fixture.path().join("libcompiler_identity_probe.rmeta");
     fs::write(&source, "pub fn value() -> u32 { 42 }\n").unwrap();
@@ -84,25 +110,7 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
             .env_remove_key(soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapper)
             .env_remove_key(soldr_cli::core::EnvKey::SoldrEffectiveRustcWrapperOrigin);
         if let Some(forward) = forward {
-            let script = format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'soldr 999.0.0'; exit 0; fi\nexec '{}' \"$@\"\n", common::soldr_bin().display());
-            if forward == "global" {
-                write_fake_script(&poison.join("soldr"), &script);
-                let mut manifest = fs::OpenOptions::new()
-                    .append(true)
-                    .open(fixture.path().join("Cargo.toml"))
-                    .unwrap();
-                writeln!(
-                    manifest,
-                    "\n[package.metadata.soldr]\nprefer_newer_global = true"
-                )
-                .unwrap();
-                command.env_remove_key(soldr_cli::core::EnvKey::SoldrNoGlobalDelegation);
-            } else {
-                let bin = cache.join("bin/soldr-99.0.0");
-                fs::create_dir_all(&bin).unwrap();
-                write_fake_script(&bin.join("soldr"), &script);
-                command.args(["--as", "99.0.0"]);
-            }
+            configure_forwarding(&mut command, forward, fixture.path(), &poison, &cache);
         }
         command
             .arg(tool)
