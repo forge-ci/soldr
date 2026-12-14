@@ -166,7 +166,6 @@ pub fn resolve_plan(
 /// `off`, case-insensitive) restore the historical fully-uncached
 /// behavior. `ZCCACHE_DISABLE` (the standard cache kill switch) is
 /// honored too.
-
 fn source_build_cache_disabled() -> bool {
     let falsy = |value: std::ffi::OsString| crate::core::is_off_value(&value.to_string_lossy());
     if crate::core::EnvKey::SoldrSourceBuildCache

@@ -330,8 +330,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
     let _output_guards: Vec<_> = output_keys
         .iter()
-        .cloned()
-        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
+        .map(|key| EnvVarGuard::remove(prepared_key(key)))
         .collect();
 
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
