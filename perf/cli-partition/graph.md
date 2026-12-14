@@ -109,9 +109,11 @@ cumulative contexts. A dev-only back edge can appear in the last
 view. The union includes all target conditions, which can be mutually
 exclusive. Inspect `condition`, `kind`, `site` and `via` in
 `manifest_edges` or `module_edges` before changing an interface.
-`components` contracts cycles. `independent` lists pairs with no path
-either way. `dependents` lists transitive consumers. The weighted
-view counts only normal library units, assigning zero to absent units.
+`components` contracts cycles. `independent` lists pairs (`left` and `right`)
+with no path either way. `dependents[name].transitive` lists the
+consumers of a node. The weighted view uses
+`library_seconds[name].seconds` for normal library units, assigning zero
+to absent units.
 Use a full build for comparisons.
 
 The module report is advisory. It follows ordinary file modules,

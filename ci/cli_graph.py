@@ -13,7 +13,7 @@ import re
 import tomllib
 from collections import defaultdict, deque
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from graphlib import TopologicalSorter
 from itertools import combinations
 from pathlib import Path
@@ -30,13 +30,24 @@ class Edge:
 
 
 @dataclass(frozen=True)
+class Siblings:
+    left: str
+    right: str
+
+
+@dataclass(frozen=True)
+class Consumers:
+    transitive: list[str]
+
+
+@dataclass(frozen=True)
 class Analysis:
     components: list[tuple[str, ...]]
     cycles: list[list[Edge]]
     longest_chain: list[list[str]]
     chain_weight: float
-    independent: list[tuple[str, str]]
-    dependents: dict[str, list[str]]
+    independent: list[Siblings]
+    dependents: dict[str, Consumers]
 
 
 def manifest_edges(root: Path) -> list[Edge]:
@@ -74,18 +85,34 @@ def manifest_edges(root: Path) -> list[Edge]:
     return result
 
 
-Adjacency = dict[str, dict[str, Edge]]
+@dataclass(frozen=True)
+class Neighbors:
+    direct: dict[str, Edge] = field(default_factory=dict)
 
 
-def paths(start: str, graph: Adjacency) -> dict[str, list[Edge]]:
+@dataclass(frozen=True)
+class Witness:
+    edges: list[Edge]
+
+
+@dataclass(frozen=True, order=True)
+class Chain:
+    weight: float
+    groups: list[list[str]]
+
+
+Adjacency = dict[str, Neighbors]
+
+
+def paths(start: str, graph: Adjacency) -> dict[str, Witness]:
     """Shortest witness from start to each dependency, including a cycle to start."""
-    result: dict[str, list[Edge]] = {}
+    result: dict[str, Witness] = {}
     todo = deque([start])
     while todo:
         source = todo.popleft()
-        for target, edge in graph[source].items():
+        for target, edge in graph[source].direct.items():
             if target not in result:
-                result[target] = [*result.get(source, []), edge]
+                result[target] = Witness([*result.get(source, Witness([])).edges, edge])
                 if target != start:
                     todo.append(target)
     return result
@@ -98,41 +125,48 @@ def analyze(
     siblings: list[str] | None = None,
 ) -> Analysis:
     """Contract mutually reachable nodes, then find the longest weighted chain."""
-    graph: Adjacency = defaultdict(dict)
+    graph: Adjacency = defaultdict(Neighbors)
     for edge in edges:
         if edge.kind in kinds and edge.target is not None:
-            graph[edge.source].setdefault(edge.target, edge)
-            graph.setdefault(edge.target, {})
+            graph[edge.source].direct.setdefault(edge.target, edge)
+            graph.setdefault(edge.target, Neighbors())
     reach = {name: paths(name, graph) for name in sorted(graph)}
     groups = {
         name: tuple(sorted({name} | {peer for peer in deps if name in reach[peer]}))
         for name, deps in reach.items()
     }
     cycles = [
-        reach[first][first]
+        reach[first][first].edges
         for first, *_ in sorted(set(groups.values()))
         if first in reach[first]
     ]
     dag: dict[tuple[str, ...], set[tuple[str, ...]]] = defaultdict(set)
     for name, group in groups.items():
-        dag[group].update(groups[d] for d in graph[name] if groups[d] != group)
-    chains: dict[tuple[str, ...], tuple[float, list[list[str]]]] = {}
+        dag[group].update(groups[d] for d in graph[name].direct if groups[d] != group)
+    chains: dict[tuple[str, ...], Chain] = {}
     for group in TopologicalSorter(dag).static_order():
-        cost, chain = max((chains[d] for d in dag[group]), default=(0.0, []))
+        chain = max((chains[d] for d in dag[group]), default=Chain(0.0, []))
         own = sum(weights.get(n, 0.0) for n in group) if weights is not None else 1
-        chains[group] = (cost + own, [list(group), *chain])
-    weight, longest = max(chains.values(), default=(0.0, []))
+        chains[group] = Chain(chain.weight + own, [list(group), *chain.groups])
+    longest = max(chains.values(), default=Chain(0.0, []))
     candidates = (
         sorted(reach) if siblings is None else sorted(set(siblings) & reach.keys())
     )
     independent = [
-        (a, b)
+        Siblings(a, b)
         for a, b in combinations(candidates, 2)
         if b not in reach[a] and a not in reach[b]
     ]
-    dependents = {a: [b for b in reach if b != a and a in reach[b]] for a in reach}
+    dependents = {
+        a: Consumers([b for b in reach if b != a and a in reach[b]]) for a in reach
+    }
     return Analysis(
-        sorted(set(groups.values())), cycles, longest, weight, independent, dependents
+        sorted(set(groups.values())),
+        cycles,
+        longest.groups,
+        longest.weight,
+        independent,
+        dependents,
     )
 
 
@@ -147,14 +181,21 @@ _MODULE = re.compile(
 _USE = re.compile(r"\buse\s+([^;]+);")
 
 
-def cfg_ranges(code: str, raw: str) -> Iterator[tuple[int, int, str]]:
+@dataclass(frozen=True)
+class Condition:
+    start: int
+    end: int
+    expression: str
+
+
+def cfg_ranges(code: str, raw: str) -> Iterator[Condition]:
     """Attach cfg to the next declaration or block, including inline tests."""
     for attr in _CFG.finditer(code):
         depth = 0
         for mark in re.finditer("[{};]", code[attr.end() :]):
             depth += {"{": 1, "}": -1, ";": 0}[mark[0]]
             if depth == 0:
-                yield (
+                yield Condition(
                     attr.end(),
                     attr.end() + mark.end(),
                     raw[attr.start(1) : attr.end(1)],
@@ -163,34 +204,45 @@ def cfg_ranges(code: str, raw: str) -> Iterator[tuple[int, int, str]]:
 
 
 @dataclass(frozen=True)
-class Source:
+class Module:
     path: Path
     group: str
     depth: int
+    inherited: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Source(Module):
     code: str
     raw: str
-    inherited: tuple[str, ...]
-    conditions: list[tuple[int, int, str]]
+    conditions: list[Condition]
 
     def cfg(self, offset: int) -> tuple[str, ...]:
         return self.inherited + tuple(
-            c for start, end, c in self.conditions if start <= offset < end
+            c.expression for c in self.conditions if c.start <= offset < c.end
         )
 
 
 def sources(src: Path) -> Iterator[Source]:
     """Follow mod, path and literal include declarations rather than filename guesses."""
-    todo: list[tuple[Path, str, int, tuple[str, ...]]] = [(src / "lib.rs", "", 0, ())]
+    todo = [Module(src / "lib.rs", "", 0, ())]
     seen = set()
     while todo:
-        path, group, depth, inherited = todo.pop()
+        module = todo.pop()
+        path = module.path
         if path in seen or not path.is_file():
             continue
         seen.add(path)
         raw = path.read_text()
         code = _NON_CODE.sub(lambda m: " " * len(m[0]), raw)
         unit = Source(
-            path, group, depth, code, raw, inherited, list(cfg_ranges(code, raw))
+            path,
+            module.group,
+            module.depth,
+            module.inherited,
+            code,
+            raw,
+            list(cfg_ranges(code, raw)),
         )
         yield unit
         base = (
@@ -206,11 +258,20 @@ def sources(src: Path) -> Iterator[Source]:
                 child = base / f"{name}.rs"
                 if not child.exists():
                     child = base / name / "mod.rs"
-            todo.append((child, group or name, depth + 1, unit.cfg(decl.start())))
+            todo.append(
+                Module(
+                    child, unit.group or name, unit.depth + 1, unit.cfg(decl.start())
+                )
+            )
         for include in re.finditer(r'include!\("([^"]+\.rs)"\)', raw):
             if code[include.start()].strip():
                 todo.append(
-                    (path.parent / include[1], group, depth, unit.cfg(include.start()))
+                    Module(
+                        path.parent / include[1],
+                        unit.group,
+                        unit.depth,
+                        unit.cfg(include.start()),
+                    )
                 )
 
 
@@ -229,7 +290,13 @@ def imports(tree: str) -> Iterator[tuple[str, ...]]:
         depth += (char == "{") - (char == "}")
 
 
-def reexports(unit: Source) -> Iterator[tuple[str, str]]:
+@dataclass(frozen=True)
+class Reexport:
+    origin: str
+    alias: str
+
+
+def reexports(unit: Source) -> Iterator[Reexport]:
     for stmt in re.finditer(
         r"(?:^|(?<=;))[ \t]*(pub(?:\(crate\))? )?use ([^;]+);", unit.code, re.M
     ):
@@ -239,12 +306,12 @@ def reexports(unit: Source) -> Iterator[tuple[str, str]]:
             first, *rest = parts
             if first in ("crate", "self") and rest:
                 first = rest[0]
-            yield first, parts[-1]
+            yield Reexport(first, parts[-1])
 
 
-def root_names(files: list[Source], external: dict[str, str]) -> dict[str, str]:
+def resolve_root_names(files: list[Source], names: dict[str, str]) -> None:
     """Resolve explicit facade re-exports and follow local glob re-exports."""
-    names = {**external, **{f.group: f.group for f in files if f.group}}
+    names.update({f.group: f.group for f in files if f.group})
     todo = [""]
     seen = set()
     while todo:
@@ -261,26 +328,33 @@ def root_names(files: list[Source], external: dict[str, str]) -> dict[str, str]:
                 re.M,
             ):
                 names[item[1]] = group or "lib"
-            for first, alias in reexports(unit):
-                if alias == "*":
-                    todo.append(first)
-                elif first in names:
-                    names[alias] = names[first]
-    return names
+            for item_alias in reexports(unit):
+                if item_alias.alias == "*":
+                    todo.append(item_alias.origin)
+                elif item_alias.origin in names:
+                    names[item_alias.alias] = names[item_alias.origin]
 
 
-def references(unit: Source, external: dict[str, str]) -> Iterator[tuple[int, str]]:
+@dataclass(frozen=True)
+class Reference:
+    offset: int
+    symbol: str
+
+
+def references(unit: Source, external: dict[str, str]) -> Iterator[Reference]:
     # Direct paths (including simple imports) and grouped imports at the root.
     for path in re.finditer(r"\b(crate::|(?:super::)+)(\w+)", unit.code):
         if path[1] == "crate::" or path[1] == "super::" * unit.depth:
-            yield path.start(), path[2]
+            yield Reference(path.start(), path[2])
     for stmt in _USE.finditer(unit.code):
         if stmt[1].startswith(("crate::{", "super::" * unit.depth + "{")):
             for parts in imports(stmt[1]):
-                yield stmt.start(), parts[unit.depth if parts[0] == "super" else 1]
+                yield Reference(
+                    stmt.start(), parts[unit.depth if parts[0] == "super" else 1]
+                )
     for path in re.finditer(r"\b(\w+)::", unit.code):
         if path[1] in external:
-            yield path.start(), path[1]
+            yield Reference(path.start(), path[1])
 
 
 def is_test(cfg: str) -> bool:
@@ -291,12 +365,14 @@ def is_test(cfg: str) -> bool:
 
 def module_edges(src: Path, external: dict[str, str]) -> list[Edge]:
     files = list(sources(src))
-    names = root_names(files, external)
+    names = external.copy()
+    resolve_root_names(files, names)
     edges = []
     for unit in files:
         if not unit.group:
             continue
-        for offset, via in references(unit, external):
+        for ref in references(unit, external):
+            offset, via = ref.offset, ref.symbol
             target = names.get(via)
             if target == unit.group:
                 continue
@@ -318,6 +394,11 @@ def module_edges(src: Path, external: dict[str, str]) -> list[Edge]:
 
 
 @dataclass(frozen=True)
+class LibraryTiming:
+    seconds: float
+
+
+@dataclass(frozen=True)
 class Report:
     package: str
     manifest_edges: list[Edge]
@@ -327,11 +408,11 @@ class Report:
     module_edges: list[Edge]
     modules: Analysis
     module_test_cycles: list[list[Edge]]
-    library_seconds: dict[str, float] | None
+    library_seconds: dict[str, LibraryTiming] | None
     weighted_chain: Analysis | None
 
 
-def library_seconds(sample: Path) -> dict[str, float]:
+def library_seconds(sample: Path) -> dict[str, LibraryTiming]:
     """Only use normal libraries. A workspace test build may compile a second copy."""
     data = (
         gzip.decompress(sample.read_bytes())
@@ -339,7 +420,9 @@ def library_seconds(sample: Path) -> dict[str, float]:
         else sample.read_bytes()
     )
     units = json.loads(data)["report"]["units"]
-    seconds = {u["package"]: u["duration"] for u in units if u["target"] == ""}
+    seconds = {
+        u["package"]: LibraryTiming(u["duration"]) for u in units if u["target"] == ""
+    }
     if not seconds:
         raise ValueError("timing sample contains no normal libraries")
     return seconds
@@ -368,7 +451,9 @@ def report(root: Path, package: str, sample: Path | None) -> Report:
         analyze(modules, siblings=groups),
         analyze(modules, kinds=("normal", "dev"), siblings=[]).cycles,
         weights,
-        analyze(edges, weights) if weights else None,
+        analyze(edges, {name: time.seconds for name, time in weights.items()})
+        if weights
+        else None,
     )
 
 

@@ -14,10 +14,10 @@ def test_diamond_and_indirect_sibling() -> None:
         for a, b in [("cli", "a"), ("cli", "b"), ("a", "core"), ("b", "core")]
     ]
     view = GRAPH.analyze(edges, {"a": 4, "core": 1, "b": 3, "cli": 2})
-    assert view.independent == [("a", "b")]
+    assert view.independent == [GRAPH.Siblings("a", "b")]
     assert view.longest_chain == [["cli"], ["a"], ["core"]]
     assert view.chain_weight == 7
-    assert view.dependents["core"] == ["a", "b", "cli"]
+    assert view.dependents["core"].transitive == ["a", "b", "cli"]
     edges.extend(
         [
             GRAPH.Edge("a", "helper", "normal", "", "a", "helper"),
@@ -113,7 +113,7 @@ def test_normal_library_weight_ignores_test_copy(tmp_path: Path) -> None:
         '{"package":"a","target":"","duration":2.1},'
         '{"package":"a","target":"lib (test)","duration":4.2}]}}'
     )
-    assert GRAPH.library_seconds(sample) == {"a": 2.1}
+    assert GRAPH.library_seconds(sample) == {"a": GRAPH.LibraryTiming(2.1)}
     compressed = tmp_path / "sample.json.gz"
     compressed.write_bytes(gzip.compress(sample.read_bytes()))
-    assert GRAPH.library_seconds(compressed) == {"a": 2.1}
+    assert GRAPH.library_seconds(compressed) == {"a": GRAPH.LibraryTiming(2.1)}
