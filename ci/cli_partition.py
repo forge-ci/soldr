@@ -258,7 +258,7 @@ def main() -> None:
         opts.revision,
         cmd,
         output(binary, "--version"),
-        output(binary, "rustc", "-Vv"),
+        output(binary, "--no-cache", "rustc", "-Vv"),
         next(
             line
             for line in Path("/proc/cpuinfo").read_text().splitlines()
