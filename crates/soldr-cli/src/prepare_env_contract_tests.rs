@@ -330,8 +330,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
     let _output_guards: Vec<_> = output_keys
         .iter()
-        .cloned()
-        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
+        .map(|key| EnvVarGuard::remove(prepared_key(key)))
         .collect();
 
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
@@ -908,6 +907,9 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
         let mut prep = BlessedPrep {
             env: vec![
                 ("CMAKE_SYSROOT".into(), format!("/sdk/{target}")),
+                // No dedicated family: the scoped name resolves through
+                // `EnvFamily::LinuxBundleScoped` (the #4973 linux-batch break).
+                ("CMAKE_AR".into(), format!("/sdk/{target}/bin/ar")),
                 (
                     "PKG_CONFIG_LIBDIR".into(),
                     format!("/sdk/{target}/pkgconfig"),

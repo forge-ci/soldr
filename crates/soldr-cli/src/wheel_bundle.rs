@@ -209,7 +209,7 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
         .map_err(|error| failure(error.to_string()))?;
     // Only stage the adapter and registry. The backend itself is not needed.
     let package = scripts.path().join("soldr");
-    std::fs::create_dir(&package).map_err(|error| failure(error.to_string()))?;
+    std::fs::create_dir_all(&package).map_err(|error| failure(error.to_string()))?;
     for (name, source) in [
         ("__init__.py", ""),
         ("_env.py", include_str!("../../../src/soldr/_env.py")),
