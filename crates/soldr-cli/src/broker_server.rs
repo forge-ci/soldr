@@ -761,7 +761,7 @@ fn report_slow_first_progress(
              (connections open: {}; soldr#4902)",
             service_name,
             first_progress_after.as_millis(),
-            connections_open,
+            connections_open.load(Ordering::Relaxed),
         );
     }
 }
