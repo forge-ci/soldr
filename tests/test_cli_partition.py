@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from conftest import load_script_module
 
 parse_report = load_script_module(
