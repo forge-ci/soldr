@@ -27,6 +27,7 @@ __all__ = [
     "get",
     "install_snapshot",
     "is_set",
+    "patch",
     "require",
     "set_value",
     "snapshot",
@@ -125,3 +126,23 @@ def target_archiver(target: str) -> str | None:
     ):
         return None
     return os.environ.get(f"AR_{target.replace('-', '_')}")
+
+
+def patch(
+    values: Mapping[EnvKey, str] | None = None,
+    *,
+    remove: Iterable[EnvKey] = (),
+    clear: bool = False,
+):
+    """Patch test inputs temporarily, restoring even mutations made by the test.
+
+    Import mock only for tests. Return its patcher for both with-blocks and
+    unittest start/stop cleanup.
+    """
+    from unittest import mock
+
+    removed = tuple(remove)
+    if removed:
+        changes = child_env({} if clear else None, values=values, remove=removed)
+        return mock.patch.dict(os.environ, changes, clear=True)
+    return mock.patch.dict(os.environ, child_env({}, values=values), clear=clear)

@@ -36,10 +36,9 @@ class QuietTtyEchoTest(unittest.TestCase):
         patcher = mock.patch.object(sys, "stdin", stdin)
         patcher.start()
         self.addCleanup(patcher.stop)
-        env = mock.patch.dict(os.environ)
+        env = _env.patch(remove=[EnvKey.SOLDR_PEP517_TTY_ECHO])
         env.start()
         self.addCleanup(env.stop)
-        _env.unset(EnvKey.SOLDR_PEP517_TTY_ECHO)
 
     def lflag(self) -> int:
         return int(termios.tcgetattr(self.slave)[3])

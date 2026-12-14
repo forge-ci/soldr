@@ -124,3 +124,15 @@ def test_target_archiver_uses_underscored_target(monkeypatch):
     monkeypatch.setenv("AR_x86_64_unknown_linux_gnu", "/managed/ar")
     assert _env.target_archiver("x86_64-unknown-linux-gnu") == "/managed/ar"
     assert _env.target_archiver("bad=target") is None
+
+
+def test_patch_restores_unset_empty_and_mutated_values(monkeypatch):
+    monkeypatch.setenv(KEY.value, "")
+    with pytest.raises(RuntimeError), _env.patch(remove=[KEY]):
+        assert _env.get(KEY) is None
+        with _env.patch({KEY: "temporary"}, clear=True):
+            assert _env.snapshot() == {KEY.value: "temporary"}
+        assert not _env.is_set(KEY)
+        _env.set_value(KEY, "changed")
+        raise RuntimeError("test cleanup")
+    assert _env.get(KEY) == ""

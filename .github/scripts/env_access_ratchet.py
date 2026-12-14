@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Ratchet: raw environment access may only shrink (ENV-002 candidate).
+"""Reject raw environment access (ENV-002, forge-ci/ci.yml#647, soldr#4856).
 
-forge-ci/ci.yml#647 / #651 bans raw-string environment access: every read or
-write goes through a typed key. soldr's typed registry is
-`soldr_core::core::env::EnvKey` (soldr#4200). soldr#4856 migrates the rest of
-the tree onto it; this check stops the debt from growing while that happens.
+Every tracked source must be clean, even without a merge base. Only typed
+adapters and the exact downstream build script fixtures are exempt.
+The inventory lists pinned fixture reads separately. An explicit base ref
+also checks the branch against the merge base.
 
 ## What is counted
 
@@ -25,17 +25,6 @@ the tree onto it; this check stops the debt from growing while that happens.
 The count is lexical and overcounts (a `.env(` on a non-`Command` type
 counts). That is fine for a ratchet: the number only has to be comparable
 between the merge base and HEAD of the same file.
-
-## Ratchet semantics
-
-For every Rust or Python file the branch added, modified or renamed (rename
-detection maps a moved file to its old path), the count at HEAD must not
-exceed the count at the merge base; a new file starts from zero. Shrinking
-always passes. No baseline file is kept: the merge base is the baseline, as
-in `loc_ratchet.py`.
-
-The typed adapters themselves (`ADAPTERS`) are exempt: they are where raw
-access is supposed to live.
 
 Usage:
     env_access_ratchet.py --base-ref origin/main [--base-sha SHA]
@@ -404,13 +393,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--base-ref", default="origin/main")
+    parser.add_argument("--base-ref")
     parser.add_argument("--base-sha", default=None)
     parser.add_argument("--list", dest="list_all", action="store_true")
     args = parser.parse_args(argv)
 
-    if args.list_all:
-        rows = inventory()
+    rows = inventory()
+    if args.list_all or rows or not (args.base_ref or args.base_sha):
         for path in FIXTURE_SHA256:
             source = read_worktree(path)
             if source and pinned_fixture(path, source):
@@ -420,13 +409,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         for row in rows:
             print(f"  {row.count:5d} {row.path}")
+        if rows and not args.list_all:
+            print("env_access_ratchet: FAIL (ENV-002)", file=sys.stderr)
+            return 1
         return 0
 
     try:
-        result = evaluate(args.base_ref, args.base_sha)
+        result = evaluate(args.base_ref or "origin/main", args.base_sha)
     except NoMergeBase:
         print(
-            f"env_access_ratchet: skipped — no merge base with {args.base_ref} "
+            f"env_access_ratchet: zero raw sites, no merge base with {args.base_ref} "
             "(shallow checkout?).",
             file=sys.stderr,
         )

@@ -49,15 +49,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.addCleanup(lease_patcher.stop)
 
     def test_native_env_never_forces_no_python(self) -> None:
-        previous = _env.unset(EnvKey.PYO3_NO_PYTHON)
-        try:
-            with mock.patch.dict(
-                os.environ, {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"}, clear=False
-            ):
-                env = self.backend._prep_env()
-        finally:
-            if previous is not None:
-                _env.set_value(EnvKey.PYO3_NO_PYTHON, previous)
+        with _env.patch(
+            {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
+            remove=[EnvKey.PYO3_NO_PYTHON],
+        ):
+            env = self.backend._prep_env()
         self.assertNotIn("PYO3_NO_PYTHON", env)
 
     def test_local_profile_defaults_to_explicit_fast_dev(self) -> None:
@@ -73,11 +69,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         Asserting the rule instead of a snapshot makes the test independent of
         whatever manifest it happens to run beside.
         """
-        with mock.patch.dict(
-            os.environ,
-            {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"},
-            clear=False,
-        ):
+        with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
             env = self.backend._prep_env()
         project_fields = self.backend._project_dev_profile_options()
         for key, (
@@ -106,11 +98,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         with mock.patch.object(
             self.backend, "_project_dev_profile_options", return_value={}
         ):
-            with mock.patch.dict(
-                os.environ,
-                {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"},
-                clear=False,
-            ):
+            with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
                 env = self.backend._prep_env()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "0")
         self.assertEqual(env["CARGO_PROFILE_DEV_CODEGEN_UNITS"], "256")
@@ -125,11 +113,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             "_project_dev_profile_options",
             return_value={"opt-level": "3"},
         ):
-            with mock.patch.dict(
-                os.environ,
-                {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"},
-                clear=False,
-            ):
+            with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
                 env = self.backend._prep_env()
         self.assertNotIn(
             "CARGO_PROFILE_DEV_OPT_LEVEL",
@@ -175,27 +159,22 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 ):
                     options = self.backend._project_dev_profile_options()
                     self.assertIn("opt-level", options)
-                    environ = {
-                        k: v
-                        for k, v in os.environ.items()
-                        if k != "CARGO_PROFILE_DEV_OPT_LEVEL"
-                    }
-                    environ["SOLDR_PEP517_STABLE_TARGET_DIR"] = "0"
-                    with mock.patch.dict(os.environ, environ, clear=True):
+                    with _env.patch(
+                        {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
+                        remove=[EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL],
+                    ):
                         env = self.backend._prep_env()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
 
     def test_caller_profile_and_environment_values_win(self) -> None:
-        with mock.patch.dict(
-            os.environ,
+        with _env.patch(
             {
-                "SOLDR_PEP517_PROFILE": "release",
-                "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-                "CARGO_PROFILE_DEV_CODEGEN_UNITS": "32",
-                "CARGO_PROFILE_DEV_DEBUG": "2",
-                "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-            },
-            clear=False,
+                EnvKey.SOLDR_PEP517_PROFILE: "release",
+                EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL: "1",
+                EnvKey.CARGO_PROFILE_DEV_CODEGEN_UNITS: "32",
+                EnvKey.CARGO_PROFILE_DEV_DEBUG: "2",
+                EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+            }
         ):
             env = self.backend._prep_env()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "1")
@@ -356,11 +335,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             "_project_dev_profile_options",
             return_value={"opt-level": "1", "codegen-units": "32"},
         ):
-            with mock.patch.dict(
-                os.environ,
-                {"SOLDR_PEP517_STABLE_TARGET_DIR": "0"},
-                clear=True,
-            ):
+            with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}, clear=True):
                 env = self.backend._prep_env()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
         self.assertNotIn("CARGO_PROFILE_DEV_CODEGEN_UNITS", env)
@@ -383,12 +358,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            with mock.patch.dict(
-                os.environ,
+            with _env.patch(
                 {
-                    "SOLDR_PEP517_STABLE_TARGET_DIR": "1",
-                    "USERPROFILE": raw,
-                    "HOME": raw,
+                    EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "1",
+                    EnvKey.USERPROFILE: raw,
+                    EnvKey.HOME: raw,
                 },
                 clear=True,
             ):
@@ -407,11 +381,10 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             custom = root / "custom"
             for selected in (prod, dev, custom):
                 with self.subTest(selected=selected):
-                    with mock.patch.dict(
-                        os.environ,
+                    with _env.patch(
                         {
-                            "SOLDR_CACHE_DIR": str(selected),
-                            "SOLDR_PEP517_STABLE_TARGET_DIR": "1",
+                            EnvKey.SOLDR_CACHE_DIR: str(selected),
+                            EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "1",
                         },
                         clear=True,
                     ):
@@ -441,10 +414,8 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     with mock.patch.object(
                         self.backend, "_query_soldr_root", return_value=resolved
                     ):
-                        with mock.patch.dict(
-                            os.environ,
-                            {"SOLDR_PEP517_STABLE_TARGET_DIR": "1"},
-                            clear=True,
+                        with _env.patch(
+                            {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "1"}, clear=True
                         ):
                             env = self.backend._prep_env()
                     self.assertEqual(Path(env["SOLDR_CACHE_DIR"]), selected)
@@ -510,7 +481,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             self.assertEqual(self.backend._profile_args(None, editable=True), [])
 
     def test_explicit_soldr_profile_overrides_project_profile(self) -> None:
-        with mock.patch.dict(os.environ, {"SOLDR_PEP517_PROFILE": "ci"}, clear=False):
+        with _env.patch({EnvKey.SOLDR_PEP517_PROFILE: "ci"}):
             with mock.patch.object(
                 self.backend,
                 "_project_maturin_options",
@@ -531,14 +502,12 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         )
 
     def test_caller_pyo3_environment_is_preserved(self) -> None:
-        with mock.patch.dict(
-            os.environ,
+        with _env.patch(
             {
-                "PYO3_CROSS_LIB_DIR": "/caller/python",
-                "PYO3_NO_PYTHON": "0",
-                "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-            },
-            clear=False,
+                EnvKey.PYO3_CROSS_LIB_DIR: "/caller/python",
+                EnvKey.PYO3_NO_PYTHON: "0",
+                EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+            }
         ):
             env = self.backend._prep_env()
         self.assertEqual(env["PYO3_CROSS_LIB_DIR"], "/caller/python")
@@ -553,9 +522,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 calls.append((subcommand, args, kwargs))
                 (wheel_dir / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.dict(
-                os.environ, {"SOLDR_PEP517_WHEEL_CACHE": "off"}, clear=False
-            ):
+            with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
                 with mock.patch.object(self.backend, "_maturin_pep517", fake_pep517):
                     produced = self.backend.build_wheel(
                         raw, {"target": "x86_64-pc-windows-msvc"}
@@ -583,9 +550,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 calls.append((subcommand, args, kwargs))
                 (wheel_dir / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.dict(
-                os.environ, {"SOLDR_PEP517_WHEEL_CACHE": "off"}, clear=False
-            ):
+            with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
                 with mock.patch.object(self.backend, "_maturin_pep517", fake_pep517):
                     self.backend.build_editable(raw, settings)
 
@@ -618,13 +583,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with mock.patch.object(self.backend, "_project_root", return_value=root):
-                with mock.patch.dict(
-                    os.environ,
+                with _env.patch(
                     {
-                        "SOLDR_CACHE_DIR": str(cache),
-                        "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-                    },
-                    clear=False,
+                        EnvKey.SOLDR_CACHE_DIR: str(cache),
+                        EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                    }
                 ):
                     with mock.patch.object(
                         self.backend, "_maturin_pep517", fake_pep517
@@ -690,13 +653,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with mock.patch.object(self.backend, "_project_root", return_value=root):
-                with mock.patch.dict(
-                    os.environ,
+                with _env.patch(
                     {
-                        "SOLDR_CACHE_DIR": str(cache),
-                        "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-                    },
-                    clear=False,
+                        EnvKey.SOLDR_CACHE_DIR: str(cache),
+                        EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                    }
                 ):
                     with mock.patch.object(
                         self.backend, "_maturin_pep517", fake_pep517
@@ -727,11 +688,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with mock.patch.object(self.backend, "_project_root", return_value=root):
-                with mock.patch.dict(
-                    os.environ,
-                    {"SOLDR_PEP517_WHEEL_CACHE": "off"},
-                    clear=False,
-                ):
+                with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
                     with mock.patch.object(
                         self.backend, "_maturin_pep517", fake_pep517
                     ):
@@ -766,13 +723,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with mock.patch.object(self.backend, "_project_root", return_value=root):
-                with mock.patch.dict(
-                    os.environ,
+                with _env.patch(
                     {
-                        "SOLDR_CACHE_DIR": str(cache),
-                        "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-                    },
-                    clear=False,
+                        EnvKey.SOLDR_CACHE_DIR: str(cache),
+                        EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                    }
                 ):
                     with mock.patch.object(
                         self.backend, "_maturin_pep517", fake_pep517
@@ -826,13 +781,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         "_project_soldr_options",
                         return_value={"delegate-backend": "pep517_cache_delegate"},
                     ):
-                        with mock.patch.dict(
-                            os.environ,
+                        with _env.patch(
                             {
-                                "SOLDR_CACHE_DIR": str(cache),
-                                "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-                            },
-                            clear=False,
+                                EnvKey.SOLDR_CACHE_DIR: str(cache),
+                                EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                            }
                         ):
                             self.backend.build_wheel(str(first))
                             self.backend.build_wheel(str(second))
@@ -875,9 +828,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 "_project_soldr_options",
                 return_value={"delegate-backend": "pep517_delegate_test"},
             ):
-                with mock.patch.dict(
-                    os.environ, {"RUSTC_WRAPPER": "caller"}, clear=False
-                ):
+                with _env.patch({EnvKey.RUSTC_WRAPPER: "caller"}):
                     self.assertEqual(
                         self.backend.get_requires_for_build_wheel({"profile": "dev"}),
                         ["setuptools"],
@@ -916,17 +867,14 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         driving `build_wheel`: the latter acquires a build lease and leaves
         state that perturbs the idle-watchdog tests later in this file.
         """
-        with mock.patch.dict(os.environ, {}, clear=False):
-            _env.unset(EnvKey.ZCCACHE_STAGED_ARTIFACTS)
+        with _env.patch(remove=[EnvKey.ZCCACHE_STAGED_ARTIFACTS]):
             env = self.backend._prep_env({"profile": "dev"})
 
         self.assertEqual(env.get("ZCCACHE_STAGED_ARTIFACTS"), "off")
 
     def test_caller_can_re_enable_staged_artifacts(self) -> None:
         """The default must not override an explicit choice (soldr#1867)."""
-        with mock.patch.dict(
-            os.environ, {"ZCCACHE_STAGED_ARTIFACTS": "on"}, clear=False
-        ):
+        with _env.patch({EnvKey.ZCCACHE_STAGED_ARTIFACTS: "on"}):
             env = self.backend._prep_env({"profile": "dev"})
 
         self.assertEqual(env.get("ZCCACHE_STAGED_ARTIFACTS"), "on")
@@ -1012,11 +960,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 "_project_soldr_options",
                 return_value={"delegate-backend": "pep517_profile_delegate_test"},
             ):
-                with mock.patch.dict(
-                    os.environ,
-                    {"SOLDR_PEP517_PROFILE": "caller"},
-                    clear=False,
-                ):
+                with _env.patch({EnvKey.SOLDR_PEP517_PROFILE: "caller"}):
                     self.backend.build_wheel("wheel", {"profile": "release"}, None)
                     self.backend.build_editable(
                         "wheel", {"editable-profile": "dev"}, None

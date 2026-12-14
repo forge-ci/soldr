@@ -462,23 +462,18 @@ class _BackendHarness(unittest.TestCase):
         for patcher in (
             mock.patch.object(self.backend, "_project_root", return_value=self.root),
             mock.patch.object(self.backend, "_hold_build_lease", no_op_build_lease),
-            mock.patch.dict(
-                os.environ,
+            _env.patch(
                 {
-                    "SOLDR_CACHE_DIR": str(self.scratch / "cache"),
-                    "SOLDR_PEP517_STABLE_TARGET_DIR": "0",
-                    "SOLDR_PEP517_WHEEL_CACHE": "off",
-                    "SOLDR_PEP517_STATS": "off",
+                    EnvKey.SOLDR_CACHE_DIR: str(self.scratch / "cache"),
+                    EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                    EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off",
+                    EnvKey.SOLDR_PEP517_STATS: "off",
                 },
+                remove=[EnvKey.SOLDR_PEP517_PROFILE, EnvKey.PYO3_PYTHON],
             ),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ("SOLDR_PEP517_PROFILE", "PYO3_PYTHON"):
-            env_patch = mock.patch.dict(os.environ)
-            env_patch.start()
-            self.addCleanup(env_patch.stop)
-            os.environ.pop(name, None)
 
     def _build(self, hook: str, config_settings: Any = None) -> list[BinBuildCall]:
         calls: list[BinBuildCall] = []

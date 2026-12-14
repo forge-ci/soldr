@@ -227,15 +227,8 @@ def checks(base: str | None = None) -> list[Check]:
             "guards",
             needs_base=True,
         ),
-        # forge-ci/ci.yml#647 (ENV-002 candidate, soldr#4856) — raw env
-        # access (std::env, Command env builders, os.environ) may only shrink
-        # per file against the merge base while the tree moves onto EnvKey.
-        Check(
-            "Raw env-access ratchet",
-            (*script("env_access_ratchet.py"), "--base-ref", base),
-            "guards",
-            needs_base=True,
-        ),
+        # ENV-002 checks the whole tree even in a shallow checkout.
+        Check("Raw env-access ratchet", script("env_access_ratchet.py"), "guards"),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
         # production file under crates/*/src must be at or under 1000 lines.

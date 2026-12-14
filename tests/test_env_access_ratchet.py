@@ -174,3 +174,12 @@ def test_only_exact_fixture_sources_are_separate(mod):
         assert mod.count("other.rs", source) == raw
         assert mod.count(path, source + "// edited") == raw
         assert mod.count(path, source + RAW_RUST) == raw + 1
+
+
+def test_zero_gate_catches_raw_access_without_a_merge_base(mod, repo, monkeypatch):
+    _write(repo, "src/lib.rs", RAW_RUST)
+    commit_all(repo, "existing raw access")
+    monkeypatch.chdir(repo)
+    assert mod.main([]) == 1
+    _write(repo, "src/lib.rs", TYPED_RUST)
+    assert mod.main([]) == 0
