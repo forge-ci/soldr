@@ -35,7 +35,7 @@ def test_cold_key_is_kept_and_only_the_label_changes() -> None:
     # Both label sites change; the key stays "cold" so history rows and the
     # renderer overlays keep matching.
     assert f'"cold" "{label}" "cold"' in text
-    assert f'{{key: "cold", label: "{label}", samples: 1}}' in text
+    assert f'{{key: "cold", label: "{label}", samples: $cold_samples}}' in text
     assert 'scenario_key: "cold-preprovisioned"' not in text
     assert text.count('"Cold build"') == 0
 

@@ -1243,16 +1243,20 @@ def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
             line = raw_line.strip()
             if not line:
                 continue
-            if dedupe:
-                if line in seen:
-                    dropped += 1
-                    continue
-                seen.add(line)
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 malformed += 1
                 continue
+            if dedupe:
+                # soldr#4632: key on the decoded record, not the line bytes.
+                # History directories each hold a copy of the journal window,
+                # and a re-serialized copy may order its keys differently.
+                content = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+                if content in seen:
+                    dropped += 1
+                    continue
+                seen.add(content)
             record = record_from_json(obj, str(path))
             if record is None:
                 malformed += 1
@@ -1652,7 +1656,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser.add_argument(
         "--no-dedupe",
         action="store_true",
-        help="do not drop byte-identical journal lines across files",
+        help="do not drop duplicate journal records (same decoded content) across files",
     )
     parser.add_argument(
         "--top", type=int, default=10, help="how many entries to show per top-N list"

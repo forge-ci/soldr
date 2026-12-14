@@ -240,6 +240,13 @@ jobs:
         working-directory: soldr
         run: python3 bench/render_comparison_bars.py
 
+      # soldr#4632: fail red, naming the missed crates, when a cell that must
+      # hit every unit loses a hit. Expected misses and their tracking issues
+      # live in bench/cache_hit_expectations.json.
+      - name: Gate cache hit counts
+        working-directory: soldr
+        run: python3 bench/hit_counts.py gate --comparison benchmark-output/comparison.json --canaries benchmark-output/canaries.json
+
       - name: Publish to benchmark-stats branch
         if: ${{ success() && env.PUBLISH_PAGES == 'true' }}
         working-directory: soldr
