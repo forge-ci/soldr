@@ -250,15 +250,11 @@ fn build_and_install_driver_from_source(
     // `RUSTUP_HOME` relocated between build and run is still covered.
     // Skipped on Windows: DLL resolution there is PATH-based rather than
     // rpath-based, and MSVC's linker does not accept GNU `-Wl,` syntax.
-    command.env_remove_key(crate::core::EnvKey::Rustflags);
-    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
-        let ambient = crate::core::EnvKey::Rustflags.var().unwrap_or_default();
-        let rustflags = format!(
-            "{ambient} -C link-args=-Wl,-rpath,{}",
-            toolchain_root.join("lib").display()
-        );
-        command.env_key(crate::core::EnvKey::Rustflags, rustflags);
-    }
+    let rpath = toolchain_root.join("lib");
+    let rpath = (crate::platform::host::facts::os()
+        != crate::platform::host::facts::HostOs::Windows)
+        .then_some(rpath.as_path());
+    crate::dylint_toolchain::apply_driver_build_rustflags(&mut command, rpath);
     suppress_windows_console_window(&mut command);
 
     let status = crate::exit_guard::run_child_command(
