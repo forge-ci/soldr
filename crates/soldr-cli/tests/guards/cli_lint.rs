@@ -809,7 +809,7 @@ fn silent_uvx_lint_retries_with_fresh_cache_in_both_modes() {
     }
     let fixture = kernal_api::fs::TemporaryDirectory::new().expect("tool fixture");
     let broken = fixture.path().join("shared");
-    fs::create_dir(&broken).expect("shared cache");
+    fs::create_dir_all(&broken).expect("shared cache");
     fs::write(broken.join("broken"), "").expect("broken cache marker");
     let tool = fixture.path().join("uvx");
     write_fake_script(
