@@ -55,7 +55,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: /.github/scripts/verify_owner_attestation.py
+          sparse-checkout: |
+            /.github/scripts/verify_owner_attestation.py
+            /src/soldr/__init__.py
+            /src/soldr/_env.py
+            /src/soldr/_env_keys.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)

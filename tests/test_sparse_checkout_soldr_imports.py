@@ -76,7 +76,9 @@ def _sparse_checkouts():
                 sparse = options.get("sparse-checkout")
                 if not (uses.startswith("actions/checkout@") and sparse):
                     continue
-                entries = {line.strip() for line in str(sparse).splitlines()} - {""}
+                entries = {
+                    line.strip().lstrip("/") for line in str(sparse).splitlines()
+                } - {""}
                 path = str(options.get("path") or "")
                 run = {e for e in entries if _runs(job, path, e)}
                 yield workflow.name, job_id, entries, run
