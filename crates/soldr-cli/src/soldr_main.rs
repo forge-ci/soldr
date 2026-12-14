@@ -42,8 +42,6 @@ pub(crate) use crate::binaries::{
 pub(crate) use crate::cli_dispatch::*;
 
 pub(crate) const TEST_CARGO_BIN_ENV_VAR: &str = "SOLDR_TEST_CARGO_BIN";
-pub(crate) const TEST_RUSTC_BIN_ENV_VAR: &str = "SOLDR_TEST_RUSTC_BIN";
-pub(crate) use crate::core::TEST_RUSTUP_BIN_ENV_VAR;
 pub(crate) const TEST_FREE_DISK_BYTES_ENV_VAR: &str = "SOLDR_TEST_FREE_DISK_BYTES";
 /// Overrides the default `nightly` toolchain used by `soldr gc cargo`
 /// to invoke cargo's unstable `-Zgc clean gc`. The `--toolchain` flag
@@ -52,13 +50,10 @@ pub(crate) const SOLDR_GC_CARGO_TOOLCHAIN_ENV_VAR: &str = "SOLDR_GC_CARGO_TOOLCH
 pub(crate) const JSON_SCHEMA_VERSION: u32 = 1;
 pub(crate) const LOW_DISK_WARNING_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const RUSTC_WRAPPER_OVERRIDE_ENV_VAR: &str = "SOLDR_RUSTC_WRAPPER";
-pub(crate) const CARGO_PROFILE_DEV_DEBUG_ENV_VAR: &str = "CARGO_PROFILE_DEV_DEBUG";
-pub(crate) const CARGO_PROFILE_TEST_DEBUG_ENV_VAR: &str = "CARGO_PROFILE_TEST_DEBUG";
 /// Picks the linker injected for `soldr cargo ...` builds. See `linker` module
 /// and `docs/API.md` for the supported values (`default | ld | mold | rust-lld
 /// | fast`).
 pub(crate) const LINKER_ENV_VAR: &str = "SOLDR_LINKER";
-pub(crate) const REAL_TOOLCHAIN_BINARY_ENV_PREFIX: &str = "SOLDR_REAL_";
 /// Opt in to embedding packed Darwin DWARF into linked artifacts (soldr#1775).
 ///
 /// Turning this on makes `soldr cargo` request cargo's JSON message stream so
@@ -70,26 +65,6 @@ pub(crate) const REAL_TOOLCHAIN_BINARY_ENV_PREFIX: &str = "SOLDR_REAL_";
 /// which meant it never ran on a default build and vanished entirely when the
 /// target cache was removed. This is its own gate.
 pub(crate) const EMBED_PACKED_DWARF_ENV_VAR: &str = "SOLDR_EMBED_PACKED_DWARF";
-pub(crate) const TARGET_CACHE_MODE_ENV_VAR: &str = "SOLDR_TARGET_CACHE_MODE";
-pub(crate) const TARGET_CACHE_BUNDLE_DIR_ENV_VAR: &str = "SOLDR_TARGET_CACHE_BUNDLE_DIR";
-pub(crate) const TARGET_CACHE_BACKEND_ENV_VAR: &str = "SOLDR_TARGET_CACHE_BACKEND";
-/// Selects which thin-slice pruning policy `soldr cargo` ships to zccache. See
-/// `docs/THIN_TARGET_CACHE_PRUNING.md` for the rationale and rollout plan.
-/// Values: `thin-v1` (legacy opt-out — keeps `.rlib`/`.rmeta`/proc-macro
-/// outputs; useful when pinned to managed zccache < 1.9.1) and `thin-v2`
-/// (default since soldr v0.7.31 / issue #461; fingerprint-aware aggressive
-/// prune that drops library bytes and lets zccache's compilation cache
-/// repopulate them).
-pub(crate) const TARGET_CACHE_PROFILE_ENV_VAR: &str = "SOLDR_TARGET_CACHE_PROFILE";
-/// Reader-thread count for the target-cache tar walk in zccache (issue #272).
-/// Forwarded to the `zccache rust-plan save/restore` subprocess via inherited
-/// environment; soldr validates the value early so typos fail before cargo
-/// metadata runs. Values: `auto` (default; zccache picks a vCPU-bounded count
-/// capped at 8), `1` (disable parallelism — sequential tar walk), or any
-/// positive integer for an explicit thread count. The actual parallel walk
-/// lives in zccache; this constant exists so soldr can reject malformed values
-/// at the front door.
-pub(crate) const TARGET_CACHE_TAR_THREADS_ENV_VAR: &str = "SOLDR_TARGET_CACHE_TAR_THREADS";
 /// Filename of the file-list manifest written next to the thin-slice bundle so
 /// downstream tooling can prove what landed in the slice without unpacking it.
 pub(crate) const THIN_MANIFEST_FILENAME: &str = "manifest.v2.json";

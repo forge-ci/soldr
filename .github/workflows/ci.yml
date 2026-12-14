@@ -213,7 +213,12 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: .ci-selector
           filter: blob:none
-          sparse-checkout: .github/scripts/ci_mode.py
+          sparse-checkout: |
+            .github/scripts/ci_mode.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # Keep the legacy verifier for non-PR runs, including merge groups.
@@ -1724,6 +1729,10 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_full_coverage.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
             ci/canonical-targets.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1775,6 +1784,10 @@ jobs:
             .github/scripts/ci_summary.py
             .github/scripts/ci_failure_reasons.py
             .github/scripts/ci_full_coverage.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
             .github/scripts/ci_mode.py
             ci/summary-contract.json
             ci/canonical-targets.json

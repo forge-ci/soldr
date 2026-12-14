@@ -207,6 +207,19 @@ pub(crate) fn stage_requested(wheel: &Path) -> Result<(), SoldrError> {
     std::fs::write(&script, BUNDLE_BINS_PY).map_err(|error| failure(error.to_string()))?;
     std::fs::write(scripts.path().join("_process.py"), PROCESS_CAPTURE_PY)
         .map_err(|error| failure(error.to_string()))?;
+    // Only stage the adapter and registry. The backend itself is not needed.
+    let package = scripts.path().join("soldr");
+    std::fs::create_dir(&package).map_err(|error| failure(error.to_string()))?;
+    for (name, source) in [
+        ("__init__.py", ""),
+        ("_env.py", include_str!("../../../src/soldr/_env.py")),
+        (
+            "_env_keys.py",
+            include_str!("../../../src/soldr/_env_keys.py"),
+        ),
+    ] {
+        std::fs::write(package.join(name), source).map_err(|error| failure(error.to_string()))?;
+    }
     let args = stage_args(&script, wheel, &soldr, &request);
     for python in python_candidates() {
         // The interpreter's `soldr build` children are soldr's own sequential

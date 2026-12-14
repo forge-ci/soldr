@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::blessed_build::BlessedPrep;
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{EnvKey, EnvName, SoldrError, SoldrPaths};
 use crate::prepare_cmd::{classify_target, TargetAbi, TargetOs};
 
 pub(crate) mod clippy_batch;
@@ -246,7 +246,7 @@ async fn prepare_target_with_scope(
         env.extend(crate::fetch::gnu_linux_toolchain::cxx_stdlib_pin_env(
             base,
             crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux,
-            |key| std::env::var_os(key).is_some(),
+            |key| key.get_os().is_some(),
         ));
         let sysroot = toolchain.sysroot.to_string_lossy().into_owned();
         env.push((
@@ -486,7 +486,7 @@ pub(crate) async fn prepare_cargo_invocation(
         // managed OpenSSL and fell back to `openssl-src` or a system
         // pkg-config probe (soldr#4348).
         let paths = SoldrPaths::new()?;
-        prepare_native_host_invocation(&paths, &cargo_feature_flags(&args)).await;
+        prepare_native_host_invocation(&paths, &cargo_feature_flags(&args)).await?;
         return Ok(args);
     };
     if !crate::core::is_canonical(&target) {
@@ -501,9 +501,9 @@ pub(crate) async fn prepare_cargo_invocation(
         // `CARGO_ENCODED_RUSTFLAGS` reaches host build scripts. Keep the
         // target's rustflags target-scoped; only the nested `--target`
         // check reads them.
-        apply_to_process_target_scoped(&prep);
+        apply_to_process_target_scoped(&prep)?;
     } else {
-        apply_to_process(&prep);
+        apply_to_process(&prep)?;
     }
     Ok(crate::cli_dispatch::insert_cargo_config_args(
         args,
@@ -516,10 +516,13 @@ pub(crate) async fn prepare_cargo_invocation(
 /// `openssl-sys` is the sole `links = "openssl"` provider in the graph the
 /// caller's features select. The keys are `<HOST>_OPENSSL_*`, which is
 /// exactly what openssl-sys reads when `TARGET` is the host triple.
-pub(crate) async fn prepare_native_host_invocation(paths: &SoldrPaths, feature_args: &[String]) {
+pub(crate) async fn prepare_native_host_invocation(
+    paths: &SoldrPaths,
+    feature_args: &[String],
+) -> Result<(), SoldrError> {
     let mut prep = BlessedPrep::default();
     crate::blessed_build::inject_native_host_overrides(paths, &mut prep, feature_args).await;
-    apply_to_process_target_scoped(&prep);
+    apply_to_process_target_scoped(&prep)
 }
 
 /// The `--features` / `--all-features` / `--no-default-features` flags (and
@@ -583,9 +586,9 @@ pub(crate) fn resolved_env(prep: &BlessedPrep) -> Vec<(String, String)> {
         .iter()
         .map(|(key, required)| {
             let value = if let Some(global_key) = flag_global_key(key) {
-                let existing = std::env::var(key).ok();
-                let mut global = std::env::var(global_key).ok();
-                if global_key == "RUSTFLAGS" {
+                let existing = EnvName::parse(key).and_then(|key| key.var().ok());
+                let mut global = global_key.var().ok();
+                if global_key == EnvKey::Rustflags {
                     if let Some(encoded) = crate::core::EnvKey::CargoEncodedRustflags
                         .var()
                         .ok()
@@ -608,27 +611,38 @@ pub(crate) fn resolved_env(prep: &BlessedPrep) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn apply_to_process(prep: &BlessedPrep) {
-    let encoded_rustflags = encoded_rustflags_for_prep(prep);
-    for (key, value) in resolved_env(prep) {
-        std::env::set_var(key, value);
+/// Resolve every key before changing process state so an invalid plan
+/// cannot leave the caller with a partially installed toolchain.
+pub(crate) fn apply_plan_env(entries: &[(String, String)]) -> Result<(), SoldrError> {
+    let typed = entries
+        .iter()
+        .map(|(name, value)| EnvName::from_plan(name).map(|key| (key, value)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (key, value) in typed {
+        key.set_var(value);
     }
+    Ok(())
+}
+
+pub(crate) fn apply_to_process(prep: &BlessedPrep) -> Result<(), SoldrError> {
+    let encoded_rustflags = encoded_rustflags_for_prep(prep);
+    apply_plan_env(&resolved_env(prep))?;
     if let Some(encoded) = encoded_rustflags {
         crate::core::EnvKey::CargoEncodedRustflags.set_var(encoded);
         crate::core::EnvKey::Rustflags.remove_var();
     }
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
+    Ok(())
 }
 
 /// Like [`apply_to_process`], but leaves `CARGO_ENCODED_RUSTFLAGS` /
 /// `RUSTFLAGS` untouched so target rustflags stay in
 /// `CARGO_TARGET_<triple>_RUSTFLAGS` and never reach a host-only cargo build
 /// (soldr#4056).
-pub(crate) fn apply_to_process_target_scoped(prep: &BlessedPrep) {
-    for (key, value) in resolved_env(prep) {
-        std::env::set_var(key, value);
-    }
+pub(crate) fn apply_to_process_target_scoped(prep: &BlessedPrep) -> Result<(), SoldrError> {
+    apply_plan_env(&resolved_env(prep))?;
     crate::prepend_path_dirs_to_env(&prep.path_prefix());
+    Ok(())
 }
 
 pub(crate) fn insert_args_before_separator(args: &mut Vec<String>, extra: Vec<String>) {
@@ -674,7 +688,7 @@ pub(crate) fn encoded_rustflags_for_prep(prep: &BlessedPrep) -> Option<String> {
         .iter()
         .find(|(key, _)| is_target_rustflags_key(key))
         .map(|(key, required)| {
-            let target = std::env::var(key).ok();
+            let target = EnvName::parse(key).and_then(|key| key.var().ok());
             let global = crate::core::EnvKey::Rustflags.var().ok();
             merge_encoded_rustflags(
                 &crate::core::EnvKey::CargoEncodedRustflags
@@ -877,13 +891,13 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
     })
 }
 
-fn flag_global_key(key: &str) -> Option<&'static str> {
+fn flag_global_key(key: &str) -> Option<EnvKey> {
     if is_target_rustflags_key(key) {
-        Some("RUSTFLAGS")
+        Some(EnvKey::Rustflags)
     } else if key.starts_with("CFLAGS_") {
-        Some("CFLAGS")
+        Some(EnvKey::Cflags)
     } else if key.starts_with("CXXFLAGS_") {
-        Some("CXXFLAGS")
+        Some(EnvKey::Cxxflags)
     } else {
         None
     }

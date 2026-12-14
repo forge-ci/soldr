@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -38,6 +37,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -143,7 +146,7 @@ def _api(path: str) -> Any:
     request = urllib.request.Request(
         f"https://api.github.com/{path}",
         headers={
-            "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+            "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
             "Accept": "application/vnd.github+json",
         },
     )
@@ -436,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    parser.add_argument("--repository", default=_env.get(EnvKey.GITHUB_REPOSITORY, ""))
     sub = parser.add_subparsers(dest="cmd", required=True)
     gate = sub.add_parser("gate")
     gate.add_argument("--candidate-sha", required=True)

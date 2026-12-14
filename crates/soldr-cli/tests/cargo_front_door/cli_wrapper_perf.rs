@@ -19,11 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use soldr_cli::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR;
 use soldr_cli::compile_dispatch::build_compile_request;
-use soldr_cli::wrapper_target::{
-    record_target_dir_in_registry, TargetTouchPath, TARGET_REGISTRY_RECORDED_ENV_VAR,
-};
+use soldr_cli::core::EnvKey;
+use soldr_cli::wrapper_target::{record_target_dir_in_registry, TargetTouchPath};
 
 /// Cross-test env lock: every test in this file mutates the same
 /// per-process env vars (`SOLDR_CACHE_DIR`, `HOME`, `USERPROFILE`,
@@ -43,13 +41,13 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 }
 
 struct EnvScope {
-    keys: Vec<&'static str>,
+    keys: Vec<EnvKey>,
     prior: Vec<Option<OsString>>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl EnvScope {
-    fn set(pairs: &[(&'static str, &Path)]) -> Self {
+    fn set(pairs: &[(EnvKey, &Path)]) -> Self {
         Self::set_strs(
             &pairs
                 .iter()
@@ -58,23 +56,23 @@ impl EnvScope {
         )
     }
 
-    fn set_strs(pairs: &[(&'static str, OsString)]) -> Self {
+    fn set_strs(pairs: &[(EnvKey, OsString)]) -> Self {
         let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let mut prior = Vec::with_capacity(pairs.len());
         let mut keys = Vec::with_capacity(pairs.len());
         for (k, v) in pairs {
-            prior.push(std::env::var_os(k));
-            std::env::set_var(k, v);
+            prior.push(k.get_os());
+            k.set_var(v);
             keys.push(*k);
         }
         for key in [
-            SOLDR_BUILD_SESSION_ID_ENV_VAR,
-            TARGET_REGISTRY_RECORDED_ENV_VAR,
-            "CARGO_TARGET_DIR",
+            EnvKey::SoldrBuildSessionId,
+            EnvKey::SoldrTargetRegistryRecorded,
+            EnvKey::CargoTargetDir,
         ] {
             if !keys.contains(&key) {
-                prior.push(std::env::var_os(key));
-                std::env::remove_var(key);
+                prior.push(key.get_os());
+                key.remove_var();
                 keys.push(key);
             }
         }
@@ -85,21 +83,21 @@ impl EnvScope {
         }
     }
 
-    fn add(mut self, key: &'static str, value: &str) -> Self {
+    fn add(mut self, key: EnvKey, value: &str) -> Self {
         if !self.keys.contains(&key) {
-            self.prior.push(std::env::var_os(key));
+            self.prior.push(key.get_os());
             self.keys.push(key);
         }
-        std::env::set_var(key, value);
+        key.set_var(value);
         self
     }
 
-    fn remove(mut self, key: &'static str) -> Self {
+    fn remove(mut self, key: EnvKey) -> Self {
         if !self.keys.contains(&key) {
-            self.prior.push(std::env::var_os(key));
+            self.prior.push(key.get_os());
             self.keys.push(key);
         }
-        std::env::remove_var(key);
+        key.remove_var();
         self
     }
 }
@@ -108,8 +106,8 @@ impl Drop for EnvScope {
     fn drop(&mut self) {
         for (k, p) in self.keys.iter().zip(self.prior.iter()) {
             match p {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
+                Some(v) => k.set_var(v),
+                None => k.remove_var(),
             }
         }
     }
@@ -136,11 +134,11 @@ fn session_compile_request_carries_lifecycle_on_compile_connection() {
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let workspace = unique_temp_dir("compile-lifecycle-workspace");
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .add(SOLDR_BUILD_SESSION_ID_ENV_VAR, "4242");
+    .add(EnvKey::SoldrBuildSessionId, "4242");
 
     let mut argv = vec!["/toolchain/bin/rustc".to_string()];
     argv.extend(rustc_args_for(&workspace, "demo_crate"));
@@ -155,7 +153,7 @@ fn session_compile_request_carries_lifecycle_on_compile_connection() {
 #[test]
 fn standalone_compile_request_has_no_lifecycle_metadata() {
     let workspace = unique_temp_dir("compile-no-lifecycle-workspace");
-    let _scope = EnvScope::set_strs(&[]).remove(SOLDR_BUILD_SESSION_ID_ENV_VAR);
+    let _scope = EnvScope::set_strs(&[]).remove(EnvKey::SoldrBuildSessionId);
     let mut argv = vec!["/toolchain/bin/rustc".to_string()];
     argv.extend(rustc_args_for(&workspace, "demo_crate"));
     assert!(build_compile_request(&argv).lifecycle.is_none());
@@ -186,11 +184,11 @@ fn fast_path_when_no_session_id() {
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let workspace = unique_temp_dir("perf-fast-workspace");
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .remove(SOLDR_BUILD_SESSION_ID_ENV_VAR);
+    .remove(EnvKey::SoldrBuildSessionId);
 
     let args = rustc_args_for(&workspace, "demo_crate");
     let path = record_target_dir_in_registry(&args);
@@ -260,11 +258,11 @@ fn slow_path_when_session_id_set() {
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let workspace = unique_temp_dir("perf-slow-workspace");
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .add(SOLDR_BUILD_SESSION_ID_ENV_VAR, "1234567890123456789");
+    .add(EnvKey::SoldrBuildSessionId, "1234567890123456789");
 
     let args = rustc_args_for(&workspace, "demo_crate");
     let path = record_target_dir_in_registry(&args);
@@ -283,11 +281,11 @@ fn wrapper_without_a_session_never_opens_state_db_directly() {
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let workspace = unique_temp_dir("perf-fast-write-workspace");
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .remove(SOLDR_BUILD_SESSION_ID_ENV_VAR);
+    .remove(EnvKey::SoldrBuildSessionId);
 
     let args = rustc_args_for(&workspace, "demo_crate");
     let expected_target = workspace.join("target");
@@ -327,13 +325,13 @@ fn memo_path_skips_redb_when_env_matches_resolved_target() {
     let canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
 
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .remove(SOLDR_BUILD_SESSION_ID_ENV_VAR)
+    .remove(EnvKey::SoldrBuildSessionId)
     .add(
-        TARGET_REGISTRY_RECORDED_ENV_VAR,
+        EnvKey::SoldrTargetRegistryRecorded,
         canon.to_string_lossy().as_ref(),
     );
 
@@ -374,13 +372,13 @@ fn memo_path_falls_through_when_env_path_does_not_match() {
     let workspace = unique_temp_dir("perf-memo-mismatch-workspace");
     let unrelated = unique_temp_dir("perf-memo-mismatch-other");
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .remove(SOLDR_BUILD_SESSION_ID_ENV_VAR)
+    .remove(EnvKey::SoldrBuildSessionId)
     .add(
-        TARGET_REGISTRY_RECORDED_ENV_VAR,
+        EnvKey::SoldrTargetRegistryRecorded,
         unrelated.to_string_lossy().as_ref(),
     );
 
@@ -400,11 +398,11 @@ fn no_target_path_when_args_lack_workspace_target() {
     // soldr#3193: stop the broker this HOME spawns when the test ends.
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
+        (EnvKey::SoldrCacheDir, cache_root.as_path()),
+        (EnvKey::Home, home_root.as_path()),
+        (EnvKey::Userprofile, home_root.as_path()),
     ])
-    .remove(SOLDR_BUILD_SESSION_ID_ENV_VAR);
+    .remove(EnvKey::SoldrBuildSessionId);
 
     // No --out-dir → can't resolve a workspace target.
     let args = vec!["--crate-name".to_string(), "demo_crate".to_string()];

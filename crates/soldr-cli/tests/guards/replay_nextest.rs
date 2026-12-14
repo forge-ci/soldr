@@ -30,9 +30,9 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
     let invoke = |args: &[&str], action: &str, version_pin: Option<&str>| {
         let mut cmd = Command::new(common::soldr_bin());
         cmd.current_dir(tmp.path())
-            .env("REPLAY_MARKER", &marker)
-            .env("REPLAY_ACTION", action)
-            .env("REPLAY_SOLDR", common::soldr_bin())
+            .env_key(soldr_cli::core::EnvKey::ReplayMarker, &marker)
+            .env_key(soldr_cli::core::EnvKey::ReplayAction, action)
+            .env_key(soldr_cli::core::EnvKey::ReplaySoldr, common::soldr_bin())
             .env_remove_key(soldr_cli::core::EnvKey::InSoldrPid)
             .env_remove_key(soldr_cli::core::EnvKey::InSoldrRole)
             .env_key(
@@ -97,7 +97,7 @@ fn replay_forwards_exit_and_signal_and_rejects_before_spawning() {
     assert_eq!(std::fs::read_to_string(&marker).expect("marker"), previous);
     let explicit_pin = Command::new(common::soldr_bin())
         .current_dir(tmp.path())
-        .env("REPLAY_MARKER", &marker)
+        .env_key(soldr_cli::core::EnvKey::ReplayMarker, &marker)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrAs)
         .args(["--as", "0.0.1", "replay-nextest", "--runner"])
         .arg(&runner)
@@ -123,7 +123,7 @@ fn assert_mode_pins_rejected(
         for pin_by_argument in [false, true] {
             let mut cmd = Command::new(common::soldr_bin());
             cmd.current_dir(root)
-                .env("REPLAY_MARKER", marker)
+                .env_key(soldr_cli::core::EnvKey::ReplayMarker, marker)
                 .env_key(
                     soldr_cli::core::EnvKey::RustupHome,
                     root.join("missing-rustup"),

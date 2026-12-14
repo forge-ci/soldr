@@ -4,6 +4,7 @@
 //! `SOLDR_NEXTEST_WRAPPER_UNDER_TEST` (soldr#3454).
 
 use soldr_core::core::CommandEnvExt as _;
+use soldr_core::core::EnvKey;
 use soldr_platform::host::facts::{os, HostOs};
 use soldr_platform::process::test_child::{self, TestSignal};
 use std::io::Read;
@@ -16,7 +17,12 @@ use std::time::{Duration, Instant};
 fn wrapper() -> String {
     option_env!("CARGO_BIN_EXE_soldr-nextest-wrapper")
         .map(str::to_owned)
-        .or_else(|| std::env::var("CARGO_BIN_EXE_soldr-nextest-wrapper").ok())
+        .or_else(|| {
+            soldr_core::core::EnvFamily::CargoBinExe
+                .with_segment("soldr-nextest-wrapper")
+                .var()
+                .ok()
+        })
         .expect("CARGO_BIN_EXE_soldr-nextest-wrapper")
 }
 
@@ -28,14 +34,14 @@ fn wrapped(script: &str, configure: impl FnOnce(&mut Command)) -> Output {
     let mut command = Command::new(wrapper());
     command.args(["/bin/sh", "-c", script]);
     for name in [
-        "SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL",
-        "RUSTUP_AUTO_INSTALL",
-        "SOLDR_TEST_FORBID_TARGET_CONTAINING",
-        "SOLDR_NEXTEST_KEEP_TMPDIR",
-        "SOLDR_NEXTEST_ADMISSION_DIR",
-        "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES",
+        EnvKey::SoldrTestForbidToolchainInstall,
+        EnvKey::RustupAutoInstall,
+        EnvKey::SoldrTestForbidTargetContaining,
+        EnvKey::SoldrNextestKeepTmpdir,
+        EnvKey::SoldrNextestAdmissionDir,
+        EnvKey::SoldrNextestTestMemoryCeilingBytes,
     ] {
-        command.env_remove(name);
+        command.env_remove_key(name);
     }
     configure(&mut command);
     command.output().expect("run the native wrapper")
@@ -62,9 +68,9 @@ fn the_test_gets_guards_and_a_private_tmpdir_that_is_removed() {
         "echo \"$TMPDIR|$SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL|$RUSTUP_AUTO_INSTALL|$SOLDR_TEST_FORBID_TARGET_CONTAINING|${SOLDR_NEXTEST_NATIVE_WRAPPER:-unset}|${SOLDR_NEXTEST_ADMISSION_DIR:-unset}\"; touch \"$TMPDIR/leak\"",
         |command| {
             command
-                .env_key(soldr_core::core::EnvKey::Tmpdir, base.path())
-                .env_key(soldr_core::core::EnvKey::SoldrNextestNativeWrapper, wrapper())
-                .env_key(soldr_core::core::EnvKey::SoldrNextestAdmissionDir, base.path().join("admission"));
+                .env_key(EnvKey::Tmpdir, base.path())
+                .env_key(EnvKey::SoldrNextestNativeWrapper, wrapper())
+                .env_key(EnvKey::SoldrNextestAdmissionDir, base.path().join("admission"));
         },
     );
     assert!(output.status.success(), "{output:?}");
@@ -92,12 +98,12 @@ fn the_test_cannot_see_the_callers_soldr_state() {
         "echo \"$TMPDIR|$HOME|$SOLDR_CACHE_DIR|$XDG_RUNTIME_DIR|$XDG_CONFIG_HOME|$SOLDR_TEST_ISOLATED|$CARGO_HOME\"; test -O \"$XDG_RUNTIME_DIR\" && touch \"$SOLDR_CACHE_DIR/state\"",
         |command| {
             command
-                .env_key(soldr_core::core::EnvKey::Tmpdir, base.path())
-                .env_key(soldr_core::core::EnvKey::Home, &caller_home)
-                .env_key(soldr_core::core::EnvKey::SoldrCacheDir, caller_home.join(".soldr"))
-                .env_key(soldr_core::core::EnvKey::XdgRuntimeDir, base.path().join("caller-run"))
-                .env_remove_key(soldr_core::core::EnvKey::CargoHome)
-                .env_remove_key(soldr_core::core::EnvKey::SoldrTestIsolated);
+                .env_key(EnvKey::Tmpdir, base.path())
+                .env_key(EnvKey::Home, &caller_home)
+                .env_key(EnvKey::SoldrCacheDir, caller_home.join(".soldr"))
+                .env_key(EnvKey::XdgRuntimeDir, base.path().join("caller-run"))
+                .env_remove_key(EnvKey::CargoHome)
+                .env_remove_key(EnvKey::SoldrTestIsolated);
         },
     );
     assert!(output.status.success(), "{output:?}");
@@ -128,7 +134,7 @@ fn sigterm_dumps_threads_and_drains_the_test_output() {
             "-c",
             "trap 'echo drained-after-term; exit 3' TERM; echo ready; while :; do sleep 0.05; done",
         ])
-        .env_key(soldr_core::core::EnvKey::SoldrNextestDisableDebugger, "1")
+        .env_key(EnvKey::SoldrNextestDisableDebugger, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

@@ -1,7 +1,5 @@
 use super::test_client;
-use super::{
-    clear_segmented_env, runtime, serve_range_tracking_concurrency, set_segmented_env, ENV_LOCK,
-};
+use super::{clear_segmented_env, runtime, serve_range_tracking_concurrency, ENV_LOCK};
 use crate::fetch::segmented_download::{
     SocketPool, SEGMENTED_DOWNLOAD_ENV_VAR, SEGMENTED_DOWNLOAD_N_ENV_VAR,
 };
@@ -118,11 +116,9 @@ fn manual_redirect_limit_rejects_sixth_and_redacts_unsafe_target() {
 #[test]
 fn mixed_workload_never_exceeds_bulk_plus_quick_total_capacity() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
-    set_segmented_env(&[
-        (SEGMENTED_DOWNLOAD_ENV_VAR, "1"),
-        (SEGMENTED_DOWNLOAD_N_ENV_VAR, "3"),
-    ]);
+    let _environment = clear_segmented_env();
+    SEGMENTED_DOWNLOAD_ENV_VAR.set_var("1");
+    SEGMENTED_DOWNLOAD_N_ENV_VAR.set_var("3");
 
     runtime().block_on(async {
         // One large (segmentable) download against Bulk, plus
@@ -211,6 +207,4 @@ fn mixed_workload_never_exceeds_bulk_plus_quick_total_capacity() {
             "quick-side concurrency must stay <= quick pool size"
         );
     });
-
-    clear_segmented_env();
 }

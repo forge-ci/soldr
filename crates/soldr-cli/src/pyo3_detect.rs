@@ -96,12 +96,28 @@ pub struct Pyo3BuildPlan {
 }
 
 impl Pyo3BuildPlan {
-    pub fn apply_to_command(&self, command: &mut Command) {
-        for (key, value) in &self.env {
-            if std::env::var_os(key).is_none() {
-                command.env(key, value);
+    pub fn apply_to_command(&self, command: &mut Command) -> Result<(), crate::core::SoldrError> {
+        use crate::core::{CommandEnvExt as _, EnvKey};
+        for (name, value) in &self.env {
+            let key = match EnvKey::from_name(name) {
+                Some(
+                    key @ (EnvKey::Pyo3Cross
+                    | EnvKey::PyO3CrossLibDir
+                    | EnvKey::Pyo3CrossPythonImplementation
+                    | EnvKey::Pyo3CrossPythonVersion
+                    | EnvKey::Pyo3NoPython),
+                ) => key,
+                _ => {
+                    return Err(crate::core::SoldrError::Other(format!(
+                        "unexpected PyO3 plan key {name:?}"
+                    )))
+                }
+            };
+            if key.get_os().is_none() {
+                command.env_key(key, value);
             }
         }
+        Ok(())
     }
 
     pub fn emit_diagnostic(&self) {

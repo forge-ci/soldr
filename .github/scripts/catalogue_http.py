@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable, Mapping, TextIO, TypeVar
 from urllib.parse import urlsplit, urlunsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 MAX_URL_BYTES = 8192
 
@@ -98,9 +102,9 @@ LEGACY_TOOLCHAIN_ORIGIN = "https://zackees.github.io/soldr-toolchain"
 BUILTIN_TOOLCHAIN_ORIGINS = (FORGE_CI_TOOLCHAIN_ORIGIN, LEGACY_TOOLCHAIN_ORIGIN)
 DEFAULT_TOOLCHAIN_ORIGIN = BUILTIN_TOOLCHAIN_ORIGINS[0]
 DEFAULT_TOOLCHAIN_REDIRECT_URL = "https://forge-ci.github.io/soldr-redirect.v1.json"
-TOOLCHAIN_ORIGIN_ENV_VAR = "SOLDR_TOOLCHAIN_ORIGIN"
-TOOLCHAIN_REDIRECT_URL_ENV_VAR = "SOLDR_TOOLCHAIN_REDIRECT_URL"
-TOOLCHAIN_REDIRECT_ENV_VAR = "SOLDR_TOOLCHAIN_REDIRECT"
+TOOLCHAIN_ORIGIN_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_ORIGIN.value
+TOOLCHAIN_REDIRECT_URL_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_REDIRECT_URL.value
+TOOLCHAIN_REDIRECT_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_REDIRECT.value
 REDIRECT_TIMEOUT_SECS = 5
 MAX_REDIRECT_BODY_BYTES = 64 * 1024
 MAX_REDIRECT_ORIGINS = 16
@@ -206,7 +210,7 @@ def toolchain_origins(
     (default ``DEFAULT_TOOLCHAIN_REDIRECT_URL``) is consulted; an unreachable
     or invalid manifest falls back to the built-in list.
     """
-    env = os.environ if environ is None else environ
+    env = _env.snapshot() if environ is None else environ
     chosen = (explicit or env.get(TOOLCHAIN_ORIGIN_ENV_VAR, "")).strip()
     if chosen:
         return [chosen.rstrip("/")]

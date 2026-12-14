@@ -15,9 +15,10 @@ fn isolated_commands_scrub_every_route_selector() {
         })
         .collect::<std::collections::BTreeSet<_>>();
 
-    for name in common::OUTER_ROUTE_ENV_VARS {
+    for key in common::OUTER_ROUTE_ENV_VARS {
+        let name = key.name();
         assert!(
-            removals.contains(*name),
+            removals.contains(name),
             "isolated command must scrub route-affecting variable {name}"
         );
         assert!(common::is_outer_route_env(name));

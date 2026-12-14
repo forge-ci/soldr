@@ -56,9 +56,9 @@ fn run_separate_clippy_targets(
     }
 
     let can_batch = crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
-        && ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]
+        && [crate::core::EnvKey::Rustflags, crate::core::EnvKey::CargoEncodedRustflags]
             .iter()
-            .all(|name| std::env::var_os(name).is_none());
+            .all(|name| name.get_os().is_none());
     let batchable = |target: &str| {
         can_batch
             && target != crate::pyo3_detect::host_triple()

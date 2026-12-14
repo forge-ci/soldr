@@ -160,3 +160,17 @@ def test_rename_carries_its_baseline(mod, repo):
     growth, checked = _evaluate(mod, repo)
     assert checked == 1
     assert growth == []
+
+
+def test_only_exact_fixture_sources_are_separate(mod):
+    for path in mod.FIXTURE_SHA256:
+        source = (Path(__file__).resolve().parents[1] / path).read_text(
+            encoding="utf-8"
+        )
+        raw = mod.rust_count(source)
+        assert raw > 0
+        assert mod.count(path, source) == 0
+        assert mod.count(path, source.replace("\n", "\r\n")) == 0
+        assert mod.count("other.rs", source) == raw
+        assert mod.count(path, source + "// edited") == raw
+        assert mod.count(path, source + RAW_RUST) == raw + 1

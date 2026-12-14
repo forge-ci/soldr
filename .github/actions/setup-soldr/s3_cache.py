@@ -43,9 +43,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Union
 from urllib.parse import quote
 
-ACCESS_KEY_ENV = "SOLDR_S3_CACHE_ACCESS_KEY"
-SECRET_KEY_ENV = "SOLDR_S3_CACHE_SECRET_KEY"
-STATE_ENV = "SOLDR_S3_CACHE_STATE"
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+ACCESS_KEY_ENV = EnvKey.SOLDR_S3_CACHE_ACCESS_KEY.value
+SECRET_KEY_ENV = EnvKey.SOLDR_S3_CACHE_SECRET_KEY.value
+STATE_ENV = EnvKey.SOLDR_S3_CACHE_STATE.value
 DEFAULT_LIMIT = "50G"
 # Level-1 (Actions cache) budget. Distinct from DEFAULT_LIMIT, which is the
 # level-2 bucket ceiling: leaving these shared meant an empty
@@ -588,13 +592,13 @@ class Config:
 
 
 def config_from_env(env: dict) -> Config | None:
-    bucket = env.get("INPUT_S3_BUCKET", "").strip()
-    endpoint = env.get("INPUT_S3_ENDPOINT", "").strip()
+    bucket = env.get(EnvKey.INPUT_S3_BUCKET.value, "").strip()
+    endpoint = env.get(EnvKey.INPUT_S3_ENDPOINT.value, "").strip()
     access = env.get(ACCESS_KEY_ENV, "").strip()
     secret = env.get(SECRET_KEY_ENV, "").strip()
     if not (bucket and endpoint and access and secret):
         return None
-    region = env.get("INPUT_S3_REGION", "").strip()
+    region = env.get(EnvKey.INPUT_S3_REGION.value, "").strip()
     if not region:
         host = re.sub(r"^https?://", "", endpoint)
         match = re.match(r"^([a-z0-9-]+)\.digitaloceanspaces\.com", host)
@@ -603,7 +607,7 @@ def config_from_env(env: dict) -> Config | None:
         bucket=bucket,
         endpoint=endpoint,
         region=region,
-        limit=resolve_limit(env.get("INPUT_S3_CACHE_LIMIT", "")),
+        limit=resolve_limit(env.get(EnvKey.INPUT_S3_CACHE_LIMIT.value, "")),
         access_key=access,
         secret_key=secret,
     )
@@ -611,36 +615,36 @@ def config_from_env(env: dict) -> Config | None:
 
 def _families_from_env(env: dict) -> list[dict]:
     out = []
-    if env.get("INPUT_CACHE", "").strip().lower() == "true":
+    if env.get(EnvKey.INPUT_CACHE.value, "").strip().lower() == "true":
         out.append(
             {
                 "family": "setup",
-                "path": env["SETUP_CACHE_ROOT"],
-                "key": env["SETUP_CACHE_KEY"],
-                "prefixes": [env.get("SETUP_CACHE_RESTORE_PREFIX", "")],
+                "path": env[EnvKey.SETUP_CACHE_ROOT.value],
+                "key": env[EnvKey.SETUP_CACHE_KEY.value],
+                "prefixes": [env.get(EnvKey.SETUP_CACHE_RESTORE_PREFIX.value, "")],
             }
         )
-    if env.get("INPUT_COOK_CACHE", "").strip().lower() == "true":
+    if env.get(EnvKey.INPUT_COOK_CACHE.value, "").strip().lower() == "true":
         # `soldr cook`'s dependency layers. Same restore-prefix semantics as the
         # other families: the consumer computes the key, we only need its prefix
         # so a newer archive of the same platform/profile can satisfy the miss.
         out.append(
             {
                 "family": "cook",
-                "path": env["SETUP_COOK_CACHE_ROOT"],
-                "key": env["SETUP_COOK_CACHE_KEY"],
-                "prefixes": [env.get("SETUP_COOK_CACHE_RESTORE_PREFIX", "")],
+                "path": env[EnvKey.SETUP_COOK_CACHE_ROOT.value],
+                "key": env[EnvKey.SETUP_COOK_CACHE_KEY.value],
+                "prefixes": [env.get(EnvKey.SETUP_COOK_CACHE_RESTORE_PREFIX.value, "")],
             }
         )
-    if env.get("INPUT_BUILD_CACHE", "").strip().lower() == "true":
+    if env.get(EnvKey.INPUT_BUILD_CACHE.value, "").strip().lower() == "true":
         out.append(
             {
                 "family": "build",
-                "path": env["SETUP_BUILD_CACHE_PATH"],
-                "key": env["SETUP_BUILD_CACHE_KEY"],
+                "path": env[EnvKey.SETUP_BUILD_CACHE_PATH.value],
+                "key": env[EnvKey.SETUP_BUILD_CACHE_KEY.value],
                 "prefixes": [
-                    env.get("SETUP_BUILD_CACHE_RESTORE_TOOLCHAIN", ""),
-                    env.get("SETUP_BUILD_CACHE_RESTORE_OS_ARCH", ""),
+                    env.get(EnvKey.SETUP_BUILD_CACHE_RESTORE_TOOLCHAIN.value, ""),
+                    env.get(EnvKey.SETUP_BUILD_CACHE_RESTORE_OS_ARCH.value, ""),
                 ],
             }
         )
@@ -648,15 +652,15 @@ def _families_from_env(env: dict) -> list[dict]:
 
 
 def _l2_root(env: dict) -> Path:
-    explicit = env.get("SOLDR_S3_L2_DIR", "").strip()
+    explicit = env.get(EnvKey.SOLDR_S3_L2_DIR.value, "").strip()
     if explicit:
         return Path(explicit)
     # Sibling of the action cache root, so the setup archive never nests it.
-    return Path(env["SETUP_CACHE_ROOT"]).parent / "setup-soldr-l2"
+    return Path(env[EnvKey.SETUP_CACHE_ROOT.value]).parent / "setup-soldr-l2"
 
 
-def _write_kv(var: str, values: dict) -> None:
-    target = os.environ.get(var)
+def _write_kv(var: EnvKey, values: dict) -> None:
+    target = _env.get(var)
     if not target:
         return
     with open(target, "a", encoding="utf-8") as fh:
@@ -719,7 +723,7 @@ def cmd_restore(env: dict) -> int:
     cfg = config_from_env(env)
     if cfg is None:
         print("s3-cache: not configured (bucket/endpoint/credentials absent); disabled")
-        _write_kv("GITHUB_OUTPUT", {"enabled": "false"})
+        _write_kv(EnvKey.GITHUB_OUTPUT, {"enabled": "false"})
         return 0
     client = cfg.client()
     l2 = _l2_root(env)
@@ -741,14 +745,14 @@ def cmd_restore(env: dict) -> int:
                 f"s3-cache: {name} family is empty remotely (wipe detected); save will seed L2"
             )
     state_path = (
-        Path(env.get("RUNNER_TEMP", tempfile.gettempdir()))
+        Path(env.get(EnvKey.RUNNER_TEMP.value, tempfile.gettempdir()))
         / "setup-soldr-s3-state.json"
     )
     state_path.write_text(
         json.dumps({"l2_root": str(l2), "families": states}), encoding="utf-8"
     )
-    _write_kv("GITHUB_ENV", {STATE_ENV: str(state_path)})
-    _write_kv("GITHUB_OUTPUT", outputs)
+    _write_kv(EnvKey.GITHUB_ENV, {STATE_ENV: str(state_path)})
+    _write_kv(EnvKey.GITHUB_OUTPUT, outputs)
     return 0
 
 
@@ -760,7 +764,7 @@ def cmd_save(env: dict) -> int:
         return 0
     saved = json.loads(Path(state_file).read_text(encoding="utf-8"))
     client = cfg.client()
-    event = env.get("SOLDR_S3_EVENT_NAME", "").strip()
+    event = env.get(EnvKey.SOLDR_S3_EVENT_NAME.value, "").strip()
     protected: set[str] = set()
     for name, fam in saved["families"].items():
         state = RestoreState(
@@ -810,11 +814,11 @@ def gh_cache_used_bytes(env: dict) -> int | None:
     is unit-testable without network. A failed lookup returns None and the
     caller falls back to the conservative choice rather than guessing zero.
     """
-    override = env.get("SOLDR_GH_CACHE_USED_BYTES", "").strip()
+    override = env.get(EnvKey.SOLDR_GH_CACHE_USED_BYTES.value, "").strip()
     if override:
         return int(override)
-    repository = env.get("SOLDR_GITHUB_REPOSITORY", "").strip()
-    token = env.get("SOLDR_GITHUB_TOKEN", "").strip()
+    repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
+    token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
     if not (repository and token):
         return None
     url = f"https://api.github.com/repos/{repository}/actions/cache/usage"
@@ -843,12 +847,12 @@ def gh_cache_used_bytes(env: dict) -> int | None:
 
 def cmd_placement(env: dict) -> int:
     """Decide, and report, which single store an artifact belongs in."""
-    root = Path(env.get("INPUT_PLACEMENT_PATH", "") or "")
+    root = Path(env.get(EnvKey.INPUT_PLACEMENT_PATH.value, "") or "")
     size = du_bytes(root)
     budget = resolve_limit(
-        env.get("INPUT_GH_CACHE_BUDGET", "") or GH_CACHE_BUDGET_DEFAULT
+        env.get(EnvKey.INPUT_GH_CACHE_BUDGET.value, "") or GH_CACHE_BUDGET_DEFAULT
     )
-    prefer = env.get("INPUT_PLACEMENT_PREFER", "auto").strip().lower()
+    prefer = env.get(EnvKey.INPUT_PLACEMENT_PREFER.value, "auto").strip().lower()
     used = gh_cache_used_bytes(env)
     if used is None:
         # Unknown usage: stay on GitHub. Measured on obs-rust/obs-studio, a
@@ -871,7 +875,7 @@ def cmd_placement(env: dict) -> int:
             f"{placement.reason} (size={size} used={used} budget={budget})",
         )
     print(f"s3-cache placement: {placement.store} -- {placement.reason}")
-    target = env.get("GITHUB_OUTPUT", "").strip()
+    target = env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
     if target:
         # Write through the env the caller passed, not os.environ: cmd_placement
         # is unit-tested with a dict and must not depend on the process env.
@@ -882,7 +886,7 @@ def cmd_placement(env: dict) -> int:
 
 
 def _gh_headers(env: dict) -> dict:
-    token = env.get("SOLDR_GITHUB_TOKEN", "").strip()
+    token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
     return {
         "authorization": f"Bearer {token}",
         "accept": "application/vnd.github+json",
@@ -893,8 +897,8 @@ def _gh_headers(env: dict) -> dict:
 
 def gh_cache_entries(env: dict) -> list[GhCacheEntry] | None:
     """Every actions/cache entry the REST API reports, or None if unreadable."""
-    repository = env.get("SOLDR_GITHUB_REPOSITORY", "").strip()
-    token = env.get("SOLDR_GITHUB_TOKEN", "").strip()
+    repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
+    token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
     if not (repository and token):
         return None
     entries: list[GhCacheEntry] = []
@@ -929,7 +933,7 @@ def gh_cache_entries(env: dict) -> list[GhCacheEntry] | None:
 
 
 def gh_delete_cache(env: dict, cache_id: int) -> int:
-    repository = env.get("SOLDR_GITHUB_REPOSITORY", "").strip()
+    repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
     url = f"https://api.github.com/repos/{repository}/actions/caches/{cache_id}"
     status, _hdrs, _body = urllib_transport("DELETE", url, _gh_headers(env), None)
     return status
@@ -945,13 +949,13 @@ def cmd_prune(env: dict) -> int:
         )
         return 0
     budget = resolve_limit(
-        env.get("INPUT_GH_CACHE_BUDGET", "") or GH_CACHE_BUDGET_DEFAULT
+        env.get(EnvKey.INPUT_GH_CACHE_BUDGET.value, "") or GH_CACHE_BUDGET_DEFAULT
     )
-    raw_max = env.get("INPUT_GH_CACHE_PRUNE_MAX_BYTES", "").strip()
+    raw_max = env.get(EnvKey.INPUT_GH_CACHE_PRUNE_MAX_BYTES.value, "").strip()
     max_bytes = parse_size(raw_max) if raw_max else sum(e.size for e in entries)
     protected = {
         key.strip()
-        for key in env.get("INPUT_GH_CACHE_PROTECT", "").split(",")
+        for key in env.get(EnvKey.INPUT_GH_CACHE_PROTECT.value, "").split(",")
         if key.strip()
     }
     plan = plan_deletion(
@@ -991,7 +995,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2 or argv[1] not in verbs:
         print("usage: s3_cache.py restore|save|placement|prune", file=sys.stderr)
         return 2
-    env = dict(os.environ)
+    env = _env.snapshot()
     if argv[1] == "restore":
         return cmd_restore(env)
     if argv[1] == "placement":

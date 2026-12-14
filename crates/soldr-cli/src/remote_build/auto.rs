@@ -706,19 +706,19 @@ fn can_delegate(args: &[String], mode: BuildMode) -> bool {
         .get_os()
         .is_none()
         && [
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_TARGET_DIR",
-            "CARGO_BUILD_TARGET",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "CARGO_BUILD_RUSTFLAGS",
-            "RUSTFLAGS",
-            "RUSTC",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "RUSTUP_TOOLCHAIN",
+            crate::core::EnvKey::CargoTargetDir,
+            crate::core::EnvKey::CargoBuildTargetDir,
+            crate::core::EnvKey::CargoBuildTarget,
+            crate::core::EnvKey::CargoEncodedRustflags,
+            crate::core::EnvKey::CargoBuildRustflags,
+            crate::core::EnvKey::Rustflags,
+            crate::core::EnvKey::Rustc,
+            crate::core::EnvKey::RustcWrapper,
+            crate::core::EnvKey::RustcWorkspaceWrapper,
+            crate::core::EnvKey::RustupToolchain,
         ]
         .iter()
-        .all(|key| std::env::var_os(key).is_none())
+        .all(|key| key.get_os().is_none())
         && supported_args(args, mode)
 }
 

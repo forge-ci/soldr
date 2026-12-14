@@ -85,13 +85,13 @@ def run(
     timeout: int | None = None,
 ) -> None:
     print(f"+ {' '.join(args)}", flush=True)
-    subprocess.run(args, cwd=cwd, env=env, timeout=timeout, check=True)
+    subprocess.run(args, cwd=cwd, env=_env.child_env(env), timeout=timeout, check=True)
 
 
 def shims_path(soldr: Path, env: dict[str, str]) -> Path:
     completed = run_captured(
         [str(soldr), "shims", "--json"],
-        env=env,
+        env=_env.child_env(env),
         text=True,
         capture_stdout=True,
         timeout=60,
@@ -118,7 +118,7 @@ def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
     try:
         subprocess.run(
             [str(soldr), "daemon", "stop"],
-            env=env,
+            env=_env.child_env(env),
             timeout=20,
             check=False,
         )
@@ -205,7 +205,7 @@ def main() -> int:
                     "--wheel-dir",
                     str(wheelhouse),
                 ],
-                env=env,
+                env=_env.child_env(env),
                 timeout=args.timeout,
             )
         finally:

@@ -38,10 +38,14 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO
 
 if __package__ == "soldr":
+    from . import _env
+    from ._env import EnvKey
     from ._process import run_captured
 else:
     # Backend fixtures load this file directly under an isolated module name.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    _env = importlib.import_module("soldr._env")
+    EnvKey = _env.EnvKey
     run_captured = importlib.import_module("soldr._process").run_captured
 
 _FAST_PROFILE_ENV = "SOLDR_PEP517_PROFILE"
@@ -50,23 +54,23 @@ _WHEEL_CACHE_ENV = "SOLDR_PEP517_WHEEL_CACHE"
 _DISABLE_PROFILE_VALUES = {"", "none", "default", "off", "false", "0"}
 _DELEGATE_BACKEND_SECTION = "tool.soldr.pep517"
 _PEP517_ENV_KEYS = {
-    "RUSTC_WRAPPER",
-    "ZCCACHE_PATH_REMAP",
-    "ZCCACHE_STAGED_ARTIFACTS",
-    "SOLDR_PEP517_LINKER",
-    "SOLDR_PEP517_PROJECT_ID",
-    "CARGO_TARGET_DIR",
-    "CARGO_PROFILE_DEV_OPT_LEVEL",
-    "CARGO_PROFILE_DEV_CODEGEN_UNITS",
-    "CARGO_PROFILE_DEV_DEBUG",
-    "CARGO_PROFILE_DEV_LTO",
-    "CARGO_PROFILE_DEV_INCREMENTAL",
-    "CARGO_BUILD_TARGET",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTFLAGS",
-    "SOLDR_CACHE_DIR",
-    "SOLDR_PEP517_PROFILE",
-    "SOLDR_LINKER",
+    EnvKey.RUSTC_WRAPPER,
+    EnvKey.ZCCACHE_PATH_REMAP,
+    EnvKey.ZCCACHE_STAGED_ARTIFACTS,
+    EnvKey.SOLDR_PEP517_LINKER,
+    EnvKey.SOLDR_PEP517_PROJECT_ID,
+    EnvKey.CARGO_TARGET_DIR,
+    EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL,
+    EnvKey.CARGO_PROFILE_DEV_CODEGEN_UNITS,
+    EnvKey.CARGO_PROFILE_DEV_DEBUG,
+    EnvKey.CARGO_PROFILE_DEV_LTO,
+    EnvKey.CARGO_PROFILE_DEV_INCREMENTAL,
+    EnvKey.CARGO_BUILD_TARGET,
+    EnvKey.CARGO_ENCODED_RUSTFLAGS,
+    EnvKey.RUSTFLAGS,
+    EnvKey.SOLDR_CACHE_DIR,
+    EnvKey.SOLDR_PEP517_PROFILE,
+    EnvKey.SOLDR_LINKER,
 }
 _PEP517_TARGET_SCHEMA = b"pep517-target-v3"
 _WHEEL_CACHE_SCHEMA = b"pep517-wheel-cache-v1"
@@ -239,23 +243,21 @@ def _managed_pep517_environment(
 ) -> Iterator[None]:
     """Apply soldr's child-build environment around a delegated backend."""
     prepared = _prep_env(config_settings, editable=editable)
-    previous: dict[str, str | None] = {
-        key: os.environ.get(key) for key in _PEP517_ENV_KEYS
-    }
+    previous = {key: _env.get(key) for key in _PEP517_ENV_KEYS}
     try:
         for key in _PEP517_ENV_KEYS:
-            value = prepared.get(key)
+            value = prepared.get(key.value)
             if value is None:
-                os.environ.pop(key, None)
+                _env.unset(key)
             else:
-                os.environ[key] = value
+                _env.set_value(key, value)
         yield
     finally:
         for key, previous_value in previous.items():
             if previous_value is None:
-                os.environ.pop(key, None)
+                _env.unset(key)
             else:
-                os.environ[key] = previous_value
+                _env.set_value(key, previous_value)
 
 
 @contextmanager
@@ -268,7 +270,7 @@ def _hold_build_lease(environment: dict[str, str]) -> Iterator[None]:
     """
     process = subprocess.Popen(
         ["soldr", "gc", "hold-build-lease"],
-        env=environment,
+        env=_env.child_env(environment),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -309,7 +311,7 @@ def _delegate_hook(
         _config_settings,
         editable=name.endswith("_editable"),
     ):
-        with _hold_build_lease(dict(os.environ)):
+        with _hold_build_lease(_env.snapshot()):
             return getattr(backend, hook_name)(*args, **kwargs)
 
 
@@ -351,7 +353,7 @@ def _project_build_identity(environment: Optional[dict[str, str]] = None) -> str
         except OSError:
             continue
         _hash_identity_field(hasher, relative, contents)
-    values = os.environ if environment is None else environment
+    values = _env.snapshot() if environment is None else environment
     for name in (
         "CARGO_BUILD_TARGET",
         "CARGO_ENCODED_RUSTFLAGS",
@@ -375,7 +377,7 @@ def _pep517_target_dir(
 ) -> Path:
     if project_id is None:
         project_id = _project_build_identity()
-    values = os.environ if environment is None else environment
+    values = _env.snapshot() if environment is None else environment
     return _wheel_cache_root(values) / "cargo-target" / "pep517" / project_id
 
 
@@ -413,7 +415,7 @@ def _profile_args(
     if explicit:
         return ["--profile", explicit]
 
-    selected = os.environ.get(_FAST_PROFILE_ENV)
+    selected = _env.get(EnvKey.SOLDR_PEP517_PROFILE)
     if selected is not None:
         selected = selected.strip()
         if selected.lower() in _DISABLE_PROFILE_VALUES:
@@ -435,7 +437,7 @@ def _prep_env(
     *,
     editable: bool = False,
 ) -> "dict[str, str]":
-    env = os.environ.copy()
+    env = _env.snapshot()
     if not env.get("SOLDR_CACHE_DIR", "").strip():
         env["SOLDR_CACHE_DIR"] = str(_selected_soldr_root(env))
     explicit_profile = _explicit_profile(config_settings, editable=editable)
@@ -445,7 +447,7 @@ def _prep_env(
         # value is also included in the project identity below so dev/release
         # delegated builds never share an ambiguous target namespace.
         env[_FAST_PROFILE_ENV] = explicit_profile
-    identity_environment = os.environ.copy()
+    identity_environment = _env.snapshot()
     if explicit_profile:
         identity_environment[_FAST_PROFILE_ENV] = explicit_profile
     env.setdefault("RUSTC_WRAPPER", "soldr")
@@ -524,7 +526,7 @@ def _session_command(
     try:
         result = run_captured(
             ["soldr", subcommand, *args, "--json"],
-            env=env,
+            env=_env.child_env(env),
             capture_output=True,
             text=True,
             check=False,
@@ -1096,19 +1098,26 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
     contract callers relied on from ``check_call``.
     """
     idle_timeout = _pep517_idle_timeout(env)
-    child_env = dict(env)
     # TTY progress redraws become hundreds of near-identical lines after pip
     # captures them. Cargo's normal "Compiling ..." events still reset the
     # watchdog, whose 30-minute default also covers a legitimately silent
     # link. Respect explicit caller overrides.
-    child_env.setdefault("CARGO_TERM_PROGRESS_WHEN", "never")
-    child_env.setdefault("CARGO_TERM_COLOR", "never")
-    child_env.setdefault("NO_COLOR", "1")
+    defaults = {
+        EnvKey.CARGO_TERM_PROGRESS_WHEN: "never",
+        EnvKey.CARGO_TERM_COLOR: "never",
+        EnvKey.NO_COLOR: "1",
+    }
     # soldr#1802: the child is soldr, whose Rust front door also stamps. We
     # stamp the relay here, so the child must not — force its stamping off to
     # avoid a doubled `  0.12   1.34 ` prefix. A caller who set it explicitly
     # still wins for their own shell; this only governs the child we spawn.
-    child_env[_TIMESTAMP_LINES_ENV_VAR] = "0"
+    child_env = _env.child_env(
+        env,
+        values={
+            **{key: value for key, value in defaults.items() if key.value not in env},
+            EnvKey.SOLDR_TIMESTAMP_LINES: "0",
+        },
+    )
     # pylint: disable=consider-using-with  # the child outlives this scope;
     # it is waited on explicitly below. A `with` block would close its pipes
     # before the relay threads have drained them.
@@ -1155,7 +1164,7 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
     # prefixes every log line with a UTC timestamp, so there the anchor is
     # one more line per invocation that says nothing the log does not.
     if stampers["stderr"] is not None and _pep517_epoch_anchor_wanted(
-        os.environ.get("GITHUB_ACTIONS")
+        _env.get(EnvKey.GITHUB_ACTIONS)
     ):
         try:
             _write_pep517_text(
@@ -1337,7 +1346,7 @@ def _maturin_pep517(
         # soldr#2742: names a terminated *backend* (uv's bare 0xffffffff).
         with _explain_backend_termination(cmd, env, started_at):
             with _sibling_module("_tty_quiet").quiet_tty_echo():
-                _run_pep517_streaming(cmd, env=env)
+                _run_pep517_streaming(cmd, env=_env.child_env(env))
     except subprocess.TimeoutExpired as exc:
         if session_id is not None:
             _session_command("session-end", env, "--id", session_id)
@@ -1415,7 +1424,7 @@ def _query_soldr_root(environment: "Mapping[str, str]") -> "Path | None":
             try:
                 result = run_captured(
                     ["soldr", subcommand, "--json"],
-                    env=environment,
+                    env=_env.child_env(environment),
                     capture_output=True,
                     text=True,
                     check=False,

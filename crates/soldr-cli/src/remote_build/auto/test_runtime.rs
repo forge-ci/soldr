@@ -31,13 +31,13 @@ pub(super) async fn try_relay(
 ) -> io::Result<Option<i32>> {
     let started = Instant::now();
     if [
-        "RUSTDOC",
-        "RUSTDOCFLAGS",
-        "CARGO_ENCODED_RUSTDOCFLAGS",
-        "CARGO_BUILD_RUSTDOCFLAGS",
+        crate::core::EnvKey::Rustdoc,
+        crate::core::EnvKey::Rustdocflags,
+        crate::core::EnvKey::CargoEncodedRustdocflags,
+        crate::core::EnvKey::CargoBuildRustdocflags,
     ]
     .iter()
-    .any(|name| std::env::var_os(name).is_some())
+    .any(|name| name.get_os().is_some())
     {
         return Ok(None);
     }

@@ -46,13 +46,10 @@ fn retry_zthreads_without_flag(
         command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
     }
     for (key, value) in &plan.env {
+        let key = crate::core::EnvName::from_plan(key)?;
         match value {
-            Some(value) => {
-                command.env(key, value);
-            }
-            None => {
-                command.env_remove(key);
-            }
+            Some(value) => key.set_on(&mut command, value),
+            None => key.remove_from(&mut command),
         }
     }
     suppress_windows_console_window(&mut command);

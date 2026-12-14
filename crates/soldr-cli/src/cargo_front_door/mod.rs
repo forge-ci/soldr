@@ -320,13 +320,16 @@ async fn append_subcommand_transitive_bin_dirs(
                         // still hits PATH which now contains the
                         // LLVM bin dir.
                         for (key, val) in [
-                            (format!("CC_{suffix}"), &clang_cl),
-                            (format!("CXX_{suffix}"), &clang_cl),
-                            (format!("AR_{suffix}"), &llvm_lib),
-                            (format!("LD_{suffix}"), &lld_link),
+                            (crate::core::EnvFamily::Cc.with_segment(&suffix), &clang_cl),
+                            (crate::core::EnvFamily::Cxx.with_segment(&suffix), &clang_cl),
+                            (crate::core::EnvFamily::Ar.with_segment(&suffix), &llvm_lib),
+                            (crate::core::EnvFamily::Ld.with_segment(&suffix), &lld_link),
                         ] {
-                            if std::env::var_os(&key).is_none() {
-                                extra_env.push((key, val.to_string_lossy().into_owned()));
+                            if key.get_os().is_none() {
+                                extra_env.push((
+                                    key.name().to_owned(),
+                                    val.to_string_lossy().into_owned(),
+                                ));
                             }
                         }
                         extra_bin_dirs.push(llvm_bin_dir);
@@ -348,8 +351,8 @@ async fn append_subcommand_transitive_bin_dirs(
                 // `ensure_zlib_ng_arm_cmake_wrapper` for the full
                 // root-cause writeup (cross-run 28574600982 fix).
                 if let Some((key, value)) = ensure_zlib_ng_arm_cmake_wrapper(paths, triple)? {
-                    if std::env::var_os(&key).is_none() {
-                        extra_env.push((key, value));
+                    if key.get_os().is_none() {
+                        extra_env.push((key.name().to_owned(), value));
                     }
                 }
             }
@@ -415,17 +418,17 @@ fn emit_zig_cross_linker_preflight(
     let Some(target) = zig_cross_target(args) else {
         return Ok(());
     };
-    let key = format!(
-        "CARGO_TARGET_{}_LINKER",
-        target.replace('-', "_").to_ascii_uppercase()
-    );
+    let key = crate::core::EnvFamily::CargoTargetLinker
+        .try_with_segment(&target.replace('-', "_").to_ascii_uppercase())
+        .ok_or_else(|| SoldrError::Other(format!("invalid linker target {target:?}")))?;
     let linker = command
         .get_envs()
-        .find_map(|(name, value)| (name == std::ffi::OsStr::new(&key)).then_some(value))
+        .find_map(|(name, value)| (key.matches(name)).then_some(value))
         .flatten()
         .map(std::ffi::OsStr::to_os_string)
-        .or_else(|| std::env::var_os(&key));
+        .or_else(|| key.get_os());
     validate_zig_cross_linker(target, linker.as_deref())?;
+    let key = key.name();
     eprintln!(
         "soldr: cross-link preflight requested_target={target} effective_target={target} artifact_target={target} linker={} env={key} status=ok",
         linker.as_deref().unwrap_or_default().to_string_lossy()
@@ -551,7 +554,7 @@ fn append_blessed_prep_to_subcommand_bootstrap(
 fn ensure_zlib_ng_arm_cmake_wrapper(
     paths: &SoldrPaths,
     triple: &str,
-) -> Result<Option<(String, String)>, SoldrError> {
+) -> Result<Option<(crate::core::TargetEnvKey, String)>, SoldrError> {
     if !(triple.starts_with("aarch64-") && triple.ends_with("-pc-windows-msvc")) {
         return Ok(None);
     }
@@ -583,7 +586,7 @@ set(WITH_ARMV6 OFF CACHE BOOL "soldr: MSVC-intrinsic-only under clang-cl" FORCE)
         SoldrError::Other(format!("write cmake wrapper {}: {e}", wrapper.display()))
     })?;
     Ok(Some((
-        format!("CMAKE_TOOLCHAIN_FILE_{triple}"),
+        crate::core::EnvFamily::CmakeToolchainFile.target(triple),
         wrapper.to_string_lossy().into_owned(),
     )))
 }
@@ -601,17 +604,29 @@ fn append_zigbuild_env_overrides(
     let suffix = triple.replace('-', "_");
     let upper = suffix.to_uppercase();
     for (key, val) in [
-        (format!("CC_{suffix}"), wrappers.cc.as_path()),
-        (format!("CXX_{suffix}"), wrappers.cxx.as_path()),
-        (format!("AR_{suffix}"), wrappers.ar.as_path()),
-        (format!("RANLIB_{suffix}"), wrappers.ranlib.as_path()),
         (
-            format!("CARGO_TARGET_{upper}_LINKER"),
+            crate::core::EnvFamily::Cc.with_segment(&suffix),
+            wrappers.cc.as_path(),
+        ),
+        (
+            crate::core::EnvFamily::Cxx.with_segment(&suffix),
+            wrappers.cxx.as_path(),
+        ),
+        (
+            crate::core::EnvFamily::Ar.with_segment(&suffix),
+            wrappers.ar.as_path(),
+        ),
+        (
+            crate::core::EnvFamily::Ranlib.with_segment(&suffix),
+            wrappers.ranlib.as_path(),
+        ),
+        (
+            crate::core::EnvFamily::CargoTargetLinker.with_segment(&upper),
             wrappers.cc.as_path(),
         ),
     ] {
-        if std::env::var_os(&key).is_none() {
-            extra_env.push((key, val.to_string_lossy().into_owned()));
+        if key.get_os().is_none() {
+            extra_env.push((key.name().to_owned(), val.to_string_lossy().into_owned()));
         }
     }
     Ok(())

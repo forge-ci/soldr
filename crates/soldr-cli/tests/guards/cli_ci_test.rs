@@ -74,21 +74,21 @@ fn explain_plan_with_limits(
     command.output().expect("run soldr ci-test --explain-plan")
 }
 
-const ADMISSION_KNOBS: &[&str] = &[
-    "SOLDR_CI_TEST_LOGICAL_CPUS",
-    "SOLDR_RUNNER_CPUS",
-    "SOLDR_NEXTEST_MAX_THREADS",
-    "SETUP_SOLDR_PERSISTENT_DESCRIPTOR",
-    "SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB",
-    "SOLDR_MEMORY_BUDGET_MIB",
-    "SOLDR_CI_TEST_PER_TEST_MEMORY_MIB",
-    "SOLDR_CI_TEST_MEMORY_RESERVE_MIB",
-    "SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB",
+const ADMISSION_KNOBS: &[soldr_cli::core::EnvKey] = &[
+    soldr_cli::core::EnvKey::SoldrCiTestLogicalCpus,
+    soldr_cli::core::EnvKey::SoldrRunnerCpus,
+    soldr_cli::core::EnvKey::SoldrNextestMaxThreads,
+    soldr_cli::core::EnvKey::SetupSoldrPersistentDescriptor,
+    soldr_cli::core::EnvKey::SoldrCiTestMemoryAvailableMib,
+    soldr_cli::core::EnvKey::SoldrMemoryBudgetMib,
+    soldr_cli::core::EnvKey::SoldrCiTestPerTestMemoryMib,
+    soldr_cli::core::EnvKey::SoldrCiTestMemoryReserveMib,
+    soldr_cli::core::EnvKey::SoldrCiTestTestMemoryCeilingMib,
 ];
 
 fn pin_admission_envelope(command: &mut Command, cpus: Option<&str>, available_mib: Option<&str>) {
     for knob in ADMISSION_KNOBS {
-        command.env_remove(knob);
+        command.env_remove_key(*knob);
     }
     if let Some(cpus) = cpus {
         command.env_key(soldr_cli::core::EnvKey::SoldrCiTestLogicalCpus, cpus);
@@ -733,7 +733,7 @@ fn admission_plan(
     cpus: &str,
     available_mib: &str,
     explicit_threads: Option<&str>,
-    extra_env: &[(&str, &str)],
+    extra_env: &[(soldr_cli::core::EnvKey, &str)],
 ) -> (Value, String) {
     let mut command = isolated_soldr_command();
     command
@@ -747,7 +747,7 @@ fn admission_plan(
         None => command.env_remove_key(soldr_cli::core::EnvKey::NextestTestThreads),
     };
     for (key, value) in extra_env {
-        command.env(key, value);
+        command.env_key(*key, value);
     }
     configure_dylint_identity(&mut command);
     let output = command.output().expect("run soldr ci-test --explain-plan");
@@ -857,8 +857,11 @@ fn runtime_pressure_marks_and_the_per_test_ceiling_are_frozen_into_the_plan() {
         "7942",
         None,
         &[
-            ("SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB", "0"),
-            ("SOLDR_CI_TEST_PER_TEST_MEMORY_MIB", "512"),
+            (
+                soldr_cli::core::EnvKey::SoldrCiTestTestMemoryCeilingMib,
+                "0",
+            ),
+            (soldr_cli::core::EnvKey::SoldrCiTestPerTestMemoryMib, "512"),
         ],
     );
     let admission = object(&plan, "test_admission");
@@ -876,10 +879,20 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
     assert_eq!(object(&plan, "test_admission")["source"], "measured");
 
     // Host/runner env can raise the automatic cap (still bounded by memory).
-    let (plan, _) = admission_plan("64", "92160", None, &[("SOLDR_NEXTEST_MAX_THREADS", "16")]);
+    let (plan, _) = admission_plan(
+        "64",
+        "92160",
+        None,
+        &[(soldr_cli::core::EnvKey::SoldrNextestMaxThreads, "16")],
+    );
     assert_eq!(nextest_test_threads_argument(&plan), "16");
 
-    let (plan, _) = admission_plan("64", "92160", None, &[("SOLDR_MEMORY_BUDGET_MIB", "6144")]);
+    let (plan, _) = admission_plan(
+        "64",
+        "92160",
+        None,
+        &[(soldr_cli::core::EnvKey::SoldrMemoryBudgetMib, "6144")],
+    );
     assert_eq!(nextest_test_threads_argument(&plan), "4");
     assert_eq!(
         object(&plan, "test_admission")["memory_source"],

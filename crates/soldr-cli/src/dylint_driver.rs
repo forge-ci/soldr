@@ -457,7 +457,7 @@ fn apply_driver_runtime_environment_impl(
     match crate::platform::host::facts::os() {
         crate::platform::host::facts::HostOs::Windows => {
             let (bin_dir, _) = dylint_toolchain_dirs(plan)?;
-            prepend_command_paths(command, "PATH", &[bin_dir])
+            prepend_command_paths(command, crate::core::EnvKey::Path, &[bin_dir])
         }
         crate::platform::host::facts::HostOs::Linux => {
             let (_, toolchain_root) = dylint_toolchain_dirs(plan)?;
@@ -468,12 +468,16 @@ fn apply_driver_runtime_environment_impl(
                         .filter(|path| !path.as_os_str().is_empty()),
                 );
             }
-            prepend_command_paths(command, "LD_LIBRARY_PATH", &library_dirs)?;
+            prepend_command_paths(command, crate::core::EnvKey::LdLibraryPath, &library_dirs)?;
             Ok(())
         }
         crate::platform::host::facts::HostOs::MacOs => {
             let (_, toolchain_root) = dylint_toolchain_dirs(plan)?;
-            prepend_command_paths(command, "DYLD_LIBRARY_PATH", &[toolchain_root.join("lib")])?;
+            prepend_command_paths(
+                command,
+                crate::core::EnvKey::DyldLibraryPath,
+                &[toolchain_root.join("lib")],
+            )?;
             Ok(())
         }
     }
@@ -481,10 +485,10 @@ fn apply_driver_runtime_environment_impl(
 
 fn prepend_command_paths(
     command: &mut std::process::Command,
-    key: &str,
+    key: crate::core::EnvKey,
     directories: &[PathBuf],
 ) -> Result<(), SoldrError> {
-    let existing = std::env::var_os(key);
+    let existing = key.get_os();
     let paths = directories.iter().cloned().chain(
         existing
             .as_deref()
@@ -492,9 +496,13 @@ fn prepend_command_paths(
             .into_iter()
             .flatten(),
     );
-    let joined = std::env::join_paths(paths)
-        .map_err(|error| SoldrError::Other(format!("failed to construct Dylint {key}: {error}")))?;
-    command.env(key, joined);
+    let joined = std::env::join_paths(paths).map_err(|error| {
+        SoldrError::Other(format!(
+            "failed to construct Dylint {}: {error}",
+            key.name()
+        ))
+    })?;
+    command.env_key(key, joined);
     Ok(())
 }
 

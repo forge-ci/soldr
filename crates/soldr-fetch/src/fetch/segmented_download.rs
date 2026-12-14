@@ -13,14 +13,18 @@ use kernal_api::rt::tokio::task::JoinSet;
 // Segmented download (setup-soldr feat/segmented-download-experiment, soldr#2320)
 // =============================================================================
 
-pub(crate) const SEGMENTED_DOWNLOAD_ENV_VAR: &str = "SOLDR_SEGMENTED_DOWNLOAD";
-pub(crate) const SEGMENTED_DOWNLOAD_N_ENV_VAR: &str = "SOLDR_SEGMENTED_DOWNLOAD_N";
+pub(crate) const SEGMENTED_DOWNLOAD_ENV_VAR: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrSegmentedDownload;
+pub(crate) const SEGMENTED_DOWNLOAD_N_ENV_VAR: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrSegmentedDownloadN;
 pub(crate) const CONNECT_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_CONNECT_TIMEOUT_SECS";
 pub(crate) const STALL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_STALL_TIMEOUT_SECS";
 pub(crate) const SEGMENT_RETRIES_ENV_VAR: &str = "SOLDR_DOWNLOAD_SEGMENT_RETRIES";
 pub(crate) const GLOBAL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_TIMEOUT_SECS";
-pub(crate) const MAX_SOCKETS_ENV_VAR: &str = "SOLDR_DOWNLOAD_MAX_SOCKETS";
-pub(crate) const QUICK_POOL_ENV_VAR: &str = "SOLDR_DOWNLOAD_QUICK_POOL";
+pub(crate) const MAX_SOCKETS_ENV_VAR: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrDownloadMaxSockets;
+pub(crate) const QUICK_POOL_ENV_VAR: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrDownloadQuickPool;
 pub(crate) const QUICK_THRESHOLD_ENV_VAR: &str = "SOLDR_DOWNLOAD_QUICK_THRESHOLD_BYTES";
 /// Bearer token attached to every probe-free segment request. Forward-prep
 /// for a future private MSVC bundle origin; none of today's public
@@ -81,8 +85,8 @@ impl SegmentedDownloadConfig {
 /// `off`/`0`/`false`/`no` (case-insensitive, trimmed) opt out; anything
 /// else -- including unset -- leaves the feature on. Mirrors
 /// `msvc_host::opted_out`'s value parsing (`SOLDR_MSVC_DISCOVERY=off`).
-fn opted_out(var: &str) -> bool {
-    match std::env::var(var) {
+fn opted_out(var: crate::core::EnvKey) -> bool {
+    match var.var() {
         Ok(v) => crate::core::is_off_value(&v),
         Err(_) => false,
     }
@@ -150,8 +154,8 @@ fn parse_global_timeout() -> Option<Duration> {
 /// value (`Some`); unset or unparseable fails safe to `default` --
 /// capped, never unconditional, so junk input can never silently remove
 /// the cap.
-fn parse_pool_size_env(var: &str, default: usize) -> Option<usize> {
-    match std::env::var(var) {
+fn parse_pool_size_env(var: crate::core::EnvKey, default: usize) -> Option<usize> {
+    match var.var() {
         Ok(raw) => match raw.trim().parse::<usize>() {
             Ok(0) => None,
             Ok(n) => Some(n),

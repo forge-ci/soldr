@@ -13,8 +13,8 @@
 //! parses, which keeps the cargo front door cheap when the early-out
 //! `cargo_profile_debug_default_for_args` returns `None`.
 
+use crate::core::{CommandEnvExt as _, EnvKey};
 use crate::core::{SoldrError, SoldrPaths};
-use crate::{CARGO_PROFILE_DEV_DEBUG_ENV_VAR, CARGO_PROFILE_TEST_DEBUG_ENV_VAR};
 use std::collections::BTreeSet;
 
 use super::subcommand::first_cargo_subcommand;
@@ -22,7 +22,7 @@ use super::subcommand::first_cargo_subcommand;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CargoProfileDebugDefault {
     pub(crate) profile: &'static str,
-    pub(crate) env_var: &'static str,
+    pub(crate) env_var: EnvKey,
     pub(crate) value: &'static str,
 }
 
@@ -31,12 +31,12 @@ impl CargoProfileDebugDefault {
         match profile {
             "dev" | "debug" => Some(Self {
                 profile: "dev",
-                env_var: CARGO_PROFILE_DEV_DEBUG_ENV_VAR,
+                env_var: EnvKey::CargoProfileDevDebug,
                 value,
             }),
             "test" => Some(Self {
                 profile: "test",
-                env_var: CARGO_PROFILE_TEST_DEBUG_ENV_VAR,
+                env_var: EnvKey::CargoProfileTestDebug,
                 value,
             }),
             _ => None,
@@ -65,7 +65,7 @@ pub(super) fn maybe_apply_cargo_profile_debug_default(
         return Ok(None);
     }
 
-    command.env(default.env_var, default.value);
+    command.env_key(default.env_var, default.value);
     let repo_path = cargo_invocation_repo_path(args);
     let decision = cargo_debug_default_warning_decision(paths, &repo_path);
     if prints_debug_default_warning(decision, super::porcelain::enabled()) {
@@ -73,7 +73,7 @@ pub(super) fn maybe_apply_cargo_profile_debug_default(
             "soldr: warning: Cargo profile.{}.debug is unspecified for {}; setting {}={} for this invocation. Set `debug` explicitly under `[profile.{}]` in Cargo.toml or .cargo/config.toml to override this default.",
             default.profile,
             repo_path.display(),
-            default.env_var,
+            default.env_var.name(),
             default.value,
             default.profile
         );
@@ -344,8 +344,7 @@ fn cargo_profile_debug_is_specified(
 ) -> Result<bool, SoldrError> {
     let profiles = default.lookup_profiles();
     if profiles.iter().any(|profile| {
-        cargo_profile_debug_env_var(profile)
-            .is_some_and(|env_var| std::env::var_os(env_var).is_some())
+        cargo_profile_debug_env_var(profile).is_some_and(|env_var| env_var.get_os().is_some())
     }) {
         return Ok(true);
     }
@@ -366,10 +365,10 @@ fn cargo_profile_debug_is_specified(
     Ok(false)
 }
 
-fn cargo_profile_debug_env_var(profile: &str) -> Option<&'static str> {
+fn cargo_profile_debug_env_var(profile: &str) -> Option<EnvKey> {
     match profile {
-        "dev" => Some(CARGO_PROFILE_DEV_DEBUG_ENV_VAR),
-        "test" => Some(CARGO_PROFILE_TEST_DEBUG_ENV_VAR),
+        "dev" => Some(EnvKey::CargoProfileDevDebug),
+        "test" => Some(EnvKey::CargoProfileTestDebug),
         _ => None,
     }
 }
@@ -695,7 +694,7 @@ mod tests {
             .expect("test profile should receive a debug default");
 
         assert_eq!(default.profile, "test");
-        assert_eq!(default.env_var, "CARGO_PROFILE_TEST_DEBUG");
+        assert_eq!(default.env_var.name(), "CARGO_PROFILE_TEST_DEBUG");
         assert_eq!(default.value, "line-tables-only");
     }
 
@@ -705,7 +704,7 @@ mod tests {
             .expect("dev profile should receive a debug default");
 
         assert_eq!(default.profile, "dev");
-        assert_eq!(default.env_var, "CARGO_PROFILE_DEV_DEBUG");
+        assert_eq!(default.env_var.name(), "CARGO_PROFILE_DEV_DEBUG");
         assert_eq!(default.value, "false");
     }
 
@@ -716,7 +715,7 @@ mod tests {
         let default = cargo_profile_debug_default_for_args(&args(&["chef", "cook"]), false)
             .expect("chef cook should receive the dev debug default");
         assert_eq!(default.profile, "dev");
-        assert_eq!(default.env_var, "CARGO_PROFILE_DEV_DEBUG");
+        assert_eq!(default.env_var.name(), "CARGO_PROFILE_DEV_DEBUG");
         assert_eq!(default.value, "false");
 
         let build = cargo_profile_debug_default_for_args(&args(&["build"]), false)
@@ -733,7 +732,7 @@ mod tests {
         )
         .expect("cooking --profile test should pin profile.test.debug");
         assert_eq!(default.profile, "test");
-        assert_eq!(default.env_var, "CARGO_PROFILE_TEST_DEBUG");
+        assert_eq!(default.env_var.name(), "CARGO_PROFILE_TEST_DEBUG");
     }
 
     #[test]

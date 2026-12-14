@@ -5,8 +5,13 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TOOL_GROUPS = {
     "cargo": ["cargo"],
@@ -18,7 +23,7 @@ RUSTUP_WHICH_TIMEOUT_SECS = 30
 
 
 def _write_env(name: str, value: str) -> None:
-    output = os.environ.get("GITHUB_ENV")
+    output = _env.get(EnvKey.GITHUB_ENV)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
@@ -26,7 +31,7 @@ def _write_env(name: str, value: str) -> None:
 
 
 def _write_path(value: str) -> None:
-    output = os.environ.get("GITHUB_PATH")
+    output = _env.get(EnvKey.GITHUB_PATH)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
@@ -114,12 +119,12 @@ def install_shims(shim_dir: Path, soldr_path: str, tools: list[str]) -> None:
 
 
 def main() -> None:
-    tools = parse_requested_tools(os.environ.get("SETUP_SOLDR_TOOL_SHIMS", "false"))
+    tools = parse_requested_tools(_env.get(EnvKey.SETUP_SOLDR_TOOL_SHIMS, "false"))
     if not tools:
         return
 
-    soldr_path = os.environ["SETUP_SOLDR_PATH"]
-    shim_dir = Path(os.environ["SETUP_SOLDR_SHIM_DIR"])
+    soldr_path = _env.require(EnvKey.SETUP_SOLDR_PATH)
+    shim_dir = Path(_env.require(EnvKey.SETUP_SOLDR_SHIM_DIR))
     install_shims(shim_dir, soldr_path, tools)
 
 

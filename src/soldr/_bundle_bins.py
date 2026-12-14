@@ -48,12 +48,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-# The native wheel verb extracts this module and its capture helper together.
+# The native wheel verb extracts the capture helper and typed environment package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 if __package__ == "soldr":
     from ._process import run_captured
 else:
-    # The native CLI extracts these two standalone modules together.
     run_captured = importlib.import_module("_process").run_captured
 
 BUNDLE_BINS_KEY = "bundle-bins"
@@ -395,7 +396,7 @@ def build_bundle_bin(
     """Run ``command`` and return the built executable for ``entry``."""
     result = run(
         list(command),
-        env=env,
+        env=_env.child_env(env),
         capture_stdout=True,
         text=True,
         encoding="utf-8",
@@ -712,7 +713,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
         if not entries:
             return 0
         target_args = ["--target", args.target] if args.target else []
-        env = dict(os.environ)
+        env = _env.snapshot()
 
         def build(entry: BundleBin) -> Path:
             command = cargo_build_command(

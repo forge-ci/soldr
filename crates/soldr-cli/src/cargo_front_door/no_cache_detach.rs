@@ -107,13 +107,7 @@ fn resolve_target_directory_with_env(
     // Match the already-prepared child environment. This carries the selected
     // toolchain, SDK variables, and explicit removals without forwarding the
     // build subcommand itself to the metadata probe.
-    for (key, value) in child_command.get_envs() {
-        if let Some(value) = value {
-            probe.env(key, value);
-        } else {
-            probe.env_remove(key);
-        }
-    }
+    crate::core::env::copy_command_env(child_command, &mut probe);
 
     let output = command_output_with_timeout(&mut probe, "metadata probe for no-cache preflight")?;
     if !output.status.success() {

@@ -178,16 +178,14 @@ fn flatten_rustflags(value: &toml::Value) -> Option<String> {
 /// step runs, but it cannot stand in for that, because Cargo does not read it
 /// on this path at all; see [`warn_if_config_crt_is_inert`].
 pub(crate) fn requested_crt_linkage(target_triple: &str) -> CrtLinkage {
-    let target_key = format!(
-        "CARGO_TARGET_{}_RUSTFLAGS",
-        target_triple.to_uppercase().replace('-', "_")
-    );
+    let target_key = crate::core::EnvFamily::CargoTargetRustflags
+        .try_with_segment(&target_triple.to_uppercase().replace('-', "_"));
     // soldr's own append order, weakest first. See `crt_linkage_from_merge`.
     let linkage = crt_linkage_from_merge([
         crate::core::EnvKey::CargoEncodedRustflags.var()
             .unwrap_or_default()
             .replace('\u{1f}', " "),
-        std::env::var(&target_key).unwrap_or_default(),
+        target_key.and_then(|key| key.var().ok()).unwrap_or_default(),
         crate::core::EnvKey::Rustflags.var().unwrap_or_default(),
     ]);
     warn_if_config_crt_is_inert(target_triple);

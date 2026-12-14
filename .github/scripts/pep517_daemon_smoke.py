@@ -92,7 +92,7 @@ def run(
     timeout: int | None = None,
 ) -> None:
     print(f"+ {' '.join(args)}", flush=True)
-    subprocess.run(args, cwd=cwd, env=env, timeout=timeout, check=True)
+    subprocess.run(args, cwd=cwd, env=_env.child_env(env), timeout=timeout, check=True)
 
 
 def write_project(project: Path) -> None:
@@ -287,7 +287,7 @@ def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
     try:
         subprocess.run(
             [str(soldr), "daemon", "stop"],
-            env=env,
+            env=_env.child_env(env),
             timeout=20,
             check=False,
         )
@@ -301,7 +301,7 @@ def stop_soldr_broker(soldr: Path, env: dict[str, str]) -> None:
     try:
         subprocess.run(
             [str(soldr), "broker", "stop"],
-            env=env,
+            env=_env.child_env(env),
             timeout=20,
             check=False,
         )
@@ -355,7 +355,7 @@ def main() -> int:
                     str(wheelhouse),
                     str(project),
                 ],
-                env=env,
+                env=_env.child_env(env),
                 timeout=args.timeout,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

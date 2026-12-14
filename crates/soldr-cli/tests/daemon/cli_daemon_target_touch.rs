@@ -5,7 +5,7 @@
 #![allow(clippy::print_stdout)]
 
 use soldr_cli::core::CommandEnvExt as _;
-use std::ffi::OsString;
+use soldr_core::test_util::ScopedEnv;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,35 +42,6 @@ fn soldr_daemon_bin() -> PathBuf {
 
 fn direct_sock(root: &Path) -> PathBuf {
     common::isolated_daemon::isolated_daemon_control_endpoint(&soldr_daemon_bin(), root)
-}
-
-struct EnvScope {
-    keys: Vec<&'static str>,
-    prior: Vec<Option<OsString>>,
-}
-
-impl EnvScope {
-    fn set(pairs: &[(&'static str, &Path)]) -> Self {
-        let mut prior = Vec::with_capacity(pairs.len());
-        let mut keys = Vec::with_capacity(pairs.len());
-        for (k, v) in pairs {
-            prior.push(std::env::var_os(k));
-            std::env::set_var(k, v);
-            keys.push(*k);
-        }
-        Self { keys, prior }
-    }
-}
-
-impl Drop for EnvScope {
-    fn drop(&mut self) {
-        for (k, p) in self.keys.iter().zip(self.prior.iter()) {
-            match p {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
 }
 
 struct DaemonProc {
@@ -189,11 +160,11 @@ fn unavailable_daemon_does_not_open_state_db() {
     let target = cache_root.join("dev").join("workspace").join("target");
     std::fs::create_dir_all(&target).expect("seed target dir");
 
-    let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
-    ]);
+    let _scope = [
+        ScopedEnv::set(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root),
+        ScopedEnv::set(soldr_cli::core::EnvKey::Home, &home_root),
+        ScopedEnv::set(soldr_cli::core::EnvKey::Userprofile, &home_root),
+    ];
     let paths = soldr_cli::core::SoldrPaths::new().expect("paths");
 
     let db_path = cache_root.join("state.sqlite3");
@@ -227,11 +198,11 @@ fn daemon_path_writes_via_ipc_when_available() {
     // short-`/tmp` Linux runners.
     let sock = direct_sock(&cache_root);
 
-    let _scope = EnvScope::set(&[
-        ("SOLDR_CACHE_DIR", cache_root.as_path()),
-        ("HOME", home_root.as_path()),
-        ("USERPROFILE", home_root.as_path()),
-    ]);
+    let _scope = [
+        ScopedEnv::set(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root),
+        ScopedEnv::set(soldr_cli::core::EnvKey::Home, &home_root),
+        ScopedEnv::set(soldr_cli::core::EnvKey::Userprofile, &home_root),
+    ];
     let paths = soldr_cli::core::SoldrPaths::new().expect("paths");
 
     // soldr#3374: the claim lives under the daemon's generation key, which

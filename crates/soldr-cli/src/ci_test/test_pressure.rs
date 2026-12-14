@@ -31,9 +31,12 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const ADMISSION_DIR_ENV: &str = "SOLDR_NEXTEST_ADMISSION_DIR";
-pub(crate) const CEILING_ENV: &str = "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES";
-pub(crate) const SUMMARY_ENV: &str = "SOLDR_NEXTEST_ADMISSION_SUMMARY";
+pub(crate) const ADMISSION_DIR_ENV: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrNextestAdmissionDir;
+pub(crate) const CEILING_ENV: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrNextestTestMemoryCeilingBytes;
+pub(crate) const SUMMARY_ENV: crate::core::EnvKey =
+    crate::core::EnvKey::SoldrNextestAdmissionSummary;
 /// Shared with `crates/soldr-nextest-wrapper/src/guard.rs`; renaming either
 /// side breaks the gate.
 pub(crate) const PAUSED_FLAG: &str = "paused";
@@ -122,7 +125,7 @@ impl NextestAdmission {
     }
 
     /// Environment for the Nextest *execution* stage only.
-    pub(crate) fn stage_env(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn stage_env(&self) -> Vec<(crate::core::EnvKey, String)> {
         let mut env = vec![
             (ADMISSION_DIR_ENV, self.dir.display().to_string()),
             (SUMMARY_ENV, self.admission.summary()),

@@ -6,14 +6,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import runpy
+import sys
 import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
+
+# Resolve the adapter from the same reviewed checkout as this policy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 COVERAGE = runpy.run_path(str(Path(__file__).with_name("ci_full_coverage.py")))
 SELECTOR = runpy.run_path(str(Path(__file__).with_name("ci_mode.py")))
@@ -243,8 +248,8 @@ def explain_audit_failures(audit: list[str], jobs: list[dict]) -> list[str]:
     try:
         explanations = REASONS["explain"](
             jobs,
-            os.environ.get("GITHUB_REPOSITORY", ""),
-            os.environ.get("GITHUB_TOKEN", ""),
+            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+            _env.get(EnvKey.GITHUB_TOKEN, ""),
             failed=failed,
         )
     except Exception as error:  # never let diagnosis change the verdict
@@ -261,7 +266,7 @@ def explain_audit_failures(audit: list[str], jobs: list[dict]) -> list[str]:
 
 
 def write_step_summary(reasons: dict[str, str]) -> None:
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if not path or not reasons:
         return
     rows = "".join(
@@ -389,9 +394,9 @@ def conclude_cancelled_attempt() -> int:
     print("::warning::CI summary: run attempt was cancelled; concluding cancelled")
     try:
         force_cancel_run(
-            os.environ.get("GITHUB_REPOSITORY", ""),
-            os.environ.get("GITHUB_RUN_ID", ""),
-            os.environ.get("GITHUB_TOKEN", ""),
+            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+            _env.get(EnvKey.GITHUB_RUN_ID, ""),
+            _env.get(EnvKey.GITHUB_TOKEN, ""),
         )
         time.sleep(CANCEL_GRACE_SECONDS)
     except (OSError, ValueError) as error:
@@ -412,9 +417,9 @@ def cancelled_attempt_result(needs: JsonDocument) -> int | None:
         isinstance(selector, dict)
         and selector.get("result") == "cancelled"
         and selector.get("outputs") == {}
-        and not os.environ.get("CI_MODE", "")
+        and not _env.get(EnvKey.CI_MODE, "")
     )
-    if not cancelled_selector and os.environ.get("CI_ATTEMPT_CANCELLED") != "true":
+    if not cancelled_selector and _env.get(EnvKey.CI_ATTEMPT_CANCELLED) != "true":
         return None
     failures = [
         f"job {name!r} concluded {value.get('result')}"
@@ -423,10 +428,10 @@ def cancelled_attempt_result(needs: JsonDocument) -> int | None:
     ]
     try:
         jobs = list_run_attempt_jobs(
-            os.environ.get("GITHUB_REPOSITORY", ""),
-            os.environ.get("GITHUB_RUN_ID", ""),
-            os.environ.get("GITHUB_RUN_ATTEMPT", ""),
-            os.environ.get("GITHUB_TOKEN", ""),
+            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+            _env.get(EnvKey.GITHUB_RUN_ID, ""),
+            _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
+            _env.get(EnvKey.GITHUB_TOKEN, ""),
         )
         # Only cancelled jobs are expected in a cancelled attempt. Preserve all
         # other audit failures, including empty lists and unfinished jobs.
@@ -459,19 +464,19 @@ def main() -> int:
     full_raw = args.full_contract.read_bytes()
     adapter = JsonDocument(json.loads(adapter_raw))
     full = JsonDocument(json.loads(full_raw))
-    needs = JsonDocument(json.loads(os.environ["CI_NEEDS_JSON"]))
+    needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
     cancelled = cancelled_attempt_result(needs)
     if cancelled is not None:
         return cancelled
     inputs: Selection = {
-        "mode": os.environ.get("CI_MODE", ""),
-        "docs_only": os.environ.get("DOCS_ONLY", "") == "true",
-        "event_name": os.environ.get("GITHUB_EVENT_NAME", ""),
-        "author_permission": os.environ.get("AUTHOR_PERMISSION", "unknown"),
-        "expected_sha": os.environ.get("EXPECTED_SHA", ""),
-        "selected_sha": os.environ.get("SELECTED_SHA", ""),
-        "trusted": os.environ.get("CI_TRUSTED", "") == "true",
-        "skip_lint": os.environ.get("CI_SKIP_LINT", "") == "true",
+        "mode": _env.get(EnvKey.CI_MODE, ""),
+        "docs_only": _env.get(EnvKey.DOCS_ONLY, "") == "true",
+        "event_name": _env.get(EnvKey.GITHUB_EVENT_NAME, ""),
+        "author_permission": _env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
+        "expected_sha": _env.get(EnvKey.EXPECTED_SHA, ""),
+        "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
+        "trusted": _env.get(EnvKey.CI_TRUSTED, "") == "true",
+        "skip_lint": _env.get(EnvKey.CI_SKIP_LINT, "") == "true",
     }
     infrastructure_jobs = []
     selector_permission = inputs["author_permission"]
@@ -482,15 +487,13 @@ def main() -> int:
         # attempt. The merge decision must use permission at summary time.
         try:
             event = json.loads(
-                Path(os.environ.get("GITHUB_EVENT_PATH", "")).read_text(
-                    encoding="utf-8"
-                )
+                Path(_env.get(EnvKey.GITHUB_EVENT_PATH, "")).read_text(encoding="utf-8")
             )
             current_event = (
                 SELECTOR["lookup_current_pull_request"](
                     event,
-                    os.environ.get("GITHUB_REPOSITORY", ""),
-                    os.environ.get("GITHUB_TOKEN", ""),
+                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                    _env.get(EnvKey.GITHUB_TOKEN, ""),
                 )
                 if isinstance(event, dict)
                 else None
@@ -498,8 +501,8 @@ def main() -> int:
             permission = (
                 SELECTOR["lookup_author_permission"](
                     current_event,
-                    os.environ.get("GITHUB_REPOSITORY", ""),
-                    os.environ.get("GITHUB_TOKEN", ""),
+                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                    _env.get(EnvKey.GITHUB_TOKEN, ""),
                 )
                 if current_event is not None
                 else None
@@ -526,10 +529,10 @@ def main() -> int:
         failures += current_failures
         try:
             attempt_jobs = settled_run_attempt_jobs(
-                os.environ.get("GITHUB_REPOSITORY", ""),
-                os.environ.get("GITHUB_RUN_ID", ""),
-                os.environ.get("GITHUB_RUN_ATTEMPT", ""),
-                os.environ.get("GITHUB_TOKEN", ""),
+                _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                _env.get(EnvKey.GITHUB_RUN_ID, ""),
+                _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
+                _env.get(EnvKey.GITHUB_TOKEN, ""),
             )
             infrastructure_jobs = [
                 job["name"]

@@ -8,8 +8,7 @@
 //! and the layout matches the sibling `cargo_front_door/tests.rs`.
 
 use super::*;
-
-use super::*;
+use crate::core::{EnvFamily, EnvKey, EnvName};
 
 #[test]
 fn every_canonical_target_has_a_stable_capability_plan() {
@@ -204,26 +203,30 @@ fn applying_target_flags_consumes_higher_precedence_globals() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let target_key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
-    let names = [target_key, "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"];
-    let previous = names.map(std::env::var_os);
-    std::env::remove_var(target_key);
+    let target_key = EnvFamily::CargoTargetRustflags.with_segment("X86_64_PC_WINDOWS_MSVC");
+    let names: [EnvName; 3] = [
+        (&target_key).into(),
+        EnvKey::Rustflags.into(),
+        EnvKey::CargoEncodedRustflags.into(),
+    ];
+    let previous = names.each_ref().map(EnvName::get_os);
+    target_key.remove_var();
     crate::core::EnvKey::Rustflags.set_var("-Dwarnings");
     crate::core::EnvKey::CargoEncodedRustflags.set_var("-C\u{1f}target-cpu=x86-64-v3");
     let mut prep = BlessedPrep::default();
     prep.env.push((
-        target_key.to_string(),
+        target_key.name().to_string(),
         "-C link-arg=/LIBPATH:/soldr/sdk".to_string(),
     ));
 
-    apply_to_process(&prep);
+    apply_to_process(&prep).expect("registered target plan");
     let rustflags = crate::core::EnvKey::Rustflags.get_os();
     let encoded = crate::core::EnvKey::CargoEncodedRustflags.var().unwrap();
     for (name, value) in names.into_iter().zip(previous) {
         if let Some(value) = value {
-            std::env::set_var(name, value);
+            name.set_var(value);
         } else {
-            std::env::remove_var(name);
+            name.remove_var();
         }
     }
 
@@ -682,27 +685,31 @@ fn target_scoped_apply_keeps_target_rustflags_out_of_host_builds() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let target_key = "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS";
-    let names = [target_key, "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"];
-    let previous = names.map(std::env::var_os);
-    for name in names {
-        std::env::remove_var(name);
+    let target_key = EnvFamily::CargoTargetRustflags.with_segment("AARCH64_APPLE_DARWIN");
+    let names: [EnvName; 3] = [
+        (&target_key).into(),
+        EnvKey::Rustflags.into(),
+        EnvKey::CargoEncodedRustflags.into(),
+    ];
+    let previous = names.each_ref().map(EnvName::get_os);
+    for name in &names {
+        name.remove_var();
     }
     let mut prep = BlessedPrep::default();
     prep.env.push((
-        target_key.to_string(),
+        target_key.name().to_string(),
         "-C link-arg=--target=arm64-apple-darwin".to_string(),
     ));
 
-    apply_to_process_target_scoped(&prep);
-    let target = std::env::var(target_key).ok();
+    apply_to_process_target_scoped(&prep).expect("registered target plan");
+    let target = target_key.var().ok();
     let encoded = crate::core::EnvKey::CargoEncodedRustflags.get_os();
     let rustflags = crate::core::EnvKey::Rustflags.get_os();
     for (name, value) in names.into_iter().zip(previous) {
         if let Some(value) = value {
-            std::env::set_var(name, value);
+            name.set_var(value);
         } else {
-            std::env::remove_var(name);
+            name.remove_var();
         }
     }
 
@@ -712,4 +719,23 @@ fn target_scoped_apply_keeps_target_rustflags_out_of_host_builds() {
     );
     assert!(encoded.is_none(), "{encoded:?}");
     assert!(rustflags.is_none(), "{rustflags:?}");
+}
+
+#[test]
+fn invalid_plan_cannot_partially_replace_the_callers_flags() {
+    let key = crate::core::EnvKey::Cflags;
+    let before = key.get_os();
+    let entries = [
+        (key.name().to_owned(), "managed".to_owned()),
+        (
+            "SOLDR_MISSPELLED_TOOLCHAIN_KEY".to_owned(),
+            "private-value".to_owned(),
+        ),
+    ];
+    let error = apply_plan_env(&entries)
+        .expect_err("unknown setting must fail")
+        .to_string();
+    assert!(error.contains("SOLDR_MISSPELLED_TOOLCHAIN_KEY"));
+    assert!(!error.contains("private-value"));
+    assert_eq!(key.get_os(), before);
 }

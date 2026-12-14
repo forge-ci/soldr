@@ -35,7 +35,7 @@ def test_generated_module_matches_the_registry():
 def test_python_keys_are_exactly_the_rust_registry():
     rust = set(
         re.findall(
-            r'^\s*[A-Z][A-Za-z0-9]* = "([A-Za-z_][A-Za-z0-9_]*)":',
+            r'^\s*[A-Z][A-Za-z0-9]* = "([A-Za-z_][A-Za-z0-9_-]*)":',
             (REPO / "crates/soldr-core/src/core/env_keys.rs").read_text(
                 encoding="utf-8"
             ),
@@ -53,7 +53,7 @@ def test_python_keys_are_exactly_the_rust_registry():
     # those keys are Rust-only, and every other key is in Python.
     rust_only = {name for name in rust if name.startswith("__")}
     assert python == rust - rust_only
-    assert all(member.name == member.value for member in members)
+    assert all(member.name == member.value.replace("-", "_") for member in members)
 
 
 KEY = EnvKey.SOLDR_TEST_NO_NETWORK
@@ -113,3 +113,14 @@ def test_child_env_sets_and_removes_typed_keys(monkeypatch):
     assert _env.get(EnvKey.SOLDR_CACHE_DIR) == "/parent"
     base = _env.child_env({"ONLY": "x"}, values={KEY: "2"})
     assert base == {"ONLY": "x", KEY.value: "2"}
+
+
+def test_action_inputs_keep_wire_spelling():
+    env = _env.child_env({}, values={EnvKey.INPUT_COMPRESSION_LEVEL: "0"})
+    assert env == {"INPUT_COMPRESSION-LEVEL": "0"}
+
+
+def test_target_archiver_uses_underscored_target(monkeypatch):
+    monkeypatch.setenv("AR_x86_64_unknown_linux_gnu", "/managed/ar")
+    assert _env.target_archiver("x86_64-unknown-linux-gnu") == "/managed/ar"
+    assert _env.target_archiver("bad=target") is None

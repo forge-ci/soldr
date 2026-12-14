@@ -30,6 +30,7 @@
 //! the caller's soldr and dial the caller's broker.
 
 use soldr_core::core::CommandEnvExt as _;
+use soldr_core::core::EnvKey;
 use soldr_platform::process::test_child;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -60,19 +61,19 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// `_STRICT` switch) is the same kind of outer state: a test that builds its
 /// own private toolchain root must not have lookups served from, or installs
 /// refused by, the runner's image.
-const OUTER_SESSION_ENVS: [&str; 12] = [
-    "FORGE_NODE_CACHE",
-    "SOLDR_BROKER_SERVICE",
-    "SOLDR_BUILD_SESSION_ID",
-    "SOLDR_CACHE_ENABLED",
-    "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
-    "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
-    "SOLDR_EXTRACT_CACHE_DIR",
-    "SOLDR_GLOBAL_DELEGATING",
-    "SOLDR_SHARED_TOOLS_DIR",
-    "SOLDR_TOOLCHAIN_LOWER",
-    "SOLDR_TOOLCHAIN_LOWER_STRICT",
-    "RUSTC_WRAPPER",
+const OUTER_SESSION_ENVS: [EnvKey; 12] = [
+    EnvKey::ForgeNodeCache,
+    EnvKey::SoldrBrokerService,
+    EnvKey::SoldrBuildSessionId,
+    EnvKey::SoldrCacheEnabled,
+    EnvKey::SoldrEffectiveRustcWrapper,
+    EnvKey::SoldrEffectiveRustcWrapperOrigin,
+    EnvKey::SoldrExtractCacheDir,
+    EnvKey::SoldrGlobalDelegating,
+    EnvKey::SoldrSharedToolsDir,
+    EnvKey::SoldrToolchainLower,
+    EnvKey::SoldrToolchainLowerStrict,
+    EnvKey::RustcWrapper,
 ];
 
 /// The caller's soldr state roots, as the code under test would resolve them
@@ -80,12 +81,12 @@ const OUTER_SESSION_ENVS: [&str; 12] = [
 /// (the pinned-tool and shim directories stay under `$HOME/.soldr` even when
 /// `SOLDR_CACHE_DIR` moves the root).
 fn caller_soldr_roots() -> Vec<PathBuf> {
-    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let mut roots: Vec<PathBuf> = non_empty("SOLDR_CACHE_DIR")
+    let non_empty = |name: EnvKey| name.get_os().filter(|value| !value.is_empty());
+    let mut roots: Vec<PathBuf> = non_empty(EnvKey::SoldrCacheDir)
         .map(PathBuf::from)
         .into_iter()
         .collect();
-    if let Some(home) = non_empty("HOME") {
+    if let Some(home) = non_empty(EnvKey::Home) {
         roots.push(PathBuf::from(home).join(".soldr"));
     }
     roots
@@ -146,16 +147,16 @@ fn names_program_under(value: &OsStr, path: &OsStr, roots: &[PathBuf]) -> bool {
 
 /// The variables a test's soldr state is resolved from, and where each one
 /// points inside the private root.
-fn identity(root: &Path) -> [(&'static str, PathBuf); 7] {
+fn identity(root: &Path) -> [(EnvKey, PathBuf); 7] {
     let home = root.join("h");
     [
-        ("SOLDR_CACHE_DIR", home.join(".soldr")),
-        ("XDG_CONFIG_HOME", home.join(".config")),
-        ("XDG_CACHE_HOME", home.join(".cache")),
-        ("XDG_DATA_HOME", home.join(".local").join("share")),
-        ("XDG_STATE_HOME", home.join(".local").join("state")),
-        ("XDG_RUNTIME_DIR", root.join("r")),
-        ("HOME", home),
+        (EnvKey::SoldrCacheDir, home.join(".soldr")),
+        (EnvKey::XdgConfigHome, home.join(".config")),
+        (EnvKey::XdgCacheHome, home.join(".cache")),
+        (EnvKey::XdgDataHome, home.join(".local").join("share")),
+        (EnvKey::XdgStateHome, home.join(".local").join("state")),
+        (EnvKey::XdgRuntimeDir, root.join("r")),
+        (EnvKey::Home, home),
     ]
 }
 
@@ -179,17 +180,17 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // set them explicitly keeps them, unchanged, by inheritance.
     for (name, resolved, leaf) in [
         (
-            "CARGO_HOME",
+            EnvKey::CargoHome,
             soldr_core::core::resolve_cargo_home(),
             ".cargo",
         ),
         (
-            "RUSTUP_HOME",
+            EnvKey::RustupHome,
             soldr_core::core::resolve_rustup_home(),
             ".rustup",
         ),
     ] {
-        if std::env::var_os(name).is_some_and(|value| !value.is_empty()) {
+        if name.get_os().is_some_and(|value| !value.is_empty()) {
             continue;
         }
         if let Some(target) = resolved.filter(|path| path.is_dir()) {
@@ -197,7 +198,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
         }
     }
     for name in OUTER_SESSION_ENVS {
-        command.env_remove(name);
+        command.env_remove_key(name);
     }
     // Anything else the outer front door exported that names a program in
     // the caller's root -- `CC`/`CXX` (its native-compiler shim),
@@ -205,22 +206,20 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // through PATH) -- would run the caller's soldr. Drop the variable; a
     // user's own setting, which names nothing in a soldr root, is kept.
     let roots = caller_soldr_roots();
-    let path = soldr_core::core::EnvKey::Path.get_os().unwrap_or_default();
-    for (name, value) in soldr_core::core::snapshot_vars_os() {
-        if name != "PATH" && names_program_under(&value, &path, &roots) {
-            command.env_remove(name);
-        }
-    }
+    let path = EnvKey::Path.get_os().unwrap_or_default();
+    soldr_core::core::env::remove_inherited_where(command, |name, value| {
+        !EnvKey::Path.matches(name) && names_program_under(value, &path, &roots)
+    });
     let stripped = strip_entries_under(&path, &roots)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    command.env_key(soldr_core::core::EnvKey::Path, stripped);
+    command.env_key(EnvKey::Path, stripped);
     // The broker's runtime directory must be owner-only, like a real one.
     test_child::create_private_dir(&root.join("r"))?;
     for (name, path) in identity(root) {
         std::fs::create_dir_all(&path)?;
-        command.env(name, path);
+        command.env_key(name, path);
     }
-    command.env_key(soldr_core::core::EnvKey::SoldrTestIsolated, "1");
+    command.env_key(EnvKey::SoldrTestIsolated, "1");
     // A test's `soldr` is the build under test. A runner's globally installed
     // soldr on PATH (a patched `+dell.<sha>` build of an older commit) compares
     // as "newer" by semver build metadata and would take over the invocation,
@@ -228,7 +227,7 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // exercise the wrong binary. The disable switch is not the delegation
     // marker, so the re-entrancy guard still applies; `cli_global_upgrade`
     // removes it to test delegation itself.
-    command.env_key(soldr_core::core::EnvKey::SoldrNoGlobalDelegation, "1");
+    command.env_key(EnvKey::SoldrNoGlobalDelegation, "1");
     Ok(())
 }
 

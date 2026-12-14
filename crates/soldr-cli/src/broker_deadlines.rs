@@ -5,6 +5,7 @@
 //! access to the broker's private connection-handling state, so it moves
 //! cleanly.
 
+use crate::core::EnvKey;
 use std::time::Duration;
 
 /// A broker that has accepted the connection but has not answered yet is busy,
@@ -166,16 +167,19 @@ impl BrokerDeadlines {
 
     pub(crate) fn from_env() -> Self {
         Self {
-            busy_budget: env_duration("SOLDR_BROKER_BUSY_BUDGET_MS", DEFAULT_BUSY_BUDGET_MS),
+            busy_budget: env_duration(EnvKey::SoldrBrokerBusyBudgetMs, DEFAULT_BUSY_BUDGET_MS),
             first_response: env_duration(
-                "SOLDR_BROKER_FIRST_RESPONSE_MS",
+                EnvKey::SoldrBrokerFirstResponseMs,
                 DEFAULT_FIRST_RESPONSE_MS,
             ),
             progress_silence: env_duration(
-                "SOLDR_BROKER_PROGRESS_SILENCE_MS",
+                EnvKey::SoldrBrokerProgressSilenceMs,
                 DEFAULT_PROGRESS_SILENCE_MS,
             ),
-            route_ceiling: env_duration("SOLDR_ROUTE_ACQUIRE_CEILING_MS", DEFAULT_ROUTE_CEILING_MS),
+            route_ceiling: env_duration(
+                EnvKey::SoldrRouteAcquireCeilingMs,
+                DEFAULT_ROUTE_CEILING_MS,
+            ),
         }
     }
 }
@@ -194,25 +198,25 @@ pub(crate) fn doctor_deadlines() -> Vec<DoctorBrokerDeadline> {
     [
         (
             "broker busy retry",
-            "SOLDR_BROKER_BUSY_BUDGET_MS",
+            EnvKey::SoldrBrokerBusyBudgetMs,
             DEFAULT_BUSY_BUDGET_MS,
             effective.busy_budget,
         ),
         (
             "broker first response",
-            "SOLDR_BROKER_FIRST_RESPONSE_MS",
+            EnvKey::SoldrBrokerFirstResponseMs,
             DEFAULT_FIRST_RESPONSE_MS,
             effective.first_response,
         ),
         (
             "broker progress silence",
-            "SOLDR_BROKER_PROGRESS_SILENCE_MS",
+            EnvKey::SoldrBrokerProgressSilenceMs,
             DEFAULT_PROGRESS_SILENCE_MS,
             effective.progress_silence,
         ),
         (
             "broker route ceiling",
-            "SOLDR_ROUTE_ACQUIRE_CEILING_MS",
+            EnvKey::SoldrRouteAcquireCeilingMs,
             DEFAULT_ROUTE_CEILING_MS,
             effective.route_ceiling,
         ),
@@ -221,10 +225,10 @@ pub(crate) fn doctor_deadlines() -> Vec<DoctorBrokerDeadline> {
     .map(
         |(name, env_var, default_ms, duration)| DoctorBrokerDeadline {
             name,
-            env_var,
+            env_var: env_var.name(),
             default_ms,
             effective_ms: duration.as_millis() as u64,
-            source: match std::env::var(env_var) {
+            source: match env_var.var() {
                 Ok(value) if value.trim().parse::<u64>().is_ok_and(|value| value > 0) => "override",
                 Ok(_) => "default (override ignored: expected positive milliseconds)",
                 Err(_) => "default",
@@ -253,9 +257,9 @@ pub(crate) fn print_doctor_deadlines() {
     }
 }
 
-fn env_duration(name: &str, default_ms: u64) -> Duration {
+fn env_duration(name: EnvKey, default_ms: u64) -> Duration {
     Duration::from_millis(
-        std::env::var(name)
+        name.var()
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)

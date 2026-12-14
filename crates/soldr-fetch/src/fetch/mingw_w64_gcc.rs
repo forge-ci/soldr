@@ -383,6 +383,9 @@ mod tests {
     fn env_for_target_sets_cargo_and_cc_rs_vars() {
         let root = Path::new("C:/soldr/mingw");
         let env = env_for_target(root, "x86_64-pc-windows-gnu");
+        for (key, _) in &env {
+            crate::core::EnvName::from_plan(key).expect("toolchain must emit registered keys");
+        }
         let lookup = |name: &str| {
             env.iter()
                 .find(|(k, _)| k == name)
@@ -427,6 +430,9 @@ mod tests {
         // `bin/x86_64-w64-mingw32-*`, not a Windows `bin/gcc.exe`.
         let root = Path::new("/soldr/mingw-cross");
         let env = cross_env_for_target(root, "x86_64-pc-windows-gnu");
+        for (key, _) in &env {
+            crate::core::EnvName::from_plan(key).expect("toolchain must emit registered keys");
+        }
         let lookup = |name: &str| {
             env.iter()
                 .find(|(k, _)| k == name)

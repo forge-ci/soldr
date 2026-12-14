@@ -41,15 +41,18 @@ the volume half of the bug even if the reuse half needs another look, and
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 BINARIES_METADATA = "binaries-metadata.json"
 CARGO_METADATA = "cargo-metadata.json"
 
-REUSE_ENV = "SOLDR_TARGET_RUN_EXTRACT_REUSE"
+REUSE_ENV = EnvKey.SOLDR_TARGET_RUN_EXTRACT_REUSE.value
 OFF_VALUES = frozenset({"0", "off", "false", "no"})
 
 # The metadata lives near the top of the extraction. Walking the whole tree
@@ -61,7 +64,7 @@ MAX_SEARCH_DEPTH = 4
 def reuse_enabled(environ: dict[str, str] | None = None) -> bool:
     """Whether the reuse path is permitted. Default on; env can force off."""
 
-    env = os.environ if environ is None else environ
+    env = _env.snapshot() if environ is None else environ
     return env.get(REUSE_ENV, "").strip().lower() not in OFF_VALUES
 
 

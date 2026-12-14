@@ -279,7 +279,7 @@ async fn fetch_tool_for_target_with_paths(
     // network round trip. Mirrors the SOLDR_ZCCACHE_LOCAL_DIR contract
     // used by the bundled zccache trio (#434).
     if crate_name == "cargo-chef" {
-        if let Some(local_dir) = non_empty_env_path(CARGO_CHEF_LOCAL_DIR_ENV_VAR) {
+        if let Some(local_dir) = non_empty_env_path(crate::core::EnvKey::SoldrCargoChefLocalDir) {
             return resolve_local_single_binary(
                 &local_dir,
                 CARGO_CHEF_LOCAL_DIR_ENV_VAR,
@@ -289,7 +289,7 @@ async fn fetch_tool_for_target_with_paths(
         }
     }
     if crate_name == "crgx" {
-        if let Some(local_dir) = non_empty_env_path(CRGX_LOCAL_DIR_ENV_VAR) {
+        if let Some(local_dir) = non_empty_env_path(crate::core::EnvKey::SoldrCrgxLocalDir) {
             return resolve_local_single_binary(
                 &local_dir,
                 CRGX_LOCAL_DIR_ENV_VAR,
@@ -380,8 +380,8 @@ fn resolve_local_single_binary(
     })
 }
 
-pub(crate) fn non_empty_env_path(env_var: &str) -> Option<PathBuf> {
-    let value = std::env::var_os(env_var)?;
+pub(crate) fn non_empty_env_path(env_var: crate::core::EnvKey) -> Option<PathBuf> {
+    let value = env_var.get_os()?;
     if value.is_empty() {
         return None;
     }

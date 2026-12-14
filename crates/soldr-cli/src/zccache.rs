@@ -475,7 +475,7 @@ impl RustcWrapperPlan {
 }
 
 fn remove_managed_zccache_env(cargo: &mut std::process::Command) {
-    cargo.env_remove(crate::cache_lib::ZCCACHE_BINARY_ENV_VAR);
+    crate::core::env::RetiredCacheKey::Binary.remove_from(cargo);
     cargo.env_remove_key(crate::core::EnvKey::SoldrManagedZccacheCacheDir);
     cargo.env_remove_key(crate::core::EnvKey::ZccacheSessionId);
 }
@@ -619,14 +619,13 @@ async fn prepare_zccache_build(
     // directory. The embedded daemon's Rust artifact root is configured
     // independently in `zccache_embedded.rs`.
     let inherited_soldr_managed_dir =
-        non_empty_env_path(crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR)
+        non_empty_env_path(crate::core::EnvKey::SoldrManagedZccacheCacheDir)
             .map(|path| normalize_path_for_compare(&path))
             .transpose()?;
-    let explicit_zccache_cache_dir =
-        non_empty_env_path(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR)
-            .map(|path| normalize_path_for_compare(&path))
-            .transpose()?
-            .filter(|path| inherited_soldr_managed_dir.as_ref() != Some(path));
+    let explicit_zccache_cache_dir = non_empty_env_path(crate::core::EnvKey::ZccacheCacheDir)
+        .map(|path| normalize_path_for_compare(&path))
+        .transpose()?
+        .filter(|path| inherited_soldr_managed_dir.as_ref() != Some(path));
     let private_override = if explicit_zccache_cache_dir.is_none() && private_session_requested() {
         Some(normalize_path_for_compare(&private_session_cache_dir()?)?)
     } else {

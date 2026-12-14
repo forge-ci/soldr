@@ -88,31 +88,15 @@ pub(crate) fn broker_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)
 /// temp location. `UserBaseline` rebuilds these from the passwd entry (Unix)
 /// or the user profile (Windows), i.e. from the *real* account, so a spawn
 /// that must stay under the caller's home has to overlay them explicitly.
-const HOME_IDENTITY_ENV_VARS: &[&str] = &[
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "XDG_CONFIG_HOME",
-    "XDG_RUNTIME_DIR",
-    "TMPDIR",
-];
-
 fn is_home_identity_env(name: &std::ffi::OsStr) -> bool {
-    let name = name.to_string_lossy().to_ascii_uppercase();
-    HOME_IDENTITY_ENV_VARS.contains(&name.as_str())
+    crate::core::env::DaemonEnvKey::home(name).is_some()
 }
 
 fn filter_broker_spawn_env(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     vars.into_iter()
-        .filter(|(name, _)| {
-            name.to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("SOLDR_")
-                || is_home_identity_env(name)
-        })
+        .filter(|(name, _)| crate::core::env::DaemonEnvKey::broker(name).is_some())
         .collect()
 }
 
@@ -120,7 +104,7 @@ fn filter_broker_spawn_env(
 /// it launches.
 ///
 /// The broker spawns daemons under `UserBaseline`, which rebuilds `HOME` (and
-/// the rest of [`HOME_IDENTITY_ENV_VARS`]) from the real account. A broker
+/// the rest of the home identity variables) from the real account. A broker
 /// started under a test fixture's throwaway `HOME` therefore launched daemons
 /// whose `HOME` was the developer's real one: they could resolve the real
 /// broker endpoint, the real `~/dev` GC roots and the real default Soldr root,
@@ -485,7 +469,11 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         // workspace directory before exec so removing that workspace cannot
         // leave the broker with an ENOENT cwd (or block deletion on Windows).
         command.current_dir(broker_dir);
-        command.envs(broker_spawn_env());
+        for (name, value) in broker_spawn_env() {
+            crate::core::env::DaemonEnvKey::broker(&name)
+                .expect("filtered broker environment")
+                .set_on(&mut command, value);
+        }
         command.env_key(
             crate::core::EnvKey::SoldrInternalBrokerInstanceId,
             broker_instance_id,

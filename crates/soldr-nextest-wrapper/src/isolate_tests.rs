@@ -42,11 +42,12 @@ fn toolchain_homes_are_reached_through_the_private_home_not_exported() {
         (".cargo", soldr_core::core::resolve_cargo_home()),
         (".rustup", soldr_core::core::resolve_rustup_home()),
     ] {
-        let explicit = std::env::var_os(if leaf == ".cargo" {
-            "CARGO_HOME"
+        let explicit = (if leaf == ".cargo" {
+            EnvKey::CargoHome
         } else {
-            "RUSTUP_HOME"
+            EnvKey::RustupHome
         })
+        .get_os()
         .is_some_and(|value| !value.is_empty());
         if let Some(resolved) = resolved.filter(|path| path.is_dir() && !explicit) {
             assert_eq!(std::fs::read_link(home.join(leaf)).ok(), Some(resolved));
@@ -96,8 +97,8 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
         assert!(
             command
                 .get_envs()
-                .any(|(key, value)| key == name && value.is_none()),
-            "{name} is removed"
+                .any(|(key, value)| name.matches(key) && value.is_none()),
+            "{name:?} is removed"
         );
     }
     assert!(

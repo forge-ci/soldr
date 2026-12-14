@@ -20,6 +20,7 @@
 //! * soldr#2885's memory admission and per-test ceiling apply (`guard`).
 
 use soldr_core::core::CommandEnvExt as _;
+use soldr_core::core::EnvKey;
 mod dump;
 mod guard;
 mod isolate;
@@ -40,11 +41,11 @@ use tail::OutputTail;
 
 const CHILD_EXIT_GRACE_SECS: f64 = 8.0;
 /// Truthy keeps a test's private TMPDIR for inspection.
-const KEEP_TMPDIR_ENV: &str = "SOLDR_NEXTEST_KEEP_TMPDIR";
-const FORBID_TARGET_CONTAINING_ENV: &str = "SOLDR_TEST_FORBID_TARGET_CONTAINING";
+const KEEP_TMPDIR_ENV: EnvKey = EnvKey::SoldrNextestKeepTmpdir;
+const FORBID_TARGET_CONTAINING_ENV: EnvKey = EnvKey::SoldrTestForbidTargetContaining;
 /// An explicit path to this binary for `nextest_wrapper.sh`; never inherited
 /// by the test, so a nested Nextest inside a test resolves its own wrapper.
-const NATIVE_WRAPPER_ENV: &str = "SOLDR_NEXTEST_NATIVE_WRAPPER";
+const NATIVE_WRAPPER_ENV: EnvKey = EnvKey::SoldrNextestNativeWrapper;
 /// Exit status when the test cannot be isolated (as `nextest_wrapper.sh`).
 const ISOLATION_REFUSED: i32 = 97;
 const OUTPUT_IDLE_LIMIT: Duration = Duration::from_secs(300);
@@ -59,7 +60,7 @@ pub(crate) fn write_stderr(message: &str) {
 }
 
 fn child_exit_grace() -> Duration {
-    soldr_core::core::EnvKey::SoldrNextestChildExitGraceSecs
+    EnvKey::SoldrNextestChildExitGraceSecs
         .var()
         .ok()
         .and_then(|raw| raw.trim().parse::<f64>().ok())
@@ -71,7 +72,7 @@ fn child_exit_grace() -> Duration {
 }
 
 fn output_idle_limit() -> Duration {
-    soldr_core::core::EnvKey::SoldrNextestOutputIdleSecs
+    EnvKey::SoldrNextestOutputIdleSecs
         .var()
         .ok()
         .and_then(|raw| raw.parse::<f64>().ok())
@@ -97,7 +98,7 @@ struct PrivateDir {
 
 fn private_dir() -> std::io::Result<PrivateDir> {
     let is_tmpdir = memory::is_linux();
-    let base = soldr_core::core::EnvKey::Tmpdir
+    let base = EnvKey::Tmpdir
         .get_os()
         .filter(|value| is_tmpdir && !value.is_empty())
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
@@ -124,14 +125,14 @@ fn remove_private_dir(private: &PrivateDir) {
     if private.is_tmpdir {
         reap::reap_tmpdir_holders(private.path.as_os_str());
     }
-    if !soldr_core::core::flag(KEEP_TMPDIR_ENV) {
+    if !KEEP_TMPDIR_ENV.flag() {
         let _ = std::fs::remove_dir_all(&private.path);
     }
 }
 
-fn set_default(command: &mut Command, name: &str, value: impl AsRef<std::ffi::OsStr>) {
-    if std::env::var_os(name).is_none() {
-        command.env(name, value);
+fn set_default(command: &mut Command, name: EnvKey, value: impl AsRef<std::ffi::OsStr>) {
+    if name.get_os().is_none() {
+        command.env_key(name, value);
     }
 }
 
@@ -213,9 +214,9 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let mut child_command = Command::new(program);
     child_command
         .args(args)
-        .env_remove_key(soldr_core::core::EnvKey::SoldrNextestOutputIdleSecs);
+        .env_remove_key(EnvKey::SoldrNextestOutputIdleSecs);
     for name in CONTROL_ENVS.iter().chain([&NATIVE_WRAPPER_ENV]) {
-        child_command.env_remove(name);
+        child_command.env_remove_key(*name);
     }
     // soldr#3516: the test never runs against the caller's soldr state.
     let private = match private_dir()
@@ -231,14 +232,14 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
         }
     };
     if private.is_tmpdir {
-        child_command.env_key(soldr_core::core::EnvKey::Tmpdir, &private.path);
+        child_command.env_key(EnvKey::Tmpdir, &private.path);
     }
     set_default(
         &mut child_command,
-        soldr_core::core::FORBID_TOOLCHAIN_INSTALL_ENV_VAR,
+        EnvKey::SoldrTestForbidToolchainInstall,
         "1",
     );
-    set_default(&mut child_command, "RUSTUP_AUTO_INSTALL", "0");
+    set_default(&mut child_command, EnvKey::RustupAutoInstall, "0");
     let absolute = std::path::absolute(program).unwrap_or_else(|_| PathBuf::from(program));
     set_default(&mut child_command, FORBID_TARGET_CONTAINING_ENV, absolute);
 
@@ -252,7 +253,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     );
     // Let the watchdog see libtest output as it is produced. Nextest still
     // captures the wrapper's pipes and uses its usual output display policy.
-    child_command.env_key(soldr_core::core::EnvKey::RustTestNocapture, "1");
+    child_command.env_key(EnvKey::RustTestNocapture, "1");
     child_command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match child_command.spawn() {
         Ok(child) => child,

@@ -390,3 +390,37 @@ fn cached_placed_image_survives_in_place_upgrade_of_source_binary() {
         Some(placed)
     );
 }
+
+#[test]
+fn backend_keys_match_running_process_protocol() {
+    use crate::core::EnvKey;
+    use running_process::broker::server;
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1ServiceName.name(),
+        server::BACKEND_ENV_SERVICE_NAME
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1ServiceVersion.name(),
+        server::BACKEND_ENV_SERVICE_VERSION
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1BackendPipe.name(),
+        server::BACKEND_ENV_ENDPOINT_PATH
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1BackendNamespace.name(),
+        server::BACKEND_ENV_ENDPOINT_NAMESPACE
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1Instance.name(),
+        server::BACKEND_ENV_INSTANCE
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1Traceparent.name(),
+        server::BACKEND_ENV_TRACEPARENT
+    );
+    assert_eq!(
+        EnvKey::RunningProcessBrokerV1Tracestate.name(),
+        server::BACKEND_ENV_TRACESTATE
+    );
+}

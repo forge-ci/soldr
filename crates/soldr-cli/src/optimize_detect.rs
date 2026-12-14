@@ -246,19 +246,19 @@ fn fsutil_devdrv_is_supported() -> bool {
 /// Returns a stable label string for telemetry / messaging when one is
 /// detected; `None` otherwise.
 pub(crate) fn detect_ci() -> Option<&'static str> {
-    if env_truthy("GITHUB_ACTIONS") {
+    if env_truthy(crate::core::EnvKey::GithubActions) {
         return Some("github_actions");
     }
-    if env_truthy("CI") {
+    if env_truthy(crate::core::EnvKey::Ci) {
         return Some("ci");
     }
-    if env_truthy("BUILDKITE") {
+    if env_truthy(crate::core::EnvKey::Buildkite) {
         return Some("buildkite");
     }
-    if env_truthy("CIRCLECI") {
+    if env_truthy(crate::core::EnvKey::Circleci) {
         return Some("circleci");
     }
-    if env_truthy("TRAVIS") {
+    if env_truthy(crate::core::EnvKey::Travis) {
         return Some("travis");
     }
     if let Ok(value) = crate::core::EnvKey::JenkinsUrl.var() {
@@ -269,8 +269,8 @@ pub(crate) fn detect_ci() -> Option<&'static str> {
     None
 }
 
-fn env_truthy(key: &str) -> bool {
-    match std::env::var(key) {
+fn env_truthy(key: crate::core::EnvKey) -> bool {
+    match key.var() {
         Ok(value) => crate::core::flag_value(&value),
         Err(_) => false,
     }

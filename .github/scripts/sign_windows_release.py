@@ -316,7 +316,7 @@ def run_jsign(jar: Path, config: SigningConfig, files: list[Path], token: str) -
     env = _env.snapshot()
     env[TOKEN_ENV] = token
     print(f"jsign: signing {len(files)} file(s) with {config.account}/{config.profile}")
-    run_captured(jsign_command(jar, config, files), env=env, check=True)
+    run_captured(jsign_command(jar, config, files), env=_env.child_env(env), check=True)
 
 
 def sign_wheel(jar: Path, config: SigningConfig, wheel: Path, token: str) -> None:

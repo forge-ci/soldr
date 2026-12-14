@@ -120,9 +120,7 @@ pub const SOLDR_BUILD_SESSION_ID_ENV_VAR: &str = "SOLDR_BUILD_SESSION_ID";
 /// (`is_compile_env_var` refuses it).
 pub const SOLDR_LLVM_FETCH_PENDING_ENV_VAR: &str = "SOLDR_LLVM_FETCH_PENDING_DIR";
 
-/// Legacy external-zccache binary variable retained for compatibility tests.
-/// The normal cache route uses Soldr IPC and the embedded service.
-pub const ZCCACHE_BINARY_ENV_VAR: &str = "SOLDR_ZCCACHE_BIN";
+pub use soldr_core::core::env::ZCCACHE_BINARY_ENV_VAR;
 
 /// Supported zccache cache-root override used for Soldr-owned artifact state.
 pub const ZCCACHE_CACHE_DIR_ENV_VAR: &str = "ZCCACHE_CACHE_DIR";

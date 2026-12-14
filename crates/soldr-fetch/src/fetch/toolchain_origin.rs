@@ -149,12 +149,12 @@ impl OriginPlan {
     /// Read the origin-related environment exactly once.
     pub fn from_env() -> Self {
         Self::from_values(
-            trimmed_env(TOOLCHAIN_ORIGIN_ENV_VAR),
+            trimmed_env(crate::core::EnvKey::SoldrToolchainOrigin),
             soldr_core::core::EnvKey::SoldrToolchainRedirect
                 .var()
                 .ok()
                 .as_deref(),
-            trimmed_env(TOOLCHAIN_REDIRECT_URL_ENV_VAR),
+            trimmed_env(crate::core::EnvKey::SoldrToolchainRedirectUrl),
             SoldrPaths::new()
                 .ok()
                 .map(|paths| redirect_cache_file(&paths)),
@@ -360,8 +360,8 @@ fn strip_trailing_slashes(origin: &str) -> String {
 ///
 /// One helper for every toolchain endpoint override, so "set but blank counts
 /// as unset" is decided in exactly one place (soldr#2740).
-pub(super) fn trimmed_env(name: &str) -> Option<String> {
-    let value = std::env::var(name).ok()?;
+pub(super) fn trimmed_env(name: crate::core::EnvKey) -> Option<String> {
+    let value = name.var().ok()?;
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }

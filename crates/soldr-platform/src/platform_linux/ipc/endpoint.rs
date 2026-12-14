@@ -29,7 +29,8 @@ pub fn sun_path_capacity() -> usize {
 /// A deterministic machine-local runtime directory for socket fallbacks:
 /// `$XDG_RUNTIME_DIR` when set, else `/tmp/soldr-<uid>`.
 pub fn machine_runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
+    crate::bootstrap_env::EnvKey::XdgRuntimeDir
+        .get_os()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/soldr-{}", unsafe { libc::getuid() })))

@@ -459,8 +459,8 @@ fn configure_direct_daemon_endpoints(command: &mut Command, executable: &Path) {
             control,
         )
         .env_key(soldr_cli::core::EnvKey::SoldrTestDirectDaemonControl, "1")
-        .env(
-            running_process::broker::server::BACKEND_ENV_ENDPOINT_NAMESPACE,
+        .env_key(
+            soldr_cli::core::EnvKey::RunningProcessBrokerV1BackendNamespace,
             &endpoint.namespace_id,
         );
 }

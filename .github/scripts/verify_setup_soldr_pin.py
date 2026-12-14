@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -129,7 +128,7 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
             )
 
     if errors:
-        if truthy_env("SETUP_SOLDR_PIN_AUTOFIX"):
+        if truthy_env(EnvKey.SETUP_SOLDR_PIN_AUTOFIX):
             try:
                 create_or_update_pin_pr(repo_root, current_release_sha, errors)
             # Best-effort autofix: any failure here must be reported
@@ -144,8 +143,8 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
     print(f"zackees/setup-soldr workflow pins match v0: {current_release_sha}")
 
 
-def truthy_env(name: str) -> bool:
-    value = os.environ.get(name, "").strip().lower()
+def truthy_env(name: EnvKey) -> bool:
+    value = _env.get(name, "").strip().lower()
     return value not in {"", "0", "false", "no", "off"}
 
 

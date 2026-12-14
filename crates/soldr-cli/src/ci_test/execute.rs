@@ -807,7 +807,7 @@ impl StageCommandFactory {
         configure_nextest_admission(&mut command, stage, &self.nextest_admission);
         if stage.domain.starts_with("dylint-") {
             for (key, value) in &self.dylint_env {
-                command.env(key, value);
+                crate::core::EnvName::from_plan(key)?.set_on(&mut command, value);
             }
             self.dylint.apply_to_command(&mut command);
             prepend_command_path(&mut command, &self.dylint_bin_dirs)?;
@@ -895,7 +895,7 @@ fn configure_nextest_admission(
         return;
     }
     for (key, value) in admission.stage_env() {
-        command.env(key, value);
+        command.env_key(key, value);
     }
 }
 

@@ -7,7 +7,8 @@ use std::path::PathBuf;
 /// unset — the suffixes Windows considers executable without the caller
 /// having to spell `.exe` (or `.cmd`, `.bat`, `.com`) explicitly.
 pub fn candidate_extensions() -> Vec<String> {
-    std::env::var_os("PATHEXT")
+    crate::bootstrap_env::EnvKey::Pathext
+        .get_os()
         .and_then(|value| value.into_string().ok())
         .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string())
         .split(';')

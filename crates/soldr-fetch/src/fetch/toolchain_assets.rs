@@ -298,8 +298,12 @@ pub async fn materialize(
             "toolchain materialize: unset SOLDR_TOOLCHAIN_LOWER; a lower hit is used in place and nothing would be installed".into(),
         ));
     }
-    for var in ["SOLDR_LLVM_DIR", super::reld::RELD_BIN_ENV_VAR] {
-        if std::env::var_os(var).is_some_and(|value| !value.is_empty()) {
+    for key in [
+        crate::core::EnvKey::SoldrLlvmDir,
+        crate::core::EnvKey::SoldrReldBin,
+    ] {
+        if key.get_os().is_some_and(|value| !value.is_empty()) {
+            let var = key.name();
             return Err(SoldrError::Other(format!(
                 "toolchain materialize: unset {var}; it redirects an asset away from the staging root"
             )));

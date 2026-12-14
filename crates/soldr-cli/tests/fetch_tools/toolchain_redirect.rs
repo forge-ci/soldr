@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 use crate::common::catalogue_env::CatalogueEnvGuard;
 use soldr_cli::fetch::manifest_lookup::{
     effective_origins, fetch_catalogue_from_origins, get_or_fetch, resolve_redirect_origins,
-    OriginPlan, OriginsSource, BUILTIN_TOOLCHAIN_ORIGINS, MANIFEST_DISABLE_ENV_VAR,
-    REDIRECT_CACHE_FILE_NAME, TOOLCHAIN_ORIGIN_ENV_VAR, TOOLCHAIN_REDIRECT_ENV_VAR,
-    TOOLCHAIN_REDIRECT_URL_ENV_VAR,
+    OriginPlan, OriginsSource, BUILTIN_TOOLCHAIN_ORIGINS, REDIRECT_CACHE_FILE_NAME,
 };
 
 /// Backstop so a server thread cannot outlive a wedged test forever; `Drop`
@@ -291,13 +289,13 @@ fn explicit_overrides_and_the_off_switch_never_fetch_the_manifest() {
         &redirect_manifest(&["https://zackees.github.io/soldr-toolchain"]),
     )]);
     env.set(
-        TOOLCHAIN_REDIRECT_URL_ENV_VAR,
+        soldr_cli::core::EnvKey::SoldrToolchainRedirectUrl,
         &server.url("/soldr-redirect.v1.json"),
     );
     let rt = runtime();
 
     env.set(
-        TOOLCHAIN_ORIGIN_ENV_VAR,
+        soldr_cli::core::EnvKey::SoldrToolchainOrigin,
         "https://explicit.example/soldr-toolchain/",
     );
     let explicit = rt.block_on(OriginPlan::from_env().resolve());
@@ -306,18 +304,18 @@ fn explicit_overrides_and_the_off_switch_never_fetch_the_manifest() {
         explicit.origins,
         ["https://explicit.example/soldr-toolchain".to_string()]
     );
-    env.unset(TOOLCHAIN_ORIGIN_ENV_VAR);
+    env.unset(soldr_cli::core::EnvKey::SoldrToolchainOrigin);
 
-    env.set(TOOLCHAIN_REDIRECT_ENV_VAR, "0");
+    env.set(soldr_cli::core::EnvKey::SoldrToolchainRedirect, "0");
     let builtin = rt.block_on(OriginPlan::from_env().resolve());
     assert_eq!(builtin.source, OriginsSource::Builtin);
-    env.unset(TOOLCHAIN_REDIRECT_ENV_VAR);
+    env.unset(soldr_cli::core::EnvKey::SoldrToolchainRedirect);
 
     // The offline switch disables the catalogue and, with it, the redirect.
-    env.set(MANIFEST_DISABLE_ENV_VAR, "1");
+    env.set(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
     let disabled = rt.block_on(get_or_fetch());
     assert!(disabled.entries.is_empty());
-    env.unset(MANIFEST_DISABLE_ENV_VAR);
+    env.unset(soldr_cli::core::EnvKey::SoldrManifestDisable);
 
     assert!(
         server.requests().is_empty(),
@@ -338,7 +336,7 @@ fn explicit_overrides_and_the_off_switch_never_fetch_the_manifest() {
 fn explicit_origin_drives_the_process_catalogue() {
     let env = CatalogueEnvGuard::acquire();
     let origin = RoutedServer::spawn(&[("/catalogue.v1.json", 200, &v1_catalogue("explicit"))]);
-    env.set(TOOLCHAIN_ORIGIN_ENV_VAR, &origin.base);
+    env.set(soldr_cli::core::EnvKey::SoldrToolchainOrigin, &origin.base);
 
     let index = runtime().block_on(get_or_fetch());
     assert_eq!(index.entries.len(), 1);

@@ -152,7 +152,8 @@ def test_relay_stamps_both_streams_and_anchors_stderr(backend, tmp_path, monkeyp
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=_relay_env(backend, tmp_path, "1")
+            [sys.executable, "-u", "-c", code],
+            env=_env.child_env(_relay_env(backend, tmp_path, "1")),
         )
 
     assert "# t0=" in stderr.getvalue(), stderr.getvalue()
@@ -180,7 +181,7 @@ def test_the_retained_failure_log_is_never_stamped(backend, tmp_path):
         with pytest.raises(subprocess.CalledProcessError):
             backend._run_pep517_streaming(
                 [sys.executable, "-u", "-c", code],
-                env=_relay_env(backend, tmp_path, "1"),
+                env=_env.child_env(_relay_env(backend, tmp_path, "1")),
             )
 
     logs = list((tmp_path / "logs" / "pep517").glob("*.log"))
@@ -196,7 +197,8 @@ def test_stamping_off_relays_without_a_prefix(backend, tmp_path):
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=_relay_env(backend, tmp_path, "0")
+            [sys.executable, "-u", "-c", code],
+            env=_env.child_env(_relay_env(backend, tmp_path, "0")),
         )
     # Newline translation (\n -> \r\n) is the child/OS, not the relay; what the
     # relay must not do is add a timestamp prefix.
@@ -220,7 +222,7 @@ def test_a_broken_sink_still_fails_gracefully_with_stamping_on(backend, tmp_path
         with pytest.raises(RuntimeError, match="output relay failed"):
             backend._run_pep517_streaming(
                 [sys.executable, "-u", "-c", code],
-                env=_relay_env(backend, tmp_path, "1"),
+                env=_env.child_env(_relay_env(backend, tmp_path, "1")),
             )
 
 
@@ -238,7 +240,8 @@ def test_relay_skips_the_anchor_under_github_actions(backend, tmp_path, monkeypa
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=_relay_env(backend, tmp_path, "1")
+            [sys.executable, "-u", "-c", code],
+            env=_env.child_env(_relay_env(backend, tmp_path, "1")),
         )
     assert "# t0=" not in stderr.getvalue(), stderr.getvalue()
     assert _PREFIX_RE.search(stderr.getvalue()), stderr.getvalue()

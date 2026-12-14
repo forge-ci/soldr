@@ -199,10 +199,10 @@ fn probe_rustc_version(rustc: &Path) -> Option<(u32, u32)> {
     parse_rustc_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-const RUSTFLAGS_KEYS: [&str; 3] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_BUILD_RUSTFLAGS",
+const RUSTFLAGS_KEYS: [crate::core::EnvKey; 3] = [
+    crate::core::EnvKey::Rustflags,
+    crate::core::EnvKey::CargoEncodedRustflags,
+    crate::core::EnvKey::CargoBuildRustflags,
 ];
 
 /// [`rustc_supplies_lld`] for the cargo child `command` will become: the
@@ -219,14 +219,12 @@ pub(crate) fn for_command(
     if target != SUPPORTED_TRIPLE || host != SUPPORTED_TRIPLE {
         return false;
     }
-    let target_key = format!(
-        "CARGO_TARGET_{}_RUSTFLAGS",
-        crate::linker::cargo_target_env_prefix(target)
-    );
+    let target_key = crate::core::EnvFamily::CargoTargetRustflags
+        .try_with_segment(&crate::linker::cargo_target_env_prefix(target));
     let mut flags: Vec<String> = RUSTFLAGS_KEYS
-        .iter()
-        .copied()
-        .chain(std::iter::once(target_key.as_str()))
+        .into_iter()
+        .map(crate::core::EnvName::Key)
+        .chain(target_key.map(crate::core::EnvName::Target))
         .filter_map(|key| crate::toolchain_dir_name::effective_command_env(command, key))
         .map(|value: OsString| value.to_string_lossy().into_owned())
         .collect();

@@ -33,8 +33,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::catalogue_env::CatalogueEnvGuard;
 use soldr_cli::fetch::manifest_lookup::{
-    cached_catalogue_config_count, get_or_fetch, MANIFEST_DISABLE_ENV_VAR, MAX_CACHED_CONFIGS,
-    TOOLCHAIN_CATALOGUE_URL_ENV_VAR,
+    cached_catalogue_config_count, get_or_fetch, MAX_CACHED_CONFIGS,
 };
 
 /// Backstop so a server thread cannot outlive a wedged test forever. It is not
@@ -163,7 +162,10 @@ fn catalogue_url_override_env_var_works() {
         "test-asset.zip",
         1,
     ));
-    env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &server.url);
+    env.set(
+        soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+        &server.url,
+    );
 
     let rt = current_thread_runtime();
     rt.block_on(async {
@@ -207,7 +209,10 @@ fn url_then_disabled_then_url_is_deterministic() {
         "cycle-asset.zip",
         2,
     ));
-    env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &server.url);
+    env.set(
+        soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+        &server.url,
+    );
 
     let rt = current_thread_runtime();
     rt.block_on(async {
@@ -225,7 +230,7 @@ fn url_then_disabled_then_url_is_deterministic() {
         // soldr#2951 the disable check sat *after* the cache read, so a
         // populated cache silently satisfied it -- a knob that does nothing,
         // with no way for the caller to tell.
-        env.set(MANIFEST_DISABLE_ENV_VAR, "1");
+        env.set(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
         let disabled = get_or_fetch().await;
         assert!(
             disabled.entries.is_empty(),
@@ -236,7 +241,7 @@ fn url_then_disabled_then_url_is_deterministic() {
 
         // ...and back to the same URL. Its entry must still be resident and be
         // re-selected; the request count below proves it came from the cache.
-        env.unset(MANIFEST_DISABLE_ENV_VAR);
+        env.unset(soldr_cli::core::EnvKey::SoldrManifestDisable);
         let again = get_or_fetch().await;
         assert_eq!(again.entries.len(), 1);
         assert_eq!(again.entries[0].owner, "cycle-owner");
@@ -274,13 +279,19 @@ fn a_second_url_gets_its_own_index() {
 
     let rt = current_thread_runtime();
     rt.block_on(async {
-        env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &first.url);
+        env.set(
+            soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+            &first.url,
+        );
         let one = get_or_fetch().await;
         assert_eq!(one.entries[0].owner, "first-owner");
 
         // The soldr#2951 production bug: the override set after the first
         // fetch was silently discarded and the first URL's index returned.
-        env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &second.url);
+        env.set(
+            soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+            &second.url,
+        );
         let two = get_or_fetch().await;
         assert_eq!(
             two.entries[0].owner, "second-owner",
@@ -311,7 +322,10 @@ fn concurrent_callers_share_one_fetch() {
         "solo-asset.zip",
         5,
     ));
-    env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &server.url);
+    env.set(
+        soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+        &server.url,
+    );
 
     // A multi-thread runtime on purpose: under plain `cargo test` this is the
     // shape that used to duplicate the fetch *and* the leak, and nextest's
@@ -371,7 +385,10 @@ fn distinct_configurations_stay_bounded() {
     let rt = current_thread_runtime();
     rt.block_on(async {
         for (n, server) in servers.iter().enumerate() {
-            env.set(TOOLCHAIN_CATALOGUE_URL_ENV_VAR, &server.url);
+            env.set(
+                soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
+                &server.url,
+            );
             let index = get_or_fetch().await;
             assert_eq!(
                 index.entries[0].owner,

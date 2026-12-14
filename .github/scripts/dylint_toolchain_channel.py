@@ -40,12 +40,15 @@ Usage:
 
 from __future__ import annotations
 
-import os
 import pathlib
 import sys
 from dataclasses import dataclass
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -88,8 +91,8 @@ def emit(name: str, value: str) -> None:
     when those files are set (both, so a workflow step can read either
     `steps.<id>.outputs.<name>` or `env.<NAME>` — see the module docstring)."""
     print(f"{name}={value}")
-    for env_var_name in ("GITHUB_OUTPUT", "GITHUB_ENV"):
-        target = os.environ.get(env_var_name)
+    for key in (EnvKey.GITHUB_OUTPUT, EnvKey.GITHUB_ENV):
+        target = _env.get(key)
         if not target:
             continue
         with pathlib.Path(target).open("a", encoding="utf-8") as handle:

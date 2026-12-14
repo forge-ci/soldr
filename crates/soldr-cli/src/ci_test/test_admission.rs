@@ -227,19 +227,21 @@ pub(crate) struct AdmissionInputs {
 impl AdmissionInputs {
     pub(crate) fn from_process() -> Self {
         let descriptor = read_descriptor_hints();
-        let logical_cpus = env_mib_or_count(LOGICAL_CPUS_ENV)
-            .or_else(|| env_mib_or_count(RUNNER_CPUS_ENV))
+        let logical_cpus = env_mib_or_count(crate::core::EnvKey::SoldrCiTestLogicalCpus)
+            .or_else(|| env_mib_or_count(crate::core::EnvKey::SoldrRunnerCpus))
             .or(descriptor.runner_cpus)
             .unwrap_or_else(|| {
                 std::thread::available_parallelism().map_or(1, |value| value.get() as u64)
             });
-        let auto_max_threads =
-            match env_u64(NEXTEST_MAX_THREADS_ENV).or(descriptor.nextest_max_threads) {
-                Some(0) => None,
-                Some(value) => Some(value),
-                None => Some(DEFAULT_AUTO_MAX_THREADS),
-            };
-        let ceiling_mib = env_u64(TEST_MEMORY_CEILING_MIB_ENV).unwrap_or(DEFAULT_CEILING_MIB);
+        let auto_max_threads = match env_u64(crate::core::EnvKey::SoldrNextestMaxThreads)
+            .or(descriptor.nextest_max_threads)
+        {
+            Some(0) => None,
+            Some(value) => Some(value),
+            None => Some(DEFAULT_AUTO_MAX_THREADS),
+        };
+        let ceiling_mib = env_u64(crate::core::EnvKey::SoldrCiTestTestMemoryCeilingMib)
+            .unwrap_or(DEFAULT_CEILING_MIB);
         Self {
             // An empty value is "unset" to Nextest too; anything else is the
             // operator's and is frozen verbatim.
@@ -249,11 +251,15 @@ impl AdmissionInputs {
                 .filter(|value| !value.is_empty()),
             logical_cpus: logical_cpus.max(1),
             auto_max_threads,
-            memory: read_memory(env_mib_or_count(MEMORY_AVAILABLE_MIB_ENV)),
-            per_test_budget_bytes: env_mib_or_count(PER_TEST_MEMORY_MIB_ENV)
-                .unwrap_or(DEFAULT_PER_TEST_MIB)
-                .saturating_mul(MIB),
-            reserve_bytes: env_u64(MEMORY_RESERVE_MIB_ENV)
+            memory: read_memory(env_mib_or_count(
+                crate::core::EnvKey::SoldrCiTestMemoryAvailableMib,
+            )),
+            per_test_budget_bytes: env_mib_or_count(
+                crate::core::EnvKey::SoldrCiTestPerTestMemoryMib,
+            )
+            .unwrap_or(DEFAULT_PER_TEST_MIB)
+            .saturating_mul(MIB),
+            reserve_bytes: env_u64(crate::core::EnvKey::SoldrCiTestMemoryReserveMib)
                 .unwrap_or(DEFAULT_RESERVE_MIB)
                 .saturating_mul(MIB),
             ceiling_bytes: (ceiling_mib > 0).then(|| ceiling_mib.saturating_mul(MIB)),
@@ -262,8 +268,9 @@ impl AdmissionInputs {
 }
 
 /// A non-negative integer knob; malformed values keep the default (and say so).
-fn env_u64(name: &str) -> Option<u64> {
-    let raw = std::env::var(name).ok()?;
+fn env_u64(name: crate::core::EnvKey) -> Option<u64> {
+    let raw = name.var().ok()?;
+    let name = name.name();
     match raw.trim().parse::<u64>() {
         Ok(value) => Some(value),
         Err(_) => {
@@ -274,7 +281,7 @@ fn env_u64(name: &str) -> Option<u64> {
 }
 
 /// Like [`env_u64`], but zero is meaningless (no CPUs, no memory, no budget).
-fn env_mib_or_count(name: &str) -> Option<u64> {
+fn env_mib_or_count(name: crate::core::EnvKey) -> Option<u64> {
     env_u64(name).filter(|value| *value > 0)
 }
 

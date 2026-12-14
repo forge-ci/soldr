@@ -125,8 +125,8 @@ fn carry_toolchain_into_probe_with(
 /// environment; with no `RUSTUP_HOME` (rustup's default home) nothing changes.
 pub(crate) fn apply_installed_toolchain_dir_name(command: &mut Command) {
     let (Some(home), Some(toolchain)) = (
-        effective_env(command, "RUSTUP_HOME"),
-        effective_env(command, "RUSTUP_TOOLCHAIN"),
+        effective_command_env(command, crate::core::EnvKey::RustupHome),
+        effective_command_env(command, crate::core::EnvKey::RustupToolchain),
     ) else {
         return;
     };
@@ -140,18 +140,18 @@ pub(crate) fn apply_installed_toolchain_dir_name(command: &mut Command) {
 
 /// The value `key` will have in `command`'s child: the command's own setting
 /// when it has one, the process environment otherwise; empty counts as unset.
-pub(crate) fn effective_command_env(command: &Command, key: &str) -> Option<OsString> {
-    effective_env(command, key)
-}
-
-fn effective_env(command: &Command, key: &str) -> Option<OsString> {
+pub(crate) fn effective_command_env(
+    command: &Command,
+    key: impl Into<crate::core::EnvName>,
+) -> Option<OsString> {
+    let key = key.into();
     let explicit = command
         .get_envs()
-        .find(|(name, _)| *name == OsStr::new(key))
+        .find(|(name, _)| *name == OsStr::new(key.name()))
         .map(|(_, value)| value.map(OsStr::to_os_string));
     let value = match explicit {
         Some(value) => value,
-        None => std::env::var_os(key),
+        None => key.get_os(),
     };
     value.filter(|value| !value.is_empty())
 }

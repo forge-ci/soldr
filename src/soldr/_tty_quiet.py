@@ -21,13 +21,18 @@ import sys
 from contextlib import contextmanager
 from typing import Iterator
 
-_DISABLE_ENV = "SOLDR_PEP517_TTY_ECHO"
+from soldr import _env
+from soldr._env import EnvKey
 
 
 @contextmanager
 def quiet_tty_echo() -> Iterator[None]:
     """Suppress tty echo for the duration of the block; restore on exit."""
-    if os.environ.get(_DISABLE_ENV, "").strip().lower() in {"1", "on", "keep"}:
+    if _env.get(EnvKey.SOLDR_PEP517_TTY_ECHO, "").strip().lower() in {
+        "1",
+        "on",
+        "keep",
+    }:
         yield
         return
     try:

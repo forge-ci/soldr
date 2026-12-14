@@ -36,11 +36,11 @@ fn explicit_root(args: &[String]) -> Option<PathBuf> {
 /// `CARGO_HOME`. `child_env` is the child's environment lookup.
 pub(super) fn install_root(
     args: &[String],
-    child_env: &dyn Fn(&str) -> Option<String>,
+    child_env: &dyn Fn(crate::core::EnvKey) -> Option<String>,
 ) -> Option<PathBuf> {
     explicit_root(args)
-        .or_else(|| child_env("CARGO_INSTALL_ROOT").map(PathBuf::from))
-        .or_else(|| child_env("CARGO_HOME").map(PathBuf::from))
+        .or_else(|| child_env(crate::core::EnvKey::CargoInstallRoot).map(PathBuf::from))
+        .or_else(|| child_env(crate::core::EnvKey::CargoHome).map(PathBuf::from))
 }
 
 /// Executables in `bin_dir` written at or after `since_ms` (Unix ms).
@@ -105,7 +105,7 @@ pub(super) fn report(
     if super::subcommand::first_cargo_subcommand(args) != Some("install") {
         return;
     }
-    let child_env = |key: &str| child_env_var(command, key);
+    let child_env = |key: crate::core::EnvKey| child_env_var(command, key);
     let Some(root) = install_root(args, &child_env) else {
         return;
     };
@@ -130,16 +130,19 @@ pub(super) fn report(
     }
 }
 
-fn child_env_os(command: &std::process::Command, key: &str) -> Option<std::ffi::OsString> {
+fn child_env_os(
+    command: &std::process::Command,
+    key: crate::core::EnvKey,
+) -> Option<std::ffi::OsString> {
     for (name, value) in command.get_envs() {
-        if name == key {
+        if key.matches(name) {
             return value.map(std::ffi::OsStr::to_os_string);
         }
     }
-    std::env::var_os(key)
+    key.get_os()
 }
 
-fn child_env_var(command: &std::process::Command, key: &str) -> Option<String> {
+fn child_env_var(command: &std::process::Command, key: crate::core::EnvKey) -> Option<String> {
     child_env_os(command, key).and_then(|value| value.into_string().ok())
 }
 
@@ -153,13 +156,15 @@ mod tests {
 
     #[test]
     fn install_root_prefers_root_flag_then_env() {
-        let env = |key: &str| match key {
+        let env = |key: crate::core::EnvKey| match key.name() {
             "CARGO_INSTALL_ROOT" => Some("/install-root".to_string()),
             "CARGO_HOME" => Some("/cargo-home".to_string()),
             _ => None,
         };
-        let none = |_: &str| None;
-        let home_only = |key: &str| (key == "CARGO_HOME").then(|| "/cargo-home".to_string());
+        let none = |_: crate::core::EnvKey| None;
+        let home_only = |key: crate::core::EnvKey| {
+            (key == crate::core::EnvKey::CargoHome).then(|| "/cargo-home".to_string())
+        };
         assert_eq!(
             install_root(&args(&["install", "--root", "/r", "x"]), &env),
             Some(PathBuf::from("/r"))

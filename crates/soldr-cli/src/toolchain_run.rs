@@ -88,13 +88,7 @@ fn selected_bin(command: &Command, channel: &str) -> Option<PathBuf> {
 
 fn scoped_manager(command: &Command) -> Command {
     let mut manager = Command::new(command.get_program());
-    for (name, value) in command.get_envs() {
-        if let Some(value) = value {
-            manager.env(name, value);
-        } else {
-            manager.env_remove(name);
-        }
-    }
+    crate::core::env::copy_command_env(command, &mut manager);
     suppress_windows_console_window(&mut manager);
     manager
 }

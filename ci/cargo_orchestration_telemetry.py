@@ -484,7 +484,10 @@ def run_case(  # noqa: C901
     began = clock()
     with command_log.open("wb") as log_file:
         process = run(
-            command, env=environment, stdout=log_file, stderr=subprocess.STDOUT
+            command,
+            env=_env.child_env(environment),
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
         )
         timed_out = False
         while process.poll() is None:

@@ -49,7 +49,7 @@
 //! works the same on every platform.
 
 use crate::core::SoldrError;
-use soldr_core::core::CommandEnvExt as _;
+use soldr_core::core::{CommandEnvExt as _, CommandTargetEnvExt as _, EnvFamily, EnvKey, EnvName};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -180,11 +180,11 @@ pub fn inject_native_cache_env(
     let wrapper = wrapper_shim.as_os_str().to_os_string();
 
     // Generic CC / CXX.
-    for (var, default_compiler) in [("CC", "cc"), ("CXX", "c++")] {
+    for (var, default_compiler) in [(EnvKey::Cc, "cc"), (EnvKey::Cxx, "c++")] {
         if let Some(wrapped) =
             wrap_compiler_env(var, default_compiler, &wrapper, synthesize_default)
         {
-            cargo.env(var, wrapped);
+            cargo.env_key(var, wrapped);
         }
     }
 
@@ -200,8 +200,8 @@ pub fn inject_native_cache_env(
     // not fall through to generic `CC`.
     if let Some(triple) = target {
         for (prefix, default_compiler) in [
-            ("CC_", default_c_compiler_for_target(triple)),
-            ("CXX_", default_cxx_compiler_for_target(triple)),
+            (EnvFamily::Cc, default_c_compiler_for_target(triple)),
+            (EnvFamily::Cxx, default_cxx_compiler_for_target(triple)),
         ] {
             wrap_target_compiler_envs(
                 cargo,
@@ -237,29 +237,25 @@ pub fn inject_native_cache_env(
 
 fn wrap_target_compiler_envs(
     cargo: &mut std::process::Command,
-    prefix: &str,
+    prefix: EnvFamily,
     triple: &str,
     default_compiler: &str,
     wrapper: &OsStr,
     synthesize_default: bool,
 ) {
-    let dashed = format!("{prefix}{triple}");
-    let snake = format!("{prefix}{}", triple.replace(['-', '.'], "_"));
-    let source = if std::env::var_os(&dashed).is_some() {
-        dashed.as_str()
-    } else {
-        snake.as_str()
-    };
-    let existing = command_env_value(cargo, &dashed)
-        .or_else(|| command_env_value(cargo, &snake))
-        .or_else(|| std::env::var_os(source));
+    let dashed = prefix.target(triple);
+    let snake = prefix.with_segment(&triple.replace(['-', '.'], "_"));
+    let existing = command_env_value(cargo, dashed.name())
+        .or_else(|| command_env_value(cargo, snake.name()))
+        .or_else(|| dashed.get_os())
+        .or_else(|| snake.get_os());
 
     if let Some(wrapped) =
         wrap_compiler_value(existing, default_compiler, wrapper, synthesize_default)
     {
-        cargo.env(&snake, &wrapped);
+        cargo.env_target(&snake, &wrapped);
         if dashed != snake {
-            cargo.env(&dashed, wrapped);
+            cargo.env_target(&dashed, wrapped);
         }
     }
 }
@@ -332,13 +328,13 @@ fn default_cxx_compiler_for_target(triple: &str) -> &'static str {
 /// to absolute paths is cc-rs's job at compile time; we deliberately
 /// don't pin them here so the user's PATH still wins.
 fn wrap_compiler_env(
-    var: &str,
+    var: impl Into<EnvName>,
     default_compiler: &str,
     wrapper: &OsStr,
     synthesize_default: bool,
 ) -> Option<OsString> {
     wrap_compiler_value(
-        std::env::var_os(var),
+        var.into().get_os(),
         default_compiler,
         wrapper,
         synthesize_default,

@@ -5,11 +5,16 @@ import hashlib
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 try:
     import tomllib
@@ -135,15 +140,15 @@ def resolve_latest_soldr_release(repo: str) -> str:
 
 
 def _github_token_for_repo(repo: str) -> str:
-    explicit = os.environ.get("SETUP_SOLDR_GITHUB_TOKEN", "").strip()
+    explicit = _env.get(EnvKey.SETUP_SOLDR_GITHUB_TOKEN, "").strip()
     if explicit:
         return explicit
 
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = _env.get(EnvKey.GITHUB_TOKEN, "").strip()
     if not token:
         return ""
 
-    current_repo = os.environ.get("GITHUB_REPOSITORY", "").strip().lower()
+    current_repo = _env.get(EnvKey.GITHUB_REPOSITORY, "").strip().lower()
     if current_repo == repo.strip().lower():
         return token
     return ""
@@ -171,16 +176,16 @@ def normalize_bool_input(value: str, *, name: str, default: bool) -> bool:
     )
 
 
-def _write_env(name: str, value: str) -> None:
-    output = os.environ.get("GITHUB_ENV")
+def _write_env(name: EnvKey, value: str) -> None:
+    output = _env.get(EnvKey.GITHUB_ENV)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
-        fh.write(f"{name}={value}\n")
+        fh.write(f"{name.value}={value}\n")
 
 
 def _write_path(value: str) -> None:
-    output = os.environ.get("GITHUB_PATH")
+    output = _env.get(EnvKey.GITHUB_PATH)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
@@ -188,7 +193,7 @@ def _write_path(value: str) -> None:
 
 
 def _write_outputs(values: dict[str, str]) -> None:
-    output = os.environ.get("GITHUB_OUTPUT")
+    output = _env.get(EnvKey.GITHUB_OUTPUT)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
@@ -204,10 +209,10 @@ def _write_outputs(values: dict[str, str]) -> None:
 
 
 def main() -> None:
-    workspace = Path(os.environ["ACTION_WORKSPACE"]).resolve()
-    runner_temp = Path(os.environ.get("RUNNER_TEMP", workspace / ".tmp")).resolve()
+    workspace = Path(_env.require(EnvKey.ACTION_WORKSPACE)).resolve()
+    runner_temp = Path(_env.get(EnvKey.RUNNER_TEMP, workspace / ".tmp")).resolve()
 
-    requested_cache_dir = os.environ.get("INPUT_CACHE_DIR", "").strip()
+    requested_cache_dir = _env.get(EnvKey.INPUT_CACHE_DIR, "").strip()
     cache_root = (
         Path(requested_cache_dir).expanduser().resolve()
         if requested_cache_dir
@@ -238,14 +243,12 @@ def main() -> None:
 
     toolchain = load_toolchain_spec(
         workspace=workspace,
-        toolchain_file=os.environ.get("INPUT_TOOLCHAIN_FILE", "rust-toolchain.toml"),
-        toolchain_override=os.environ.get("INPUT_TOOLCHAIN", ""),
+        toolchain_file=_env.get(EnvKey.INPUT_TOOLCHAIN_FILE, "rust-toolchain.toml"),
+        toolchain_override=_env.get(EnvKey.INPUT_TOOLCHAIN, ""),
     )
 
-    soldr_repo = (
-        os.environ.get("INPUT_REPO", "zackees/soldr").strip() or "zackees/soldr"
-    )
-    soldr_version = os.environ.get("INPUT_VERSION", "").strip()
+    soldr_repo = _env.get(EnvKey.INPUT_REPO, "zackees/soldr").strip() or "zackees/soldr"
+    soldr_version = _env.get(EnvKey.INPUT_VERSION, "").strip()
 
     # When the caller asks for "latest" (explicit or implicit), resolve the
     # release tag before baking it into the cache key. Without this, the
@@ -272,12 +275,12 @@ def main() -> None:
     digest = hashlib.sha256(
         json.dumps(toolchain_signature, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
-    runner_os = _sanitize_fragment(os.environ.get("ACTION_OS", os.name).lower())
-    runner_arch = _sanitize_fragment(os.environ.get("ACTION_ARCH", "unknown").lower())
+    runner_os = _sanitize_fragment(_env.get(EnvKey.ACTION_OS, os.name).lower())
+    runner_arch = _sanitize_fragment(_env.get(EnvKey.ACTION_ARCH, "unknown").lower())
     cache_prefix = f"setup-soldr-v0-{runner_os}-{runner_arch}"
     cache_key = f"{cache_prefix}-{digest}"
 
-    suffix = os.environ.get("INPUT_CACHE_KEY_SUFFIX", "").strip()
+    suffix = _env.get(EnvKey.INPUT_CACHE_KEY_SUFFIX, "").strip()
     sanitized_suffix = _sanitize_fragment(suffix) if suffix else ""
     if suffix:
         cache_key = f"{cache_key}-{sanitized_suffix}"
@@ -293,15 +296,15 @@ def main() -> None:
     # Restore falls back through the same toolchain lineage and then any
     # OS+arch cache, letting GitHub's own-branch -> PR base -> default branch
     # restore order provide parent -> child lineage without user config.
-    github_sha = os.environ.get("GITHUB_SHA", "").strip() or "nosha"
+    github_sha = _env.get(EnvKey.GITHUB_SHA, "").strip() or "nosha"
     build_cache_prefix = f"setup-soldr-buildcache-v1-{runner_os}-{runner_arch}"
     build_cache_toolchain_prefix = f"{build_cache_prefix}-{digest}-"
     build_cache_key = f"{build_cache_toolchain_prefix}{github_sha}"
 
-    target_cache_deprecated = os.environ.get(
-        "INPUT_TARGET_CACHE", ""
-    ).strip().lower() in {"1", "true", "yes", "on"} or os.environ.get(
-        "INPUT_TARGET_CACHE_MODE", ""
+    target_cache_deprecated = _env.get(
+        EnvKey.INPUT_TARGET_CACHE, ""
+    ).strip().lower() in {"1", "true", "yes", "on"} or _env.get(
+        EnvKey.INPUT_TARGET_CACHE_MODE, ""
     ).strip().lower() not in {
         "",
         "off",
@@ -326,25 +329,29 @@ def main() -> None:
     # CC / CXX wrapping. When true, we don't write the env var: the
     # runtime's unset-is-truthy policy keeps native caching on.
     native_cache_enabled = normalize_bool_input(
-        os.environ.get("INPUT_NATIVE_CACHE", "true"),
+        _env.get(EnvKey.INPUT_NATIVE_CACHE, "true"),
         name="native-cache",
         default=True,
     )
     if not native_cache_enabled:
-        _write_env("SOLDR_NATIVE_CACHE", "0")
+        _write_env(EnvKey.SOLDR_NATIVE_CACHE, "0")
 
-    _write_env("SOLDR_CACHE_DIR", str(soldr_root))
-    _write_env("CARGO_HOME", str(cargo_home))
-    _write_env("RUSTUP_HOME", str(rustup_home))
-    _write_env("ZCCACHE_CACHE_DIR", str(zccache_cache_dir))
-    _write_env("SETUP_SOLDR_TOOLCHAIN_CHANNEL", toolchain.channel)
-    _write_env("SETUP_SOLDR_TOOLCHAIN_PROFILE", toolchain.profile)
+    _write_env(EnvKey.SOLDR_CACHE_DIR, str(soldr_root))
+    _write_env(EnvKey.CARGO_HOME, str(cargo_home))
+    _write_env(EnvKey.RUSTUP_HOME, str(rustup_home))
+    _write_env(EnvKey.ZCCACHE_CACHE_DIR, str(zccache_cache_dir))
+    _write_env(EnvKey.SETUP_SOLDR_TOOLCHAIN_CHANNEL, toolchain.channel)
+    _write_env(EnvKey.SETUP_SOLDR_TOOLCHAIN_PROFILE, toolchain.profile)
     _write_env(
-        "SETUP_SOLDR_TOOLCHAIN_COMPONENTS", json.dumps(list(toolchain.components))
+        EnvKey.SETUP_SOLDR_TOOLCHAIN_COMPONENTS, json.dumps(list(toolchain.components))
     )
-    _write_env("SETUP_SOLDR_TOOLCHAIN_TARGETS", json.dumps(list(toolchain.targets)))
-    if os.environ.get("INPUT_TRUST_MODE", "").strip():
-        _write_env("SOLDR_TRUST_MODE", os.environ["INPUT_TRUST_MODE"].strip())
+    _write_env(
+        EnvKey.SETUP_SOLDR_TOOLCHAIN_TARGETS, json.dumps(list(toolchain.targets))
+    )
+    if _env.get(EnvKey.INPUT_TRUST_MODE, "").strip():
+        _write_env(
+            EnvKey.SOLDR_TRUST_MODE, _env.require(EnvKey.INPUT_TRUST_MODE).strip()
+        )
 
     _write_path(str(bin_dir))
     _write_path(str(cargo_home / "bin"))

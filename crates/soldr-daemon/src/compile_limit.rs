@@ -72,20 +72,22 @@ pub(crate) fn resolve_and_announce(
     );
     target = target
         .capped_to_cpu_quota(crate::platform::host::pressure::PressureSampler::cpu_quota_cpus());
-    let memory_bytes = |name| {
-        std::env::var(name)
+    let memory_bytes = |name: crate::core::EnvKey| {
+        name.var()
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
     };
-    target.memory.reserve_bytes = memory_bytes("SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES")
-        .or(config.adaptive_memory_reserve_bytes)
-        .unwrap_or(target.memory.reserve_bytes);
-    target.memory.per_slot_bytes = memory_bytes("SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES")
-        .filter(|bytes| *bytes > 0)
-        .or(config
-            .adaptive_memory_per_slot_bytes
-            .filter(|bytes| *bytes > 0))
-        .unwrap_or(target.memory.per_slot_bytes);
+    target.memory.reserve_bytes =
+        memory_bytes(crate::core::EnvKey::SoldrAdaptiveMemoryReserveBytes)
+            .or(config.adaptive_memory_reserve_bytes)
+            .unwrap_or(target.memory.reserve_bytes);
+    target.memory.per_slot_bytes =
+        memory_bytes(crate::core::EnvKey::SoldrAdaptiveMemoryPerSlotBytes)
+            .filter(|bytes| *bytes > 0)
+            .or(config
+                .adaptive_memory_per_slot_bytes
+                .filter(|bytes| *bytes > 0))
+            .unwrap_or(target.memory.per_slot_bytes);
     target.memory.limit_bytes = crate::platform::host::resources::configured_memory_budget_bytes();
     if let Some(bytes) = target.memory.limit_bytes {
         eprintln!(

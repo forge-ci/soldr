@@ -261,7 +261,7 @@ pub(crate) async fn prepare(
     requested_channel: Option<&str>,
     workspace_root: &Path,
 ) -> Result<DylintToolchainPlan, SoldrError> {
-    if non_empty_env(TOOLCHAIN_ENV_VAR).is_none()
+    if non_empty_env(crate::core::EnvKey::SoldrDylintToolchain).is_none()
         && plan_from_configured_environment()?.is_none()
         && !crate::core::flag(REVERIFY_ENV_VAR)
     {
@@ -461,8 +461,8 @@ fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchain
 /// without hijacking unrelated commands (`cargo clippy`, `cargo fmt`, `rustup`);
 /// an active scope also carries `SOLDR_DYLINT_PREPARED_IDENTITY` from `apply_to_command`.
 pub(crate) fn active_scope_channel() -> Option<String> {
-    let channel = non_empty_env(TOOLCHAIN_ENV_VAR)?;
-    non_empty_env(PREPARED_IDENTITY_ENV_VAR)?;
+    let channel = non_empty_env(crate::core::EnvKey::SoldrDylintToolchain)?;
+    non_empty_env(crate::core::EnvKey::SoldrDylintPreparedIdentity)?;
     Some(channel)
 }
 
@@ -471,7 +471,7 @@ pub(crate) fn prepared_scope_is_inherited() -> bool {
     let Some(channel) = active_scope_channel() else {
         return false;
     };
-    let Some(prepared) = non_empty_env(PREPARED_IDENTITY_ENV_VAR) else {
+    let Some(prepared) = non_empty_env(crate::core::EnvKey::SoldrDylintPreparedIdentity) else {
         return false;
     };
     plan_from_retained_environment(&channel).is_ok_and(|plan| plan.cache_identity() == prepared)
@@ -481,8 +481,8 @@ pub(crate) fn prepare_resolved(
     mut plan: DylintToolchainPlan,
 ) -> Result<DylintToolchainPlan, SoldrError> {
     let prepared_identity = plan.cache_identity();
-    let inherited =
-        non_empty_env(PREPARED_IDENTITY_ENV_VAR).as_deref() == Some(prepared_identity.as_str());
+    let inherited = non_empty_env(crate::core::EnvKey::SoldrDylintPreparedIdentity).as_deref()
+        == Some(prepared_identity.as_str());
     let mut observed_host = None;
     if !inherited {
         ensure_installed(&plan)?;
@@ -540,7 +540,7 @@ pub(crate) fn is_fully_qualified_nightly(channel: &str) -> bool {
 }
 
 fn prepare_ttl() -> Duration {
-    non_empty_env(PREPARE_TTL_ENV_VAR)
+    non_empty_env(crate::core::EnvKey::SoldrDylintPrepareTtlSecs)
         .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(DEFAULT_PREPARE_TTL)
@@ -636,9 +636,9 @@ fn parse_marker_identity(line: &str) -> Option<DylintToolchainPlan> {
 /// perfectly good warm cache.
 fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, SoldrError> {
     let values = (
-        non_empty_env(CONFIGURED_TOOLCHAIN_ENV_VAR),
-        non_empty_env(CONFIGURED_COMPILER_RELEASE_ENV_VAR),
-        non_empty_env(CONFIGURED_COMPILER_COMMIT_ENV_VAR),
+        non_empty_env(crate::core::EnvKey::SoldrDylintConfiguredToolchain),
+        non_empty_env(crate::core::EnvKey::SoldrDylintConfiguredRustcRelease),
+        non_empty_env(crate::core::EnvKey::SoldrDylintConfiguredRustcCommitHash),
     );
     match values {
         (None, None, None) => Ok(None),
@@ -663,8 +663,8 @@ fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, Sol
 
 fn plan_from_retained_environment(channel: &str) -> Result<DylintToolchainPlan, SoldrError> {
     match (
-        non_empty_env(COMPILER_RELEASE_ENV_VAR),
-        non_empty_env(COMPILER_COMMIT_ENV_VAR),
+        non_empty_env(crate::core::EnvKey::SoldrDylintRustcRelease),
+        non_empty_env(crate::core::EnvKey::SoldrDylintRustcCommitHash),
     ) {
         (Some(compiler_release), Some(compiler_commit)) => Ok(DylintToolchainPlan::identity(
             channel.to_string(),
@@ -734,7 +734,10 @@ fn requested_toolchain_channel(
             provenance: ChannelProvenance::Explicit,
         });
     }
-    for key in [TOOLCHAIN_ENV_VAR, CONFIGURED_TOOLCHAIN_ENV_VAR] {
+    for key in [
+        crate::core::EnvKey::SoldrDylintToolchain,
+        crate::core::EnvKey::SoldrDylintConfiguredToolchain,
+    ] {
         if let Some(channel) = non_empty_env(key) {
             return Ok(RequestedChannel {
                 channel: Some(channel),
@@ -742,7 +745,7 @@ fn requested_toolchain_channel(
             });
         }
     }
-    let rustup_toolchain = non_empty_env("RUSTUP_TOOLCHAIN");
+    let rustup_toolchain = non_empty_env(crate::core::EnvKey::RustupToolchain);
     if let Some(channel) = rustup_toolchain.as_ref().filter(|c| is_dated_nightly(c)) {
         return Ok(RequestedChannel {
             channel: Some(channel.clone()),
@@ -944,8 +947,8 @@ fn major_minor(value: &str) -> Option<String> {
     .then(|| format!("{major}.{minor}"))
 }
 
-fn non_empty_env(key: &str) -> Option<String> {
-    std::env::var(key)
+fn non_empty_env(key: crate::core::EnvKey) -> Option<String> {
+    key.var()
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

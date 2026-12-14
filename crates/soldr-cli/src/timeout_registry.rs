@@ -31,7 +31,7 @@ pub(crate) struct TimeoutEntry {
     /// Human-facing name of the wait this bounds.
     pub name: &'static str,
     /// The environment variable that overrides it.
-    pub env_var: &'static str,
+    pub env_var: crate::core::EnvKey,
     /// The compiled-in value used when no valid override is present.
     pub default: Duration,
     /// The production resolver. Not a copy of its logic — the function
@@ -107,10 +107,10 @@ pub(crate) fn resolve_all() -> Vec<ResolvedTimeout> {
         .into_iter()
         .map(|entry| {
             let effective = (entry.resolve)();
-            let raw = std::env::var(entry.env_var).ok();
+            let raw = entry.env_var.var().ok();
             ResolvedTimeout {
                 name: entry.name,
-                env_var: entry.env_var,
+                env_var: entry.env_var.name(),
                 default: entry.default,
                 effective,
                 source: classify(raw.as_deref(), entry.default, effective),
@@ -185,25 +185,25 @@ fn entries() -> Vec<TimeoutEntry> {
     vec![
         TimeoutEntry {
             name: "compile reply",
-            env_var: crate::daemon::client::REPLY_TIMEOUT_ENV,
+            env_var: crate::core::EnvKey::SoldrCompileReplyTimeoutSecs,
             default: Duration::from_secs(crate::daemon::client::DEFAULT_REPLY_TIMEOUT_SECS),
             resolve: crate::daemon::client::compile_reply_timeout,
         },
         TimeoutEntry {
             name: "command output capture",
-            env_var: crate::core::COMMAND_OUTPUT_TIMEOUT_ENV_VAR,
+            env_var: crate::core::EnvKey::SoldrCommandOutputTimeoutSecs,
             default: Duration::from_secs(crate::core::DEFAULT_COMMAND_OUTPUT_TIMEOUT_SECS),
             resolve: crate::core::command_output_timeout,
         },
         TimeoutEntry {
             name: "installer no-progress watchdog",
-            env_var: crate::core::INSTALLER_STALL_TIMEOUT_ENV_VAR,
+            env_var: crate::core::EnvKey::SoldrInstallerStallTimeoutSecs,
             default: Duration::from_secs(crate::core::DEFAULT_INSTALLER_STALL_TIMEOUT_SECS),
             resolve: crate::core::installer_stall_timeout,
         },
         TimeoutEntry {
             name: "installer safety ceiling",
-            env_var: crate::core::INSTALLER_SAFETY_TIMEOUT_ENV_VAR,
+            env_var: crate::core::EnvKey::SoldrInstallerSafetyTimeoutSecs,
             default: Duration::from_secs(crate::core::DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS),
             resolve: crate::core::installer_safety_timeout,
         },

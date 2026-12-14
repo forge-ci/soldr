@@ -116,7 +116,6 @@ import base64
 import datetime
 import hashlib
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -210,7 +209,7 @@ def is_forge_ci_env(env: Mapping[str, str] | None = None) -> bool:
     False so they enforce the strict 9.5 GiB Actions Cache ceiling and
     per-family limits.
     """
-    mapping = os.environ if env is None else env
+    mapping = _env.snapshot() if env is None else env
     if mapping.get("RUNNER_ENVIRONMENT", "").strip().lower() == "github-hosted":
         return False
     explicit = mapping.get("FORGE_CI", "").strip().lower()
@@ -1735,7 +1734,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     forge_ci = (
         True
         if args.forge_ci
-        else (False if args.hosted else is_forge_ci_env(os.environ))
+        else (False if args.hosted else is_forge_ci_env(_env.snapshot()))
     )
 
     if args.delete_ref is not None:

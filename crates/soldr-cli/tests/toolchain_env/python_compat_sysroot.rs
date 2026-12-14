@@ -7,7 +7,7 @@ use std::thread;
 
 use crate::common::catalogue_env::CatalogueEnvGuard;
 use soldr_cli::core::SoldrPaths;
-use soldr_cli::fetch::{manifest_lookup, syslib_common, trust};
+use soldr_cli::fetch::trust;
 use soldr_cli::pyo3_detect::{resolve_policy, BuildShape, DetectedPyo3, PlanMode, PolicyInput};
 
 fn test_bundle(unique: &str) -> Vec<u8> {
@@ -120,10 +120,10 @@ fn compatibility_sysroot_uses_catalogue_sha_and_target_row() {
     let (origin, requests, server) = serve_fixture(bundle);
     let catalogue_url = format!("{origin}/catalogue.v1.json");
     env.set(
-        manifest_lookup::TOOLCHAIN_CATALOGUE_URL_ENV_VAR,
+        soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
         &catalogue_url,
     );
-    env.set(syslib_common::SYSLIB_ASSET_ORIGIN_ENV_VAR, &origin);
+    env.set(soldr_cli::core::EnvKey::SoldrSyslibAssetOrigin, &origin);
 
     let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
         .enable_all()

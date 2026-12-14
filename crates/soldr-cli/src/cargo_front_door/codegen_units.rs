@@ -19,8 +19,7 @@
 //!
 //! A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` always wins.
 
-pub(super) const SOLDR_CODEGEN_UNITS_ENV: &str = "SOLDR_CODEGEN_UNITS";
-pub(super) const SOLDR_RELEASE_CI_ENV: &str = "SOLDR_RELEASE_CI";
+use crate::core::{CommandTargetEnvExt as _, EnvFamily, EnvKey, EnvName, TargetEnvKey};
 
 /// Why a codegen-unit count was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,28 +32,33 @@ pub(super) enum Reason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Selection {
-    pub(super) env_var: String,
+    pub(super) env_var: TargetEnvKey,
     pub(super) units: u32,
     pub(super) reason: Reason,
 }
 
 /// Apply the selection to `command`. Returns what was injected, if anything.
 pub(super) fn apply(command: &mut std::process::Command, args: &[String]) -> Option<Selection> {
-    let selection = select(args, |key| std::env::var(key).ok());
+    let selection = select(args, |key| key.var().ok());
     if let Some(selection) = &selection {
-        command.env(&selection.env_var, selection.units.to_string());
+        command.env_target(&selection.env_var, selection.units.to_string());
     }
     selection
 }
 
 /// Pure selection over the Cargo args and an environment lookup.
-pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> Option<Selection> {
+pub(super) fn select(
+    args: &[String],
+    env: impl Fn(&EnvName) -> Option<String>,
+) -> Option<Selection> {
     let profile = cargo_profile(args)?;
-    let env_var = profile_codegen_units_env(&profile);
-    if env(&env_var).is_some_and(|value| !value.trim().is_empty()) {
+    let env_var = profile_codegen_units_env(&profile)?;
+    if env(&EnvName::Target(env_var.clone())).is_some_and(|value| !value.trim().is_empty()) {
         return None;
     }
-    if let Some(raw) = env(SOLDR_CODEGEN_UNITS_ENV).filter(|value| !value.trim().is_empty()) {
+    if let Some(raw) =
+        env(&EnvKey::SoldrCodegenUnits.into()).filter(|value| !value.trim().is_empty())
+    {
         return match raw.trim().parse::<u32>() {
             Ok(units) if units >= 1 => Some(Selection {
                 env_var,
@@ -63,13 +67,13 @@ pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> O
             }),
             _ => {
                 eprintln!(
-                    "soldr: warning: ignoring {SOLDR_CODEGEN_UNITS_ENV}={raw:?}; expected a positive integer"
+                    "soldr: warning: ignoring SOLDR_CODEGEN_UNITS={raw:?}; expected a positive integer"
                 );
                 None
             }
         };
     }
-    if profile == "release" && env(SOLDR_RELEASE_CI_ENV).as_deref() == Some("1") {
+    if profile == "release" && env(&EnvKey::SoldrReleaseCi.into()).as_deref() == Some("1") {
         return Some(Selection {
             env_var,
             units: 1,
@@ -80,11 +84,9 @@ pub(super) fn select(args: &[String], env: impl Fn(&str) -> Option<String>) -> O
 }
 
 /// `CARGO_PROFILE_<NAME>_CODEGEN_UNITS`, using Cargo's env-config spelling.
-pub(super) fn profile_codegen_units_env(profile: &str) -> String {
-    format!(
-        "CARGO_PROFILE_{}_CODEGEN_UNITS",
-        profile.to_ascii_uppercase().replace('-', "_")
-    )
+fn profile_codegen_units_env(profile: &str) -> Option<TargetEnvKey> {
+    EnvFamily::CargoProfileCodegenUnits
+        .try_with_segment(&profile.to_ascii_uppercase().replace('-', "_"))
 }
 
 /// The profile a Cargo invocation compiles with, or `None` when the
@@ -135,7 +137,17 @@ mod tests {
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
-        select(&args(list), |key| env.get(key).cloned())
+        select(&args(list), |key| env.get(key.name()).cloned())
+    }
+
+    #[test]
+    fn malformed_profile_is_left_to_cargo() {
+        for arg in ["--profile=", "--profile=bad=value"] {
+            assert_eq!(
+                select_with(&["build", arg], &[("SOLDR_CODEGEN_UNITS", "4")]),
+                None
+            );
+        }
     }
 
     #[test]
@@ -149,7 +161,10 @@ mod tests {
     fn publishing_release_build_gets_one_unit() {
         let selection = select_with(&["build", "--release"], &[("SOLDR_RELEASE_CI", "1")])
             .expect("shipping build selects one unit");
-        assert_eq!(selection.env_var, "CARGO_PROFILE_RELEASE_CODEGEN_UNITS");
+        assert_eq!(
+            selection.env_var.name(),
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        );
         assert_eq!(selection.units, 1);
         assert_eq!(selection.reason, Reason::Shipping);
         let profile = select_with(
@@ -188,7 +203,7 @@ mod tests {
         for (list, env_var) in cases {
             let selection = select_with(list, &[("SOLDR_CODEGEN_UNITS", "4")])
                 .unwrap_or_else(|| panic!("{list:?} selects explicit units"));
-            assert_eq!(selection.env_var, env_var);
+            assert_eq!(selection.env_var.name(), env_var);
             assert_eq!(selection.units, 4);
             assert_eq!(selection.reason, Reason::Explicit);
         }

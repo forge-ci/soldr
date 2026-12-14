@@ -67,7 +67,7 @@ async fn run_blessed_build(
         )
         .await?;
         let cargo_args = prep.cargo_args.clone();
-        crate::target_lifecycle::apply_to_process(&prep);
+        crate::target_lifecycle::apply_to_process(&prep)?;
 
         // soldr#2519: every cross target now builds with plain `cargo build`
         // against the blessed sysroot. The old soldr#882 hop that rewrote argv
@@ -99,9 +99,7 @@ async fn run_blessed_build(
         // soldr#4348: the managed OpenSSL applies to a native build too.
         let feature_args = crate::target_lifecycle::cargo_feature_flags(&full_args);
         crate::blessed_build::inject_native_host_overrides(&paths, &mut prep, &feature_args).await;
-        for (k, v) in &prep.env {
-            std::env::set_var(k, v);
-        }
+        crate::target_lifecycle::apply_plan_env(&prep.env)?;
         for dir in &prep.path_dirs {
             prepend_to_path_env(dir);
         }

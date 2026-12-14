@@ -62,6 +62,42 @@ pub(crate) async fn dispatch(
     }
 }
 
+/// Credential values and proxy URLs with embedded authentication must
+/// never reach diagnostics, including JSON and invalid-value messages.
+/// These keys are opaque strings, so only presence matters to the listing.
+fn listed_value(key: EnvKey) -> Result<String, std::env::VarError> {
+    match key {
+        EnvKey::ActionsIdTokenRequestToken
+        | EnvKey::ActionsIdTokenRequestUrl
+        | EnvKey::ActionsRuntimeToken
+        | EnvKey::ForgeArtifactDownloadToken
+        | EnvKey::ForgeArtifactPurgeToken
+        | EnvKey::ForgeArtifactUploadToken
+        | EnvKey::GhToken
+        | EnvKey::GithubToken
+        | EnvKey::SetupSoldrGithubToken
+        | EnvKey::SoldrAttestationReadToken
+        | EnvKey::SoldrAttestationWriteToken
+        | EnvKey::SoldrForgeToken
+        | EnvKey::SoldrGithubToken
+        | EnvKey::SoldrS3CacheAccessKey
+        | EnvKey::SoldrS3CacheSecretKey
+        | EnvKey::SoldrSettingsAuditToken
+        | EnvKey::SoldrSnapshotRemoteToken
+        | EnvKey::SoldrToolchainAuthToken
+        | EnvKey::AllProxy
+        | EnvKey::AllProxyLower
+        | EnvKey::HttpProxy
+        | EnvKey::HttpProxyLower
+        | EnvKey::HttpsProxy
+        | EnvKey::HttpsProxyLower
+        | EnvKey::RunningProcessBrokerV1Traceparent
+        | EnvKey::RunningProcessBrokerV1Tracestate
+        | EnvKey::Goproxy => key.var().map(|_| "[redacted]".to_owned()),
+        _ => key.var(),
+    }
+}
+
 /// Render `soldr env list [--all] [--json] [--schema]` (soldr#4200).
 pub fn run_env_list(all: bool, json: bool, schema: bool) -> Result<i32, SoldrError> {
     if schema {
@@ -80,7 +116,7 @@ pub fn run_env_list(all: bool, json: bool, schema: bool) -> Result<i32, SoldrErr
             .iter()
             .map(|&key| {
                 let meta = key.meta();
-                let raw = std::env::var(meta.name).ok();
+                let raw = listed_value(key).ok();
                 let (valid, error) = match raw.as_deref() {
                     Some(val) => match key.validate_raw(val) {
                         Ok(()) => (true, None),
@@ -118,7 +154,7 @@ pub fn run_env_list(all: bool, json: bool, schema: bool) -> Result<i32, SoldrErr
     for key in keys {
         let meta = key.meta();
         let default = meta.default.unwrap_or("-");
-        let status = match std::env::var(meta.name) {
+        let status = match listed_value(key) {
             Ok(val) => match key.validate_raw(&val) {
                 Ok(()) => format!("set={val:?} (ok)"),
                 Err(err) => format!("set={val:?} (INVALID: {err})"),

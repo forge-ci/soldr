@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
 import subprocess
 import sys
@@ -73,6 +74,7 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 ADAPTERS = frozenset(
     {
         "crates/soldr-core/src/core/env.rs",
+        "crates/soldr-platform/src/bootstrap_env.rs",
         "crates/soldr-core/src/core/env_family.rs",
         "src/soldr/_env.py",
         "crates/soldr-core/src/core/env_flag.rs",
@@ -250,12 +252,30 @@ def python_count(source: str) -> int:
     return count
 
 
+# These build scripts reproduce downstream crates that read Cargo inputs directly.
+# Pin the complete source (normalized for Git line endings). Any edit restores
+# the full raw count until the fixture is reviewed again.
+FIXTURE_SHA256 = {
+    "ci/fixtures/cxx-stdlib-pin/build.rs": "96a37a984c55b135c446a1ac96a53f5e0ff94e19a2ea9c024e77bd023195a4d1",
+    "crates/soldr-cli/tests/fixtures/windows-msvc-default/build.rs": "efe800e86f7e854063aeec137ce9d16e2f2306dfce35685b4dd31721e5fbe31f",
+}
+
+
+def pinned_fixture(path: str, source: str) -> bool:
+    expected = FIXTURE_SHA256.get(path)
+    return (
+        expected is not None
+        and hashlib.sha256(source.replace("\r\n", "\n").encode()).hexdigest()
+        == expected
+    )
+
+
 def count(path: str, source: str | None) -> int:
     if source is None or path in ADAPTERS:
         return 0
     suffix = PurePosixPath(path).suffix
     if suffix == ".rs":
-        return rust_count(source)
+        return 0 if pinned_fixture(path, source) else rust_count(source)
     if suffix == ".py":
         return python_count(source)
     return 0
@@ -391,6 +411,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_all:
         rows = inventory()
+        for path in FIXTURE_SHA256:
+            source = read_worktree(path)
+            if source and pinned_fixture(path, source):
+                print(f"  {rust_count(source):5d} pinned fixture reads in {path}")
         print(
             f"env_access_ratchet: {sum(row.count for row in rows)} raw sites in {len(rows)} files"
         )

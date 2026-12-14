@@ -37,6 +37,9 @@ def test_export_bundle_creates_expected_public_repo_layout(tmp_path: Path) -> No
         "README.md",
         "action.yml",
         "contracts/zccache-runtime.v1.json",
+        "src/soldr/__init__.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
     ]
 
     assert destination.joinpath("action.yml").read_text(

@@ -412,13 +412,13 @@ mod tests {
 
     fn clear_env() {
         for k in [
-            FORGE_TOKEN_ENV_VAR,
-            FORGE_DISPATCH_REPO_ENV_VAR,
-            FORGE_DISPATCH_WORKFLOW_ENV_VAR,
-            FORGE_DISPATCH_REF_ENV_VAR,
-            FORGE_TIMEOUT_ENV_VAR,
+            crate::core::EnvKey::SoldrForgeToken,
+            crate::core::EnvKey::SoldrForgeDispatchRepo,
+            crate::core::EnvKey::SoldrForgeDispatchWorkflow,
+            crate::core::EnvKey::SoldrForgeDispatchRef,
+            crate::core::EnvKey::SoldrForgeTimeoutSecs,
         ] {
-            std::env::remove_var(k);
+            k.remove_var();
         }
     }
 

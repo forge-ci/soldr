@@ -230,6 +230,9 @@ mod tests {
             target: MuslLinuxToolchainTarget::Aarch64,
         };
         let env = env_for_target(&toolchain, "aarch64-unknown-linux-musl");
+        for (key, _) in &env {
+            crate::core::EnvName::from_plan(key).expect("toolchain must emit registered keys");
+        }
         let lookup = |name: &str| {
             env.iter()
                 .find(|(key, _)| key == name)
@@ -319,16 +322,13 @@ mod tests {
             target: MuslLinuxToolchainTarget::X86_64,
         };
         let target_triple = "x86_64-unknown-linux-musl";
-        let mut command = std::process::Command::new(&pkg_config);
-        command.env_clear();
-        command.env_key(
-            soldr_core::core::EnvKey::Path,
-            soldr_core::core::EnvKey::Path.get_os().unwrap_or_default(),
-        );
+        let mut command = soldr_core::core::env::command_with_path_only(&pkg_config);
         command.env_key(soldr_core::core::EnvKey::PkgConfigPath, &pkgconfig_dir);
         for (key, value) in env_for_target(&toolchain, target_triple) {
             if key.starts_with("PKG_CONFIG_") {
-                command.env(key, value);
+                soldr_core::core::EnvName::parse(&key)
+                    .expect("managed pkg-config key")
+                    .set_on(&mut command, value);
             }
         }
         let output = command
@@ -362,12 +362,7 @@ mod tests {
         // declines to prefix has nothing to demonstrate, so the control half
         // reports and returns rather than failing a lane over a third-party
         // default -- the assertion that guards the fix is the one above.
-        let mut sysrooted = std::process::Command::new(&pkg_config);
-        sysrooted.env_clear();
-        sysrooted.env_key(
-            soldr_core::core::EnvKey::Path,
-            soldr_core::core::EnvKey::Path.get_os().unwrap_or_default(),
-        );
+        let mut sysrooted = soldr_core::core::env::command_with_path_only(&pkg_config);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigPath, &pkgconfig_dir);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigSysrootDir, &sysroot);
         sysrooted.env_key(soldr_core::core::EnvKey::PkgConfigFdoSysrootRules, "1");

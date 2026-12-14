@@ -12,7 +12,10 @@
 //! shim digest in `CARGO_TARGET_*_LINKER` also gives the wrapper cache a
 //! stable identity for its exact content.
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
+use crate::core::{
+    suppress_windows_console_window, CommandTargetEnvExt as _, EnvFamily, SoldrError, SoldrPaths,
+    TargetEnvKey,
+};
 use kernal_api::hash::Sha256Hasher;
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -22,7 +25,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::str::FromStr;
 
-const PEP517_LINKER_POLICY_ENV: &str = "SOLDR_PEP517_LINKER";
 const PEP517_LINKER_FALLBACK_FILE: &str = "pep517-linker-fallback-v1.tsv";
 
 /// User-facing linker choices accepted by `SOLDR_LINKER` and the
@@ -91,7 +93,7 @@ pub struct Pep517LinkerState {
     pub cached_fallback: bool,
     pub cache_key: Option<String>,
     pub candidate: Option<String>,
-    pub injected_env: Vec<String>,
+    pub injected_env: Vec<TargetEnvKey>,
 }
 
 impl Pep517LinkerState {
@@ -101,7 +103,7 @@ impl Pep517LinkerState {
 
     pub fn clear_injected_env(&self, command: &mut Command) {
         for key in &self.injected_env {
-            command.env_remove(key);
+            command.env_remove_target(key);
         }
     }
 }
@@ -380,8 +382,8 @@ pub async fn apply_pep517_override(
     )
     .await?;
     let prefix = cargo_target_env_prefix(target);
-    let linker_key = format!("CARGO_TARGET_{prefix}_LINKER");
-    let rustflags_key = format!("CARGO_TARGET_{prefix}_RUSTFLAGS");
+    let linker_key = EnvFamily::CargoTargetLinker.with_segment(&prefix);
+    let rustflags_key = EnvFamily::CargoTargetRustflags.with_segment(&prefix);
     let mut injected_env = Vec::new();
 
     let cache_key = if automatic_fast && injection != LinkerInjection::default() {
@@ -397,14 +399,14 @@ pub async fn apply_pep517_override(
         if let Some(linker) = injection.linker.as_deref() {
             if !effective_command_env_is_non_empty(command, &linker_key) {
                 let linker = crate::linker_shim::linker_value_for_command(command, linker)?;
-                command.env(&linker_key, linker);
-                injected_env.push(linker_key.clone());
+                command.env_target(&linker_key, linker);
+                injected_env.push(linker_key);
             }
         }
         if let Some(rustflags) = injection.rustflags.as_deref() {
             if !effective_command_env_is_non_empty(command, &rustflags_key) {
-                command.env(&rustflags_key, rustflags);
-                injected_env.push(rustflags_key.clone());
+                command.env_target(&rustflags_key, rustflags);
+                injected_env.push(rustflags_key);
             }
         }
     }
@@ -429,15 +431,15 @@ pub async fn apply_pep517_override(
 /// including an explicit removal. This helper keeps linker injection from
 /// clobbering a target-specific cross toolchain with SOLDR_LINKER's host
 /// default.
-pub(crate) fn effective_command_env_is_non_empty(command: &Command, key: &str) -> bool {
+pub(crate) fn effective_command_env_is_non_empty(command: &Command, key: &TargetEnvKey) -> bool {
     if let Some(value) = command
         .get_envs()
-        .find(|(candidate, _)| *candidate == OsStr::new(key))
+        .find(|(candidate, _)| *candidate == OsStr::new(key.name()))
         .map(|(_, value)| value)
     {
         return value.is_some_and(|value| !value.is_empty());
     }
-    std::env::var_os(key).is_some_and(|value| !value.is_empty())
+    key.get_os().is_some_and(|value| !value.is_empty())
 }
 
 fn linker_description(injection: &LinkerInjection) -> String {
@@ -559,28 +561,29 @@ fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<Stri
         &linker_candidate_identity(injection),
     );
     hash_field(&mut hasher, b"rustc", &rustc_identity.stdout);
-    for name in [
-        "CARGO_BUILD_TARGET",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTFLAGS",
-        "PATH",
-        "CC",
-        "CXX",
-        "AR",
-        "CMAKE",
-        "SDKROOT",
-        "MACOSX_DEPLOYMENT_TARGET",
-        "VCToolsInstallDir",
-        "WindowsSdkDir",
-        "LIB",
-        "SOLDR_PEP517_PROFILE",
-        "SOLDR_PEP517_PROJECT_ID",
-        PEP517_LINKER_POLICY_ENV,
+    use crate::core::EnvKey;
+    for key in [
+        EnvKey::CargoBuildTarget,
+        EnvKey::CargoEncodedRustflags,
+        EnvKey::Rustflags,
+        EnvKey::Path,
+        EnvKey::Cc,
+        EnvKey::Cxx,
+        EnvKey::Ar,
+        EnvKey::Cmake,
+        EnvKey::Sdkroot,
+        EnvKey::MacosxDeploymentTarget,
+        EnvKey::VcToolsInstallDir,
+        EnvKey::WindowsSdkDir,
+        EnvKey::Lib,
+        EnvKey::SoldrPep517Profile,
+        EnvKey::SoldrPep517ProjectId,
+        EnvKey::SoldrPep517Linker,
     ] {
         hash_field(
             &mut hasher,
-            name.as_bytes(),
-            std::env::var_os(name)
+            key.name().as_bytes(),
+            key.get_os()
                 .as_deref()
                 .unwrap_or_else(|| OsStr::new(""))
                 .to_string_lossy()

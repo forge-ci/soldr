@@ -160,7 +160,7 @@ def _run(
     return run_captured(
         cmd,
         cwd=str(cwd) if cwd else None,
-        env=env,
+        env=_env.child_env(env),
         check=False,
         text=True,
         capture_stdout=True,
@@ -281,7 +281,7 @@ def _sample(
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (source_root, env.get("PYTHONPATH")) if part
         )
-    result = _run(install_args, cwd=project, env=env)
+    result = _run(install_args, cwd=project, env=_env.child_env(env))
     elapsed = time.perf_counter() - started
     log_path = output_dir / "logs" / f"{scenario}-r{repetition}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)

@@ -519,7 +519,7 @@ mod tests {
         let error = command_output_with_timeout_duration(
             Command::new("sh")
                 .args(["-c", "sleep 60 & echo $! > \"$DESCENDANT_PID\"; wait"])
-                .env("DESCENDANT_PID", &pid_file),
+                .env_key(crate::core::EnvKey::DescendantPid, &pid_file),
             "probe with descendant",
             Duration::from_secs(1),
         )
@@ -625,7 +625,7 @@ mod tests {
     fn a_command_that_keeps_producing_output_outlives_the_budget() {
         let budget = generic_chatty_inactivity_budget();
         let budget_secs = budget.as_secs().to_string();
-        let _guard = EnvGuard::set(COMMAND_OUTPUT_TIMEOUT_ENV_VAR, &budget_secs);
+        let _guard = EnvGuard::timeout(&budget_secs);
         let chunks = usize::try_from(budget.as_secs() + 2).expect("short test budget");
         let mut command = chatty_command(chunks, 1);
         let started = Instant::now();
@@ -647,7 +647,7 @@ mod tests {
     /// The other half: silence still expires, and the message says so.
     #[test]
     fn a_silent_command_still_expires_and_names_the_silence() {
-        let _guard = EnvGuard::set(COMMAND_OUTPUT_TIMEOUT_ENV_VAR, "1");
+        let _guard = EnvGuard::timeout("1");
         let mut command = if host_is_windows() {
             let mut c = Command::new("cmd");
             c.arg("/C").arg(windows_sleep(30));
@@ -670,32 +670,22 @@ mod tests {
     /// Scoped env mutation for the two tests above. They are the only users,
     /// and both set the same variable, so one barrier covers it.
     struct EnvGuard {
-        key: &'static str,
-        previous: Option<String>,
+        _value: crate::test_util::ScopedEnv,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        fn timeout(value: &str) -> Self {
             static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let lock = LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
             Self {
-                key,
-                previous,
+                _value: crate::test_util::ScopedEnv::set(
+                    EnvKey::SoldrCommandOutputTimeoutSecs,
+                    value,
+                ),
                 _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
             }
         }
     }

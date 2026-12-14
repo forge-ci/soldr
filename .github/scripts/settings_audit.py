@@ -20,13 +20,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -151,17 +154,15 @@ def render(findings: list[Finding]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--repo", default=os.environ.get("GITHUB_REPOSITORY", "zackees/soldr")
+        "--repo", default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
     )
     args = parser.parse_args(argv)
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
-    token = os.environ.get("SOLDR_SETTINGS_AUDIT_TOKEN") or os.environ.get(
-        "GH_TOKEN", ""
-    )
+    token = _env.get(EnvKey.SOLDR_SETTINGS_AUDIT_TOKEN) or _env.get(EnvKey.GH_TOKEN, "")
     findings = audit(args.repo, baseline, http_fetch(token))
     report = render(findings)
     print(report)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"### Repository settings audit\n\n```\n{report}\n```\n")

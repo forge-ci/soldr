@@ -13,13 +13,17 @@
 //! - the JSON source changes
 //! - this build script itself changes
 
+#[allow(dead_code)] // Shared registry, only build inputs are used here.
+#[path = "../soldr-platform/src/bootstrap_env.rs"]
+mod bootstrap_env;
+use bootstrap_env::EnvKey;
+
 use std::io::Write;
 use std::path::PathBuf;
 
 fn main() {
-    let manifest_dir =
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let manifest_dir = PathBuf::from(EnvKey::CargoManifestDir.var().expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(EnvKey::OutDir.var().expect("OUT_DIR"));
 
     let src = manifest_dir.join("embed").join("manifest.json");
     let dst = out_dir.join("manifest.json.zst");

@@ -114,7 +114,7 @@ pub(crate) fn run_rustfmt(args: &[String], cache_enabled: bool) -> Result<i32, S
 
     let rustfmt = resolve_dylint_scoped_binary("rustfmt")?;
     let cache_root = if let Some(path) =
-        crate::binaries::non_empty_env_path(crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR)
+        crate::binaries::non_empty_env_path(crate::core::EnvKey::ZccacheCacheDir)
     {
         crate::zccache::normalize_path_for_compare(&path)?
     } else {

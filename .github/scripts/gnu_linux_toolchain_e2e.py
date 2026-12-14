@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import platform
 import re
 import subprocess
@@ -24,6 +23,8 @@ from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -73,7 +74,7 @@ def fresh_checkout_env(
     source: Mapping[str, str] | None = None,
 ) -> MappingProxyType[str, str]:
     """Drop setup-soldr state before exercising the checkout-built binary."""
-    env = dict(os.environ if source is None else source)
+    env = _env.child_env(source)
     for name in OUTER_SOLDR_ENV:
         env.pop(name, None)
     return MappingProxyType(env)
@@ -86,7 +87,7 @@ def run(
         args,
         check=False,
         cwd=cwd,
-        env=env,
+        env=_env.child_env(env),
         text=True,
         capture_stdout=True,
         stderr=subprocess.STDOUT,
@@ -104,7 +105,7 @@ def stop_soldr_broker(soldr: str, env: Mapping[str, str]) -> None:
     try:
         subprocess.run(
             [soldr, "broker", "stop"],
-            env=env,
+            env=_env.child_env(env),
             timeout=20,
             check=False,
         )
@@ -131,7 +132,9 @@ def stop_soldr_root(soldr: str, env: Mapping[str, str]) -> None:
     """
     for verb in (["daemon", "stop"], ["broker", "stop"]):
         try:
-            subprocess.run([soldr, *verb], env=env, timeout=30, check=False)
+            subprocess.run(
+                [soldr, *verb], env=_env.child_env(env), timeout=30, check=False
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(
                 f"warning: best-effort isolated `{' '.join(verb)}` failed: {exc}",
@@ -166,7 +169,9 @@ def require_no_zig(text: str, context: str) -> None:
 
 
 def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
-    payload = json.loads(run([soldr, "env", "--target", target, "--json"], env=env))
+    payload = json.loads(
+        run([soldr, "env", "--target", target, "--json"], env=_env.child_env(env))
+    )
     plan = payload["target_plan"]
     rendered = json.dumps(plan, sort_keys=True)
     require_no_zig(rendered, "GNU target plan")
@@ -196,7 +201,7 @@ def prepare(
         command.extend(["--save", str(save)])
     if restore is not None:
         command.extend(["--restore", str(restore)])
-    output = run(command, env=env)
+    output = run(command, env=_env.child_env(env))
     require_no_zig(output, "GNU preparation")
     # soldr#3081: the target-scoped pkg-config keys are hyphenated, which is
     # legal in GITHUB_ENV (and GitHub exports them fine) but falls outside
@@ -209,7 +214,7 @@ def prepare(
             "pkg-config cross probing was not enabled for the managed target"
         )
     managed = read_github_env(env_file)
-    prepared_env = dict(os.environ if env is None else env)
+    prepared_env = _env.child_env(env)
     prepared_env.update(managed)
     return PreparedEnvironment(MappingProxyType(prepared_env), managed)
 
@@ -244,7 +249,7 @@ def assert_managed_environment(  # noqa: C901
         ):
             raise RuntimeError(f"{key} is not a managed GNU {tool}: {value}")
         require_no_zig(str(value), key)
-        run([str(value), "--version"], env=env)
+        run([str(value), "--version"], env=_env.child_env(env))
     host_arch = (
         platform.machine()
         .lower()
@@ -397,7 +402,7 @@ def build_fixture(soldr: str, target: str, env: Mapping[str, str], work: Path) -
             "--manifest-path",
             str(fixture / "Cargo.toml"),
         ],
-        env=env,
+        env=_env.child_env(env),
         cwd=fixture,
     )
     require_no_zig(output, "mixed-language GNU build")
@@ -414,7 +419,7 @@ def verify_artifact(
     readelf = next(root.glob("bin/*-readelf"), None)
     if readelf is None:
         raise RuntimeError(f"managed readelf is missing under {root}")
-    header = run([str(readelf), "-h", str(binary)], env=env)
+    header = run([str(readelf), "-h", str(binary)], env=_env.child_env(env))
     if machine not in header:
         raise RuntimeError(f"unexpected ELF machine for {target}: {header}")
     run(
@@ -425,7 +430,7 @@ def verify_artifact(
             "2.17",
             str(binary),
         ],
-        env=env,
+        env=_env.child_env(env),
     )
 
 
@@ -454,7 +459,7 @@ def main() -> int:
                 soldr,
                 args.target,
                 work / "source-github.env",
-                env=checkout_env,
+                env=_env.child_env(checkout_env),
                 save=archive,
             )
             source_roots = assert_managed_environment(
@@ -471,7 +476,7 @@ def main() -> int:
                 soldr,
                 args.target,
                 work / "restored-github.env",
-                env=restored_env,
+                env=_env.child_env(restored_env),
                 restore=archive,
             )
             roots = assert_managed_environment(

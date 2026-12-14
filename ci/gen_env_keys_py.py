@@ -41,10 +41,12 @@ LINE_LENGTH = 88
 
 
 def member(name: str) -> str:
-    line = f'    {name} = "{name}"'
+    # Actions keeps hyphens in INPUT_* names. Preserve them in the value.
+    identifier = name.replace("-", "_")
+    line = f'    {identifier} = "{name}"'
     if len(line) <= LINE_LENGTH:
         return line
-    return f'    {name} = (\n        "{name}"\n    )'
+    return f'    {identifier} = (\n        "{name}"\n    )'
 
 
 def python_spellable(name: str) -> bool:
@@ -58,6 +60,8 @@ def render(registry: dict) -> str:
     names = sorted(
         key["name"] for key in registry["keys"] if python_spellable(key["name"])
     )
+    if len({name.replace("-", "_") for name in names}) != len(names):
+        raise ValueError("environment names collide as Python symbols")
     return HEADER + "\n".join(member(name) for name in names) + "\n"
 
 

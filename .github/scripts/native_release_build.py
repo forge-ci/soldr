@@ -15,7 +15,6 @@ runner as Windows, via soldr's blessed `soldr build` surface.
 from __future__ import annotations
 
 import argparse
-import os
 import shlex
 import subprocess
 import sys
@@ -38,7 +37,7 @@ def cargo_command(driver: Path, *args: str) -> list[str]:
 
 def run(command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None:
     print(f"release helper: $ {shlex.join(command)}", flush=True)
-    subprocess.run(command, check=True, env=None if env is None else dict(env))
+    subprocess.run(command, check=True, env=_env.child_env(env))
 
 
 def release_build_environment(
@@ -79,7 +78,7 @@ def release_build_environment(
 
 
 def build_binary(driver: Path, target: str) -> None:
-    env = release_build_environment(os.environ, target=target)
+    env = release_build_environment(_env.snapshot(), target=target)
     clean = cargo_command(
         driver, "clean", "-p", "soldr-cli", "--target", target, "--release"
     )
@@ -89,7 +88,7 @@ def build_binary(driver: Path, target: str) -> None:
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env=env,
+        env=_env.child_env(env),
     )
     run(
         cargo_command(
@@ -106,7 +105,7 @@ def build_binary(driver: Path, target: str) -> None:
             "--bin",
             "soldr",
         ),
-        env=env,
+        env=_env.child_env(env),
     )
     output = Path("target") / target / "release"
     if not (output / "soldr").is_file():
@@ -204,7 +203,7 @@ def build_matrix_binary(driver: Path, target: str) -> None:
             "--bin",
             "soldr",
         ],
-        env=env,
+        env=_env.child_env(env),
     )
 
     if target.endswith("-unknown-linux-gnu"):
@@ -247,7 +246,7 @@ def build_dev_binary(driver: Path, target: str) -> None:
     env["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
     run(
         [str(driver), *HOST_CI_DRIVER_BUILD, "--bin", "soldr", "--target", target],
-        env=env,
+        env=_env.child_env(env),
     )
     github_env = _env.get(EnvKey.GITHUB_ENV)
     if target.endswith("-unknown-linux-gnu") and github_env:

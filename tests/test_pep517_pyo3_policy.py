@@ -205,7 +205,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             self.backend._profile_args({"profile": "ci"}), ["--profile", "ci"]
         )
 
-    def test_maturin_child_reuses_configured_target_environment(self) -> None:
+    def test_maturin_child_copies_configured_target_environment(self) -> None:
         settings = {"profile": "release", "target": "linux-arm64"}
         environment = {
             "CARGO_TARGET_DIR": "/managed/target/linux-arm64/release",
@@ -221,7 +221,9 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                     editable=True,
                 )
         prep.assert_called_once_with(settings, editable=True)
-        self.assertIs(run_child.call_args.kwargs["env"], environment)
+        child = run_child.call_args.kwargs["env"]
+        self.assertEqual(child, environment)
+        self.assertIsNot(child, environment)
 
     def test_wheel_build_prints_default_cache_summary(self) -> None:
         calls = []
@@ -1070,21 +1072,23 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
         # so the child must complete successfully.
         code = "import time\nfor _ in range(8):\n    print('tick', flush=True)\n    time.sleep(0.2)\n"
         self.backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=self._child_env("0.75")
+            [sys.executable, "-u", "-c", code],
+            env=_env.child_env(self._child_env("0.75")),
         )
 
     def test_silent_child_is_killed(self) -> None:
         code = "import time\ntime.sleep(30)\n"
         with self.assertRaises(subprocess.TimeoutExpired):
             self.backend._run_pep517_streaming(
-                [sys.executable, "-u", "-c", code], env=self._child_env("0.75")
+                [sys.executable, "-u", "-c", code],
+                env=_env.child_env(self._child_env("0.75")),
             )
 
     def test_nonzero_exit_raises_called_process_error(self) -> None:
         with self.assertRaises(subprocess.CalledProcessError):
             self.backend._run_pep517_streaming(
                 [sys.executable, "-u", "-c", "raise SystemExit(3)"],
-                env=self._child_env("5"),
+                env=_env.child_env(self._child_env("5")),
             )
 
     def test_nonzero_exit_repeats_a_concise_diagnostic_summary(self) -> None:
@@ -1113,7 +1117,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
             with contextlib.redirect_stderr(stderr):
                 with self.assertRaises(subprocess.CalledProcessError):
                     self.backend._run_pep517_streaming(
-                        [sys.executable, "-u", "-c", code], env=env
+                        [sys.executable, "-u", "-c", code], env=_env.child_env(env)
                     )
 
             summary = stderr.getvalue().split("soldr: PEP 517 build failed", 1)[1]
@@ -1152,7 +1156,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
             with contextlib.redirect_stderr(stderr):
                 with self.assertRaises(subprocess.CalledProcessError):
                     self.backend._run_pep517_streaming(
-                        [sys.executable, "-u", "-c", code], env=env
+                        [sys.executable, "-u", "-c", code], env=_env.child_env(env)
                     )
 
             summary = stderr.getvalue().split("soldr: PEP 517 build failed", 1)[1]
@@ -1186,7 +1190,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
                     RuntimeError, "output relay failed"
                 ) as raised:
                     self.backend._run_pep517_streaming(
-                        [sys.executable, "-u", "-c", code], env=env
+                        [sys.executable, "-u", "-c", code], env=_env.child_env(env)
                     )
             self.assertLess(time.monotonic() - started, 3)
 
@@ -1215,7 +1219,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
             env["SOLDR_CACHE_DIR"] = root
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 self.backend._run_pep517_streaming(
-                    [sys.executable, "-u", "-c", code], env=env
+                    [sys.executable, "-u", "-c", code], env=_env.child_env(env)
                 )
             self.assertEqual(list(Path(root).rglob("*.log")), [])
 
@@ -1237,7 +1241,7 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
             "print('done', flush=True)\n"
         )
         self.backend._run_pep517_streaming(
-            [sys.executable, "-u", "-c", code], env=self._child_env("5")
+            [sys.executable, "-u", "-c", code], env=_env.child_env(self._child_env("5"))
         )
         emitted = json.loads(marker.read_text())
         self.assertEqual(emitted["CARGO_TERM_PROGRESS_WHEN"], "never")

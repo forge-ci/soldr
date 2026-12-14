@@ -314,7 +314,10 @@ mod tests {
             assert!(!crate::self_relocate::same_executable_image(&source, &path));
             path
         };
-        for edge in ["SOLDR_GLOBAL_DELEGATING", "SOLDR_TRAMPOLINING"] {
+        for edge in [
+            crate::core::EnvKey::SoldrGlobalDelegating,
+            crate::core::EnvKey::SoldrTrampolining,
+        ] {
             for tool in ["rustc", "clippy-driver"] {
                 let output = std::process::Command::new(&producer)
                     .args([
@@ -325,7 +328,7 @@ mod tests {
                     ])
                     .env_key(crate::core::EnvKey::SoldrRoleTestTarget, &source)
                     .env_key(crate::core::EnvKey::SoldrRoleTestTool, tool)
-                    .env(edge, "1")
+                    .env_key(edge, "1")
                     .output()
                     .unwrap();
                 assert!(

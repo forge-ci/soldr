@@ -391,9 +391,12 @@ pub fn maybe_freeze_worker_target(
             .var()
             .unwrap_or_else(|_| "0".to_owned()),
     );
-    for var in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
-        if let Ok(val) = std::env::var(var) {
-            codegen_env.insert(var.to_owned(), val);
+    for var in [
+        soldr_core::core::EnvKey::Rustflags,
+        soldr_core::core::EnvKey::CargoEncodedRustflags,
+    ] {
+        if let Ok(val) = var.var() {
+            codegen_env.insert(var.name().to_owned(), val);
         }
     }
     let key = SnapshotKey {

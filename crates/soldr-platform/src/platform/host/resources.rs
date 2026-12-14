@@ -24,11 +24,12 @@ const PROC_MEMINFO: &str = "/proc/meminfo";
 pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
 
 /// Optional memory ceiling for Soldr's admission estimates, in MiB.
-pub const MEMORY_BUDGET_MIB_ENV: &str = "SOLDR_MEMORY_BUDGET_MIB";
+pub const MEMORY_BUDGET_MIB_ENV: &str = crate::bootstrap_env::EnvKey::SoldrMemoryBudgetMib.name();
 
 /// Return the configured positive memory budget in bytes, if present.
 pub fn configured_memory_budget_bytes() -> Option<u64> {
-    let mib: u64 = std::env::var(MEMORY_BUDGET_MIB_ENV)
+    let mib: u64 = crate::bootstrap_env::EnvKey::SoldrMemoryBudgetMib
+        .var()
         .ok()?
         .trim()
         .parse()

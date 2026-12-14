@@ -9,6 +9,7 @@
 use super::*;
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
+use crate::core::EnvKey;
 use clap::Parser;
 
 #[test]
@@ -48,10 +49,10 @@ fn blaze_cli_args_preserve_forwarded_flags() {
 // tests set process-global variables, so an unguarded run races any test
 // that reads them.
 
-fn restore(name: &str, previous: Option<String>) {
+fn restore(name: EnvKey, previous: Option<String>) {
     match previous {
-        Some(v) => std::env::set_var(name, v),
-        None => std::env::remove_var(name),
+        Some(v) => name.set_var(v),
+        None => name.remove_var(),
     }
 }
 
@@ -62,13 +63,13 @@ fn restore(name: &str, previous: Option<String>) {
 #[test]
 fn jobs_flag_publishes_the_env_var_the_resolver_reads() {
     let _lock = ENV_LOCK.lock();
-    let name = soldr_core::core::jobs::SOLDR_JOBS_ENV_VAR;
-    let previous = std::env::var(name).ok();
-    std::env::remove_var(name);
+    let name = EnvKey::SoldrJobs;
+    let previous = name.var().ok();
+    name.remove_var();
 
     let cli = Cli::parse_from(["soldr", "--jobs", "3", "status"]);
     cli.export_global_env();
-    let published = std::env::var(name).ok();
+    let published = name.var().ok();
 
     restore(name, previous);
     assert_eq!(
@@ -84,16 +85,16 @@ fn jobs_flag_publishes_the_env_var_the_resolver_reads() {
 #[test]
 fn timestamp_lines_flag_publishes_the_env_var() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cargo_front_door::timestamp_tee::TIMESTAMP_LINES_ENV_VAR;
-    let previous = std::env::var(name).ok();
+    let name = EnvKey::SoldrTimestampLines;
+    let previous = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "--timestamp-lines", "status"]).export_global_env();
-    let bare = std::env::var(name).ok();
+    let bare = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "--no-timestamp-lines", "status"]).export_global_env();
-    let off = std::env::var(name).ok();
+    let off = name.var().ok();
 
     restore(name, previous);
     // The bare flag means "on" -- otherwise `--timestamp-lines` alone
@@ -128,12 +129,12 @@ fn published_timestamp_values_round_trip_through_the_resolver() {
 #[test]
 fn no_timestamp_lines_flag_leaves_the_env_var_alone() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cargo_front_door::timestamp_tee::TIMESTAMP_LINES_ENV_VAR;
-    let previous = std::env::var(name).ok();
-    std::env::set_var(name, "0");
+    let name = EnvKey::SoldrTimestampLines;
+    let previous = name.var().ok();
+    name.set_var("0");
 
     Cli::parse_from(["soldr", "status"]).export_global_env();
-    let after = std::env::var(name).ok();
+    let after = name.var().ok();
 
     restore(name, previous);
     assert_eq!(
@@ -148,16 +149,16 @@ fn no_timestamp_lines_flag_leaves_the_env_var_alone() {
 #[test]
 fn no_cache_states_flag_publishes_the_env_var() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cargo_front_door::cache_states::NO_CACHE_STATES_ENV_VAR;
-    let previous = std::env::var(name).ok();
+    let name = EnvKey::SoldrNoCacheStates;
+    let previous = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "--no-cache-states", "cargo", "build"]).export_global_env();
-    let set = std::env::var(name).ok();
+    let set = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "cargo", "build"]).export_global_env();
-    let unset = std::env::var(name).ok();
+    let unset = name.var().ok();
 
     restore(name, previous);
     assert_eq!(
@@ -213,13 +214,13 @@ fn the_two_timestamp_flags_conflict() {
 #[test]
 fn no_jobs_flag_leaves_the_env_var_alone() {
     let _lock = ENV_LOCK.lock();
-    let name = soldr_core::core::jobs::SOLDR_JOBS_ENV_VAR;
-    let previous = std::env::var(name).ok();
-    std::env::set_var(name, "9");
+    let name = EnvKey::SoldrJobs;
+    let previous = name.var().ok();
+    name.set_var("9");
 
     let cli = Cli::parse_from(["soldr", "status"]);
     cli.export_global_env();
-    let after = std::env::var(name).ok();
+    let after = name.var().ok();
 
     restore(name, previous);
     assert_eq!(
@@ -243,16 +244,16 @@ fn jobs_flag_is_accepted_after_the_subcommand() {
 #[test]
 fn porcelain_flag_publishes_the_env_var() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cargo_front_door::porcelain::PORCELAIN_ENV_VAR;
-    let previous = std::env::var(name).ok();
+    let name = EnvKey::SoldrPorcelain;
+    let previous = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "--porcelain", "status"]).export_global_env();
-    let on = std::env::var(name).ok();
+    let on = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "status"]).export_global_env();
-    let absent = std::env::var(name).ok();
+    let absent = name.var().ok();
 
     restore(name, previous);
     assert_eq!(on.as_deref(), Some("1"));
@@ -264,16 +265,16 @@ fn porcelain_flag_publishes_the_env_var() {
 #[test]
 fn debug_flag_publishes_the_env_var() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cargo_front_door::debug_trace::DEBUG_TRACE_ENV_VAR;
-    let previous = std::env::var(name).ok();
+    let name = EnvKey::SoldrDebugTrace;
+    let previous = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "--debug", "status"]).export_global_env();
-    let on = std::env::var(name).ok();
+    let on = name.var().ok();
 
-    std::env::remove_var(name);
+    name.remove_var();
     Cli::parse_from(["soldr", "status"]).export_global_env();
-    let absent = std::env::var(name).ok();
+    let absent = name.var().ok();
 
     restore(name, previous);
     assert_eq!(on.as_deref(), Some("1"));
@@ -316,8 +317,8 @@ fn debug_flag_must_precede_the_cargo_passthrough() {
 #[test]
 fn zccache_mode_flag_publishes_the_env_var_the_resolver_reads() {
     let _lock = ENV_LOCK.lock();
-    let name = soldr_core::core::materialization_mode::SOLDR_ZCCACHE_MODE_ENV_VAR;
-    let previous = std::env::var(name).ok();
+    let name = EnvKey::SoldrZccacheMode;
+    let previous = name.var().ok();
 
     let mut published = Vec::new();
     for (flag, canonical) in [
@@ -327,14 +328,14 @@ fn zccache_mode_flag_publishes_the_env_var_the_resolver_reads() {
         ("reflink", "REFLINK"),
         ("reflink-or-link-or-copy", "REFLINK_OR_LINK_OR_COPY"),
     ] {
-        std::env::remove_var(name);
+        name.remove_var();
         Cli::parse_from(["soldr", "--zccache-mode", flag, "status"]).export_global_env();
-        published.push((canonical, std::env::var(name).ok()));
+        published.push((canonical, name.var().ok()));
     }
 
-    std::env::set_var(name, "COPY");
+    name.set_var("COPY");
     Cli::parse_from(["soldr", "status"]).export_global_env();
-    let untouched = std::env::var(name).ok();
+    let untouched = name.var().ok();
 
     restore(name, previous);
     for (canonical, value) in published {
@@ -408,12 +409,12 @@ fn host_agent_commands_parse_without_external_fetch() {
 #[test]
 fn no_cache_flag_publishes_cache_disabled_env_var() {
     let _lock = ENV_LOCK.lock();
-    let name = crate::cache_lib::CACHE_ENABLED_ENV_VAR;
-    let previous = std::env::var(name).ok();
-    std::env::remove_var(name);
+    let name = EnvKey::SoldrCacheEnabled;
+    let previous = name.var().ok();
+    name.remove_var();
 
     Cli::parse_from(["soldr", "--no-cache", "status"]).export_global_env();
-    let published = std::env::var(name).ok();
+    let published = name.var().ok();
 
     restore(name, previous);
     assert_eq!(

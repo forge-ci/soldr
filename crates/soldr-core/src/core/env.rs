@@ -421,6 +421,158 @@ pub fn snapshot_vars_os() -> std::env::VarsOs {
     std::env::vars_os()
 }
 
+/// Legacy external-zccache binary variable retained for compatibility tests.
+/// The normal cache route uses Soldr IPC and the embedded service.
+pub const ZCCACHE_BINARY_ENV_VAR: &str = "SOLDR_ZCCACHE_BIN";
+
+/// Obsolete wrapper settings can only be scrubbed from child commands.
+/// Neither is a supported setting in the configuration registry.
+pub enum RetiredCacheKey {
+    Binary,
+    LocalDir,
+}
+
+impl RetiredCacheKey {
+    pub fn remove_from(self, command: &mut Command) {
+        command.env_remove(match self {
+            Self::Binary => ZCCACHE_BINARY_ENV_VAR,
+            Self::LocalDir => "SOLDR_ZCCACHE_LOCAL_DIR",
+        });
+    }
+}
+
+/// Seed the stale wrapper path for compatibility tests of cache cleanup.
+#[doc(hidden)]
+pub fn seed_stale_wrapper_for_test(command: &mut Command) {
+    command.env(ZCCACHE_BINARY_ENV_VAR, "/old/zccache");
+}
+
+/// A broker overlay name admitted by one of the two daemon policies.
+/// Retain the original casing for persisted labels and OS environment entries.
+pub struct DaemonEnvKey<'a>(&'a OsStr);
+
+impl<'a> DaemonEnvKey<'a> {
+    const HOME: &[EnvKey] = &[
+        EnvKey::Home,
+        EnvKey::Userprofile,
+        EnvKey::Appdata,
+        EnvKey::Localappdata,
+        EnvKey::XdgConfigHome,
+        EnvKey::XdgRuntimeDir,
+        EnvKey::Tmpdir,
+    ];
+    const CACHE: &[EnvKey] = &[
+        EnvKey::ZccacheInnerTrace,
+        EnvKey::ZccacheMaxParallelCompiles,
+        EnvKey::ZccacheStagingDir,
+        EnvKey::ZccacheCacheSizeBytes,
+        EnvKey::ZccacheCacheSizePercent,
+        EnvKey::ZccacheLockWatchdog,
+        EnvKey::ZccacheSharedDir,
+    ];
+
+    /// Only the caller's home identity may override the broker's user baseline.
+    pub fn home(name: &'a OsStr) -> Option<Self> {
+        Self::HOME
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(OsStr::new(key.name())))
+            .then_some(Self(name))
+    }
+
+    /// The broker carries home identity and the caller's Soldr namespace.
+    pub fn broker(name: &'a OsStr) -> Option<Self> {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("SOLDR_")
+        {
+            Some(Self(name))
+        } else {
+            Self::home(name)
+        }
+    }
+
+    /// Accept version-independent Soldr labels and the daemon's cache settings.
+    pub fn route(name: &'a OsStr) -> Option<Self> {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        (upper.starts_with("SOLDR_") || Self::CACHE.iter().any(|key| key.name() == upper))
+            .then_some(Self(name))
+    }
+
+    pub fn set_on(self, command: &mut Command, value: impl AsRef<OsStr>) {
+        command.env(self.0, value);
+    }
+}
+
+/// Start a tool with only the inherited search path. Explicit child
+/// settings can then be layered on without leaking other caller options.
+pub fn command_with_path_only(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env_key(EnvKey::Path, EnvKey::Path.get_os().unwrap_or_default());
+    command
+}
+
+/// Replay a prepared command's explicit changes, including removals.
+/// This does not modify arguments or the working directory.
+pub fn copy_command_env(source: &Command, destination: &mut Command) {
+    for (key, value) in source.get_envs() {
+        match value {
+            Some(value) => destination.env(key, value),
+            None => destination.env_remove(key),
+        };
+    }
+}
+
+/// Temporarily hide selected inherited entries during single-threaded setup.
+/// Preserve OS strings verbatim and restore them when the guard drops.
+#[derive(Default)]
+#[must_use]
+pub struct HiddenEnvironment(Vec<(OsString, OsString)>);
+
+impl HiddenEnvironment {
+    pub fn hide(keys: &[EnvKey], prefix: &str) -> Self {
+        let mut entries: Vec<_> = keys.iter().map(|key| OsString::from(key.name())).collect();
+        entries.extend(
+            snapshot_vars_os()
+                .map(|(key, _)| key)
+                .filter(|key| key.to_string_lossy().starts_with(prefix)),
+        );
+        entries.sort();
+        entries.dedup();
+        let mut guard = Self::default();
+        for key in entries {
+            if let Some(value) = std::env::var_os(&key) {
+                std::env::remove_var(&key);
+                guard.0.push((key, value));
+            }
+        }
+        guard
+    }
+}
+
+impl Drop for HiddenEnvironment {
+    fn drop(&mut self) {
+        for (key, value) in self.0.iter().rev() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+/// Remove matching entries inherited from this process, including non-Unicode
+/// names. Only observed keys can be forwarded to the command for removal.
+pub fn remove_inherited_where(
+    command: &mut Command,
+    mut predicate: impl FnMut(&OsStr, &OsStr) -> bool,
+) {
+    for (name, value) in snapshot_vars_os() {
+        if predicate(&name, &value) {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// [`snapshot_vars_os`] as UTF-8 pairs: like `std::env::vars()`, it panics
 /// on a non-Unicode name or value.
 #[must_use]

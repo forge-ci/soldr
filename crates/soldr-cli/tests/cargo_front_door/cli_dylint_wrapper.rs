@@ -141,11 +141,12 @@ fi
 }
 
 fn dylint_command(root: &Path) -> std::process::Command {
+    dylint_command_for_channel(root, "nightly-2026-05-26")
+}
+
+fn dylint_command_for_channel(root: &Path, nightly: &str) -> std::process::Command {
     let (cargo, rustc, _zccache, driver_root) = install_dylint_toolchain(root);
-    let channel = format!(
-        "nightly-2026-05-26-{}",
-        soldr_cli::pyo3_detect::host_triple()
-    );
+    let channel = format!("{nightly}-{}", soldr_cli::pyo3_detect::host_triple());
     let identity = format!("{channel}|1.89.0-nightly|0123456789abcdef0123456789abcdef01234567");
     let mut command = isolated_soldr_command();
     command
@@ -350,7 +351,7 @@ fn dylint_front_door_preserves_failing_nested_diagnostics_and_exit() {
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
     let output = dylint_command(&root)
         .args(["dylint", "--all"])
-        .env("DYLINT_TEST_FAIL", "1")
+        .env_key(soldr_cli::core::EnvKey::DylintTestFail, "1")
         .output()
         .expect("run failing soldr dylint");
 
@@ -451,7 +452,10 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
     }
     let root = unique_temp_dir("dylint-missing-prebuilt");
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
-    let mut command = dylint_command(&root);
+    // Exercise a missing driver for a published channel. An unpublished
+    // nightly triggers the separate clud pin check before this refusal.
+    let mut command =
+        dylint_command_for_channel(&root, soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY);
     fs::remove_dir_all(root.join("drivers")).expect("remove prebuilt driver fixture");
     // soldr#3163: with the prebuilt driver gone, soldr asks the toolchain
     // catalogue for one before refusing. Left enabled, this test downloaded

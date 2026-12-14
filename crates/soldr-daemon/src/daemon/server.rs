@@ -87,9 +87,9 @@ pub fn is_throwaway_soldr_path(path: &std::path::Path, temp_dir: &std::path::Pat
 }
 const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn positive_env_value<F>(name: &str, lookup: F) -> Option<usize>
+fn positive_env_value<F>(name: crate::core::EnvKey, lookup: F) -> Option<usize>
 where
-    F: FnOnce(&str) -> Option<String>,
+    F: FnOnce(crate::core::EnvKey) -> Option<String>,
 {
     lookup(name)?
         .trim()
@@ -108,8 +108,8 @@ fn windows_listener_pool_size() -> usize {
         .unwrap_or(4);
     windows_listener_pool_size_from(
         logical,
-        positive_env_value("SOLDR_WINDOWS_PIPE_LISTENER_POOL", |name| {
-            std::env::var(name).ok()
+        positive_env_value(crate::core::EnvKey::SoldrWindowsPipeListenerPool, |name| {
+            name.var().ok()
         }),
     )
 }

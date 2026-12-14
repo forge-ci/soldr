@@ -10,7 +10,7 @@
 //! script.
 
 use crate::common::*;
-use soldr_cli::core::CommandEnvExt as _;
+use soldr_cli::core::{CommandEnvExt as _, CommandTargetEnvExt as _};
 use soldr_cli::fetch::MANAGED_MATURIN_VERSION;
 use std::path::{Path, PathBuf};
 
@@ -430,7 +430,9 @@ fn soldr_wheel_release_prepares_the_host_target_against_glibc_2_17() {
         .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrRustcWrapper)
         .env_remove_key(soldr_cli::core::EnvKey::ZccacheDisable)
-        .env_remove("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER")
+        .env_remove_target(
+            &soldr_cli::core::EnvFamily::CargoTargetLinker.target("x86_64-unknown-linux-gnu"),
+        )
         .env_remove_key(soldr_cli::core::EnvKey::SoldrGnuLinuxSysroot)
         .output()
         .expect("failed to run soldr wheel");

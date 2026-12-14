@@ -26,18 +26,15 @@ impl InheritedProvenance {
     }
 
     fn restore_to(&self, command: &mut Command) {
-        for (name, value) in [
-            (crate::reentrancy_guard::IN_SOLDR_PID_ENV, &self.pid),
-            (crate::reentrancy_guard::IN_SOLDR_ROLE_ENV, &self.role),
+        use crate::core::{CommandEnvExt as _, EnvKey};
+        for (key, value) in [
+            (EnvKey::InSoldrPid, &self.pid),
+            (EnvKey::InSoldrRole, &self.role),
         ] {
             match value {
-                Some(value) => {
-                    command.env(name, value);
-                }
-                None => {
-                    command.env_remove(name);
-                }
-            }
+                Some(value) => command.env_key(key, value),
+                None => command.env_remove_key(key),
+            };
         }
     }
 }

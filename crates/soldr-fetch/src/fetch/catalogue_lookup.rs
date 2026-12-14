@@ -240,10 +240,10 @@ impl CatalogueConfig {
         if disabled_via_env() {
             return Self::Disabled;
         }
-        if let Some(url) = trimmed_env(TOOLCHAIN_CATALOGUE_URL_ENV_VAR) {
+        if let Some(url) = trimmed_env(crate::core::EnvKey::SoldrToolchainCatalogueUrl) {
             return Self::LegacyV1 { url };
         }
-        let v2_override = trimmed_env(TOOLCHAIN_CATALOGUE_V2_URL_ENV_VAR);
+        let v2_override = trimmed_env(crate::core::EnvKey::SoldrToolchainCatalogueV2Url);
         let origins = OriginPlan::from_env();
         Self::CanonicalV2 {
             origins: if v2_override.is_some() {
@@ -677,7 +677,7 @@ async fn fetch_v2_index_from(url: &str) -> Result<ManifestIndex, SoldrError> {
 /// summary or the stable JSON form.
 pub async fn run_toolchain_catalogue(json: bool) -> Result<i32, SoldrError> {
     let mut plan = OriginPlan::from_env();
-    let explicit_url = trimmed_env(TOOLCHAIN_CATALOGUE_URL_ENV_VAR);
+    let explicit_url = trimmed_env(crate::core::EnvKey::SoldrToolchainCatalogueUrl);
     if explicit_url.is_some() || disabled_via_env() {
         // An explicit endpoint, or the offline switch, never fetches the
         // redirect manifest.

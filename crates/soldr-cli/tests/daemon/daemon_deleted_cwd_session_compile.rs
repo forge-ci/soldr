@@ -238,8 +238,9 @@ fn issue_4763_fjall_metadata_store_open_returns_error_when_cwd_is_deleted() {
     ) {
         return;
     }
-    const CHILD_ENV: &str = "SOLDR_TEST_ISSUE_4763_DELETED_CWD_CHILD";
-    if std::env::var_os(CHILD_ENV).is_some() {
+    const CHILD_ENV: soldr_cli::core::EnvKey =
+        soldr_cli::core::EnvKey::SoldrTestIssue4763DeletedCwdChild;
+    if CHILD_ENV.get_os().is_some() {
         let base = common::unique_temp_dir("issue-4763-kv-child");
         let doomed = base.join("doomed-cwd");
         let kv_dir = base.join("kv");
@@ -264,7 +265,7 @@ fn issue_4763_fjall_metadata_store_open_returns_error_when_cwd_is_deleted() {
             "daemon_deleted_cwd_session_compile::issue_4763_fjall_metadata_store_open_returns_error_when_cwd_is_deleted",
             "--nocapture",
         ])
-        .env(CHILD_ENV, "1")
+        .env_key(CHILD_ENV, "1")
         .output()
         .expect("spawn isolated child test");
     assert!(

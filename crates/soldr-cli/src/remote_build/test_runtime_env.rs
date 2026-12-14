@@ -1,40 +1,41 @@
+use crate::core::{CommandEnvExt as _, EnvKey};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use crate::remote_build::snapshot;
 
-const PACKAGE_FIELDS: &[&str] = &[
-    "CARGO_PKG_AUTHORS",
-    "CARGO_PKG_DESCRIPTION",
-    "CARGO_PKG_HOMEPAGE",
-    "CARGO_PKG_LICENSE",
-    "CARGO_PKG_LICENSE_FILE",
-    "CARGO_PKG_NAME",
-    "CARGO_PKG_README",
-    "CARGO_PKG_REPOSITORY",
-    "CARGO_PKG_RUST_VERSION",
-    "CARGO_PKG_VERSION",
-    "CARGO_PKG_VERSION_MAJOR",
-    "CARGO_PKG_VERSION_MINOR",
-    "CARGO_PKG_VERSION_PATCH",
-    "CARGO_PKG_VERSION_PRE",
+const PACKAGE_FIELDS: &[EnvKey] = &[
+    EnvKey::CargoPkgAuthors,
+    EnvKey::CargoPkgDescription,
+    EnvKey::CargoPkgHomepage,
+    EnvKey::CargoPkgLicense,
+    EnvKey::CargoPkgLicenseFile,
+    EnvKey::CargoPkgName,
+    EnvKey::CargoPkgReadme,
+    EnvKey::CargoPkgRepository,
+    EnvKey::CargoPkgRustVersion,
+    EnvKey::CargoPkgVersion,
+    EnvKey::CargoPkgVersionMajor,
+    EnvKey::CargoPkgVersionMinor,
+    EnvKey::CargoPkgVersionPatch,
+    EnvKey::CargoPkgVersionPre,
 ];
-const MANIFEST_FIELDS: &[&str] = &["CARGO_MANIFEST_DIR", "CARGO_MANIFEST_PATH"];
+const MANIFEST_FIELDS: &[EnvKey] = &[EnvKey::CargoManifestDir, EnvKey::CargoManifestPath];
 
 pub(super) fn capture(root: &Path) -> BTreeMap<String, String> {
     let mut fields: BTreeMap<_, _> = PACKAGE_FIELDS
         .iter()
-        .filter_map(|&key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .filter_map(|&key| key.var().ok().map(|value| (key.name().to_owned(), value)))
         .collect();
     for &key in MANIFEST_FIELDS {
-        if let Ok(path) = std::env::var(key) {
+        if let Ok(path) = key.var() {
             let relative = Path::new(&path)
                 .canonicalize()
                 .ok()
                 .and_then(|path| path.strip_prefix(root).ok()?.to_str().map(str::to_owned));
             if let Some(relative) = relative {
-                fields.insert(key.to_owned(), relative);
+                fields.insert(key.name().to_owned(), relative);
             }
         }
     }
@@ -46,10 +47,13 @@ pub(super) fn apply(
     root: &Path,
     fields: BTreeMap<String, String>,
 ) -> io::Result<()> {
-    for (key, value) in fields {
-        if PACKAGE_FIELDS.contains(&key.as_str()) {
-            command.env(key, value);
-        } else if MANIFEST_FIELDS.contains(&key.as_str()) {
+    for (name, value) in fields {
+        let Some(key) = EnvKey::from_name(&name) else {
+            continue;
+        };
+        if PACKAGE_FIELDS.contains(&key) {
+            command.env_key(key, value);
+        } else if MANIFEST_FIELDS.contains(&key) {
             let path = if value.is_empty() {
                 root.to_owned()
             } else {
@@ -60,7 +64,7 @@ pub(super) fn apply(
                     "remote test manifest path escapes the checkout",
                 ));
             }
-            command.env(key, path);
+            command.env_key(key, path);
         }
     }
     Ok(())

@@ -1332,7 +1332,7 @@ def _dispatch_lifecycle(
         release(
             _resolve_runner_temp(args, env),
             success=(job_status == "success"),
-            env=env,
+            env=_env.child_env(env),
         )
         return True
     return False

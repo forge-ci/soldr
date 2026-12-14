@@ -31,14 +31,14 @@ use std::sync::{OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HOLD_LIMIT: Duration = Duration::from_secs(15);
-const HOLD_LIMIT_ENV: &str = "SOLDR_LOCK_HOLD_LIMIT_SECS";
 
 /// The critical-section budget for any single hold (and the report threshold
 /// for any single wait).
 pub fn hold_limit() -> Duration {
     static LIMIT: OnceLock<Duration> = OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var(HOLD_LIMIT_ENV)
+        crate::bootstrap_env::EnvKey::SoldrLockHoldLimitSecs
+            .var()
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|secs| *secs > 0)

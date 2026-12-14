@@ -52,7 +52,7 @@ def test_allowed_cargo_reenters_source_soldr_while_bare_cargo_fails_closed(
 
     allowed = run_captured(
         [environment["CARGO"], "metadata", "--no-deps"],
-        env=environment,
+        env=_env.child_env(environment),
         text=True,
         capture_output=True,
         check=False,
@@ -66,7 +66,7 @@ def test_allowed_cargo_reenters_source_soldr_while_bare_cargo_fails_closed(
 
     trapped = run_captured(
         ["cargo", "metadata"],
-        env=environment,
+        env=_env.child_env(environment),
         text=True,
         capture_output=True,
         check=False,
@@ -101,7 +101,7 @@ def test_nextest_runner_restores_cargo_after_cargo_overwrites_it(
 
     without_runtime_boundary = run_captured(
         [probe],
-        env=cargo_overwritten,
+        env=_env.child_env(cargo_overwritten),
         text=True,
         capture_output=True,
         check=False,
@@ -110,7 +110,7 @@ def test_nextest_runner_restores_cargo_after_cargo_overwrites_it(
 
     through_nextest_runner = run_captured(
         [paths.test_runner, probe],
-        env=cargo_overwritten,
+        env=_env.child_env(cargo_overwritten),
         text=True,
         capture_output=True,
         check=False,

@@ -207,7 +207,7 @@ def run(
         completed = run_captured(
             command,
             cwd=cwd,
-            env=env,
+            env=_env.child_env(env),
             text=True,
             capture_output=True,
             check=False,
@@ -254,7 +254,7 @@ def run(
 
 def installed_version(soldr: Path, *, env: Mapping[str, str], cwd: Path) -> str:
     output = run(
-        [str(soldr), "version", "--json"], env=env, cwd=cwd, timeout=120
+        [str(soldr), "version", "--json"], env=_env.child_env(env), cwd=cwd, timeout=120
     ).stdout
     try:
         payload = json.loads(output)
@@ -364,7 +364,7 @@ def install_published(
     command = published_install_command(venv, version)
     for attempt in range(1, INSTALL_ATTEMPTS + 1):
         try:
-            run(command, env=env, cwd=cwd, timeout=600)
+            run(command, env=_env.child_env(env), cwd=cwd, timeout=600)
             return
         except PublishedDylintSmokeError as error:
             message = str(error)
@@ -386,20 +386,27 @@ def smoke(*, version: str, repo_root: Path, venv: Path, state_root: Path) -> Non
 
     expected_channel = authoritative_channel(repo_root)
     env = isolated_environment(state_root)
-    run(["uv", "venv", "--clear", str(venv)], env=env, cwd=repo_root, timeout=300)
-    install_published(venv=venv, version=version, env=env, cwd=repo_root)
+    run(
+        ["uv", "venv", "--clear", str(venv)],
+        env=_env.child_env(env),
+        cwd=repo_root,
+        timeout=300,
+    )
+    install_published(
+        venv=venv, version=version, env=_env.child_env(env), cwd=repo_root
+    )
     soldr = published_console_script(venv)
     try:
         _exercise(
             soldr,
             version=version,
             expected_channel=expected_channel,
-            env=env,
+            env=_env.child_env(env),
             repo_root=repo_root,
             state_root=state_root,
         )
     finally:
-        stop_private_services(soldr, env=env, cwd=repo_root)
+        stop_private_services(soldr, env=_env.child_env(env), cwd=repo_root)
 
 
 def teardown_commands(soldr: Path) -> list[list[str]]:
@@ -423,7 +430,7 @@ def stop_private_services(soldr: Path, *, env: Mapping[str, str], cwd: Path) -> 
             completed = run_captured(
                 command,
                 cwd=cwd,
-                env=env,
+                env=_env.child_env(env),
                 text=True,
                 capture_output=True,
                 check=False,
@@ -451,14 +458,17 @@ def _exercise(
 ) -> None:
     """Version, prepare and probe checks against the installed binary."""
 
-    observed_version = installed_version(soldr, env=env, cwd=repo_root)
+    observed_version = installed_version(soldr, env=_env.child_env(env), cwd=repo_root)
     if observed_version != version:
         raise PublishedDylintSmokeError(
             f"published binary provenance mismatch: requested soldr=={version}, got {observed_version} at {soldr}"
         )
 
     prepared = run(
-        [str(soldr), "dylint", "prepare"], env=env, cwd=repo_root, timeout=900
+        [str(soldr), "dylint", "prepare"],
+        env=_env.child_env(env),
+        cwd=repo_root,
+        timeout=900,
     )
     prepared_output = prepared.stdout + prepared.stderr
     if expected_channel not in prepared_output:
@@ -468,7 +478,7 @@ def _exercise(
     manifest = minimal_probe_manifest(state_root)
     run(
         driver_probe_command(soldr, repo_root=repo_root, manifest=manifest),
-        env=env,
+        env=_env.child_env(env),
         cwd=repo_root,
         timeout=1500,
     )

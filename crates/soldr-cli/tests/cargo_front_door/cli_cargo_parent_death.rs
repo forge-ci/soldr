@@ -55,9 +55,12 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
-        .env("CARGO_LIFETIME_PID", &pid_file)
-        .env("CARGO_LIFETIME_DESCENDANT", &descendant_file)
-        .env("CARGO_LIFETIME_FORWARDED", &forwarded)
+        .env_key(soldr_cli::core::EnvKey::CargoLifetimePid, &pid_file)
+        .env_key(
+            soldr_cli::core::EnvKey::CargoLifetimeDescendant,
+            &descendant_file,
+        )
+        .env_key(soldr_cli::core::EnvKey::CargoLifetimeForwarded, &forwarded)
         .env_key(
             soldr_cli::core::EnvKey::SoldrDebugTrace,
             if debug { "1" } else { "0" },

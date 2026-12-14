@@ -136,11 +136,11 @@ fn stage_env_names_the_directory_the_ceiling_and_the_summary() {
     let admission = NextestAdmission::new(base.path(), fixture_admission());
     let env: std::collections::BTreeMap<_, _> = admission.stage_env().into_iter().collect();
     assert_eq!(
-        env[ADMISSION_DIR_ENV],
+        env[&ADMISSION_DIR_ENV],
         admission.dir().display().to_string()
     );
-    assert_eq!(env[CEILING_ENV], (4 * GIB).to_string());
-    assert!(env[SUMMARY_ENV].contains("effective=4 (measured)"));
+    assert_eq!(env[&CEILING_ENV], (4 * GIB).to_string());
+    assert!(env[&SUMMARY_ENV].contains("effective=4 (measured)"));
 }
 
 #[test]

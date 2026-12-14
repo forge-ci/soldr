@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 from conftest import load_script_module
 
+from soldr import _env
+
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "soldr" / "__init__.py"
 
 
@@ -89,7 +91,7 @@ def test_called_process_error_carries_output_and_stderr(backend, tmp_path, monke
     cmd = [sys.executable, str(script)]
 
     with pytest.raises(subprocess.CalledProcessError) as excinfo:
-        backend._run_pep517_streaming(cmd, env={})
+        backend._run_pep517_streaming(cmd, env=_env.child_env({}))
 
     err = excinfo.value
     assert err.returncode == 3
