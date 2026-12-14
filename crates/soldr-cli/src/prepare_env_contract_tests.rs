@@ -907,6 +907,9 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
         let mut prep = BlessedPrep {
             env: vec![
                 ("CMAKE_SYSROOT".into(), format!("/sdk/{target}")),
+                // No dedicated family: the scoped name resolves through
+                // `EnvFamily::LinuxBundleScoped` (the #4973 linux-batch break).
+                ("CMAKE_AR".into(), format!("/sdk/{target}/bin/ar")),
                 (
                     "PKG_CONFIG_LIBDIR".into(),
                     format!("/sdk/{target}/pkgconfig"),

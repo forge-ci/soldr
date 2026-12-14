@@ -76,6 +76,11 @@ pub enum EnvFamily {
     CargoTargetRunner,
     /// Cargo `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`.
     CargoTargetRustflags,
+    /// A Linux SDK bundle key scoped to one target in a Clippy batch:
+    /// `<registered key>_<underscored target>` (`CMAKE_AR_aarch64_unknown_linux_gnu`).
+    /// The prefix varies per member, so this family is built only through
+    /// [`EnvFamily::linux_bundle_scoped`] and is not listed in [`EnvFamily::ALL`].
+    LinuxBundleScoped,
 }
 
 impl EnvFamily {
@@ -139,6 +144,8 @@ impl EnvFamily {
             Self::CargoTargetLinker => ("CARGO_TARGET_", "_LINKER"),
             Self::CargoTargetRunner => ("CARGO_TARGET_", "_RUNNER"),
             Self::CargoTargetRustflags => ("CARGO_TARGET_", "_RUSTFLAGS"),
+            // The base key is the prefix; see `linux_bundle_scoped`.
+            Self::LinuxBundleScoped => ("", ""),
         }
     }
 
@@ -208,6 +215,39 @@ impl EnvFamily {
         })
     }
 
+    /// `base` scoped to one target for a Clippy batch: `<base>_<underscored
+    /// target>`. `None` unless `base` is a registered key that
+    /// [`is_linux_bundle_scoped_base`] scopes and `target` is a valid segment.
+    #[must_use]
+    pub fn linux_bundle_scoped(base: &str, target: &str) -> Option<TargetEnvKey> {
+        let segment = target.replace('-', "_");
+        let registered = EnvKey::from_name(base).is_some();
+        (registered && is_linux_bundle_scoped_base(base) && is_target_segment(&segment)).then(
+            || TargetEnvKey {
+                family: Self::LinuxBundleScoped,
+                name: format!("{base}_{segment}"),
+            },
+        )
+    }
+
+    /// Recognize a [`EnvFamily::LinuxBundleScoped`] name: the longest
+    /// registered, scoped base key followed by `_` and a target segment.
+    fn parse_linux_bundle_scoped(name: &str) -> Option<TargetEnvKey> {
+        EnvKey::ALL
+            .iter()
+            .map(|key| key.name())
+            .filter(|base| is_linux_bundle_scoped_base(base))
+            .filter_map(|base| {
+                let segment = name.strip_prefix(base)?.strip_prefix('_')?;
+                is_target_segment(segment).then_some(base)
+            })
+            .max_by_key(|base| base.len())
+            .map(|_| TargetEnvKey {
+                family: Self::LinuxBundleScoped,
+                name: name.to_owned(),
+            })
+    }
+
     /// Recognize a name of this family, returning its target segment.
     #[must_use]
     pub fn parse(self, name: &str) -> Option<&str> {
@@ -215,6 +255,16 @@ impl EnvFamily {
         let segment = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
         is_target_segment(segment).then_some(segment)
     }
+}
+
+/// Keys a Clippy batch scopes to one target so one target's Linux SDK bundle
+/// cannot leak into another target or a host build script.
+#[must_use]
+pub fn is_linux_bundle_scoped_base(name: &str) -> bool {
+    name == "PKG_CONFIG_LIBDIR"
+        || name.starts_with("CMAKE_")
+        || name.starts_with("SOLDR_GNU_LINUX_")
+        || name.starts_with("SOLDR_MUSL_LINUX_")
 }
 
 /// Cargo's `CARGO_TARGET_<TRIPLE>_*` segment: uppercase, `-` and `.` to `_`.
@@ -377,11 +427,14 @@ impl EnvName {
         if let Some(key) = EnvKey::from_name(name) {
             return Some(Self::Key(key));
         }
-        EnvFamily::ALL.iter().find_map(|family| {
-            family
-                .parse(name)
-                .map(|segment| Self::Target(family.with_segment(segment)))
-        })
+        EnvFamily::ALL
+            .iter()
+            .find_map(|family| {
+                family
+                    .parse(name)
+                    .map(|segment| Self::Target(family.with_segment(segment)))
+            })
+            .or_else(|| EnvFamily::parse_linux_bundle_scoped(name).map(Self::Target))
     }
 }
 
@@ -525,6 +578,37 @@ mod tests {
             matches!(&linker, EnvName::Target(key) if key.family() == EnvFamily::CargoTargetLinker)
         );
         assert_eq!(EnvName::parse("NOT_A_REGISTERED_NAME"), None);
+    }
+
+    #[test]
+    fn linux_bundle_scoped_names_parse_only_for_registered_bases() {
+        let scoped = EnvFamily::linux_bundle_scoped("CMAKE_AR", "aarch64-unknown-linux-gnu")
+            .expect("CMAKE_AR is registered and scoped");
+        assert_eq!(scoped.name(), "CMAKE_AR_aarch64_unknown_linux_gnu");
+        assert_eq!(
+            EnvName::parse("CMAKE_AR_aarch64_unknown_linux_gnu"),
+            Some(EnvName::Target(scoped))
+        );
+        let root = EnvName::parse("SOLDR_GNU_LINUX_TOOLCHAIN_ROOT_aarch64_unknown_linux_gnu")
+            .expect("registered SOLDR_GNU_LINUX_ base");
+        assert_eq!(
+            root.name(),
+            "SOLDR_GNU_LINUX_TOOLCHAIN_ROOT_aarch64_unknown_linux_gnu"
+        );
+        // An unregistered base, or a registered base the batch never scopes,
+        // stays outside the typed registry.
+        assert_eq!(
+            EnvName::parse("CMAKE_NOT_A_KEY_aarch64_unknown_linux_gnu"),
+            None
+        );
+        assert_eq!(
+            EnvFamily::linux_bundle_scoped("SOLDR_CACHE_DIR", "x86_64-unknown-linux-gnu"),
+            None
+        );
+        assert_eq!(
+            EnvName::parse("SOLDR_CACHE_DIR_x86_64_unknown_linux_gnu"),
+            None
+        );
     }
 
     #[test]

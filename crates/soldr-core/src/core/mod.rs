@@ -73,7 +73,10 @@ pub use env::{
     snapshot_vars, snapshot_vars_os, CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError,
     EnvValue, EnvValueKind, EnvVisibility,
 };
-pub use env_family::{cargo_target_segment, CommandTargetEnvExt, EnvFamily, EnvName, TargetEnvKey};
+pub use env_family::{
+    cargo_target_segment, is_linux_bundle_scoped_base, CommandTargetEnvExt, EnvFamily, EnvName,
+    TargetEnvKey,
+};
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
