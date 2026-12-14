@@ -119,26 +119,6 @@ pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
     command
 }
 
-/// Run a repo command with the caller's stdio (the non-porcelain path).
-pub(crate) fn run_extra_inherited(extra: &ExtraCommand) -> Result<i32, SoldrError> {
-    let mut command = extra_command(extra);
-    // The child inherits our stdio and explains its own failure.
-    crate::exit_guard::mark_spoke();
-    let status = spawn_guarded(&mut command)
-        .and_then(|mut child| {
-            crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
-        })
-        .map_err(|error| start_error(extra, &error))?;
-    Ok(status.code().unwrap_or(1))
-}
-
-fn start_error(extra: &ExtraCommand, error: &std::io::Error) -> SoldrError {
-    SoldrError::Other(format!(
-        "lint: failed to run step `{}`: {error}",
-        extra.label
-    ))
-}
-
 /// Run a whole plan under porcelain: one log, one summary line. Stops at the
 /// first failing step, whose output is printed in full. Consecutive read-only
 /// compile lints (`clippy` / `dylint`) run concurrently with bounded
@@ -253,23 +233,32 @@ fn run_porcelain_single_step(
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
     let mark = sink.mark;
-    command
-        .stdin(Stdio::null())
-        .stdout(sink.stdout)
-        .stderr(sink.stderr);
-    crate::exit_guard::mark_spoke();
+    command.stdin(Stdio::null());
     let started = Instant::now();
-    let status = spawn_guarded(&mut command)
-        .and_then(|mut child| {
-            crate::platform::wait::wait_for(&mut child, crate::platform::wait::WHOLE_COMMAND)
-        })
-        .map_err(|error| {
-            SoldrError::Other(format!(
-                "lint: failed to run step `{}`: {error}",
-                step.label()
-            ))
-        })?;
-    let exit_code = status.code().unwrap_or(1);
+    let exit_code = match step {
+        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
+            crate::lint_extra::run(extra, command, Some(sink.stderr))?
+        }
+        PlannedStep::Cargo { .. } => {
+            command.stdout(sink.stdout).stderr(sink.stderr);
+            crate::exit_guard::mark_spoke();
+            spawn_guarded(&mut command)
+                .and_then(|mut child| {
+                    crate::platform::wait::wait_for(
+                        &mut child,
+                        crate::platform::wait::WHOLE_COMMAND,
+                    )
+                })
+                .map_err(|error| {
+                    SoldrError::Other(format!(
+                        "lint: failed to run step `{}`: {error}",
+                        step.label()
+                    ))
+                })?
+                .code()
+                .unwrap_or(1)
+        }
+    };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok((exit_code, duration_ms, mark))
 }
@@ -411,7 +400,9 @@ pub(crate) async fn run_planned_steps(
             PlannedStep::Cargo { args, .. } => {
                 run_cargo_step(args, cache_enabled, trust_inherited_soldr_env).await?
             }
-            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => run_extra_inherited(extra)?,
+            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
+                crate::lint_extra::run(extra, extra_command(extra), None)?
+            }
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         record_step_evidence(&mut evidence, step, host_triple, code, duration_ms);
