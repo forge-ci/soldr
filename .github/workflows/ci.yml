@@ -111,7 +111,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      runs-on: ${{ steps.priority.outputs.runs-on || steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
       lease-eligible: ${{ steps.policy.outputs.lease-eligible || 'false' }}
       lease-fallback: ${{ steps.policy.outputs.lease-fallback || '"ubuntu-24.04"' }}
       pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
@@ -136,6 +136,14 @@ jobs:
           FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
           FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
         run: python3 .github/scripts/forge_route.py
+      - name: Select the merge-queue priority lane
+        id: priority
+        if: steps.policy.outputs.eligible == 'true'
+        uses: forge-ci/ci.yml/actions/pool-select@53d9879869d6d02e5fd7f921c40a5f9c1cda747d
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: merge-queue
+          fallback: ${{ steps.policy.outputs.runs-on }}
 
   # GEN-022 / forge-ci/ci.yml#409: a queue ref carries the base commit
   # (gh-readonly-queue/main/pr-<N>-<sha>), so the concurrency group above never
@@ -327,7 +335,7 @@ jobs:
         id: lint
         if: ${{ needs.route.outputs.lease-eligible == 'true' }}
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        uses: forge-ci/ci.yml/actions/pool-select@53d9879869d6d02e5fd7f921c40a5f9c1cda747d
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
           source: lease
@@ -335,7 +343,7 @@ jobs:
           lease-job: lint
           # Forge-ci first (#4654): a declined lease falls back to the Dell
           # pool when eligible, and hosted otherwise (owned by forge_route.py).
-          fallback: ${{ needs.route.outputs.lease-fallback }}
+          fallback: ${{ needs.route.outputs.runs-on }}
 
   lint:
     name: Lint
