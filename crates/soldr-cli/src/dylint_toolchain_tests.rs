@@ -833,7 +833,7 @@ fn driver_diagnostic_names_the_provenance_and_the_missing_asset() {
         "the diagnostic must name the tier that chose the channel: {message}"
     );
     assert!(
-        message.contains("dylint-driver 6.2.0-nightly-2026-01-18"),
+        message.contains("dylint-driver 6.6.0-nightly-2026-01-18"),
         "{message}"
     );
     assert!(message.contains("/soldr/dylint/drivers/"), "{message}");
@@ -867,13 +867,13 @@ fn the_driver_build_opt_in_is_off_by_default_and_warns_when_set() {
     let plan = sample_plan().with_provenance(ChannelProvenance::LintLibraries);
     let warning = driver_source_build_warning(
         &plan,
-        "6.2.0",
+        "6.6.0",
         &SoldrError::Other("catalogue has no asset row".into()),
     );
     assert!(warning.contains("WARNING"), "{warning}");
     assert!(warning.contains("nightly-2026-01-18"), "{warning}");
     assert!(
-        warning.contains("dylint-driver 6.2.0-nightly-2026-01-18"),
+        warning.contains("dylint-driver 6.6.0-nightly-2026-01-18"),
         "{warning}"
     );
     assert!(
@@ -1021,7 +1021,7 @@ fn stable_or_undated_rustup_toolchain_never_overrides_library_nightly_pin() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _retained = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
     let _configured = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredToolchain);
-    let workspace = library_workspace("nightly-2026-08-15");
+    let workspace = library_workspace("nightly-2026-11-13");
 
     for ambient in [
         "1.98.1",
@@ -1036,7 +1036,7 @@ fn stable_or_undated_rustup_toolchain_never_overrides_library_nightly_pin() {
             .expect("library nightly pin must win over non-dated RUSTUP_TOOLCHAIN");
         assert_eq!(
             requested.channel.as_deref(),
-            Some("nightly-2026-08-15"),
+            Some("nightly-2026-11-13"),
             "ambient RUSTUP_TOOLCHAIN={ambient} must not displace library pin"
         );
         assert_eq!(requested.provenance, ChannelProvenance::LintLibraries);
@@ -1092,7 +1092,7 @@ fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _toolchain = EnvVarGuard::set(
         crate::core::EnvKey::SoldrDylintToolchain,
-        "nightly-2026-08-15",
+        "nightly-2026-11-13",
     );
     let _prepared = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintPreparedIdentity);
 
@@ -1104,11 +1104,11 @@ fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
     // the nested scope active.
     let _prepared = EnvVarGuard::set(
         crate::core::EnvKey::SoldrDylintPreparedIdentity,
-        format!("nightly-2026-08-15|1.94.0-nightly|{COMMIT}"),
+        format!("nightly-2026-11-13|1.94.0-nightly|{COMMIT}"),
     );
     assert_eq!(
         active_scope_channel().as_deref(),
-        Some("nightly-2026-08-15")
+        Some("nightly-2026-11-13")
     );
 }
 
@@ -1218,7 +1218,7 @@ fn required_components_ready_and_prepared_marker_reject_poisoned_rustc_dev_manif
 #[test]
 fn ensure_dylint_components_repairs_poisoned_manifest_and_fails_fast_on_readonly_lower() {
     let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("rustup home tempdir");
-    let channel = "nightly-2026-08-15";
+    let channel = "nightly-2026-11-13";
     let host = "x86_64-unknown-linux-gnu";
     let toolchain_dir = rustup_home
         .path()
@@ -1329,7 +1329,7 @@ fn missing_map() -> Result<Vec<u8>, SoldrError> {
 #[test]
 fn declared_nightly_tolerates_missing_version_map_when_installed() {
     let plan = plan_for_declared_nightly(
-        "nightly-2026-08-15",
+        "nightly-2026-11-13",
         missing_map(),
         |channel| {
             Ok(Some(DylintToolchainPlan::identity(
@@ -1341,13 +1341,13 @@ fn declared_nightly_tolerates_missing_version_map_when_installed() {
         None::<InstallFn>,
     )
     .expect("an installed declared nightly must not need the version map");
-    assert_eq!(plan.channel, "nightly-2026-08-15");
+    assert_eq!(plan.channel, "nightly-2026-11-13");
 }
 
 #[test]
 fn declared_nightly_installs_when_map_missing_and_not_installed() {
     let plan = plan_for_declared_nightly(
-        "nightly-2026-08-15",
+        "nightly-2026-11-13",
         missing_map(),
         |_| Ok(None),
         Some(|channel: &str| {
@@ -1359,13 +1359,13 @@ fn declared_nightly_installs_when_map_missing_and_not_installed() {
         }),
     )
     .expect("install fallback");
-    assert_eq!(plan.channel, "nightly-2026-08-15");
+    assert_eq!(plan.channel, "nightly-2026-11-13");
 }
 
 #[test]
 fn declared_nightly_reports_map_error_when_no_fallback_applies() {
     let error = plan_for_declared_nightly(
-        "nightly-2026-08-15",
+        "nightly-2026-11-13",
         missing_map(),
         |_| Ok(None),
         None::<InstallFn>,

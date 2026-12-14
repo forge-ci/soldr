@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-TOOLCHAIN = "nightly-2026-08-15"
+TOOLCHAIN = "1.100.1"
 
 
 def cargo_command(driver: Path, *args: str) -> list[str]:

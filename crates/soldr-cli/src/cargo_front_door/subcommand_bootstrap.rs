@@ -430,7 +430,7 @@ fn dylint_unavailable_error(component: &str, version: &str, error: &SoldrError) 
 }
 
 /// A PATH `cargo-dylint` of another release than the pin builds lint
-/// libraries its paired driver cannot load (6.0.3 against a 6.2.0 driver
+/// libraries its paired driver cannot load (6.0.3 against a 6.6.0 driver
 /// reports "Could not find `lib<lint>@<toolchain>.so` despite successful
 /// build"). Such a binary is skipped in favour of the managed pin.
 fn path_dylint_matches_pin(binary: &Path, pinned: &str) -> bool {

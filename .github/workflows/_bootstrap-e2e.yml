@@ -137,7 +137,7 @@ jobs:
         run: |
           cat > rust-toolchain.ci.toml <<'EOF'
           [toolchain]
-          channel = "nightly-2026-08-15"
+          channel = "1.100.1"
           profile = "minimal"
           targets = ["${{ inputs.target }}"]
           EOF

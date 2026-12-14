@@ -33,7 +33,7 @@ fn derives_tool_families() {
     );
     assert_eq!(tool_family("clang-shim"), None);
     assert_eq!(tool_family("rustup"), None);
-    assert_eq!(tool_family("dylint-link-6.2.0"), None);
+    assert_eq!(tool_family("dylint-link-6.6.0"), None);
     assert_eq!(tool_family("cargo-dylint-6.0.3"), None);
 }
 
@@ -82,7 +82,7 @@ fn reclaims_superseded_tool_revisions() {
     }
     std::fs::write(bin.join("llvm-21.1.4.lock"), b"").unwrap();
     std::fs::create_dir_all(bin.join("dylint-link-6.0.3")).unwrap();
-    std::fs::create_dir_all(bin.join("dylint-link-6.2.0")).unwrap();
+    std::fs::create_dir_all(bin.join("dylint-link-6.6.0")).unwrap();
     std::fs::create_dir_all(bin.join("dylint-link-6.3.0")).unwrap();
 
     let later = SystemTime::now() + 365 * DAY;

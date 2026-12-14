@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn stamped_lower_toolchain_is_warm_without_writing_marker() {
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let channel = "nightly-2026-08-15";
+        let channel = "nightly-2026-11-13";
         let target = "x86_64-pc-windows-msvc";
         let toolchain = stub_toolchain(home.path(), channel);
         fake_install(&toolchain, target);
@@ -601,7 +601,7 @@ mod tests {
         )));
 
         let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let channel = "nightly-2026-08-15";
+        let channel = "nightly-2026-11-13";
         let target = "x86_64-pc-windows-msvc";
         let toolchain = stub_toolchain(home.path(), channel);
         fake_install(&toolchain, target);

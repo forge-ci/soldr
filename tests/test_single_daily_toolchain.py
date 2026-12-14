@@ -1,23 +1,4 @@
-"""soldr builds, lints, tests and releases on one pinned dated nightly (soldr#4777).
-
-Owner policy (soldr#4772): soldr is an `app`, so every daily lane -- build,
-Clippy, Dylint, `ci-test`, release -- runs on the single dated nightly the lint
-library declares. Two compilers meant Clippy/Nextest and Dylint never shared a
-dependency `.rmeta`, a proc-macro, or a zccache entry.
-
-The nightly is still *declared*, never derived (soldr#2945):
-`dylints/soldr_dylints/rust-toolchain.toml` names it because only that channel
-has a published `dylint-driver`, and the root `rust-toolchain.toml` writes the
-same literal. This guard checks the two literals agree; it never computes one
-from the other.
-
-The MSRV stays a two-component train (soldr#3305): a dated nightly reports the
-`.0` release of its train, so `rust-version` must not name a patch release.
-
-Every hard-coded copy of the pin (workflow `toolchain:` inputs, release and
-wheel scripts, `pyproject.toml`) must equal the root pin, or that lane silently
-builds with a second compiler and the cache split comes back.
-"""
+"""Guard Soldr's stable build and release pins and the separate Dylint nightly (#4957)."""
 
 from __future__ import annotations
 
@@ -90,18 +71,10 @@ def script_pins() -> list[ScriptPin]:
     return found
 
 
-def test_root_pin_is_a_dated_nightly():
-    assert DATED_NIGHTLY.match(root_pin()), (
-        f"rust-toolchain.toml pins {root_pin()!r}; soldr#4777 runs every daily lane "
-        "on one dated nightly"
-    )
-
-
-def test_root_pin_equals_the_declared_lint_library_nightly():
-    assert root_pin() == lint_library_pin(), (
-        f"rust-toolchain.toml pins {root_pin()} but the lint library declares "
-        f"{lint_library_pin()}; two compilers split the dependency cache (soldr#4777)"
-    )
+def test_stable_and_lint_toolchains_have_published_forge_plugins():
+    assert root_pin() == "1.100.1"
+    assert lint_library_pin() == "nightly-2026-11-13"
+    assert DATED_NIGHTLY.fullmatch(lint_library_pin())
 
 
 def test_msrv_stays_a_two_component_train():

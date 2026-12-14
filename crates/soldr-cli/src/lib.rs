@@ -453,3 +453,5 @@ mod soldr_main;
 pub(crate) use soldr_main::*;
 /// The full soldr CLI entry point, called by the `src/main.rs` shim.
 pub use soldr_main::{is_fast_wrapper_entry, run};
+
+mod codegen;

@@ -565,6 +565,11 @@ soldr maturin build --release
   +-- not cached?      --> download pre-built binary (2s) --> run
 ```
 
+## Rust code generation
+
+Set `SOLDR_CODEGEN_BACKEND` to `auto`, `forge` or `llvm`. See the
+[compiler matrix and cache behavior](docs/CODEGEN.md).
+
 ## Linker speed (the other half of fast CI)
 
 soldr caches `rustc` invocations. It does **not** cache the linker step. If your build links many binaries (multiple `tests/*.rs` files, several `[[bin]]` targets, examples, benches), the dominant cost is often `ld`, and zccache will not help with that.

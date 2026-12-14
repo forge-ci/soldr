@@ -167,6 +167,9 @@ async fn prepare_child_cargo(
         crate::linker_shim::await_pending_fetch(&command, &paths).await?;
         profile.mark("llvm_fetch_wait");
     }
+    if build_like_cargo && !dylint.requested && dylint.plan.is_none() {
+        crate::codegen::configure(&mut command, &paths, &rustc, first_cargo_subcommand(&args).unwrap_or_default(), &args, cache_plan.uses_managed_zccache()).await?;
+    }
     let capture_cargo_artifacts = run_pre_spawn_checks(
         &mut command,
         &cache_plan,

@@ -258,7 +258,7 @@ jobs:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
           enable: true
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cross-targets: ${{ matrix.setup_target }}
           linker: platform-default
           cache: ${{ env.FORGE_COOK == 'on' }}
@@ -793,7 +793,7 @@ jobs:
         with:
           cook-delta: false
           enable: true
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           linker: platform-default
           cache: ${{ env.FORGE_COOK == 'on' }}
           build-cache: false
@@ -1556,7 +1556,7 @@ jobs:
         with:
           cook-delta: false
           enable: true
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cross-targets: ${{ matrix.target }}
           linker: platform-default
           cache: ${{ env.FORGE_COOK == 'on' }}
@@ -1574,7 +1574,7 @@ jobs:
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
           cook-delta: false
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cache: false
           build-cache: false
           target-cache: false

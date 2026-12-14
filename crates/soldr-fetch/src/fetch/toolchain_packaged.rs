@@ -636,17 +636,17 @@ mod tests {
         for triple in targets {
             let target = TargetTriple::from_triple(triple).unwrap();
             assert_eq!(
-                asset_name("cargo-dylint", "v6.2.0", &target),
-                Some(format!("cargo-dylint-6.2.0-{triple}.tar.gz"))
+                asset_name("cargo-dylint", "v6.6.0", &target),
+                Some(format!("cargo-dylint-6.6.0-{triple}.tar.gz"))
             );
             assert_eq!(
-                asset_name("dylint-link", "6.2.0", &target),
-                Some(format!("dylint-link-6.2.0-{triple}.tar.gz"))
+                asset_name("dylint-link", "6.6.0", &target),
+                Some(format!("dylint-link-6.6.0-{triple}.tar.gz"))
             );
             assert_eq!(
-                asset_name("dylint-driver", "6.2.0-nightly-2026-08-15", &target),
+                asset_name("dylint-driver", "6.6.0-nightly-2026-11-13", &target),
                 Some(format!(
-                    "dylint-driver-6.2.0-nightly-2026-08-15-{triple}.tar.gz"
+                    "dylint-driver-6.6.0-nightly-2026-11-13-{triple}.tar.gz"
                 ))
             );
         }
@@ -703,18 +703,18 @@ mod tests {
         let destination = install_extensionless_driver(
             &source,
             &root,
-            "nightly-2026-08-15",
-            "nightly-2026-08-15-x86_64-unknown-linux-gnu",
+            "nightly-2026-11-13",
+            "nightly-2026-11-13-x86_64-unknown-linux-gnu",
         )
         .unwrap();
         assert_eq!(
             destination,
-            root.join("nightly-2026-08-15").join("dylint-driver")
+            root.join("nightly-2026-11-13").join("dylint-driver")
         );
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
             let script = std::fs::read_to_string(&destination).unwrap();
             assert!(
-                script.contains("toolchains/nightly-2026-08-15-x86_64-unknown-linux-gnu/lib"),
+                script.contains("toolchains/nightly-2026-11-13-x86_64-unknown-linux-gnu/lib"),
                 "{script}"
             );
         }
@@ -792,17 +792,17 @@ mod tests {
     fn evict_cached_dylint_driver_removes_present_cache_and_reports_absent() {
         let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
-        let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-08-15");
+        let cached_dir = paths.bin.join("dylint-driver-6.6.0-nightly-2026-11-13");
 
         assert!(
-            !evict_cached_dylint_driver(&paths, "6.2.0", "nightly-2026-08-15").unwrap(),
+            !evict_cached_dylint_driver(&paths, "6.6.0", "nightly-2026-11-13").unwrap(),
             "absent cache dir must return Ok(false)"
         );
 
         std::fs::create_dir_all(&cached_dir).unwrap();
         std::fs::write(cached_dir.join("dylint-driver"), b"stale").unwrap();
         assert!(
-            evict_cached_dylint_driver(&paths, "v6.2.0", "nightly-2026-08-15").unwrap(),
+            evict_cached_dylint_driver(&paths, "v6.6.0", "nightly-2026-11-13").unwrap(),
             "eviction with bare channel must remove cached dir and return Ok(true)"
         );
         assert!(!cached_dir.exists());
@@ -812,8 +812,8 @@ mod tests {
         assert!(
             evict_cached_dylint_driver(
                 &paths,
-                "6.2.0",
-                "nightly-2026-08-15-x86_64-unknown-linux-gnu"
+                "6.6.0",
+                "nightly-2026-11-13-x86_64-unknown-linux-gnu"
             )
             .unwrap(),
             "eviction with host-qualified channel must remove cached dir and return Ok(true)"
@@ -822,8 +822,8 @@ mod tests {
         assert!(
             !evict_cached_dylint_driver(
                 &paths,
-                "6.2.0",
-                "nightly-2026-08-15-x86_64-unknown-linux-gnu"
+                "6.6.0",
+                "nightly-2026-11-13-x86_64-unknown-linux-gnu"
             )
             .unwrap(),
             "second eviction after removal must return Ok(false)"
