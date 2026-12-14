@@ -136,7 +136,6 @@ pub(crate) fn client_host_attestation() -> Vec<u8> {
 }
 
 /// A first progress frame later than this after accept is logged (soldr#4902).
-const SLOW_FIRST_PROGRESS: Duration = Duration::from_secs(1);
 
 fn route_progress_heartbeat_interval(progress_silence: Duration) -> Duration {
     (progress_silence / 3)
@@ -612,7 +611,7 @@ async fn handle_connection(
         },
     )
     .await?;
-    report_slow_first_progress(
+    crate::broker_bringup::report_slow_first_progress(
         &hello.service_name,
         accepted_at.elapsed(),
         &state.connections_open,
@@ -744,26 +743,6 @@ async fn handle_connection(
     // Portable fallback: no reconnect. The exact accepted stream that carried
     // Hello now carries SessionStart and the complete compile exchange.
     running_process::broker::session_relay::relay_session(stream, &negotiated.backend_pipe).await
-}
-
-fn report_slow_first_progress(
-    service_name: &str,
-    first_progress_after: Duration,
-    connections_open: &AtomicU64,
-) {
-    // soldr#4902: a client that waited seconds for its first progress frame
-    // was blocked before this point, on a starved runtime or an unscheduled
-    // broker. Name it in the broker log so the next report carries evidence.
-
-    if first_progress_after >= SLOW_FIRST_PROGRESS {
-        eprintln!(
-            "soldr broker: route {} waited {} ms from accept to its first progress frame \
-             (connections open: {}; soldr#4902)",
-            service_name,
-            first_progress_after.as_millis(),
-            connections_open.load(Ordering::Relaxed),
-        );
-    }
 }
 
 /// Latch the stop request and wake every loop parked on it (soldr#3158).
