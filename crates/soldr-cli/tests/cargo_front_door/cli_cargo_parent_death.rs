@@ -18,14 +18,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
-    let root = unique_temp_dir("cargo-parent-death");
-    let workspace = root.join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let pid_file = root.join("cargo.pid");
-    let descendant_file = root.join("descendant.pid");
-    let forwarded = root.join("forwarded");
-    let (cargo, rustc, _) = install_fake_toolchain(&root.join("tools.log"));
+fn install_signal_script(cargo: &std::path::Path, signal: TestSignal, ignore: bool) {
     // `wait` returns as soon as a trapped signal arrives, so the handler runs
     // immediately instead of after a foreground `sleep` finishes.
     let script = if signal == TestSignal::Kill {
@@ -40,7 +33,18 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
     } else {
         script
     };
-    write_fake_script(&cargo, &format!("#!/bin/sh\ncase \"$1\" in --version) echo 'cargo 1.0.0-test'; exit 0;; metadata) echo '{{}}'; exit 0;; esac\n{script}\n"));
+    write_fake_script(cargo, &format!("#!/bin/sh\ncase \"$1\" in --version) echo 'cargo 1.0.0-test'; exit 0;; metadata) echo '{{}}'; exit 0;; esac\n{script}\n"));
+}
+
+fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
+    let root = unique_temp_dir("cargo-parent-death");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let pid_file = root.join("cargo.pid");
+    let descendant_file = root.join("descendant.pid");
+    let forwarded = root.join("forwarded");
+    let (cargo, rustc, _) = install_fake_toolchain(&root.join("tools.log"));
+    install_signal_script(&cargo, signal, ignore);
     let mut command = isolated_soldr_command();
     command
         .args(["--no-cache", "cargo", "build"])

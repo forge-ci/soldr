@@ -13,6 +13,16 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+fn poison_compiler_path(root: &Path, tool: &str) -> PathBuf {
+    let poison = root.join("poison-path");
+    fs::create_dir_all(&poison).unwrap();
+    write_fake_script(
+        &poison.join(tool),
+        "#!/bin/sh\necho unexpected-PATH-compiler >&2\nexit 77\n",
+    );
+    poison
+}
+
 fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward: Option<&str>) {
     // Unix executable lookup can select a same-named shim from PATH. The
     // regression uses a failing sentinel instead of a recursive Soldr shim,
@@ -27,13 +37,8 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
     let fixture = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let cache = fixture.path().join("cache");
     let home = fixture.path().join("home");
-    let poison = fixture.path().join("poison-path");
     fs::create_dir_all(&home).unwrap();
-    fs::create_dir_all(&poison).unwrap();
-    write_fake_script(
-        &poison.join(tool),
-        "#!/bin/sh\necho unexpected-PATH-compiler >&2\nexit 77\n",
-    );
+    let poison = poison_compiler_path(fixture.path(), tool);
     let source = fixture.path().join("probe.rs");
     let artifact = fixture.path().join("libcompiler_identity_probe.rmeta");
     fs::write(&source, "pub fn value() -> u32 { 42 }\n").unwrap();
