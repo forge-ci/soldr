@@ -329,8 +329,12 @@ def test_owner_attestation_checks_the_exact_head(
     assert job["permissions"] == {"contents": "read"}
     checkout = job["steps"][0]["with"]
     assert checkout["ref"] == "${{ github.event.pull_request.head.sha }}"
-    script = REPO_ROOT / checkout["sparse-checkout"].lstrip("/")
+    sparse = [line.strip().lstrip("/") for line in checkout["sparse-checkout"].split()]
+    script = REPO_ROOT / sparse[0]
     assert verifier["run"] == f"python3 {script.relative_to(REPO_ROOT)}"
+    # The verifier imports soldr's env adapter, so the sparse checkout must
+    # ship it (tests/test_sparse_checkout_soldr_imports.py checks the closure).
+    assert {"src/soldr/_env.py", "src/soldr/_env_keys.py"} <= set(sparse)
 
     def git(*args: str) -> str:
         result = run_captured(

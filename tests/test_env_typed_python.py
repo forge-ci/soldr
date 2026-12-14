@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,14 +17,15 @@ import pytest
 
 from soldr import _env
 from soldr._env import EnvKey
+from soldr._process import run_captured
 
 REPO = Path(__file__).resolve().parents[1]
 
 
 def test_generated_module_matches_the_registry():
-    result = subprocess.run(
+    result = run_captured(
         [sys.executable, str(REPO / "ci" / "gen_env_keys_py.py"), "--check"],
-        capture_output=True,
+        capture_stderr=True,
         text=True,
         check=False,
     )

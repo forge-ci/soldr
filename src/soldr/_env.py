@@ -78,9 +78,17 @@ def delete(key: EnvKey) -> None:
     del os.environ[key.value]
 
 
-def snapshot() -> dict[str, str]:
-    """An immutable-by-convention copy of the whole process environment."""
-    return dict(os.environ)
+class EnvMap(dict[str, str]):
+    """A process environment: a mutable name -> value map, not a record.
+
+    Callers build child environments by editing a copy, so this stays a
+    ``dict``; the named type marks it as an environment map (PY-002).
+    """
+
+
+def snapshot() -> EnvMap:
+    """A mutable copy of the whole process environment (a fresh ``dict``)."""
+    return EnvMap(os.environ)
 
 
 def child_env(
@@ -88,10 +96,10 @@ def child_env(
     *,
     values: Mapping[EnvKey, str] | None = None,
     remove: Iterable[EnvKey] = (),
-) -> dict[str, str]:
+) -> EnvMap:
     """A child-process environment: ``base`` (default: this process's
     environment) with typed ``values`` set and typed ``remove`` keys dropped."""
-    env = dict(os.environ if base is None else base)
+    env = EnvMap(os.environ if base is None else base)
     for key, value in (values or {}).items():
         env[key.value] = value
     for key in remove:

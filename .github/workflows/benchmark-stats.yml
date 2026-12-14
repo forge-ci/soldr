@@ -66,7 +66,12 @@ jobs:
           # shallow depth of 1.
           fetch-depth: 250
           filter: blob:none
-          sparse-checkout: .github/scripts/perf_gate.py
+          sparse-checkout: |
+            .github/scripts/perf_gate.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Evaluate activity gate
