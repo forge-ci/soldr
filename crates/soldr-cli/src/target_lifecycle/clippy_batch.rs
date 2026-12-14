@@ -17,11 +17,7 @@ pub(crate) fn supports_clippy_batch_target(target: &str) -> bool {
 pub(crate) fn scope_linux_bundle_env(env: &mut [(String, String)], target: &str) {
     let suffix = target.replace('-', "_");
     for (key, _) in env {
-        if key == "PKG_CONFIG_LIBDIR"
-            || key.starts_with("CMAKE_")
-            || key.starts_with("SOLDR_GNU_LINUX_")
-            || key.starts_with("SOLDR_MUSL_LINUX_")
-        {
+        if crate::core::is_linux_bundle_scoped_base(key) {
             // cmake-rs gets its compiler and sysroot flags from the scoped
             // CC/CXX/CFLAGS/CXXFLAGS entries. Keep the bundle metadata scoped
             // as well so it cannot affect another target or a host build script.
