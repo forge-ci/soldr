@@ -8,7 +8,8 @@ it. The downstream Perf Matrix has different fixtures and cache objectives.
 
 Use a quiet worker with the pinned nightly, a fixed installed Soldr, Git,
 GNU sed, uv, and enough scratch space for a second target tree. Run from
-the repository root. Choose a **new** path outside the checkout.
+the repository root. In the examples below, repo is that root and sha is the
+source revision being evaluated. Choose a **new** path outside the checkout.
 
 ```bash
 bash perf/cli-partition/baseline.sh /tmp/soldr-baseline-4961 15c597c9c1d88fb9e890580e1058523a8fac5458
@@ -32,8 +33,8 @@ compilation is off throughout so each dirty compilation unit is fully rebuilt.
    time. Each edit has distinct content. Check the rebuilt package list
    for each scenario. The source states accumulate across iterations.
 4. Repeat the workspace clean and CLI build twice with normal managed caching.
-   Inspect the measured HIT and MISS totals. The first managed run may
-   already have hits from earlier sessions. Cargo-fresh dependencies and
+   Inspect the measured HIT and MISS totals. The two managed runs share a private cache. The first can reuse objects
+   built earlier in that same invocation. Cargo-fresh dependencies and
    Soldr cache hits are distinct.
 
 To measure another workload, run the driver from the disposable archive.
@@ -123,8 +124,8 @@ bash perf/cli-partition/bosn.sh /tmp/soldr-isolated-4961 15c597c9c
 ```
 
 The task requires a previously absent Soldr root and target, disables
-cook auto-hydration, and rejects a cold run unless Soldr records misses
-and zero hits. It moves the first target aside, builds at the same empty
+cook auto-hydration, and rejects a cold run unless the archived journal agrees with the summary
+and every hit follows a miss for the same context key. It moves the first target aside, builds at the same empty
 target path with the same private cache and requires a replay hit. Both
 runs reject Cargo-fresh artifacts and outputs outside that path. See
 `partition-results/*/{cold,replay}/sample.json` in the archive. The

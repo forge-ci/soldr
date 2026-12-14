@@ -85,3 +85,17 @@ def test_reject_hidden_reuse(tmp_path):
         module.verify_rebuild(events, tmp_path / "other")
     with pytest.raises(ValueError, match="fresh"):
         module.verify_rebuild(json.dumps({**event, "fresh": True}), tmp_path)
+
+
+def test_cold_cache_only_allows_reuse_inside_this_build(tmp_path):
+    module = load_script_module(Path(__file__).parents[1] / "ci" / "cli_partition.py")
+    log = tmp_path / "compile_journal.jsonl"
+    miss = json.dumps({"outcome": "miss", "context_key": "a"})
+    hit = json.dumps({"outcome": "hit", "context_key": "a"})
+    log.write_text(f"{hit}\n{miss}\n")
+    with pytest.raises(ValueError, match="unexplained"):
+        module.verify_cold_journal(tmp_path, 1, 1)
+    log.write_text(f"{miss}\n{hit}\n")
+    module.verify_cold_journal(tmp_path, 1, 1)
+    with pytest.raises(ValueError, match="summary"):
+        module.verify_cold_journal(tmp_path, 0, 1)

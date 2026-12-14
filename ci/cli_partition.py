@@ -109,6 +109,29 @@ def verify_rebuild(log: str, target: Path) -> int:
     return count
 
 
+def verify_cold_journal(history: Path, hits: int | None, misses: int | None) -> None:
+    """Native objects can hit on their second compilation within a cold build."""
+    journals = list(history.rglob("compile_journal.jsonl"))
+    if len(journals) != 1:
+        raise ValueError("expected exactly one archived journal in the private root")
+    seen: set[str] = set()
+    hit_count = miss_count = 0
+    with journals[0].open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            key = event.get("context_key")
+            if event["outcome"] == "miss":
+                miss_count += 1
+                if key:
+                    seen.add(key)
+            elif event["outcome"] == "hit":
+                if key not in seen:
+                    raise ValueError("unexplained cache hit without a preceding miss")
+                hit_count += 1
+    if not miss_count or (hit_count, miss_count) != (hits, misses):
+        raise ValueError("journal disagrees with cold build cache summary")
+
+
 def output(*args: str) -> str:
     with tempfile.TemporaryFile(mode="w+") as out:
         subprocess.run(args, stdout=out, timeout=60, check=True)
@@ -222,8 +245,9 @@ def main() -> None:
     verified = None
     if opts.empty_target:
         verified = verify_rebuild(text, target)
-    if opts.cold_cache and (report.hits != 0 or not report.misses):
-        raise ValueError("cold run unexpectedly reused cache or reported no misses")
+    if opts.cold_cache:
+        root = Path(_env.require(EnvKey.SOLDR_CACHE_DIR))
+        verify_cold_journal(root / "cache/zccache/history", report.hits, report.misses)
     if opts.expect not in {u.package for u in report.units}:
         raise ValueError(f"expected rebuild of {opts.expect}")
     sample = Sample(
