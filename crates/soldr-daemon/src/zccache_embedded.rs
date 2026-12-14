@@ -58,7 +58,7 @@ use running_process::broker::backend_handle::DaemonProcess;
 use zccache::audit::AuditMode;
 use zccache::core::NormalizedPath;
 use zccache::embedded::{
-    AuditConfig, AuditContext, CacheOutcome, CompileOptions,
+    AuditConfig, AuditContext, CacheOutcome, CompileChunk, CompileOptions,
     CompileRequest as ZccacheCompileRequest, DiskCacheLimits, DiskMaintenanceKind,
     DiskMaintenancePressure, FlushStepOutcome, HostIdentity, RuntimeHooks, ServiceLimits,
     ShutdownMode, TestHarnessAdmission, ZccacheConfig, ZccacheService,
@@ -73,7 +73,10 @@ use crate::daemon::protocol::{
 
 #[path = "zccache_shutdown_gate.rs"]
 mod shutdown_gate;
+#[path = "zccache_embedded_stream.rs"]
+mod stream;
 use shutdown_gate::CompileShutdownGate;
+pub use stream::{strip_internal_soldr_fallback_notices, CompileDone, CompileOutput};
 
 /// Soldr-side handle around a started [`ZccacheService`]. Cheap to
 /// clone (the inner handle is `Arc`-shared).
@@ -433,8 +436,38 @@ impl SoldrZccacheService {
     /// binary and argv[1] is the tool path).
     pub async fn compile(
         &self,
-        mut req: CompileRequest,
+        req: CompileRequest,
     ) -> Result<CompileResponseBody, EmbeddedServiceError> {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let done = self
+            .compile_streaming(req, |output| match output {
+                CompileOutput::Stdout(bytes) => stdout.extend_from_slice(&bytes),
+                CompileOutput::Stderr(bytes) => stderr.extend_from_slice(&bytes),
+            })
+            .await?;
+        Ok(CompileResponseBody {
+            exit_code: done.exit_code,
+            stdout,
+            stderr,
+            cached: done.cached,
+            cache_outcome: done.cache_outcome,
+        })
+    }
+
+    /// [`Self::compile`], handing each output chunk to `on_output` as the
+    /// compiler produces it (soldr#3800), so the SESSION relay can forward
+    /// rustc's `.rmeta` notification while codegen is still running.
+    /// Output is filtered exactly like the buffered result: see
+    /// [`stream::StderrLineFilter`].
+    pub async fn compile_streaming<F>(
+        &self,
+        mut req: CompileRequest,
+        mut on_output: F,
+    ) -> Result<CompileDone, EmbeddedServiceError>
+    where
+        F: FnMut(CompileOutput),
+    {
         // soldr#2706: keep this lease through zccache's synchronous staged
         // publication. Shutdown takes the fair write side before it closes
         // zccache to publishers, so a successful cold miss cannot be served
@@ -480,50 +513,68 @@ impl SoldrZccacheService {
         // carrying that state inline makes this adapter's callers inherit the
         // full stack footprint even when they only use the buffered API.
         crate::daemon::compile_profile::mark_compile_start();
+        let mut filter = stream::StderrLineFilter::default();
+        let mut done = None;
         let zresult = crate::admission_progress::CURRENT
             .scope(
                 progress.0,
-                Box::pin(
-                    self.inner
-                        .compile_with_options(zreq, soldr_compile_options()),
-                ),
+                Box::pin(self.inner.compile_streaming_with_options(
+                    zreq,
+                    soldr_compile_options(),
+                    |chunk| match chunk {
+                        CompileChunk::Stdout(bytes) => on_output(CompileOutput::Stdout(bytes)),
+                        CompileChunk::Stderr(bytes) => {
+                            let ready = filter.push(&bytes);
+                            if !ready.is_empty() {
+                                on_output(CompileOutput::Stderr(ready));
+                            }
+                        }
+                        CompileChunk::Done {
+                            exit_code,
+                            cached,
+                            cache_outcome,
+                            child_memory,
+                            ..
+                        } => done = Some((exit_code, cached, cache_outcome, child_memory)),
+                    },
+                )),
             )
             .await;
         progress.complete();
         crate::daemon::compile_profile::mark_compile_end();
-        let zresp = zresult
-            .map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?
-            .response;
+        zresult.map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
+        let (exit_code, cached, cache_outcome, child_memory) = done.ok_or_else(|| {
+            EmbeddedServiceError::Compile("streaming compile ended without a Done event".into())
+        })?;
         // soldr#3152 step 4: remember this unit's measured memory (zccache
         // 1.13.24 reports it per compile). A cache hit spawned no compiler and
         // reports nothing, which the history ignores.
         if let Some(unit) = crate::memory_estimate::unit_key(&req.args) {
             self.unit_history.record(
                 &unit,
-                zresp.child_memory.peak_rss_bytes.unwrap_or(0),
-                zresp.child_memory.tree_peak_rss_bytes.unwrap_or(0),
+                child_memory.peak_rss_bytes.unwrap_or(0),
+                child_memory.tree_peak_rss_bytes.unwrap_or(0),
             );
         }
-        let stderr = if zresp.cached {
-            strip_internal_soldr_fallback_notices(zresp.stderr)
-        } else {
-            zresp.stderr
-        };
-        let stderr = crate::compiler_exit::annotate_signal_termination(
-            zresp.exit_code,
-            stderr,
+        // Everything released so far ended in a newline, so the held tail is
+        // the only place a signal note may need one.
+        let tail = crate::compiler_exit::annotate_signal_termination(
+            exit_code,
+            filter.finish(cached),
             &req.args,
             &compile_cwd,
         );
-        if let Some(report) = ci_test_report {
-            crate::ci_test_report::record(report, encode_cache_outcome(zresp.cache_outcome));
+        if !tail.is_empty() {
+            on_output(CompileOutput::Stderr(tail));
         }
-        Ok(CompileResponseBody {
-            exit_code: zresp.exit_code,
-            stdout: zresp.stdout,
-            stderr,
-            cached: zresp.cached,
-            cache_outcome: encode_cache_outcome(zresp.cache_outcome),
+        let cache_outcome = encode_cache_outcome(cache_outcome);
+        if let Some(report) = ci_test_report {
+            crate::ci_test_report::record(report, cache_outcome);
+        }
+        Ok(CompileDone {
+            exit_code,
+            cached,
+            cache_outcome,
         })
     }
 
@@ -736,81 +787,6 @@ fn encode_cache_outcome(outcome: CacheOutcome) -> i32 {
         CacheOutcome::Hit => 1,
         CacheOutcome::Miss => 2,
         CacheOutcome::Error => 3,
-    }
-}
-
-/// Soldr wrapper failures are operational diagnostics, not compiler output.
-/// Older cache entries can contain the once-per-wrapper fallback notice and
-/// Cargo persists any replayed stderr under `.fingerprint/output-*`, turning
-/// one transient outage into permanent warm-build spam. Drop only that exact
-/// internal line at the embedded-cache response boundary.
-pub fn strip_internal_soldr_fallback_notices(stderr: Vec<u8>) -> Vec<u8> {
-    const PREFIX: &[u8] = b"soldr: compile daemon unavailable after ";
-    const MIDDLE: &[u8] =
-        b"ms \xe2\x80\x94 falling back to direct uncached rustc (soldr#1657); reason=";
-    fn is_internal_notice(line: &[u8]) -> bool {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let Some(rest) = line.strip_prefix(PREFIX) else {
-            return false;
-        };
-        let Some(middle_at) = rest
-            .windows(MIDDLE.len())
-            .position(|window| window == MIDDLE)
-        else {
-            return false;
-        };
-        let (budget, suffix) = rest.split_at(middle_at);
-        !budget.is_empty()
-            && budget.iter().all(u8::is_ascii_digit)
-            && suffix
-                .strip_prefix(MIDDLE)
-                .is_some_and(|reason| !reason.is_empty())
-    }
-
-    if !stderr.split(|byte| *byte == b'\n').any(is_internal_notice) {
-        return stderr;
-    }
-
-    let mut filtered = Vec::with_capacity(stderr.len());
-    for line in stderr.split_inclusive(|byte| *byte == b'\n') {
-        if !is_internal_notice(line) {
-            filtered.extend_from_slice(line);
-        }
-    }
-    filtered
-}
-
-#[cfg(test)]
-mod fallback_output_tests {
-    use super::strip_internal_soldr_fallback_notices;
-
-    #[test]
-    fn cached_internal_fallback_notice_is_removed_without_touching_diagnostics() {
-        let input = b"warning: first\n\
-soldr: compile daemon unavailable after 30000ms \xe2\x80\x94 falling back to direct uncached rustc (soldr#1657); reason=daemon unavailable\n\
-error[E0001]: real compiler diagnostic\r\n\
-note: contains soldr: compile daemon unavailable after but is user text"
-                .to_vec();
-        let filtered = strip_internal_soldr_fallback_notices(input);
-        assert_eq!(
-            filtered,
-            b"warning: first\n\
-error[E0001]: real compiler diagnostic\r\n\
-note: contains soldr: compile daemon unavailable after but is user text"
-        );
-    }
-
-    #[test]
-    fn near_prefix_compiler_diagnostic_is_preserved() {
-        let input = b"soldr: compile daemon unavailable after lunch; this is user text\n".to_vec();
-        assert_eq!(strip_internal_soldr_fallback_notices(input.clone()), input);
-    }
-
-    #[test]
-    fn compiler_stderr_without_internal_notice_is_byte_identical() {
-        let input = b"\0non-utf8:\xff\r\nreal stderr without trailing newline".to_vec();
-        assert_eq!(strip_internal_soldr_fallback_notices(input.clone()), input);
     }
 }
 

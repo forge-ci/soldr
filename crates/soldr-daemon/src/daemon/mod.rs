@@ -100,6 +100,9 @@ pub(crate) mod session_serve;
 /// captured stdout/stderr/exit as running-process `SessionFrame`s for the
 /// broker-relayed SESSION wire.
 pub(crate) mod session_sink;
+/// soldr#3800 — forwards a compile's output while it runs, so Cargo's rmeta
+/// pipelining survives the SESSION relay.
+pub(crate) mod session_stream;
 pub mod shutdown_signal;
 /// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
 pub mod sigterm_flush;

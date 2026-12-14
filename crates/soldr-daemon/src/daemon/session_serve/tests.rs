@@ -356,14 +356,13 @@ fn session_compile_panic_emits_infra_stderr_and_exit_instead_of_silent_close() {
             let panic_fut = Box::pin(async {
                 panic!("simulated internal compile task panic for soldr#4763");
                 #[allow(unreachable_code)]
-                Ok(crate::daemon::protocol::CompileResponseBody {
+                Ok(crate::zccache_embedded::CompileDone {
                     exit_code: 0,
-                    stdout: Vec::new(),
-                    stderr: Vec::new(),
                     cached: false,
                     cache_outcome: 0,
                 })
             });
+            let (_output_tx, output_rx) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
 
             let reader_fut = async {
                 let mut buf = Vec::new();
@@ -392,7 +391,14 @@ fn session_compile_panic_emits_infra_stderr_and_exit_instead_of_silent_close() {
             };
 
             let (dispatch_res, (stderr, exit)) = kernal_api::rt::tokio::join!(
-                super::dispatch_compile_future(panic_fut, &paths, None, &mut server, None),
+                super::dispatch_compile_future(
+                    panic_fut,
+                    output_rx,
+                    &paths,
+                    None,
+                    &mut server,
+                    None
+                ),
                 reader_fut
             );
             dispatch_res.expect("panicking compile future must be handled cleanly");
@@ -560,3 +566,6 @@ fn session_compile_extern_crate_survives_corrupt_fjall_kv_and_exec_kv_collision(
                 .expect("shutdown embedded service");
         });
 }
+
+#[path = "stream_tests.rs"]
+mod stream_tests;
