@@ -767,6 +767,7 @@ env_keys! {
     ZccacheSessionId = "ZCCACHE_SESSION_ID": String, owned, public, "Soldr configuration variable `ZCCACHE_SESSION_ID`.";
     ZccacheSharedDir = "ZCCACHE_SHARED_DIR": Path, owned, internal, "Shared artifact directory forwarded to the embedded daemon.";
     ZccacheStagedArtifacts = "ZCCACHE_STAGED_ARTIFACTS": String, owned, internal, "Soldr internal variable `ZCCACHE_STAGED_ARTIFACTS` (tests and child plumbing).";
+    ZccacheStagedReflinkDir = "ZCCACHE_STAGED_REFLINK_DIR": Path, owned, public, "Optional shared reflink directory for Linux embedded staged artifacts.";
     ZccacheStagingDir = "ZCCACHE_STAGING_DIR": Path, owned, internal, "Soldr internal variable `ZCCACHE_STAGING_DIR` (tests and child plumbing).";
     ZccacheWorktreeRoot = "ZCCACHE_WORKTREE_ROOT": Path, owned, public, "Soldr configuration variable `ZCCACHE_WORKTREE_ROOT`.";
     Zig = "ZIG": String, foreign, public, "Foreign variable `ZIG` read from or set for child tools.";
