@@ -1,5 +1,6 @@
 //! Verified reflink sources for independently owned staged stores.
 
+use super::materialize::clone_staged_payload;
 use super::*;
 use crate::daemon::server::persist::stamp_mtime;
 
@@ -114,7 +115,7 @@ impl Candidate {
         if !matches_size {
             return Ok(None);
         }
-        kernal_api::platform::fs::reflink_file(self.entry.as_path(), destination)?;
+        clone_staged_payload(self.entry.as_path(), destination)?;
         let actual = digest_file(destination)?;
         if actual != self.digest {
             return Err(io::Error::new(
@@ -143,7 +144,7 @@ impl Candidate {
         fs::create_dir_all(parent)?;
         let scratch = tempfile::tempdir_in(parent)?;
         let file = scratch.path().join("payload");
-        kernal_api::platform::fs::reflink_file(source, &file)?;
+        clone_staged_payload(source, &file)?;
         fs::rename(file, self.entry.as_path())
     }
 }
@@ -254,9 +255,7 @@ mod tests {
 
         let probe = disk.path().join("probe");
         fs::write(&probe, b"probe").unwrap();
-        let can_reflink =
-            kernal_api::platform::fs::reflink_file(&probe, &disk.path().join("reflink-probe"))
-                .is_ok();
+        let can_reflink = clone_staged_payload(&probe, &disk.path().join("reflink-probe")).is_ok();
         if can_reflink || env_root.is_some() {
             assert_eq!(second.copy_bytes, small);
             assert!(second.reflink_count >= 1);
