@@ -1,6 +1,6 @@
 //! Select the backend once per Cargo command. Cargo sees a content fingerprint,
 //! while only code-generating rustc units receive the unstable plugin option.
-use crate::core::{CommandEnvExt, EnvFamily, EnvKey, SoldrError, SoldrPaths, TargetTriple};
+use crate::core::{CommandEnvExt, EnvKey, SoldrError, SoldrPaths, TargetTriple};
 use std::{borrow::Cow, path::Path, process::Command, time::Duration};
 
 fn fallback(mode: &str, reason: &str) -> Result<bool, SoldrError> {
@@ -45,64 +45,9 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
     Ok(true)
 }
 
-fn flags(command: &Command, host: &str) -> Result<Vec<String>, SoldrError> {
-    let target = EnvFamily::CargoTargetRustflags.target(host);
-    for (key, value, encoded) in [
-        (
-            "CARGO_ENCODED_RUSTFLAGS",
-            EnvKey::CargoEncodedRustflags.get_os(),
-            true,
-        ),
-        ("RUSTFLAGS", EnvKey::Rustflags.get_os(), false),
-        (target.name(), target.get_os(), false),
-    ] {
-        let v = command
-            .get_envs()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.map(ToOwned::to_owned))
-            .unwrap_or(value);
-        if let Some(v) = v {
-            let s = v
-                .into_string()
-                .map_err(|_| SoldrError::Other(format!("non-UTF8 {key}")))?;
-            return Ok(if encoded {
-                s.split('\x1f')
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect()
-            } else {
-                s.split_ascii_whitespace().map(String::from).collect()
-            });
-        }
-    }
-    for dir in std::env::current_dir()?.ancestors() {
-        for name in [".cargo/config", ".cargo/config.toml"] {
-            let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
-                continue;
-            };
-            let Ok(config) = toml::from_str::<toml::Value>(&text) else {
-                continue;
-            };
-            let value = config
-                .get("target")
-                .and_then(|v| v.get(host))
-                .and_then(|v| v.get("rustflags"))
-                .or_else(|| config.get("build").and_then(|v| v.get("rustflags")));
-            if let Some(value) = value {
-                if let Some(words) = value.as_array() {
-                    return Ok(words
-                        .iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect());
-                }
-                if let Some(text) = value.as_str() {
-                    return Ok(text.split_ascii_whitespace().map(String::from).collect());
-                }
-            }
-        }
-    }
-    Ok(vec![])
-}
+#[path = "codegen_flags.rs"]
+mod flags;
+use flags::Flags;
 
 pub(crate) async fn configure(
     command: &mut Command,
@@ -123,11 +68,19 @@ pub(crate) async fn configure(
     if !managed {
         return fallback(&mode, "requires the managed Soldr rustc wrapper").map(drop);
     }
-    let mut flags = flags(command, &host)?;
-    if flags
-        .iter()
-        .chain(args)
-        .any(|arg| arg.contains("codegen-backend"))
+    let flags = Flags::resolve(command, &host)?;
+    if matches!(flags, Flags::Ambiguous) {
+        return fallback(
+            &mode,
+            "mixed conditional and build flags must be resolved by Cargo",
+        )
+        .map(drop);
+    }
+    if matches!(flags, Flags::Explicit)
+        || args
+            .iter()
+            .take_while(|x| *x != "--")
+            .any(|arg| arg.contains("codegen-backend"))
     {
         if mode != "auto" {
             return Err(SoldrError::Other(
@@ -155,8 +108,7 @@ pub(crate) async fn configure(
     if stable && EnvKey::RustcBootstrap.get_os().is_some() {
         return fallback(&mode, "respecting existing RUSTC_BOOTSTRAP").map(drop);
     }
-    flags.push(format!("--cfg=soldr_forge_{digest}"));
-    command.env_key(EnvKey::CargoEncodedRustflags, flags.join("\x1f"));
+    flags.apply(command, &digest);
     command.env_key(
         EnvKey::SoldrForgePlugin,
         format!(
