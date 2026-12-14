@@ -20,6 +20,7 @@ const RETIRED_LIFECYCLE_SYMBOLS: &[&str] = &[
     "ZccachePrivateEnv",
     "zccache_lifecycle",
     "ZCCACHE_DAEMON_NAMESPACE",
+    "ZccacheDaemonNamespace",
     "run_zccache_command_strings_in_cache_dir_with_daemon_name",
     "private_zccache_cache_dir",
     "resolve_private_zccache_daemon_name",
@@ -77,6 +78,14 @@ fn retired_private_zccache_lifecycle_is_absent_from_production_source() {
             continue;
         };
         for (index, line) in body.lines().enumerate() {
+            // The trampoline integration fixture sets the retired variable to
+            // verify it has no effect. Permit only its typed registry entry.
+            if relative == "soldr-core/src/core/env_keys.rs"
+                && line.trim()
+                    == r#"ZccacheDaemonNamespace = "ZCCACHE_DAEMON_NAMESPACE": String, owned, internal, "Child fixture variable `ZCCACHE_DAEMON_NAMESPACE`.";"#
+            {
+                continue;
+            }
             for symbol in RETIRED_LIFECYCLE_SYMBOLS {
                 if line.contains(symbol) {
                     offenders.push(format!("{relative}:{}: {symbol}", index + 1));
