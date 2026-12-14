@@ -471,6 +471,14 @@
       "rationale": "Measurement rows published to Pages; never restored into a build."
     },
     {
+      "id": "parent-cache-bench-result",
+      "workflow": "parent-cache-bench.yml",
+      "step": "Upload parent-cache result",
+      "mechanism": "actions/upload-artifact",
+      "tier": "none",
+      "rationale": "soldr#4632: one JSON of sibling hit counts and wall times; never restored into a build."
+    },
+    {
       "id": "cross-all-bootstrap-upload",
       "workflow": "cross-compile-all-targets.yml",
       "step": "Upload bootstrap-soldr artifact",

@@ -14,6 +14,15 @@ WORK_DIR="$(mktemp -d)"
 WORKTREES_TO_REMOVE=()
 CREATED_PROJECT=""
 COMPARISON_BUILD_TIMEOUT_SECONDS="${COMPARISON_BUILD_TIMEOUT_SECONDS:-60}"
+# soldr#4632: timed samples per warm and worktree-share cell (median published).
+# Cold stays one sample by default: each cold sample is a full uncached build
+# for every tool, and five of those do not fit the job's time budget.
+COMPARISON_SAMPLES="${COMPARISON_SAMPLES:-5}"
+COMPARISON_COLD_SAMPLES="${COMPARISON_COLD_SAMPLES:-1}"
+BENCH_PYTHON="${BENCH_PYTHON:-python3}"
+# When set, measure_command also writes the build's output to this file so
+# bench/hit_counts.py can read the soldr cache summary (soldr#4632).
+CELL_LOG=""
 trap 'for wt in "${WORKTREES_TO_REMOVE[@]:-}"; do git -C "${REPO_ROOT}" worktree remove --force "$wt" >&2 || true; done; measure::teardown_work_dir "${WORK_DIR}"' EXIT
 
 mkdir -p "${OUT_DIR}"
@@ -64,8 +73,18 @@ append_result() {
     # for bare cargo / sccache and for every non-cold scenario.
     local provision_ms="${12:-null}"
     local provision_bytes="${13:-null}"
+    # soldr#4632: cache hit counts from bench/hit_counts.py parse (null for
+    # bare cargo / sccache), and every timed sample behind the median wall_ms.
+    local counts_json="${14:-}"
+    local samples_json="${15:-[${wall_ms}]}"
+    if [[ -z "${counts_json}" ]]; then
+        counts_json='{"hits":null,"misses":null,"missed_crates":null}'
+    fi
 
-    cat >>"${RESULTS_JSONL}" <<EOF
+    jq -c --argjson counts "${counts_json}" --argjson samples "${samples_json}" \
+        --argjson runner "${RUNNER_JSON:-null}" \
+        '. + $counts + {samples: ($samples | length), samples_ms: $samples, runner: $runner}' \
+        >>"${RESULTS_JSONL}" <<EOF
 {"benchmark":$(json_escape "$benchmark"),"fixture":$(json_escape "$fixture"),"scenario_key":$(json_escape "$scenario_key"),"scenario":$(json_escape "$scenario"),"mode":$(json_escape "$mode"),"tool":$(json_escape "$tool"),"tool_label":$(json_escape "$tool_label"),"command":$(json_escape "$command_text"),"wall_ms":${wall_ms},"cache_bytes":${cache_bytes},"provision_ms":${provision_ms},"provision_bytes":${provision_bytes},"cache_scope":$(json_escape "tool-isolated-after-measured-run"),"project_path":$(json_escape "$project_path")}
 EOF
 }
@@ -85,8 +104,14 @@ measure_command() {
     echo "+ $*" >&2
     t0="$(now_ms)"
     set +e
-    "$@" >&2
-    rc=$?
+    if [[ -n "${CELL_LOG}" ]]; then
+        mkdir -p "$(dirname -- "${CELL_LOG}")"
+        "$@" 2>&1 | tee "${CELL_LOG}" >&2
+        rc=${PIPESTATUS[0]}
+    else
+        "$@" >&2
+        rc=$?
+    fi
     set -e
     elapsed="$(elapsed_ms "${t0}")"
     if (( rc == 0 )); then
@@ -102,6 +127,21 @@ measure_command() {
 
 median_ms() {
     printf '%s\n' "$@" | sort -n | awk 'NF { values[NR] = $1 } END { if (NR == 0) print 0; else print values[int((NR + 1) / 2)] }'
+}
+
+# JSON array of the timed samples, in run order.
+samples_json() {
+    printf '%s\n' "$@" | jq -cs '.'
+}
+
+# Compact one-line hit counts for a soldr cell's sample logs; empty for the
+# other tools, which append_result turns into nulls (soldr#4632).
+cell_counts() {
+    local tool="$1"
+    shift
+    if [[ "${tool}" == "soldr" ]]; then
+        "${BENCH_PYTHON}" "${HERE}/hit_counts.py" parse "$@"
+    fi
 }
 
 # Directory that holds one canonical extraction of each tarball
@@ -221,7 +261,8 @@ measure_cold() {
     local cache_bytes=0
     local provision_ms=null
     local provision_bytes=null
-    for idx in 1; do
+    local logs=()
+    for idx in $(seq 1 "${COMPARISON_COLD_SAMPLES}"); do
         local cell="${WORK_DIR}/${benchmark}/cold/${tool}/${idx}"
         local project cache target ms
         make_fixture_project "${fixture}" "${cell}/src"
@@ -232,7 +273,10 @@ measure_cold() {
             provision_ms="$(measure_command "${benchmark} cold ${tool} provision ${idx}" run_prepare "${project}" "${cache}" "${target}")"
             provision_bytes="$(dir_size_bytes "${cache}")"
         fi
+        CELL_LOG="${cell}/build.log"
         ms="$(measure_command "${benchmark} cold ${tool} sample ${idx}" run_build "${tool}" "${project}" "${cache}" "${target}")"
+        CELL_LOG=""
+        logs+=("${cell}/build.log")
         samples+=("${ms}")
         cache_bytes="$(dir_size_bytes "${cache}")"
         if [[ "${provision_bytes}" != "null" ]]; then
@@ -241,7 +285,7 @@ measure_cold() {
             cache_bytes=$(( cache_bytes > provision_bytes ? cache_bytes - provision_bytes : 0 ))
         fi
     done
-    printf '%s %s %s %s\n' "$(median_ms "${samples[@]}")" "${cache_bytes}" "${provision_ms}" "${provision_bytes}"
+    printf '%s %s %s %s %s %s\n' "$(median_ms "${samples[@]}")" "${cache_bytes}" "${provision_ms}" "${provision_bytes}" "$(samples_json "${samples[@]}")" "$(cell_counts "${tool}" "${logs[@]}")"
 }
 
 measure_warm() {
@@ -255,33 +299,72 @@ measure_warm() {
     cache="${cell}/cache"
     target="${cell}/target"
     run_logged "${benchmark} warm ${tool} populate" run_build "${tool}" "${project}" "${cache}" "${target}"
-    clean_project "${project}" "${target}"
-    local ms
-    ms="$(measure_command "${benchmark} warm ${tool}" run_build "${tool}" "${project}" "${cache}" "${target}")"
-    printf '%s %s\n' "${ms}" "$(dir_size_bytes "${cache}")"
+    local samples=() logs=() idx
+    for idx in $(seq 1 "${COMPARISON_SAMPLES}"); do
+        clean_project "${project}" "${target}"
+        CELL_LOG="${cell}/logs/sample-${idx}.log"
+        samples+=("$(measure_command "${benchmark} warm ${tool} sample ${idx}" run_build "${tool}" "${project}" "${cache}" "${target}")")
+        CELL_LOG=""
+        logs+=("${cell}/logs/sample-${idx}.log")
+    done
+    printf '%s %s %s %s\n' "$(median_ms "${samples[@]}")" "$(dir_size_bytes "${cache}")" "$(samples_json "${samples[@]}")" "$(cell_counts "${tool}" "${logs[@]}")"
+}
+
+# Target dir for a sibling project. "external" puts it beside the project, as
+# bosn, Docker and ci/perf_local.py do; "intree" uses <project>/target, where
+# OUT_DIR lies under the remapped worktree root (soldr#4632, #4627).
+sibling_target() {
+    local layout="$1" project="$2" outside="$3"
+    if [[ "${layout}" == "intree" ]]; then
+        echo "${project}/target"
+    else
+        echo "${outside}"
+    fi
 }
 
 measure_worktree_share() {
     local benchmark="$1"
     local fixture="$2"
     local tool="$3"
-    local cell="${WORK_DIR}/${benchmark}/worktree-share/${tool}"
+    local layout="${4:-external}"
+    local scenario="worktree-share"
+    if [[ "${layout}" == "intree" ]]; then
+        scenario="worktree-share-intree"
+    fi
+    local cell="${WORK_DIR}/${benchmark}/${scenario}/${tool}"
     local project_a project_b cache target_a target_b
     make_fixture_project "${fixture}" "${cell}/src-a"
     project_a="${CREATED_PROJECT}"
-    make_fixture_project "${fixture}" "${cell}/src-b"
-    project_b="${CREATED_PROJECT}"
     cache="${cell}/cache"
-    target_a="${cell}/target-a"
-    target_b="${cell}/target-b"
-    run_logged "${benchmark} worktree-share ${tool} populate A" run_build "${tool}" "${project_a}" "${cache}" "${target_a}"
-    local ms
-    ms="$(measure_command "${benchmark} worktree-share ${tool} build B" run_build "${tool}" "${project_b}" "${cache}" "${target_b}")"
-    printf '%s %s\n' "${ms}" "$(dir_size_bytes "${cache}")"
+    target_a="$(sibling_target "${layout}" "${project_a}" "${cell}/target-a")"
+    run_logged "${benchmark} ${scenario} ${tool} populate A" run_build "${tool}" "${project_a}" "${cache}" "${target_a}"
+    # Every sample is a fresh sibling at a new path with a fresh target dir:
+    # reusing B would let later samples hit B's own entries instead of A's.
+    local samples=() logs=() idx
+    for idx in $(seq 1 "${COMPARISON_SAMPLES}"); do
+        make_fixture_project "${fixture}" "${cell}/src-b-${idx}"
+        project_b="${CREATED_PROJECT}"
+        target_b="$(sibling_target "${layout}" "${project_b}" "${cell}/target-b-${idx}")"
+        CELL_LOG="${cell}/logs/sample-${idx}.log"
+        samples+=("$(measure_command "${benchmark} ${scenario} ${tool} build B sample ${idx}" run_build "${tool}" "${project_b}" "${cache}" "${target_b}")")
+        CELL_LOG=""
+        logs+=("${cell}/logs/sample-${idx}.log")
+    done
+    printf '%s %s %s %s\n' "$(median_ms "${samples[@]}")" "$(dir_size_bytes "${cache}")" "$(samples_json "${samples[@]}")" "$(cell_counts "${tool}" "${logs[@]}")"
 }
 
 RESULTS_JSONL="${WORK_DIR}/comparison-results.jsonl"
 : >"${RESULTS_JSONL}"
+
+# soldr#4632: which machine produced the numbers, on every published cell.
+RUNNER_CPUS="$(getconf _NPROCESSORS_ONLN || echo 0)"
+RUNNER_JSON="$(jq -cn \
+    --arg environment "${RUNNER_ENVIRONMENT:-local}" \
+    --arg name "${RUNNER_NAME:-local}" \
+    --arg os "${ImageOS:-$(uname -s)}" \
+    --arg arch "$(uname -m)" \
+    --arg cpus "${RUNNER_CPUS}" \
+    '{environment: $environment, name: $name, os: $os, arch: $arch, cpus: ($cpus | tonumber)}')"
 
 # bash 3.2 has no associative arrays. A case statement is the portable
 # lookup and reads no worse for two entries.
@@ -301,15 +384,21 @@ for benchmark in rust-only rust-c; do
         label="$(tool_label "${tool}")"
         command="$(command_text "${tool}")"
 
-        read -r ms cache_bytes provision_ms provision_bytes < <(measure_cold "${benchmark}" "${fixture}" "${tool}")
-        append_result "${benchmark}" "${fixture}" "cold" "Cold build (tools pre-provisioned)" "cold" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "single-sample" "${provision_ms}" "${provision_bytes}"
+        read -r ms cache_bytes provision_ms provision_bytes samples counts < <(measure_cold "${benchmark}" "${fixture}" "${tool}")
+        append_result "${benchmark}" "${fixture}" "cold" "Cold build (tools pre-provisioned)" "cold" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "median" "${provision_ms}" "${provision_bytes}" "${counts}" "${samples}"
 
-        read -r ms cache_bytes < <(measure_warm "${benchmark}" "${fixture}" "${tool}")
-        append_result "${benchmark}" "${fixture}" "warm" "Clean-target rebuild (same workspace; warm compiler cache)" "warm" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "single-sample"
+        read -r ms cache_bytes samples counts < <(measure_warm "${benchmark}" "${fixture}" "${tool}")
+        append_result "${benchmark}" "${fixture}" "warm" "Clean-target rebuild (same workspace; warm compiler cache)" "warm" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "median" null null "${counts}" "${samples}"
 
-        read -r ms cache_bytes < <(measure_worktree_share "${benchmark}" "${fixture}" "${tool}")
-        append_result "${benchmark}" "${fixture}" "worktree-share" "Agent worktree / parent-child share" "worktree-share" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "single-sample"
+        read -r ms cache_bytes samples counts < <(measure_worktree_share "${benchmark}" "${fixture}" "${tool}" external)
+        append_result "${benchmark}" "${fixture}" "worktree-share" "Agent worktree / parent-child share" "worktree-share" "${tool}" "${label}" "${command}" "${ms}" "${cache_bytes}" "median" null null "${counts}" "${samples}"
     done
+
+    # soldr#4632: the same sibling with an in-tree target/. soldr only: the
+    # layout question is about soldr's OUT_DIR handling, and the README bars
+    # read only the external-target cell above.
+    read -r ms cache_bytes samples counts < <(measure_worktree_share "${benchmark}" "${fixture}" soldr intree)
+    append_result "${benchmark}" "${fixture}" "worktree-share-intree" "Sibling checkout, in-tree target dir" "worktree-share" soldr "$(tool_label soldr)" "$(command_text soldr)" "${ms}" "${cache_bytes}" "median" null null "${counts}" "${samples}"
 done
 
 ran_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -322,16 +411,21 @@ jq -s \
     --arg soldr_version "${soldr_version}" \
     --arg rustc_version "${rustc_version}" \
     --arg sccache_version "${sccache_version}" \
+    --argjson samples "${COMPARISON_SAMPLES}" \
+    --argjson cold_samples "${COMPARISON_COLD_SAMPLES}" \
+    --argjson runner "${RUNNER_JSON}" \
     '{
         ran_at: $ran_at,
         soldr_version: $soldr_version,
         rustc_version: $rustc_version,
         sccache_version: $sccache_version,
-        schema_version: 2,
+        schema_version: 3,
+        runner: $runner,
         scenarios: [
-            {key: "cold", label: "Cold build (tools pre-provisioned)", samples: 1},
-            {key: "warm", label: "Clean-target rebuild (same workspace; warm compiler cache)", samples: 1},
-            {key: "worktree-share", label: "Agent worktree / parent-child share", samples: 1}
+            {key: "cold", label: "Cold build (tools pre-provisioned)", samples: $cold_samples},
+            {key: "warm", label: "Clean-target rebuild (same workspace; warm compiler cache)", samples: $samples},
+            {key: "worktree-share", label: "Agent worktree / parent-child share", samples: $samples},
+            {key: "worktree-share-intree", label: "Sibling checkout, in-tree target dir", samples: $samples, tools: ["soldr"]}
         ],
         tools: [
             {key: "bare", label: "Bare cargo"},
