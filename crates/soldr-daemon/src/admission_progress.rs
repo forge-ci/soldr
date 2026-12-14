@@ -12,6 +12,7 @@ kernal_api::rt::tokio::task_local! { pub(crate) static CURRENT: u64; }
 struct Registry {
     next: u64,
     entries: BTreeMap<u64, Entry>,
+    frontend_ms: BTreeMap<String, u128>,
     admissions: u64,
     completions: u64,
     recent: VecDeque<Instant>,
@@ -19,6 +20,9 @@ struct Registry {
     full_width_grants: u64,
 }
 struct Entry {
+    wait_us: u128,
+    launched: Option<(String, Instant)>,
+    caller: Option<crate::frontend_budget::Limits>,
     token: String,
     unit: String,
     held_units: u32,
@@ -43,7 +47,32 @@ pub(crate) fn register_request(req: &mut crate::daemon::protocol::CompileRequest
     let unit = crate::amalgamation::rust_crate_name(&req.args)
         .unwrap_or_default()
         .to_string();
-    register(token, unit)
+    let guard = register(token, unit);
+    if let Some(limits) = crate::frontend_budget::take_client_limits(&mut req.env) {
+        if let Some(entry) = registry().lock().entries.get_mut(&guard.0) {
+            entry.caller = Some(limits);
+        }
+    }
+    guard
+}
+
+/// The scheduler reads this snapshot after all admission waits have finished.
+pub(crate) fn frontend_request(
+    unit: Option<&str>,
+) -> Option<(crate::frontend_budget::Limits, usize, Option<u128>, u128)> {
+    CURRENT
+        .try_with(|id| {
+            let mut r = registry().lock();
+            let entry = r.entries.get_mut(id)?;
+            let caller = entry.caller?;
+            let wait_us = entry.wait_us;
+            entry.launched = unit.map(|key| (key.to_owned(), Instant::now()));
+            let queued = r.entries.values().filter(|e| e.phase == 1).count();
+            let previous = unit.and_then(|key| r.frontend_ms.get(key).copied());
+            Some((caller, queued, previous, wait_us))
+        })
+        .ok()
+        .flatten()
 }
 fn register(token: String, unit: String) -> CompileGuard {
     let mut r = registry().lock();
@@ -52,6 +81,9 @@ fn register(token: String, unit: String) -> CompileGuard {
     r.entries.insert(
         id,
         Entry {
+            wait_us: 0,
+            launched: None,
+            caller: None,
             token,
             unit,
             held_units: 0,
@@ -79,6 +111,7 @@ pub(crate) fn queued(weight: u32) {
     let _ = CURRENT.try_with(|id| {
         if let Some(entry) = registry().lock().entries.get_mut(id) {
             entry.phase = 1;
+            entry.since = Instant::now();
             entry.weight = weight;
         }
     });
@@ -92,6 +125,7 @@ pub(crate) fn acquired(units: usize, units_per_slot: usize, full_width: bool) ->
                 entry.held_units = units as u32;
                 entry.weight = units.div_ceil(units_per_slot) as u32;
                 entry.phase = 2;
+                entry.wait_us = entry.since.elapsed().as_micros();
                 entry.since = Instant::now();
                 let weighted = entry.weight > 1;
                 registry.admissions += 1;
@@ -103,11 +137,26 @@ pub(crate) fn acquired(units: usize, units_per_slot: usize, full_width: bool) ->
         .ok()
 }
 
-pub(crate) fn release(id: u64) {
+pub(crate) fn frontend_grant(id: u64, units: usize, per_slot: usize) {
     if let Some(entry) = registry().lock().entries.get_mut(&id) {
+        entry.held_units = units as u32;
+        entry.weight = units.div_ceil(per_slot) as u32;
+    }
+}
+
+pub(crate) fn release(id: u64) {
+    let mut r = registry().lock();
+    if let Some(entry) = r.entries.get_mut(&id) {
         entry.phase = 3;
         entry.held_units = 0;
         entry.since = Instant::now();
+        if let Some((key, started)) = entry.launched.take() {
+            // Bounded hints only. A cache hit never starts this timer.
+            if r.frontend_ms.len() >= 4096 && !r.frontend_ms.contains_key(&key) {
+                r.frontend_ms.pop_first();
+            }
+            r.frontend_ms.insert(key, started.elapsed().as_millis());
+        }
     }
 }
 

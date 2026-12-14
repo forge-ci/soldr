@@ -18,7 +18,10 @@ pub fn build_compile_request(rustc_argv: &[String]) -> CompileRequest {
     crate::daemon::compile_request::build_compile_request_from(
         rustc_argv,
         cwd,
-        crate::core::snapshot_vars(),
+        crate::core::snapshot_vars().map(|(key, mut value)| {
+            soldr_daemon::frontend_budget::stamp_client_limits(&key, &mut value);
+            (key, value)
+        }),
     )
 }
 

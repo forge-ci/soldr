@@ -33,7 +33,7 @@ pub(crate) struct ResidentCompileAdmission {
 /// Combined daemon-local + host-wide compiler permit; both release on drop.
 #[derive(Debug)]
 pub(crate) struct CompileAdmissionGuard {
-    permit: Permit,
+    pub(crate) permit: Permit,
     _host_slot: Option<HostSlotPermit>,
 }
 
@@ -318,9 +318,22 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
             request.env_value(crate::host_slot_pool::ADMISSION_PRIORITY_ENV_VAR),
         );
         Box::pin(async move {
-            self.acquire_weighted(weight, metadata, codegen, priority)
-                .await
-                .map(HostAdmissionPermit::new)
+            let mut guard = self
+                .acquire_weighted(weight, metadata, codegen, priority)
+                .await?;
+            if rust
+                && request.env_value(crate::core::EnvKey::ZccacheFrontendJobs.name())
+                    == Some("adaptive")
+            {
+                let key = crate::memory_estimate::unit_key(args);
+                let history = key
+                    .as_deref()
+                    .and_then(|key| self.unit_history.as_ref()?.lookup(key));
+                return Ok(HostAdmissionPermit::with_frontend_budget(move || {
+                    crate::frontend_budget::select(&mut guard, key.as_deref(), history)
+                }));
+            }
+            Ok(HostAdmissionPermit::new(guard))
         })
     }
 }

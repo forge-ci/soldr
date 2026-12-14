@@ -177,14 +177,19 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
 
     // soldr#4778: the parallel rustc frontend, added after the cache key was
     // computed so the requested width never reaches a key or a fingerprint.
+    let mut adaptive_frontend = false;
     if is_rustc {
         use crate::daemon::server::frontend_jobs;
-        let requested =
-            frontend_jobs::requested_frontend_jobs(crate::daemon::server::keys::client_env_value(
-                client_env.as_deref(),
-                frontend_jobs::FRONTEND_JOBS_ENV,
-            ));
-        if requested.is_some() {
+        let value = crate::daemon::server::keys::client_env_value(
+            client_env.as_deref(),
+            frontend_jobs::FRONTEND_JOBS_ENV,
+        );
+        let requested = frontend_jobs::requested_frontend_jobs(value);
+        let adaptive = value == Some("adaptive")
+            && !crate::compiler::is_dylint_driver(&compiler.to_string_lossy())
+            && !effective_args.iter().any(|arg| arg == "--")
+            && frontend_jobs::is_parallel_frontend_candidate(effective_args);
+        if requested.is_some() || adaptive {
             let probe_compiler = compiler.as_path().to_path_buf();
             let probe_env = client_env.clone();
             let is_dylint = crate::compiler::is_dylint_driver(&compiler.to_string_lossy());
@@ -197,6 +202,7 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
             })
             .await
             .unwrap_or(false);
+            adaptive_frontend = adaptive && accepts;
             extra_args.extend(frontend_jobs::frontend_jobs_args(
                 effective_args,
                 requested,
@@ -422,7 +428,7 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
             }
         };
     let exclusive_requested = resource_admission.exclusive_requested;
-    let (compiler_admission, available_before) =
+    let (mut compiler_admission, available_before) =
         match crate::daemon::server::compile_resource_gate::acquire_compiler_admission(
             state,
             resource_admission,
@@ -436,6 +442,21 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
                 })
             }
         };
+    // An adaptive host reserves workers only at the final launch boundary.
+    // Keep fixed widths on their existing response-file path.
+    if adaptive_frontend {
+        use crate::daemon::server::frontend_jobs;
+        if let Some(budget) = compiler_admission.frontend_budget() {
+            let jobs = budget().min(8);
+            if jobs > 1 {
+                builder = builder.args(&frontend_jobs::frontend_jobs_args(
+                    effective_args,
+                    Some(jobs),
+                    true,
+                ));
+            }
+        }
+    }
     if compiler_admission.is_exclusive() {
         tracing::info!(
             event = "compile_exclusive",

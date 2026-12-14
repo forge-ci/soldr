@@ -234,6 +234,33 @@ pub(crate) struct Permit {
     pub request: Option<u64>,
 }
 
+impl Permit {
+    /// Charge whole additional workers to the same resizable ledger as crate
+    /// and resident slots. Never queue for an optional frontend worker.
+    pub(crate) fn reserve_frontend(&mut self, cpus: usize, ceiling: usize, queued: usize) -> usize {
+        let mut state = self.capacity.state.lock();
+        let per = self.capacity.units_per_slot();
+        let free = state
+            .limit
+            .min(cpus)
+            .saturating_mul(per)
+            .saturating_sub(state.held)
+            / per;
+        let width = [8, 4, 2]
+            .into_iter()
+            .find(|&n| queued == 0 && n <= ceiling && n <= cpus && n <= free + 1)
+            .unwrap_or(1);
+        let extra = (width - 1) * per;
+        state.held += extra;
+        self.units += extra;
+        drop(state);
+        if let Some(id) = self.request {
+            crate::admission_progress::frontend_grant(id, self.units, per);
+        }
+        width
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut state = self.capacity.state.lock();
@@ -254,6 +281,59 @@ impl Drop for Permit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn frontend_budget_is_per_request_and_drops_with_the_compiler() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 8,
+            ceiling: 16,
+            memory: Default::default(),
+            logical_cpus: 16,
+        }));
+        let mut small = capacity.acquire(2, false).await;
+        assert_eq!(small.reserve_frontend(2, 8, 0), 2);
+        let mut wide = capacity.acquire(2, false).await;
+        assert_eq!(wide.reserve_frontend(16, 8, 0), 4);
+        assert_eq!(capacity.available_permits(), 2);
+        drop(small);
+        let mut next = capacity.acquire(2, false).await;
+        assert_eq!(next.reserve_frontend(2, 8, 0), 1);
+        drop(next);
+        drop(wide);
+        assert_eq!(capacity.available_permits(), 8);
+        let mut recovered = capacity.acquire(2, false).await;
+        assert_eq!(recovered.reserve_frontend(16, 8, 0), 8);
+        drop(recovered);
+        assert_eq!(capacity.available_permits(), 8);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn frontend_budget_declines_extra_workers_when_queued_or_under_pressure() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 8,
+            ceiling: 16,
+            memory: Default::default(),
+            logical_cpus: 16,
+        }));
+        for (cpus, memory, queued) in [(8, 8, 1), (8, 1, 0), (1, 8, 0)] {
+            let mut permit = capacity.acquire(2, false).await;
+            assert_eq!(permit.reserve_frontend(cpus, memory, queued), 1);
+        }
+        let mut cancelled = Box::pin(async {
+            let mut permit = capacity.acquire(2, false).await;
+            assert_eq!(permit.reserve_frontend(8, 8, 0), 8);
+            std::future::pending::<()>().await;
+        });
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(
+                std::future::Future::poll(cancelled.as_mut(), cx).is_pending()
+            ))
+            .await
+        );
+        assert_eq!(capacity.available_permits(), 0);
+        drop(cancelled);
+        assert_eq!(capacity.available_permits(), 8);
+    }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn shrink_drains_active_permits_before_granting_again() {
