@@ -969,7 +969,8 @@ compiles finish and delays new grants until the budget has room.
 Growth starts after five seconds of low pressure, regardless of how many
 compiles are completing. It requires at least 2 GiB available and at least 15%
 of the effective memory limit. Subsequent increases are spaced at least five
-seconds apart. The daemon status line names the input that set the current limit.
+seconds apart. The daemon status line reports the current ceiling, pressure, or recovery dwell,
+including changes that leave the slot count at the same value.
 
 ```toml
 [jobs]

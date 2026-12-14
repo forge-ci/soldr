@@ -150,7 +150,7 @@ fn render_json(
 
 pub(crate) fn print_adaptive(a: &crate::core::wire::proto::WireAdaptiveAdmission) {
     println!(
-        "  adaptive compile limit: {} slots (floor {}, ceiling {}, set by {})",
+        "  adaptive compile limit: {} slots (floor {}, ceiling {}, limit source {})",
         a.limit, a.floor, a.ceiling, a.reason
     );
     println!(

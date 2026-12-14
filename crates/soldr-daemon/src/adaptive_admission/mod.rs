@@ -173,18 +173,30 @@ fn memory_cap(target: Target, available: u64, memory_limit: Option<u64>) -> (usi
     (usize::try_from(slots).unwrap_or(usize::MAX), input)
 }
 
+fn growth_blocker(signals: HostPressure) -> Option<&'static str> {
+    if signals
+        .cgroup_memory
+        .is_some_and(|psi| psi.at_least(1.0, 0.25))
+    {
+        Some("cgroup memory PSI")
+    } else if signals.memory.at_least(1.0, 0.25) {
+        Some("host memory PSI")
+    } else if signals.io.at_least(5.0, 1.0) {
+        Some("I/O pressure")
+    } else if signals
+        .cpu_throttled
+        .is_some_and(|share| share > CPU_THROTTLED_GROW)
+    {
+        Some("CPU quota throttling")
+    } else if signals.cpu_busy < 72.0 && !signals.cpu.at_least(15.0, 1.0) {
+        None
+    } else {
+        Some("CPU pressure")
+    }
+}
+
 fn low_pressure(signals: HostPressure) -> bool {
-    signals.available_bytes.is_some()
-        && signals.cpu_busy < 72.0
-        && !signals.cpu.at_least(15.0, 1.0)
-        && !signals.memory.at_least(1.0, 0.25)
-        && !signals
-            .cgroup_memory
-            .is_some_and(|psi| psi.at_least(1.0, 0.25))
-        && !signals.io.at_least(5.0, 1.0)
-        && !signals
-            .cpu_throttled
-            .is_some_and(|share| share > CPU_THROTTLED_GROW)
+    signals.available_bytes.is_some() && growth_blocker(signals).is_none()
 }
 
 /// Pure policy. Limits are in codegen-equivalent slots.
@@ -216,10 +228,6 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
     if slots > slots_max {
         return memory_constrained(slots_max, input);
     }
-    if history.dwell < LIMIT_DWELL {
-        return keep(slots, "minimum dwell");
-    }
-
     let cgroup_memory_pressure = signals
         .cgroup_memory
         .is_some_and(|psi| psi.at_least(4.0, 1.0));
@@ -240,20 +248,33 @@ fn admission(target: Target, signals: Option<HostPressure>, history: History) ->
         None
     };
     if let Some(reason) = saturation {
-        return keep(slots.saturating_sub((slots / 4).max(1)), reason);
+        let next = if history.dwell >= LIMIT_DWELL || slots == target.floor {
+            slots.saturating_sub((slots / 4).max(1))
+        } else {
+            slots
+        };
+        return keep(next, reason);
     }
 
-    if history.quiet_for >= LIMIT_DWELL {
-        if available < growth_min {
-            return memory_constrained(slots, MemoryInput::Headroom);
-        }
-        let next = slots.saturating_add((slots / 4).max(1));
-        if slots_max < next && slots_max < target.ceiling {
-            return memory_constrained(slots_max, input);
-        }
-        return keep(next, "CPU and memory headroom and low PSI");
+    let (next, reason) = if let Some(reason) = growth_blocker(signals) {
+        (slots, reason)
+    } else if available < growth_min {
+        return memory_constrained(slots, MemoryInput::Headroom);
+    } else if history.dwell < LIMIT_DWELL || history.quiet_for < LIMIT_DWELL {
+        (slots, "low-pressure recovery dwell")
+    } else {
+        (
+            slots.saturating_add((slots / 4).max(1)),
+            "CPU and memory headroom and low PSI",
+        )
+    };
+    if slots_max <= next && slots_max < target.ceiling {
+        return memory_constrained(slots_max, input);
     }
-    keep(slots, "within hysteresis band")
+    if target.ceiling <= next {
+        return keep(next, "adaptive ceiling");
+    }
+    keep(next, reason)
 }
 
 pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool {

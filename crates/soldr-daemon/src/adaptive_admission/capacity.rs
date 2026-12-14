@@ -188,10 +188,10 @@ impl Capacity {
                 quiet_for,
             },
         );
+        state.reason = decision.reason;
         if decision.limit != state.limit {
             state.limit = decision.limit;
             state.changed = now;
-            state.reason = decision.reason;
             self.released.notify_one();
             self.resident_released.notify_one();
         }
@@ -297,16 +297,21 @@ mod tests {
             }),
             now + Duration::from_secs(4),
         );
+        assert_eq!(capacity.status().unwrap().reason, "cgroup memory PSI");
         capacity.update(Some(calm), now + Duration::from_secs(5));
         capacity.update(Some(calm), now + Duration::from_secs(9));
         assert_eq!(capacity.current_limit(), 66);
 
         capacity.update(Some(calm), now + Duration::from_secs(10));
-        capacity.update(Some(calm), now + Duration::from_secs(11));
         let status = capacity.status().unwrap();
         assert_eq!(status.limit, 82);
         assert_eq!(status.held_units, 0);
         assert_eq!(status.reason, "CPU and memory headroom and low PSI");
+        capacity.update(Some(calm), now + Duration::from_secs(11));
+        assert_eq!(
+            capacity.status().unwrap().reason,
+            "low-pressure recovery dwell"
+        );
 
         capacity.update(Some(calm), now + Duration::from_secs(15));
         assert_eq!(capacity.current_limit(), 102);
@@ -339,6 +344,46 @@ mod tests {
             capacity.status().unwrap().reason,
             "topology floor (cgroup memory PSI)"
         );
+    }
+
+    #[test]
+    fn cache_heavy_host_replaces_stale_psi_at_the_memory_ceiling() {
+        use crate::platform::host::pressure::Pressure;
+        const GIB: u64 = super::super::GIB;
+
+        let capacity = Capacity::new(workstation());
+        let now = Instant::now();
+        // One pressure-driven decrease from 272 reaches 204 slots.
+        capacity.state.lock().limit = CompileLimit::new(272, capacity.target);
+        let roomy = HostPressure {
+            available_bytes: Some(400 * GIB),
+            cgroup_memory: Some(Pressure {
+                some: 5.0,
+                full: 0.0,
+            }),
+            ..calm()
+        };
+        capacity.update(Some(roomy), now + Duration::from_secs(5));
+        assert_eq!(capacity.current_limit(), 204);
+        assert_eq!(capacity.status().unwrap().reason, "cgroup memory PSI");
+
+        // The workstation snapshot leaves 206 GiB available of 251 GiB total.
+        let cache_heavy = HostPressure {
+            effective_memory_limit_bytes: Some(251 * GIB),
+            ..calm()
+        };
+        capacity.update(Some(cache_heavy), now + Duration::from_secs(6));
+        assert_eq!(capacity.current_limit(), 204);
+        assert_eq!(capacity.status().unwrap().reason, "host memory headroom");
+
+        let fresh = Capacity::new(workstation());
+        let start = Instant::now();
+        for second in (0..=60).step_by(5) {
+            fresh.update(Some(cache_heavy), start + Duration::from_secs(second));
+            assert!((66..=204).contains(&fresh.current_limit()));
+        }
+        assert_eq!(fresh.current_limit(), 204);
+        assert_eq!(fresh.status().unwrap().reason, "host memory headroom");
     }
 
     #[test]
