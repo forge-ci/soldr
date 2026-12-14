@@ -91,9 +91,9 @@ const CACHE_FLUSH_REPLY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// client liveness deadline (`CONNECTION_LIVENESS_DEADLINE`, soldr#3815).
 const STATE_DB_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Historical protocols that must remain able to retire their daemon during
-/// an in-place upgrade. v26 is the immediately preceding daemon protocol;
+/// an in-place upgrade. v27 is the immediately preceding daemon protocol;
 /// v17 is the last protocol whose shutdown acknowledgement lacked identity.
-const SHUTDOWN_COMPAT_PROTOCOL_VERSIONS: &[u32] = &[26, 25, 24, 17];
+const SHUTDOWN_COMPAT_PROTOCOL_VERSIONS: &[u32] = &[27, 26, 25, 24, 17];
 
 /// Default compile-dispatch timeout — rustc may take minutes for a release
 /// build of a large crate, so the default stays generous (30 minutes): a
@@ -681,7 +681,7 @@ pub struct DaemonCompileLimit {
 /// Acknowledged finalization (soldr#1536): blocks until the daemon has
 /// rolled the session up from its in-memory aggregate, persisted the
 /// finalized BuildRecord, and flushed every staged session event to
-/// redb. `Ok(())` therefore means the wrapper can trust the persisted
+/// redb. Success therefore means the wrapper can trust the persisted
 /// aggregate instead of re-scanning the event table; any error routes
 /// the caller to the direct-redb fallback exactly like before.
 pub fn build_session_end(
@@ -689,7 +689,7 @@ pub fn build_session_end(
     session_id: u64,
     exit_code: i32,
     ended_at_ms: i64,
-) -> Result<(), ClientError> {
+) -> Result<Option<CompileStatsInfo>, ClientError> {
     let sock = default_sock_path(paths);
     match submit_request(
         &sock,
@@ -699,7 +699,8 @@ pub fn build_session_end(
             ended_at_ms,
         },
     )? {
-        Response::Ack => Ok(()),
+        Response::Ack => Ok(None),
+        Response::CompileStats(stats) => Ok(Some(stats)),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected build_session_end response: {other:?}"

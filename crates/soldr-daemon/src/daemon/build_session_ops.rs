@@ -62,7 +62,7 @@ pub(super) async fn finalize_build_session(
     session_id: u64,
     exit_code: i32,
     ended_at_ms: i64,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let owned_aggregate = event_batcher.take_session_aggregate(session_id);
     let aggregate = match owned_aggregate.as_ref() {
         Some(aggregate) => aggregate.clone().finalize(),
@@ -73,6 +73,7 @@ pub(super) async fn finalize_build_session(
                 .map_err(|err| format!("aggregate build session: {err}"))?
         }
     };
+    let completed = aggregate.0;
     // One redb open + write txn for the read-modify-write (soldr#1536):
     // the per-open cost grows with db size, so don't pay it twice for a
     // get_build + upsert_build pair.
@@ -104,7 +105,8 @@ pub(super) async fn finalize_build_session(
     event_batcher
         .flush()
         .await
-        .map_err(|err| format!("flush session events: {err}"))
+        .map_err(|err| format!("flush session events: {err}"))?;
+    Ok(completed)
 }
 
 /// Apply a [`Request::AttachBuildLogHistory`] merge (soldr#1814 slice 2d).

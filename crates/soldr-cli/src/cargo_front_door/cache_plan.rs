@@ -184,6 +184,7 @@ impl CargoCachePlan {
     pub(crate) fn finish_zccache_session(
         &self,
         command_lifetime_shutdown_timeout: Option<std::time::Duration>,
+        scoped: Option<crate::daemon::protocol::CompileStatsInfo>,
     ) -> Result<(), SoldrError> {
         if self.zccache_session().is_none() {
             return Ok(());
@@ -222,15 +223,8 @@ impl CargoCachePlan {
                 }
             }
         }
-        // soldr#1368 observability restore: diff the embedded zccache
-        // compile counters against the build-start baseline and write the
-        // per-build hit/miss summary to `last-session-stats.json` so
-        // `soldr cache report` (and the perf harness) surface the hit rate
-        // again. The pre-#1368 managed `zccache session-end` path used to
-        // produce this artifact; the embedded service does not, so soldr
-        // writes it from the daemon's live `CompileStats`.
         if let Some(session) = self.zccache_session() {
-            crate::cache::finalize_build_session_stats(&session.cache_dir, &session.session_id);
+            crate::cache::finalize_build_session_stats(session, scoped);
         }
         Ok(())
     }
@@ -269,6 +263,7 @@ mod tests {
             session_id: "session-1".into(),
             session_log_path: std::path::PathBuf::from("/tmp/soldr-zccache/log"),
             journal_path: std::path::PathBuf::from("/tmp/soldr-zccache/journal"),
+            final_stats: Default::default(),
             session_stats_path: std::path::PathBuf::from("/tmp/soldr-zccache/stats.json"),
         }
     }

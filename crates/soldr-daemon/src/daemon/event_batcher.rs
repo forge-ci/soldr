@@ -109,7 +109,7 @@ const CHANNEL_CAPACITY: usize = 4096;
 /// (wrapper killed mid-build) cannot grow the map without bound. On
 /// overflow the entry with the oldest last-observed timestamp is
 /// evicted; its finalization then falls back to the state-DB scan.
-const MAX_TRACKED_SESSIONS: usize = 128;
+pub(crate) const MAX_TRACKED_SESSIONS: usize = 128;
 
 /// Upper bound on per-unit compile events (`CompileStart` / `CompileEnd`) kept
 /// in the daemon's in-memory diagnostic ring buffer (soldr#4703).

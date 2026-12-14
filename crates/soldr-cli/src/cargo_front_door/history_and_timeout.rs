@@ -181,20 +181,12 @@ fn persist_build_log_history_inner(
         .map_err(|e| SoldrError::Other(format!("mark build history publishing: {e}")))?;
     let db_path = crate::cache_lib::data_db_path(paths);
 
-    let archived_session_stats_path = copy_session_artifact(
-        &session.session_stats_path,
-        &archive_dir,
-        "last-session-stats.json",
-    );
-    // soldr#3540: only this session's stats may drive the journal-tail wait
-    // or enter the build's history — a file left by an earlier invocation
-    // (finalize no-op'd) would both wait on compiles that never ran and
-    // attach another build's hit/miss figures to this record.
-    let cache_summary = cache_states::read_build_cache_summary(
-        &session.session_stats_path,
-        &session.session_id,
-    )
-    .fresh();
+    // The global stats file can already belong to a concurrent invocation.
+    let archived_session_stats_path = session.final_stats.get().and_then(|raw| {
+        let dest = archive_dir.join("last-session-stats.json");
+        std::fs::write(&dest, raw).ok().map(|()| dest.display().to_string())
+    });
+    let cache_summary = cache_stats_file::session_summary(session).fresh();
     let expected_compile_journal_entries = cache_summary
         .as_ref()
         .and_then(|summary| (summary.compilations > 0).then_some(summary.compilations));
@@ -605,16 +597,6 @@ fn read_file_tail(path: &Path, start_offset: u64) -> Option<String> {
     } else {
         Some(body)
     }
-}
-
-fn copy_session_artifact(source: &Path, archive_dir: &Path, file_name: &str) -> Option<String> {
-    if !source.is_file() {
-        return None;
-    }
-    std::fs::create_dir_all(archive_dir).ok()?;
-    let dest = archive_dir.join(file_name);
-    std::fs::copy(source, &dest).ok()?;
-    Some(dest.display().to_string())
 }
 
 fn copy_session_artifact_tail(

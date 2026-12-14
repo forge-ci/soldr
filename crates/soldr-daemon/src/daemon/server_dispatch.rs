@@ -426,7 +426,8 @@ where
             )
             .await
             {
-                Ok(()) => Response::Ack,
+                Ok(completed) => state.compile_service.finish_build(session_id, completed)
+                    .map_or(Response::Ack, Response::CompileStats),
                 Err(err) => Response::Error(err),
             };
             // soldr#1536: acknowledge the finalization. When the wrapper

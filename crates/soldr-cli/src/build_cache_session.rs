@@ -25,6 +25,7 @@ pub(crate) struct BuildCacheSession {
     pub(crate) session_id: String,
     pub(crate) session_log_path: std::path::PathBuf,
     pub(crate) journal_path: std::path::PathBuf,
+    pub(crate) final_stats: std::sync::OnceLock<String>,
     pub(crate) session_stats_path: std::path::PathBuf,
 }
 

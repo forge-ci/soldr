@@ -70,7 +70,18 @@ fn build_compile_lifecycle_from(
             cargo_target_dir,
             None,
         )
-        .or_else(|| target_dir_from_cachedir_tag(rustc_args))?;
+        .or_else(|| target_dir_from_cachedir_tag(rustc_args))
+        .or_else(|| {
+            // Native compilers launched by build scripts have no --out-dir.
+            // Cargo supplies the script's OUT_DIR even for an implicit target.
+            let (_, out) = env.iter().find(|(k, _)| k == soldr_core::core::EnvKey::OutDir.name())?;
+            if !std::path::Path::new(out).is_absolute() {
+                return None;
+            }
+            soldr_cache::cache_lib::target_registry::resolve_workspace_target_dir_with(
+                &["--out-dir".into(), out.clone()], None, None,
+            )
+        })?;
     Some(CompileLifecycle {
         session_id,
         crate_name: parse_crate_name(rustc_args)
@@ -182,6 +193,34 @@ pub fn is_compile_env_var(name: &str) -> bool {
 mod tests {
     use super::*;
     use soldr_cache::cache_lib::target_registry::resolve_workspace_target_dir_with;
+
+    #[test]
+    fn native_job_uses_build_script_out_dir_for_the_default_target() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let target = root.path().join("target");
+        let out = target.join("debug/build/project/out");
+        std::fs::create_dir_all(&out).unwrap();
+        let request = build_compile_request_from(
+            &["cc".into(), "-c".into(), "checksum.c".into()],
+            String::new(),
+            [
+                (
+                    soldr_cache::cache_lib::SOLDR_BUILD_SESSION_ID_ENV_VAR.into(),
+                    "101".into(),
+                ),
+                (
+                    soldr_core::core::EnvKey::OutDir.name().into(),
+                    out.display().to_string(),
+                ),
+            ],
+        );
+        let lifecycle = request.lifecycle.expect("tracked native compilation");
+        assert_eq!(lifecycle.session_id, 101);
+        assert_eq!(
+            std::path::PathBuf::from(lifecycle.target_dir),
+            std::fs::canonicalize(target).unwrap()
+        );
+    }
 
     #[test]
     fn supplied_cargo_target_dir_is_used_not_process_env() {
