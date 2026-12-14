@@ -70,6 +70,9 @@ pub(super) fn format_connection_failure(
                 "\nsoldr: last daemon watchdog diagnostic: {cause}"
             ));
         }
+        if let Some(excerpt) = &exit.log_excerpt {
+            text.push_str(&format!("\nsoldr: daemon log tail:\n{excerpt}"));
+        }
     }
 
     if let Some(skew) = &ctx.broker_skew {

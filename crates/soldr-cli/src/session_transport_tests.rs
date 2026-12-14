@@ -649,6 +649,7 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
             signal_name: Some("SIGABRT".into()),
             summary: "signal SIGABRT (6)".into(),
             watchdog_cause: Some("zccache: lock hold exceeded its budget.".into()),
+            log_excerpt: Some("daemon error detail".into()),
             unix_ms: 1_000,
         }),
     };
@@ -662,6 +663,7 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
     assert!(text.contains("pid=9876"), "{text}");
     assert!(text.contains("SIGABRT"), "{text}");
     assert!(text.contains("zccache: lock hold exceeded"), "{text}");
+    assert!(text.contains("daemon error detail"), "{text}");
 }
 
 /// soldr#4902: a broker the kernel is throttling answers late. Under memory

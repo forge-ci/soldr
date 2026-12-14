@@ -336,6 +336,29 @@ fn issue_2549_same_version_old_image_broker_is_never_replaced_automatically() {
 }
 
 #[test]
+fn job_local_front_door_replaces_a_different_image_of_the_same_version() {
+    let home = common::unique_temp_dir("job-local-broker-skew");
+    let old_instance = format!("soldr-{}-{}", env!("CARGO_PKG_VERSION"), "0".repeat(64));
+    let mut incumbent = spawn_simulated_old_image_broker(&home, &old_instance);
+    wait_for_broker_instance(&home, &old_instance);
+
+    let output = front_door_capturing_stderr(&home)
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerReplaceOnSkew, "1")
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run front door against a skewed job broker");
+    let exited = wait_for_child(&mut incumbent, Instant::now() + Duration::from_secs(15));
+    let after = broker_status(&home);
+    stop_broker(&home);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("job-local broker version skew"), "{stderr}");
+    assert!(exited.is_some(), "{stderr}");
+    assert!(!after.contains(&old_instance), "{after}");
+    assert!(after.contains("broker_instance: soldr-"), "{after}");
+}
+
+#[test]
 fn issue_2920_known_bad_older_broker_is_retired_once_with_a_structured_outcome() {
     let home = common::unique_temp_dir("broker-known-bad-retirement");
     let old_instance = format!("soldr-0.9.0-{}", "0".repeat(64));

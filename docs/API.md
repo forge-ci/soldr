@@ -3496,6 +3496,7 @@ Assets under `/gh/forge-ci/soldr/releases/download/<tag>/` use the published `so
 | `SOLDR_DAEMON_TOKIO_CONSOLE` | Diagnostic: enables the tokio-console instrumentation in the daemon. | unset |
 | `SOLDR_DAEMON_TOKIO_CONSOLE_PUBLISH_INTERVAL_MS` | Diagnostic: tokio-console publish interval in milliseconds when the console is enabled. | built-in interval |
 | `SOLDR_DAEMON_TOKIO_CONSOLE_RECORD_PATH` | Diagnostic: file path where tokio-console events are recorded when the console is enabled. | unset |
+| `SOLDR_BROKER_REPLACE_ON_SKEW` | Set to `1` in an exclusively owned job home to replace a verified broker whose image differs from the front door's. Keep one client image active at a time. | unset |
 | `SOLDR_BROKER_SERVICE` | Internal: route service name handed from broker to daemon. | set by broker |
 | `SOLDR_DAEMON_IMAGE_SOURCE` | Internal: the daemon image's source path, recorded in its compiler store so a later generation of the same lineage can adopt it (soldr#3882). | set by broker |
 | `SOLDR_DAEMON_CONTROL_ENDPOINT_PATH` | Internal: control-socket/pipe path handed from broker to daemon. | set by broker |

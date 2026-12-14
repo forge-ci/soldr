@@ -612,19 +612,11 @@ async fn handle_connection(
         },
     )
     .await?;
-    // soldr#4902: a client that waited seconds for its first progress frame
-    // was blocked before this point, on a starved runtime or an unscheduled
-    // broker. Name it in the broker log so the next report carries evidence.
-    let first_progress_after = accepted_at.elapsed();
-    if first_progress_after >= SLOW_FIRST_PROGRESS {
-        eprintln!(
-            "soldr broker: route {} waited {} ms from accept to its first progress frame \
-             (connections open: {}; soldr#4902)",
-            hello.service_name,
-            first_progress_after.as_millis(),
-            state.connections_open.load(Ordering::Relaxed),
-        );
-    }
+    report_slow_first_progress(
+        &hello.service_name,
+        accepted_at.elapsed(),
+        &state.connections_open,
+    );
     // soldr#3054: record who asked, before the route is acquired rather than
     // after, so a caller that dies mid-acquisition still leaves the route
     // attributable and therefore reapable.
@@ -686,8 +678,11 @@ async fn handle_connection(
         let Some((latest_result, retry_after_ms)) = retryable_route_refusal(&reply) else {
             break reply;
         };
-        latest_route_result = latest_result.clone();
         let delay = route_retry_delay(effective_retry_after_ms(&latest_result, retry_after_ms));
+        latest_route_result = format!(
+            "{latest_result}; {}",
+            state.launcher.spawner_diagnostic(&hello.service_name)
+        );
         write_progress(
             &mut stream,
             &request,
@@ -695,7 +690,7 @@ async fn handle_connection(
                 stage: "single-flight-wait".into(),
                 attempt,
                 elapsed_ms: route_started.elapsed().as_millis() as u64,
-                latest_result,
+                latest_result: latest_route_result.clone(),
                 retry_after_ms: delay.as_millis() as u64,
             },
         )
@@ -705,6 +700,10 @@ async fn handle_connection(
             tokio::select! {
                 _ = tokio::time::sleep_until(retry_deadline) => break,
                 _ = heartbeat.tick() => {
+                    latest_route_result = format!(
+                        "{latest_result}; {}",
+                        state.launcher.spawner_diagnostic(&hello.service_name)
+                    );
                     write_progress(&mut stream, &request, RouteProgress {
                         stage: "single-flight-wait".into(),
                         attempt,
@@ -745,6 +744,26 @@ async fn handle_connection(
     // Portable fallback: no reconnect. The exact accepted stream that carried
     // Hello now carries SessionStart and the complete compile exchange.
     running_process::broker::session_relay::relay_session(stream, &negotiated.backend_pipe).await
+}
+
+fn report_slow_first_progress(
+    service_name: &str,
+    first_progress_after: Duration,
+    connections_open: &AtomicU64,
+) {
+    // soldr#4902: a client that waited seconds for its first progress frame
+    // was blocked before this point, on a starved runtime or an unscheduled
+    // broker. Name it in the broker log so the next report carries evidence.
+
+    if first_progress_after >= SLOW_FIRST_PROGRESS {
+        eprintln!(
+            "soldr broker: route {} waited {} ms from accept to its first progress frame \
+             (connections open: {}; soldr#4902)",
+            service_name,
+            first_progress_after.as_millis(),
+            connections_open,
+        );
+    }
 }
 
 /// Latch the stop request and wake every loop parked on it (soldr#3158).

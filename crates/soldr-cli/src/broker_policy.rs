@@ -41,7 +41,12 @@ pub(crate) fn classify_broker_instance(
     };
     let known_bad = VersionReq::parse(KNOWN_BAD_BROKER_RANGE)
         .expect("the compiled known-bad broker range is valid SemVer");
-    if observed_version < client_version && known_bad.matches(&observed_version) {
+    // SemVer precedence ignores build metadata. Keep the known-bad exception
+    // limited to the exact generation that was observed in soldr#2920.
+    if observed_version.build.is_empty()
+        && observed_version < client_version
+        && known_bad.matches(&observed_version)
+    {
         BrokerInstanceDecision::RetireKnownBadOlder(KnownBadBrokerRetirement {
             observed_version,
             client_version,
@@ -52,6 +57,13 @@ pub(crate) fn classify_broker_instance(
     }
 }
 
+/// An explicitly job-owned endpoint can hand off between build fingerprints
+/// even when both images report the same package version.
+pub(crate) fn job_broker_needs_replacement(observed: &str, expected: Option<&str>) -> bool {
+    expected.is_some_and(|expected| observed != expected)
+        && parse_broker_instance(observed).is_some()
+}
+
 fn parse_broker_instance(value: &str) -> Option<Version> {
     let value = value.strip_prefix("soldr-")?;
     let (version, digest) = value.rsplit_once('-')?;
@@ -60,12 +72,7 @@ fn parse_broker_instance(value: &str) -> Option<Version> {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
     .then_some(())?;
-    let version = Version::parse(version).ok()?;
-    // SemVer precedence deliberately ignores build metadata, but broker
-    // identity is an ownership boundary rather than a release comparison.
-    // Accepting `0.9.0+anything` here would silently widen soldr#2920's
-    // incident-backed exact generation to unproven images.
-    version.build.is_empty().then_some(version)
+    Version::parse(version).ok()
 }
 
 #[cfg(test)]
@@ -74,6 +81,19 @@ mod tests {
 
     fn identity(version: &str) -> String {
         format!("soldr-{version}-{}", "a".repeat(64))
+    }
+
+    #[test]
+    fn job_owned_broker_handoff_requires_an_opt_in_and_valid_identity() {
+        let old = identity("0.9.68+previous");
+        let current = identity("0.9.68+current");
+        assert!(!super::job_broker_needs_replacement(&old, None));
+        assert!(!super::job_broker_needs_replacement(&old, Some(&old)));
+        assert!(!super::job_broker_needs_replacement(
+            "foreign",
+            Some(&current)
+        ));
+        assert!(super::job_broker_needs_replacement(&old, Some(&current)));
     }
 
     #[test]
