@@ -153,7 +153,7 @@ pub(crate) struct BrokerDeadlines {
 }
 
 impl BrokerDeadlines {
-    /// The built-in budgets, ignoring the environment. Tests use this so a CI
+    /// The built-in fleet budgets, ignoring the environment. Tests use this so a CI
     /// override such as `SOLDR_BROKER_FIRST_RESPONSE_MS` cannot change what
     /// they prove about the defaults.
     #[cfg(test)]

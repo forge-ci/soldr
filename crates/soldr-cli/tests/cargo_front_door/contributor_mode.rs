@@ -7,7 +7,6 @@ use soldr_platform::wait;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 struct Project {
     root: PathBuf,
@@ -76,6 +75,7 @@ impl Project {
             EnvKey::SoldrRemoteBuild,
             EnvKey::SoldrRemoteOnly,
             EnvKey::SoldrRouteAcquireCeilingMs,
+            EnvKey::SoldrScope,
             EnvKey::SoldrSnapshotRemoteToken,
             EnvKey::ZccacheCacheDir,
         ] {
@@ -193,19 +193,21 @@ fn strict_lint_fails_when_registered_worker_discovery_is_unavailable() {
 fn unreachable_broker_during_build_fails_fast_and_no_cache_allows_build() {
     let project = Project::new("contributor-broker-loss");
     let disconnected_home = project.root.join("disconnected");
-    fs::create_dir(&disconnected_home).expect("create home without a broker endpoint");
+    fs::create_dir_all(&disconnected_home).expect("create home without a broker endpoint");
     write_disconnected_compile(&project.worktree, &disconnected_home);
 
-    let started = Instant::now();
     let output = project.run(&["cargo", "build"]);
     let stderr = stderr(&output);
     assert!(!output.status.success(), "{stderr}");
-    assert!(started.elapsed() < Duration::from_secs(60), "{stderr}");
     assert!(
         stderr.contains("could not connect to the soldr broker"),
         "{stderr}"
     );
     assert!(stderr.contains("soldr --no-cache"), "{stderr}");
+    assert!(
+        stderr.contains("nested compile lost its broker"),
+        "{stderr}"
+    );
 
     let output = project.run(&["--no-cache", "cargo", "build"]);
     assert!(
@@ -228,6 +230,7 @@ fn main() {{
     if let Some(wrapper) = std::env::var_os("RUSTC_WRAPPER") {{
         let rustc = std::env::var_os("RUSTC").expect("resolved compiler");
         let out = std::env::var_os("OUT_DIR").expect("build output directory");
+        let started = std::time::Instant::now();
         let status = std::process::Command::new(wrapper)
             .arg(rustc)
             .args(["--crate-name", "nested", "--crate-type", "lib", "src/lib.rs", "--out-dir"])
@@ -237,6 +240,8 @@ fn main() {{
             .env("LOCALAPPDATA", {home:?})
             .status()
             .expect("invoke compiler wrapper");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15),
+            "nested compiler spent too long connecting to its broker");
         assert!(status.success(), "nested compile lost its broker");
     }}
 }}
