@@ -161,8 +161,10 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
     ),
     AllowedSpawns(
         "crates/soldr-platform/src/platform/wait.rs",
-        2,
-        "the timeout-only output_for/status_for facade (soldr#3836)",
+        3,
+        "the timeout-only output_for/status_for facade (soldr#3836) plus the "
+        "terminal-stdin foreground spawn of output_for_observed_with_stdin "
+        "(soldr#4994)",
     ),
     AllowedSpawns(
         "crates/soldr-cache/src/cache_lib/build_active.rs",
