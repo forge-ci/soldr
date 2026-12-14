@@ -88,7 +88,7 @@ mod tests {
         assert!(pin(host, &commit[..9]).is_none());
         assert!(pin("x86_64-unknown-linux-musl", commit).is_none());
         let dir =
-            kernal_api::fs::TemporaryDirectory::in_directory(&std::env::temp_dir(), "forge-test-")
+            kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "forge-test-")
                 .unwrap();
         let path = dir.path().join(LIB);
         std::fs::write(&path, b"first").unwrap();

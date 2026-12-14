@@ -160,16 +160,8 @@ async fn prepare_child_cargo(
         profile,
     )
     .await?;
-    // soldr#3801: the managed LLVM fetches in the background and linking
-    // wrappers wait for it. With no soldr wrapper in the loop nobody would,
-    // so the front door waits here instead.
-    if !cache_plan.uses_managed_zccache() || dylint.plan.is_some() {
-        crate::linker_shim::await_pending_fetch(&command, &paths).await?;
-        profile.mark("llvm_fetch_wait");
-    }
-    if build_like_cargo && !dylint.requested && dylint.plan.is_none() {
-        crate::codegen::configure(&mut command, &paths, &rustc, first_cargo_subcommand(&args).unwrap_or_default(), &args, cache_plan.uses_managed_zccache()).await?;
-    }
+    let codegen = (build_like_cargo && !dylint.requested && dylint.plan.is_none()).then_some(rustc.as_path());
+    prepare_compilers(&mut command, &paths, &args, codegen, &cache_plan, dylint.plan.is_some(), profile).await?;
     let capture_cargo_artifacts = run_pre_spawn_checks(
         &mut command,
         &cache_plan,
@@ -944,4 +936,26 @@ fn scrub_stale_fallback_notices(cache_plan: &CargoCachePlan, args: &[String]) {
             ),
         }
     }
+}
+
+async fn prepare_compilers(
+    command: &mut std::process::Command,
+    paths: &SoldrPaths,
+    args: &[String],
+    rustc: Option<&std::path::Path>,
+    cache_plan: &CargoCachePlan,
+    dylint: bool,
+    profile: &mut crate::startup_profile::WrapperProfile,
+) -> Result<(), SoldrError> {
+    // Without the managed wrapper, the front door waits for LLVM (#3801).
+    let managed = cache_plan.uses_managed_zccache();
+    if !managed || dylint {
+        crate::linker_shim::await_pending_fetch(command, paths).await?;
+        profile.mark("llvm_fetch_wait");
+    }
+    if let Some(rustc) = rustc {
+        let verb = first_cargo_subcommand(args).unwrap_or_default();
+        crate::codegen::configure(command, paths, rustc, verb, args, managed).await?;
+    }
+    Ok(())
 }
