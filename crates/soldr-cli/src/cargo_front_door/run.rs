@@ -118,9 +118,11 @@ async fn run_cargo_front_door_ungated(
     let child_profile = crate::startup_profile::WrapperProfile::new();
     let cargo_run_result = run_child_cargo(&mut prepared, &setup);
     child_profile.finish_labeled("cargo child", "cargo_exit");
-    // soldr#2302: cargo exited — drain + stop the per-unit tail before the tail
-    // summary prints, on both the success and error paths.
-    cache_states::stop_tail(session.cache_state_tail.take());
+    // soldr#2302: cargo exited — stop the per-unit tail polling. soldr#4633:
+    // the final drain and join wait until the session is finalized (in
+    // `complete_cargo_run` / `handle_aborted_cargo_run`), so the daemon's
+    // asynchronous journal writes overlap the teardown instead of following it.
+    cache_states::request_tail_stop(session.cache_state_tail.as_ref());
     // soldr#1843: BuildSessionStart must land before any BuildSessionEnd below.
     if let Some(publish) = session.publish.take() {
         if let Err((_, err)) =
