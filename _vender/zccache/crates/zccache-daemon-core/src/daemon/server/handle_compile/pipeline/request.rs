@@ -169,11 +169,12 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     } else {
         None
     };
+    let mut out_dir_defines = None;
     let (
-        ctx,
+        mut ctx,
         dep_flags,
         rustc_args_opt,
-        context_key,
+        mut context_key,
         rustc_metadata_compat_key,
         worktree_equivalent_context,
         registered_context_state,
@@ -191,6 +192,13 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 &dep_flags,
                 &compilation.original_args,
                 Some(default_key_root.as_path()),
+            );
+            // soldr#3860: key `-D` values naming OUT_DIR by a placeholder.
+            out_dir_defines = super::out_dir_defines::OutDirDefines::share(
+                &mut ctx,
+                client_env.as_deref(),
+                default_key_root.as_path(),
+                worktree_bound,
             );
             let registration = state.dep_graph.load().register_with_root_and_salt_result(
                 ctx.clone(),
@@ -387,14 +395,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
 
     // ── Slow path: hash + depgraph verify ────────────────────────────
     //
-    let HashVerifyOutcome {
-        mut hash_map,
-        hash_source_ns,
-        hash_headers_ns,
-        depgraph_check_ns,
-        verdict,
-        diag_reason,
-    } = match hash_and_verify(HashVerifyInput {
+    let mut outcome = match hash_and_verify(HashVerifyInput {
         state,
         sid: &sid,
         context_key,
@@ -420,6 +421,30 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             .await;
         }
     };
+    let shared_context_key = context_key;
+    let out_dir_exact = super::out_dir_defines::apply_exact(
+        out_dir_defines,
+        super::out_dir_defines::ExactOutDirLookup {
+            state,
+            sid: &sid,
+            key_root: &default_key_root,
+            source_path: &source_path,
+            client_env: client_env.as_deref(),
+            snap_clock,
+            verify: true,
+        },
+        &mut ctx,
+        &mut context_key,
+        &mut outcome,
+    );
+    let HashVerifyOutcome {
+        mut hash_map,
+        hash_source_ns,
+        hash_headers_ns,
+        depgraph_check_ns,
+        verdict,
+        diag_reason,
+    } = outcome;
 
     let executor_manifest = super::remote_exec::prepare(
         state,
@@ -932,7 +957,10 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         if let Some(response) = store_successful_compile(StoreOutcomeRequest {
             state_arc,
             sid: &sid,
-            context_key: &context_key,
+            context_key: &shared_context_key,
+            out_dir_exact: out_dir_exact
+                .as_ref()
+                .map(|(key, physical)| (key, physical.as_str())),
             source_path: &source_path,
             output_path: &output_path,
             compiler_output_path: staged_plan

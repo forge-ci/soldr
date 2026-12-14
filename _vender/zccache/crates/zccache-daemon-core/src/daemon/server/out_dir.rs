@@ -352,25 +352,44 @@ pub(super) fn rebase_into_current_out_dir(
     Some(NormalizedPath::new(current.join(rest)))
 }
 
-/// True when no compiler output other than dep-info contains `text`, in
-/// either slash spelling. Dep-info always names `OUT_DIR` and is rebased on
-/// replay; an unreadable output fails closed.
-pub(super) fn outputs_omit_text(outputs: &[RustcOutputFile], text: &str) -> bool {
-    if text.is_empty() || outputs.is_empty() {
-        return false;
-    }
-    let spellings: Vec<String> = {
+/// A path's text in either slash spelling, searched for in compiler outputs.
+pub(super) struct PathText {
+    finders: Vec<memchr::memmem::Finder<'static>>,
+}
+
+impl PathText {
+    /// `None` for an empty path, which proves nothing.
+    pub(super) fn new(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
         let mut spellings = vec![text.to_owned()];
         let forward = text.replace('\\', "/");
         if forward != text {
             spellings.push(forward);
         }
-        spellings
+        let finders = spellings
+            .into_iter()
+            .map(|spelling| memchr::memmem::Finder::new(spelling.as_bytes()).into_owned())
+            .collect();
+        Some(Self { finders })
+    }
+
+    /// Every spelling of the path is absent from `bytes`.
+    pub(super) fn absent_from(&self, bytes: &[u8]) -> bool {
+        self.finders
+            .iter()
+            .all(|finder| finder.find(bytes).is_none())
+    }
+}
+
+/// True when no compiler output other than dep-info contains `text`, in
+/// either slash spelling. Dep-info always names `OUT_DIR` and is rebased on
+/// replay; an unreadable output fails closed.
+pub(super) fn outputs_omit_text(outputs: &[RustcOutputFile], text: &str) -> bool {
+    let Some(text) = PathText::new(text).filter(|_| !outputs.is_empty()) else {
+        return false;
     };
-    let finders: Vec<_> = spellings
-        .iter()
-        .map(|spelling| memchr::memmem::Finder::new(spelling.as_bytes()))
-        .collect();
     outputs
         .iter()
         .filter(|output| {
@@ -381,7 +400,7 @@ pub(super) fn outputs_omit_text(outputs: &[RustcOutputFile], text: &str) -> bool
                 .is_none_or(|ext| ext != "d")
         })
         .all(|output| match std::fs::read(output.path.as_path()) {
-            Ok(bytes) => finders.iter().all(|finder| finder.find(&bytes).is_none()),
+            Ok(bytes) => text.absent_from(&bytes),
             Err(_) => false,
         })
 }
