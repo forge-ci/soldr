@@ -255,6 +255,10 @@ const PRODUCTION_ENV_WRITERS: &[(&str, &str)] = &[
          Production child-process setup, not a test mutating ambient state",
     ),
     (
+        "crates/soldr-cli/src/codegen.rs",
+        "The production rustc wrapper sets crate-scoped bootstrap and its assembler driver before compiler dispatch. Tests live in codegen_tests.rs.",
+    ),
+    (
         "crates/soldr-cli/src/cook.rs",
         "soldr#3043: `run_cook` publishes the cook's `--target` scope before phase 1, because \
          `cargo chef prepare`'s argv cannot carry `--target` yet still triggers the front \

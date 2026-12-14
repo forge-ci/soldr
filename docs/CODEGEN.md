@@ -19,7 +19,9 @@ provides Forge v0.2.0 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
 on x86-64 and ARM64 GNU Linux. Soldr checks the compiler's full commit
 and host. The archive and extracted plugin have independent SHA-256 pins.
 A matching installation in the toolchain lower can serve multiple jobs.
-A digest mismatch stops the build.
+When neither an installed plugin nor a catalogue entry is available,
+`auto` logs the reason and uses LLVM. Explicit Forge fails in that case.
+A digest mismatch stops the build in both modes.
 
 Cargo fingerprints include the plugin digest. Soldr keeps its existing
 compiler wrapper and cache admission path. Build scripts and procedural

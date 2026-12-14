@@ -102,7 +102,11 @@ pub(crate) async fn configure(
     }
     let commit = field("commit-hash: ").unwrap_or("unknown");
     let Some((path, digest)) = crate::fetch::forge::resolve(paths, &host, commit).await? else {
-        return fallback(&mode, &format!("no plugin for rustc {commit} on {host}")).map(drop);
+        return fallback(
+            &mode,
+            &format!("no installed or catalogued Forge plugin for rustc {commit} on {host}"),
+        )
+        .map(drop);
     };
     let stable = !version.contains("nightly");
     if stable && EnvKey::RustcBootstrap.get_os().is_some() {

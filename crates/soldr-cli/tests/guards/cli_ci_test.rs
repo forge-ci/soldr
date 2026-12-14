@@ -15,10 +15,12 @@ const DYLINT_RELEASE: &str = "1.89.0-nightly";
 const DYLINT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn dylint_channel() -> String {
-    format!(
-        "nightly-2026-08-15-{}",
-        soldr_cli::pyo3_detect::host_triple()
-    )
+    let manifest: toml::Value = toml::from_str(include_str!(
+        "../../../../dylints/soldr_dylints/rust-toolchain.toml"
+    ))
+    .expect("lint toolchain manifest");
+    let channel = manifest["toolchain"]["channel"].as_str().unwrap();
+    format!("{channel}-{}", soldr_cli::pyo3_detect::host_triple())
 }
 
 fn configure_dylint_identity(command: &mut Command) {

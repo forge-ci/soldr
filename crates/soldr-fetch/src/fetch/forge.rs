@@ -58,6 +58,11 @@ pub async fn resolve(
     }
     let manifest = manifest_lookup::get_or_fetch().await;
     let rows = manifest.lookup_asset(&name);
+    // Offline and restricted catalogues can omit a supported plugin.
+    // Only absence permits auto fallback. Never ignore a conflicting pin.
+    if rows.is_empty() {
+        return Ok(None);
+    }
     if rows.len() != 1 || rows[0].sha256 != pin.archive {
         return Err(SoldrError::Other(format!(
             "expected one verified Forge catalogue entry for {name} with SHA-256 {}",
