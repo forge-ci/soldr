@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use crate::sync::Mutex;
 
-const SOLDR_DURABILITY_ENV: &str = "SOLDR_DURABILITY";
 /// Maximum time a caller waits for the durability worker.
 pub const FLUSH_BUDGET: Duration = Duration::from_secs(30);
 const BACKGROUND_FLUSH_THRESHOLD: usize = 1024;
@@ -29,7 +28,10 @@ pub enum DurabilityMode {
 impl DurabilityMode {
     /// Resolve the policy from the process environment.
     pub fn current() -> Self {
-        match std::env::var(SOLDR_DURABILITY_ENV).as_deref() {
+        match crate::bootstrap_env::EnvKey::SoldrDurability
+            .var()
+            .as_deref()
+        {
             Ok("none") => Self::None,
             Ok("strict") => Self::Strict,
             _ => Self::AsyncOnExit,

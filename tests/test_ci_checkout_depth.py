@@ -67,6 +67,14 @@ def test_history_jobs_keep_credentials_out_of_the_checkout(
     assert _repo_checkout(_job(workflow, job_id))["persist-credentials"] is False
 
 
+ENV_ADAPTER_FILES = {
+    "src/soldr/__init__.py",
+    "src/soldr/_env.py",
+    "src/soldr/_env_keys.py",
+    "src/soldr/_process.py",
+}
+
+
 def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     ci_mode_checkouts = [
         s["with"]
@@ -75,7 +83,10 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     ]
     selector = next(c for c in ci_mode_checkouts if c.get("path") == ".ci-selector")
     assert selector.get("filter") == "blob:none"
-    assert selector.get("sparse-checkout") == ".github/scripts/ci_mode.py"
+    assert set(selector["sparse-checkout"].splitlines()) == {
+        ".github/scripts/ci_mode.py",
+        *ENV_ADAPTER_FILES,
+    }
     assert selector.get("sparse-checkout-cone-mode") is False
 
     path_job = _job("ci.yml", "path-selection")
@@ -139,12 +150,17 @@ def test_path_selection_script_runs_from_declared_sparse_checkout(
     [
         (
             "full-coverage",
-            {".github/scripts/ci_full_coverage.py", "ci/canonical-targets.json"},
+            {
+                ".github/scripts/ci_full_coverage.py",
+                "ci/canonical-targets.json",
+                *ENV_ADAPTER_FILES,
+            },
         ),
         (
             "ci-summary",
             {
                 ".github/scripts/ci_summary.py",
+                *ENV_ADAPTER_FILES,
                 ".github/scripts/ci_failure_reasons.py",
                 ".github/scripts/ci_full_coverage.py",
                 ".github/scripts/ci_mode.py",

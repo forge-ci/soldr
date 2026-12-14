@@ -21,13 +21,17 @@ _T = TypeVar("_T")
 
 __all__ = [
     "EnvKey",
+    "EnvMap",
     "child_env",
     "delete",
     "get",
+    "install_snapshot",
     "is_set",
+    "patch",
     "require",
     "set_value",
     "snapshot",
+    "target_archiver",
     "unset",
 ]
 
@@ -105,3 +109,40 @@ def child_env(
     for key in remove:
         env.pop(key.value, None)
     return env
+
+
+def install_snapshot(environment: EnvMap) -> None:
+    """Replace the host test driver's environment with an isolated snapshot."""
+    os.environ.clear()
+    os.environ.update(environment)
+
+
+def target_archiver(target: str) -> str | None:
+    """Read cc-rs's underscored AR_<target> override for a release target."""
+    if (
+        not target
+        or not target.isascii()
+        or any(not (ch.isalnum() or ch in "_.-") for ch in target)
+    ):
+        return None
+    return os.environ.get(f"AR_{target.replace('-', '_')}")
+
+
+def patch(
+    values: Mapping[EnvKey, str] | None = None,
+    *,
+    remove: Iterable[EnvKey] = (),
+    clear: bool = False,
+):
+    """Patch test inputs temporarily, restoring even mutations made by the test.
+
+    Import mock only for tests. Return its patcher for both with-blocks and
+    unittest start/stop cleanup.
+    """
+    from unittest import mock
+
+    removed = tuple(remove)
+    if removed:
+        changes = child_env({} if clear else None, values=values, remove=removed)
+        return mock.patch.dict(os.environ, changes, clear=True)
+    return mock.patch.dict(os.environ, child_env({}, values=values), clear=clear)

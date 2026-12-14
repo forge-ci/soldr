@@ -77,7 +77,7 @@ pub(super) fn cargo_disk_space_probe_path(args: &[String]) -> std::path::PathBuf
     if let Some(target_dir) = cargo_arg_value(args, "--target-dir") {
         return absolutize_path(std::path::PathBuf::from(target_dir));
     }
-    if let Some(target_dir) = crate::non_empty_env_path("CARGO_TARGET_DIR") {
+    if let Some(target_dir) = crate::non_empty_env_path(crate::core::EnvKey::CargoTargetDir) {
         return absolutize_path(target_dir);
     }
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))

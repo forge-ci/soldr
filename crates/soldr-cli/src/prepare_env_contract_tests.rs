@@ -34,26 +34,8 @@ fn write_executable(path: &std::path::Path, body: &str) {
         .expect("chmod fake executable");
 }
 
-struct DynamicEnvVarGuard {
-    key: String,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl DynamicEnvVarGuard {
-    fn remove(key: String) -> Self {
-        let previous = std::env::var_os(&key);
-        std::env::remove_var(&key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for DynamicEnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(&self.key, value),
-            None => std::env::remove_var(&self.key),
-        }
-    }
+fn prepared_key(key: &str) -> crate::core::EnvName {
+    crate::core::EnvName::parse(key).unwrap_or_else(|| panic!("unregistered prepared key {key}"))
 }
 
 #[test]
@@ -149,7 +131,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
         ))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .map(DynamicEnvVarGuard::remove)
+        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
         .collect();
 
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
@@ -203,7 +185,9 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     assert_eq!(first_exported, managed_bin);
 
     for key in &output_keys {
-        let process_value = std::env::var(key).unwrap_or_else(|_| panic!("{key} not applied"));
+        let process_value = prepared_key(key)
+            .var()
+            .unwrap_or_else(|_| panic!("{key} not applied"));
         assert!(
             exported
                 .lines()
@@ -271,7 +255,7 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
             "cross-target {alias} must not leak into later Cargo host builds: {exported}"
         );
         assert_eq!(
-            std::env::var_os(alias).as_deref(),
+            prepared_key(alias).get_os().as_deref(),
             Some(std::ffi::OsStr::new(ambient)),
             "{alias} must retain its ambient value in Soldr's process"
         );
@@ -347,7 +331,7 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     let _output_guards: Vec<_> = output_keys
         .iter()
         .cloned()
-        .map(DynamicEnvVarGuard::remove)
+        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
         .collect();
 
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
@@ -401,7 +385,9 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     apply_blessed_prep_env(Some(&github_env), &prep, target).expect("export prepared env");
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
     for key in &output_keys {
-        let process_value = std::env::var(key).unwrap_or_else(|_| panic!("{key} not applied"));
+        let process_value = prepared_key(key)
+            .var()
+            .unwrap_or_else(|_| panic!("{key} not applied"));
         assert!(exported
             .lines()
             .any(|line| line == format!("{key}={process_value}")));
@@ -477,7 +463,7 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
                 .into_iter()
                 .map(|suffix| format!("OPENSSL_{suffix}")),
         )
-        .map(DynamicEnvVarGuard::remove)
+        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
         .collect();
 
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
@@ -728,7 +714,7 @@ fn managed_gnu_target_layers_libuuid_onto_the_sysroot() {
         rustflags_key.clone(),
     ]
     .into_iter()
-    .map(DynamicEnvVarGuard::remove)
+    .map(|key| EnvVarGuard::remove(prepared_key(&key)))
     .collect();
 
     let paths = crate::core::SoldrPaths::with_root(dir.path().join("soldr"));
@@ -808,7 +794,7 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
             "HOST_PKG_CONFIG_PATH".to_string(),
             "PKG_CONFIG_LIBDIR".to_string(),
         ])
-        .map(DynamicEnvVarGuard::remove)
+        .map(|key| EnvVarGuard::remove(prepared_key(&key)))
         .collect();
     // soldr#4407: the caller's host search path (glib-2.0.pc on NixOS) must
     // survive behind the managed OpenSSL dir.
@@ -861,14 +847,18 @@ fn native_host_cargo_invocation_exports_managed_openssl_for_feature_gated_openss
         .expect("prepare");
     assert_eq!(out, args, "a native invocation's argv is unchanged");
     assert_eq!(
-        std::env::var(format!("{prefix}_OPENSSL_DIR"))
+        crate::core::EnvFamily::OpensslDir
+            .target(host)
+            .var()
             .ok()
             .as_deref(),
         Some(package.to_str().expect("utf-8")),
         "native host invocation must export the managed OpenSSL"
     );
     assert_eq!(
-        std::env::var(format!("{prefix}_OPENSSL_NO_VENDOR"))
+        crate::core::EnvFamily::OpensslNoVendor
+            .target(host)
+            .var()
             .ok()
             .as_deref(),
         Some("1")
@@ -907,8 +897,8 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
         .lock()
         .unwrap_or_else(|err| err.into_inner());
     let _global_sysroot = EnvVarGuard::set(crate::core::EnvKey::CmakeSysroot, "/caller/sysroot");
-    let _encoded = DynamicEnvVarGuard::remove("CARGO_ENCODED_RUSTFLAGS".into());
-    let _flags = DynamicEnvVarGuard::remove("RUSTFLAGS".into());
+    let _encoded = EnvVarGuard::remove(crate::core::EnvKey::CargoEncodedRustflags);
+    let _flags = EnvVarGuard::remove(crate::core::EnvKey::Rustflags);
     let targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];
     let mut guards = Vec::new();
     let mut preps = Vec::new();
@@ -934,7 +924,7 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
         guards.extend(
             prep.env
                 .iter()
-                .map(|(key, _)| DynamicEnvVarGuard::remove(key.clone())),
+                .map(|(key, _)| EnvVarGuard::remove(prepared_key(key))),
         );
         preps.push(prep);
     }
@@ -955,7 +945,7 @@ fn clippy_batch_keeps_linux_sdk_settings_target_scoped() {
     assert_eq!(&prepared[5..], &args[1..]);
     for prep in preps {
         for (key, value) in prep.env {
-            assert_eq!(std::env::var(key).unwrap(), value);
+            assert_eq!(prepared_key(&key).var().unwrap(), value);
         }
     }
     assert_eq!(

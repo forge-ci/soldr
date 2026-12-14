@@ -284,12 +284,16 @@ pub const GNU_CXX_STDLIB: &str = "stdc++";
 /// The pin below stays out of the way when the caller set *any* of these —
 /// including an empty value, which cc-rs interprets as "link no stdlib".
 pub fn cxx_stdlib_lookup_keys(target_triple: &str) -> [String; 4] {
-    let target_u = target_triple.replace('-', "_");
+    stdlib_keys(target_triple).map(|key| key.name().to_owned())
+}
+
+fn stdlib_keys(target_triple: &str) -> [crate::core::EnvName; 4] {
+    use crate::core::{EnvFamily, EnvKey, EnvName};
     [
-        format!("CXXSTDLIB_{target_triple}"),
-        format!("CXXSTDLIB_{target_u}"),
-        "TARGET_CXXSTDLIB".to_string(),
-        "CXXSTDLIB".to_string(),
+        EnvName::Target(EnvFamily::Cxxstdlib.target(target_triple)),
+        EnvName::Target(EnvFamily::Cxxstdlib.target_underscored(target_triple)),
+        EnvName::Key(EnvKey::TargetCxxstdlib),
+        EnvName::Key(EnvKey::Cxxstdlib),
     ]
 }
 
@@ -313,18 +317,19 @@ pub fn cxx_stdlib_lookup_keys(target_triple: &str) -> [String; 4] {
 pub fn cxx_stdlib_pin_env(
     target_triple: &str,
     host_defaults_to_stdcxx: bool,
-    caller_set: impl Fn(&str) -> bool,
+    caller_set: impl Fn(&crate::core::EnvName) -> bool,
 ) -> Vec<(String, String)> {
-    if cxx_stdlib_lookup_keys(target_triple)
-        .iter()
-        .any(|key| caller_set(key))
-    {
+    use crate::core::EnvKey;
+    let keys = stdlib_keys(target_triple);
+    if keys.iter().any(caller_set) {
         return Vec::new();
     }
-    let target_u = target_triple.replace('-', "_");
-    let mut env = vec![(format!("CXXSTDLIB_{target_u}"), GNU_CXX_STDLIB.to_string())];
+    let mut env = vec![(keys[1].name().to_owned(), GNU_CXX_STDLIB.to_string())];
     if host_defaults_to_stdcxx {
-        env.push(("CXXSTDLIB".to_string(), GNU_CXX_STDLIB.to_string()));
+        env.push((
+            EnvKey::Cxxstdlib.name().to_owned(),
+            GNU_CXX_STDLIB.to_string(),
+        ));
     }
     env
 }
@@ -434,6 +439,9 @@ mod tests {
             target: GnuLinuxToolchainTarget::Aarch64,
         };
         let env = env_for_target(&toolchain, "aarch64-unknown-linux-gnu");
+        for (key, _) in &env {
+            crate::core::EnvName::from_plan(key).expect("toolchain must emit registered keys");
+        }
         let lookup = |name: &str| {
             env.iter()
                 .find(|(key, _)| key == name)
@@ -532,8 +540,9 @@ mod tests {
         // to a *different* stdlib, or to empty ("link no stdlib") -- must
         // suppress the injection entirely.
         for caller_key in cxx_stdlib_lookup_keys("aarch64-unknown-linux-gnu") {
-            let env =
-                cxx_stdlib_pin_env("aarch64-unknown-linux-gnu", true, |key| key == caller_key);
+            let env = cxx_stdlib_pin_env("aarch64-unknown-linux-gnu", true, |key| {
+                key.name() == caller_key
+            });
             assert!(
                 env.is_empty(),
                 "caller-set {caller_key} must suppress the pin, got {env:?}"

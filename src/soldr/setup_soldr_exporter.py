@@ -6,6 +6,8 @@ import shutil
 from pathlib import Path
 
 HELPER_SCRIPT_PATHS = (
+    Path("src/soldr/_env.py"),
+    Path("src/soldr/_env_keys.py"),
     Path(".github/actions/setup-soldr/resolve_setup.py"),
     Path(".github/actions/setup-soldr/ensure_rust_toolchain.py"),
     Path(".github/actions/setup-soldr/ensure_soldr.py"),
@@ -201,6 +203,9 @@ def export_setup_soldr_bundle(source_root: Path, destination_root: Path) -> Path
     _write_text(destination_root / "README.md", render_public_readme())
     _copy_file(source_root, destination_root, Path("LICENSE"))
 
+    # Keep the exported action independent of any installed Soldr package.
+    # Only the adapter and generated registry are needed, not the build backend.
+    _write_text(destination_root / "src/soldr/__init__.py", "")
     for relative_path in HELPER_SCRIPT_PATHS:
         _copy_file(source_root, destination_root, relative_path)
 

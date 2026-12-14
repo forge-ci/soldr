@@ -27,6 +27,8 @@ from conftest import nextest_wrapper_argv
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -56,7 +58,7 @@ def _fill_env(env: dict[str, str], tmp_path: Path, **extra: str) -> None:
     env.update(
         {
             key: value
-            for key, value in os.environ.items()
+            for key, value in _env.snapshot().items()
             if not key.startswith("SOLDR_NEXTEST_") and not key.startswith("NEXTEST_")
         }
     )
@@ -77,7 +79,7 @@ def _run(
         [*nextest_wrapper_argv(), sys.executable, *args],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env.child_env(env),
         timeout=timeout,
         check=False,
         **kwargs,
@@ -461,7 +463,7 @@ def test_delegated_cgroup_v2_ceiling_is_enforced_by_the_kernel(tmp_path: Path) -
         ],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env.child_env(env),
         timeout=120,
         check=False,
     )

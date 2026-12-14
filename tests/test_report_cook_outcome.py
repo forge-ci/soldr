@@ -6,12 +6,10 @@ unknown period and nothing said so, because the action degrades to
 was never written. This reporter exists so that state is visible.
 """
 
-import os
 from pathlib import Path
 
 from conftest import load_script_module
 
-from soldr import _env
 from soldr._env import EnvKey
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -61,28 +59,24 @@ def test_truthy_only_accepts_the_actions_spelling() -> None:
 def test_reporter_never_fails_the_lane(tmp_path) -> None:
     """A reporter that can fail the build it reports on is worse than none."""
     module = _module()
-    _env.set_value(EnvKey.COOK_RAN, "false")
-    _env.set_value(EnvKey.COOK_HIT, "false")
-    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(tmp_path / "missing" / "summary.md"))
-    try:
-        assert module.main(["--target", "x86_64-pc-windows-gnu"]) == 0
-    finally:
-        for key in ("COOK_RAN", "COOK_HIT", "GITHUB_STEP_SUMMARY"):
-            os.environ.pop(key, None)
+    values = {
+        EnvKey.COOK_RAN: "false",
+        EnvKey.COOK_HIT: "false",
+        EnvKey.GITHUB_STEP_SUMMARY: str(tmp_path / "missing" / "summary.md"),
+    }
+    assert module.main(["--target", "x86_64-pc-windows-gnu"], lookup=values.get) == 0
 
 
 def test_summary_records_the_target_and_outcome(tmp_path) -> None:
     module = _module()
     summary = tmp_path / "summary.md"
-    _env.set_value(EnvKey.COOK_RAN, "true")
-    _env.set_value(EnvKey.COOK_HIT, "false")
-    _env.set_value(EnvKey.COOK_LAYER, "delta")
-    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(summary))
-    try:
-        module.main(["--target", "x86_64-unknown-linux-gnu"])
-    finally:
-        for key in ("COOK_RAN", "COOK_HIT", "COOK_LAYER", "GITHUB_STEP_SUMMARY"):
-            os.environ.pop(key, None)
+    values = {
+        EnvKey.COOK_RAN: "true",
+        EnvKey.COOK_HIT: "false",
+        EnvKey.COOK_LAYER: "delta",
+        EnvKey.GITHUB_STEP_SUMMARY: str(summary),
+    }
+    module.main(["--target", "x86_64-unknown-linux-gnu"], lookup=values.get)
     body = summary.read_text(encoding="utf-8")
     assert "x86_64-unknown-linux-gnu" in body
     assert "delta" in body

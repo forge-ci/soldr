@@ -54,7 +54,7 @@ pub(crate) fn soldr_agent_binary() -> Result<std::path::PathBuf, SoldrError> {
 /// Reuse an existing sibling without hashing; only first use materializes the
 /// multicall alias.
 pub(crate) fn ensure_daemon_executable_handoff() -> Result<std::path::PathBuf, SoldrError> {
-    let env_var = crate::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR;
+    let env_var = crate::core::EnvKey::SoldrInternalDaemonExe;
     if let Some(configured) = non_empty_env_path(env_var).filter(|path| {
         path.is_file()
             && path

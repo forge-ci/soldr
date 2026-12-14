@@ -140,26 +140,23 @@ fn msvc_tool_env_uses_clang_cl_for_cc_rs() {
 #[test]
 fn msvc_tool_env_preserves_explicit_target_compilers() {
     let _guard = ENV_MUTEX.lock();
-    for prefix in ["CC", "CXX"] {
+    for family in [crate::core::EnvFamily::Cc, crate::core::EnvFamily::Cxx] {
         for target in ["x86_64_pc_windows_msvc", "x86_64-pc-windows-msvc"] {
-            let key = format!("{prefix}_{target}");
-            let previous = std::env::var_os(&key);
-            std::env::set_var(&key, "/selected SDK/target-clang-cl");
+            let _compiler = crate::EnvVarGuard::set(
+                family.with_segment(target),
+                "/selected SDK/target-clang-cl",
+            );
             let mut prep = BlessedPrep::default();
             add_msvc_tool_env(
                 &mut prep,
                 "x86_64-pc-windows-msvc",
                 Path::new("/managed/target-clang-cl"),
             );
-            match previous {
-                Some(value) => std::env::set_var(&key, value),
-                None => std::env::remove_var(&key),
-            }
             assert!(
                 !prep
                     .env
                     .iter()
-                    .any(|(name, _)| name == &format!("{prefix}_x86_64_pc_windows_msvc")),
+                    .any(|(name, _)| name == family.with_segment("x86_64_pc_windows_msvc").name()),
                 "must inherit the explicitly selected compiler: {:?}",
                 prep.env
             );
@@ -373,14 +370,17 @@ fn cmake_injection_defers_to_user_cmake_env() {
     let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
     let rt = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
 
-    for user_var in ["CMAKE", "CMAKE_GENERATOR"] {
+    for user_var in [
+        crate::core::EnvKey::Cmake,
+        crate::core::EnvKey::CmakeGenerator,
+    ] {
         let mut prep = BlessedPrep::default();
-        std::env::set_var(user_var, "user-choice");
+        let _choice = crate::EnvVarGuard::set(user_var, "user-choice");
         rt.block_on(inject_cmake_tooling(&paths, &mut prep));
-        std::env::remove_var(user_var);
         assert!(
             prep.env.is_empty(),
-            "pre-set {user_var} must suppress injection"
+            "pre-set {} must suppress injection",
+            user_var.name()
         );
         assert!(prep.path_dirs.is_empty());
     }

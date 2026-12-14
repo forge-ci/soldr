@@ -200,7 +200,7 @@ def _run_install(tmp: Path, *, with_assets: bool, extra_args: list[str] | None =
             [BASH, str(INSTALL_SH), "--bin-dir", str(install_dir)] + (extra_args or []),
             capture_output=True,
             text=True,
-            env=env,
+            env=_env.child_env(env),
             timeout=120,
         ),
         install_dir,

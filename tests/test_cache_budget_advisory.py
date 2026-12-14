@@ -7,7 +7,6 @@ ownership or manifest condition exits non-zero.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,11 +22,13 @@ from test_cache_budget import (
     write_manifest,
 )
 
+from soldr import _env
+
 
 @pytest.fixture(autouse=True)
 def _isolate_runner_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep hosted-budget advisory tests deterministic on Forge Dell runners."""
-    for key in list(os.environ):
+    for key in _env.snapshot():
         if key.startswith("FORGE_") or key in {
             "RUNNER_ENVIRONMENT",
             "RUNNER_NAME",

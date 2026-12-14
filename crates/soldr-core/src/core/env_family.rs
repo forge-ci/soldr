@@ -26,10 +26,20 @@ use super::env::EnvKey;
 pub enum EnvFamily {
     /// cc-rs `AR_<target>`.
     Ar,
+    /// Cargo integration test binary path by executable name.
+    CargoBinExe,
+    /// Absolute executable handed off to a toolchain shim.
+    SoldrRealTool,
+    /// Code generation units for a named Cargo profile.
+    CargoProfileCodegenUnits,
     /// cc-rs `CC_<target>`.
     Cc,
     /// cc-rs `CFLAGS_<target>`.
     Cflags,
+    /// Target-scoped `CMAKE_SYSROOT_<target>` in Clippy batches.
+    CmakeSysroot,
+    /// Target-scoped `PKG_CONFIG_LIBDIR_<target>` in Clippy batches.
+    PkgConfigLibdir,
     /// cmake-rs `CMAKE_TOOLCHAIN_FILE_<target>`.
     CmakeToolchainFile,
     /// cc-rs `CXX_<target>`.
@@ -72,8 +82,13 @@ impl EnvFamily {
     /// Every family, for scans over an environment map.
     pub const ALL: &'static [EnvFamily] = &[
         Self::Ar,
+        Self::CargoBinExe,
+        Self::SoldrRealTool,
+        Self::CargoProfileCodegenUnits,
         Self::Cc,
         Self::Cflags,
+        Self::CmakeSysroot,
+        Self::PkgConfigLibdir,
         Self::CmakeToolchainFile,
         Self::Cxx,
         Self::Cxxflags,
@@ -98,9 +113,14 @@ impl EnvFamily {
     #[must_use]
     pub const fn affixes(self) -> (&'static str, &'static str) {
         match self {
+            Self::CargoProfileCodegenUnits => ("CARGO_PROFILE_", "_CODEGEN_UNITS"),
+            Self::SoldrRealTool => ("SOLDR_REAL_", ""),
+            Self::CargoBinExe => ("CARGO_BIN_EXE_", ""),
             Self::Ar => ("AR_", ""),
             Self::Cc => ("CC_", ""),
             Self::Cflags => ("CFLAGS_", ""),
+            Self::CmakeSysroot => ("CMAKE_SYSROOT_", ""),
+            Self::PkgConfigLibdir => ("PKG_CONFIG_LIBDIR_", ""),
             Self::CmakeToolchainFile => ("CMAKE_TOOLCHAIN_FILE_", ""),
             Self::Cxx => ("CXX_", ""),
             Self::Cxxflags => ("CXXFLAGS_", ""),
@@ -171,15 +191,21 @@ impl EnvFamily {
     /// produces (only ASCII alphanumerics, `_`, `-` and `.` are accepted).
     #[must_use]
     pub fn with_segment(self, segment: &str) -> TargetEnvKey {
-        assert!(
-            is_target_segment(segment),
-            "invalid target segment {segment:?} for {self:?}"
-        );
+        self.try_with_segment(segment)
+            .unwrap_or_else(|| panic!("invalid target segment {segment:?} for {self:?}"))
+    }
+
+    /// Build a family member from untrusted command-line input.
+    #[must_use]
+    pub fn try_with_segment(self, segment: &str) -> Option<TargetEnvKey> {
+        if !is_target_segment(segment) {
+            return None;
+        }
         let (prefix, suffix) = self.affixes();
-        TargetEnvKey {
+        Some(TargetEnvKey {
             family: self,
             name: format!("{prefix}{segment}{suffix}"),
-        }
+        })
     }
 
     /// Recognize a name of this family, returning its target segment.
@@ -293,6 +319,24 @@ impl From<&TargetEnvKey> for EnvName {
 }
 
 impl EnvName {
+    /// Require a key produced by a build plan to belong to the registry.
+    pub fn from_plan(name: &str) -> Result<Self, crate::core::SoldrError> {
+        Self::parse(name).ok_or_else(|| {
+            crate::core::SoldrError::Other(format!(
+                "unregistered environment key in build plan: {name:?}"
+            ))
+        })
+    }
+
+    pub fn remove_from(&self, command: &mut std::process::Command) {
+        command.env_remove(self.name());
+    }
+
+    /// Install a registered or computed assignment on the child.
+    pub fn set_on(&self, command: &mut std::process::Command, value: impl AsRef<OsStr>) {
+        command.env(self.name(), value);
+    }
+
     /// The exact environment variable name.
     #[must_use]
     pub fn name(&self) -> &str {

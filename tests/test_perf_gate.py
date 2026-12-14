@@ -79,16 +79,14 @@ def test_human_identities_are_not_bots(gate, email):
 
 
 def _git(repo: Path, *args: str, env: "dict[str, str] | None" = None) -> str:
-    import os
-
-    full_env = {**os.environ, **(env or {})}
+    full_env = {**_env.snapshot(), **(env or {})}
     return run_captured(
         ["git", *args],
         cwd=repo,
         check=True,
         capture_output=True,
         text=True,
-        env=full_env,
+        env=_env.child_env(full_env),
     ).stdout
 
 

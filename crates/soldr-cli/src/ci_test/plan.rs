@@ -54,8 +54,8 @@ pub(crate) async fn freeze(
     let wrapper = wrapper_identity(cache_enabled);
     // Absence is load-bearing: ci-test schedules work, but it does not invent a
     // one-thread Cargo/compiler policy. Explicit values are frozen verbatim.
-    let cargo_build_jobs = inherited_limit("CARGO_BUILD_JOBS");
-    let soldr_jobs = inherited_limit("SOLDR_JOBS");
+    let cargo_build_jobs = inherited_limit(crate::core::EnvKey::CargoBuildJobs);
+    let soldr_jobs = inherited_limit(crate::core::EnvKey::SoldrJobs);
     // soldr#2885: an unset NEXTEST_TEST_THREADS is measured from CPUs and
     // available memory; an explicit value is frozen verbatim, with a warning
     // when the measurement says it cannot fit.
@@ -577,9 +577,12 @@ fn cargo_config_paths(root: &Path) -> Vec<String> {
 }
 
 fn effective_rustflags() -> Option<String> {
-    ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"]
-        .into_iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+    [
+        crate::core::EnvKey::CargoEncodedRustflags,
+        crate::core::EnvKey::Rustflags,
+    ]
+    .into_iter()
+    .find_map(|name| name.var().ok().filter(|value| !value.is_empty()))
 }
 
 fn wrapper_identity(cache_enabled: bool) -> String {
@@ -624,12 +627,13 @@ async fn resolve_dylint_plan(
     // libraries were not built for. That is a plan-integrity failure, not a
     // preference — so it is refused before the plan is frozen.
     for key in [
-        crate::dylint_toolchain::TOOLCHAIN_ENV_VAR,
-        crate::dylint_toolchain::CONFIGURED_TOOLCHAIN_ENV_VAR,
+        crate::core::EnvKey::SoldrDylintToolchain,
+        crate::core::EnvKey::SoldrDylintConfiguredToolchain,
     ] {
         let Some(override_channel) = non_empty_env(key) else {
             continue;
         };
+        let key = key.name();
         if canonical_channel(&override_channel, host) != canonical_channel(&channel, host) {
             return Err(SoldrError::Other(format!(
                 "soldr ci-test: configured Dylint toolchain {override_channel} ({key}) conflicts with the {library_count} lint libraries resolved to {channel}"
@@ -646,14 +650,14 @@ async fn resolve_dylint_plan(
     Ok(plan)
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+fn non_empty_env(name: crate::core::EnvKey) -> Option<String> {
+    name.var().ok().filter(|value| !value.is_empty())
 }
 
-fn inherited_limit(name: &str) -> Option<String> {
+fn inherited_limit(name: crate::core::EnvKey) -> Option<String> {
     // Keep even an empty/invalid explicit value. Cargo/the daemon owns
     // validation; treating it as absent would silently change caller intent.
-    std::env::var(name).ok()
+    name.var().ok()
 }
 
 fn workspace_metadata_fingerprint(root: &Path, config: &[String]) -> Result<String, SoldrError> {

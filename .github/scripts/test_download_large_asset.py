@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import sys
 import tempfile
 import textwrap
@@ -12,6 +11,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -34,10 +36,12 @@ class DownloadLargeAssetTests(unittest.TestCase):
                 "#!/usr/bin/env bash\nset -euo pipefail\n" + textwrap.dedent(mock_body)
             )
             mock.chmod(0o755)
-            env = os.environ | {
-                "SOLDR_DOWNLOAD_CURL_BIN": str(mock),
-                "SOLDR_DOWNLOAD_RETRIES": "2",
-            }
+            env = _env.child_env(
+                values={
+                    EnvKey.SOLDR_DOWNLOAD_CURL_BIN: str(mock),
+                    EnvKey.SOLDR_DOWNLOAD_RETRIES: "2",
+                }
+            )
             command = [
                 "bash",
                 str(HELPER),

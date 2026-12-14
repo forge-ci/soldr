@@ -12,17 +12,21 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 
 def run(command: list[str]) -> None:
     subprocess.run(command, check=True, timeout=600)
 
 
-def append_github_env(name: str, value: str) -> None:
-    output = os.environ.get("GITHUB_ENV")
+def append_github_env(name: EnvKey, value: str) -> None:
+    output = _env.get(EnvKey.GITHUB_ENV)
     if not output:
         return
     with open(output, "a", encoding="utf-8") as fh:
-        fh.write(f"{name}={value}\n")
+        fh.write(f"{name.value}={value}\n")
 
 
 def rustup_init_target_triple() -> str:  # noqa: C901
@@ -101,9 +105,9 @@ def ensure_rustup_available(soldr_root: Path) -> str:
 
 
 def main() -> None:
-    cargo_home = Path(os.environ["CARGO_HOME"])
-    rustup_home = Path(os.environ["RUSTUP_HOME"])
-    soldr_root = Path(os.environ["SOLDR_CACHE_DIR"])
+    cargo_home = Path(_env.require(EnvKey.CARGO_HOME))
+    rustup_home = Path(_env.require(EnvKey.RUSTUP_HOME))
+    soldr_root = Path(_env.require(EnvKey.SOLDR_CACHE_DIR))
     bin_dir = Path(cargo_home / "bin")
 
     for path in (
@@ -118,10 +122,10 @@ def main() -> None:
 
     rustup = ensure_rustup_available(soldr_root)
 
-    channel = os.environ.get("SETUP_SOLDR_TOOLCHAIN_CHANNEL", "").strip() or "stable"
-    profile = os.environ.get("SETUP_SOLDR_TOOLCHAIN_PROFILE", "").strip() or "minimal"
-    components = json.loads(os.environ.get("SETUP_SOLDR_TOOLCHAIN_COMPONENTS", "[]"))
-    targets = json.loads(os.environ.get("SETUP_SOLDR_TOOLCHAIN_TARGETS", "[]"))
+    channel = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_CHANNEL, "").strip() or "stable"
+    profile = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_PROFILE, "").strip() or "minimal"
+    components = json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_COMPONENTS, "[]"))
+    targets = json.loads(_env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_TARGETS, "[]"))
 
     run([rustup, "set", "profile", profile])
     install_command = [rustup, "toolchain", "install", channel, "--profile", profile]
@@ -131,8 +135,8 @@ def main() -> None:
         install_command.extend(["--target", target])
     run(install_command)
     run([rustup, "default", channel])
-    os.environ["RUSTUP_TOOLCHAIN"] = channel
-    append_github_env("RUSTUP_TOOLCHAIN", channel)
+    _env.set_value(EnvKey.RUSTUP_TOOLCHAIN, channel)
+    append_github_env(EnvKey.RUSTUP_TOOLCHAIN, channel)
 
     cargo = shutil.which("cargo")
     rustc = shutil.which("rustc")
@@ -144,7 +148,7 @@ def main() -> None:
     run([cargo, "--version"])
     run([rustc, "--version"])
 
-    output = os.environ.get("GITHUB_OUTPUT")
+    output = _env.get(EnvKey.GITHUB_OUTPUT)
     if output:
         with open(output, "a", encoding="utf-8") as fh:
             fh.write(f"toolchain={channel}\n")

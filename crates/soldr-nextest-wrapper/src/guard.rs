@@ -12,6 +12,7 @@ use crate::memory::{
 use crate::tail::OutputTail;
 use crate::write_stderr;
 use kernal_api::hash::sha256_bytes;
+use soldr_core::core::EnvKey;
 use soldr_platform::process::test_child;
 use soldr_platform::sync::Mutex;
 use std::path::{Path, PathBuf};
@@ -20,14 +21,14 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-pub const ADMISSION_DIR_ENV: &str = "SOLDR_NEXTEST_ADMISSION_DIR";
-pub const MAX_WAIT_ENV: &str = "SOLDR_NEXTEST_ADMISSION_MAX_WAIT_SECS";
-pub const CEILING_ENV: &str = "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES";
-pub const SUMMARY_ENV: &str = "SOLDR_NEXTEST_ADMISSION_SUMMARY";
-pub const CGROUP_ROOT_ENV: &str = "SOLDR_NEXTEST_CGROUP_ROOT";
+pub const ADMISSION_DIR_ENV: EnvKey = EnvKey::SoldrNextestAdmissionDir;
+pub const MAX_WAIT_ENV: EnvKey = EnvKey::SoldrNextestAdmissionMaxWaitSecs;
+pub const CEILING_ENV: EnvKey = EnvKey::SoldrNextestTestMemoryCeilingBytes;
+pub const SUMMARY_ENV: EnvKey = EnvKey::SoldrNextestAdmissionSummary;
+pub const CGROUP_ROOT_ENV: EnvKey = EnvKey::SoldrNextestCgroupRoot;
 /// Stripped from the test's own environment: a nested Nextest must not join
 /// (or be counted by) the outer run's admission controller.
-pub const CONTROL_ENVS: [&str; 5] = [
+pub const CONTROL_ENVS: [EnvKey; 5] = [
     ADMISSION_DIR_ENV,
     MAX_WAIT_ENV,
     CEILING_ENV,
@@ -59,8 +60,8 @@ fn positive_number(raw: Option<&str>) -> Option<f64> {
     (value > 0.0 && value.is_finite()).then_some(value)
 }
 
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+fn env(name: EnvKey) -> Option<String> {
+    name.var().ok()
 }
 
 /// `{:g}`-style seconds: `30` rather than `30.0`.
@@ -104,8 +105,8 @@ impl GuardConfig {
 
 /// Nextest's own `<binary-id> <test-name>`, or the argv it implies.
 pub fn identity_of(command: &[String]) -> String {
-    let binary = env("NEXTEST_BINARY_ID").unwrap_or_default();
-    let name = env("NEXTEST_TEST_NAME").unwrap_or_default();
+    let binary = env(EnvKey::NextestBinaryId).unwrap_or_default();
+    let name = env(EnvKey::NextestTestName).unwrap_or_default();
     if !binary.trim().is_empty() && !name.trim().is_empty() {
         return format!("{} {}", binary.trim(), name.trim());
     }

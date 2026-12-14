@@ -121,8 +121,11 @@ pub(crate) fn build_env_inputs(
             || name.starts_with("CARGO_CFG_")
     });
     if let Some(default) = cargo_profile_debug_default {
-        if !vars.iter().any(|(name, _)| name == default.env_var) {
-            vars.push((default.env_var.to_string(), default.value.to_string()));
+        if !vars.iter().any(|(name, _)| name == default.env_var.name()) {
+            vars.push((
+                default.env_var.name().to_string(),
+                default.value.to_string(),
+            ));
         }
         vars.sort_by(|a, b| a.0.cmp(&b.0));
     }

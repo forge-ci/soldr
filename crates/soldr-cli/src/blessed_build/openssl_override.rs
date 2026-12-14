@@ -40,11 +40,23 @@ const OPENSSL_SYS_CRATE: &str = "openssl-sys";
 const OPENSSL_LINKS: &str = "openssl";
 
 /// `openssl-sys` inputs that mean the caller already chose an OpenSSL.
-const CALLER_OWNED_SUFFIXES: [&str; 4] = [
-    "OPENSSL_DIR",
-    "OPENSSL_LIB_DIR",
-    "OPENSSL_INCLUDE_DIR",
-    "OPENSSL_NO_VENDOR",
+const CALLER_OWNED_SUFFIXES: [(crate::core::EnvFamily, crate::core::EnvKey); 4] = [
+    (
+        crate::core::EnvFamily::OpensslDir,
+        crate::core::EnvKey::OpensslDir,
+    ),
+    (
+        crate::core::EnvFamily::OpensslLibDir,
+        crate::core::EnvKey::OpensslLibDir,
+    ),
+    (
+        crate::core::EnvFamily::OpensslIncludeDir,
+        crate::core::EnvKey::OpensslIncludeDir,
+    ),
+    (
+        crate::core::EnvFamily::OpensslNoVendor,
+        crate::core::EnvKey::OpensslNoVendor,
+    ),
 ];
 
 pub(super) async fn inject(
@@ -86,7 +98,7 @@ pub(crate) async fn inject_native_host_overrides(
         return;
     }
     inject(paths, host_triple, prep, feature_args).await;
-    keep_caller_pkg_config_path(prep, host_triple, |name| std::env::var(name).ok());
+    keep_caller_pkg_config_path(prep, host_triple, |name| name.var().ok());
 }
 
 /// soldr#4407: pkg-config-rs reads the first of `PKG_CONFIG_PATH_<triple>`,
@@ -100,17 +112,18 @@ pub(crate) async fn inject_native_host_overrides(
 fn keep_caller_pkg_config_path(
     prep: &mut BlessedPrep,
     host_triple: &str,
-    lookup: impl Fn(&str) -> Option<String>,
+    lookup: impl Fn(&crate::core::EnvName) -> Option<String>,
 ) {
-    let scoped = format!("PKG_CONFIG_PATH_{host_triple}");
-    let Some(entry) = prep.env.iter_mut().find(|(name, _)| name == &scoped) else {
+    use crate::core::{EnvFamily, EnvKey, EnvName};
+    let scoped = EnvFamily::PkgConfigPath.target(host_triple);
+    let Some(entry) = prep.env.iter_mut().find(|(name, _)| name == scoped.name()) else {
         return;
     };
     let caller = [
-        scoped.clone(),
-        format!("PKG_CONFIG_PATH_{}", host_triple.replace('-', "_")),
-        "HOST_PKG_CONFIG_PATH".to_string(),
-        "PKG_CONFIG_PATH".to_string(),
+        EnvName::Target(scoped),
+        EnvName::Target(EnvFamily::PkgConfigPath.target_underscored(host_triple)),
+        EnvName::Key(EnvKey::HostPkgConfigPath),
+        EnvName::Key(EnvKey::PkgConfigPath),
     ]
     .iter()
     .find_map(|name| lookup(name).filter(|value| !value.is_empty()));
@@ -179,11 +192,17 @@ fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProvider) -> boo
 /// target-scoped key soldr would write would otherwise shadow an unscoped
 /// one the caller set.
 fn caller_owned_openssl_key(target_triple: &str) -> Option<String> {
-    let prefix = openssl_env_prefix(target_triple);
+    use crate::core::EnvName;
     CALLER_OWNED_SUFFIXES
-        .iter()
-        .flat_map(|suffix| [format!("{prefix}_{suffix}"), (*suffix).to_string()])
-        .find(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+        .into_iter()
+        .flat_map(|(family, key)| {
+            [
+                EnvName::Target(family.target(target_triple)),
+                EnvName::Key(key),
+            ]
+        })
+        .find(|key| key.get_os().is_some_and(|value| !value.is_empty()))
+        .map(|key| key.name().to_owned())
 }
 
 /// The prefix `openssl-sys` puts in front of every env input for
@@ -220,7 +239,7 @@ mod tests {
         prep.env
             .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
         keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| {
-            (name == "PKG_CONFIG_PATH").then(|| {
+            (name.name() == "PKG_CONFIG_PATH").then(|| {
                 format!(
                     "/a{}/b",
                     crate::platform::host::facts::path_list_separator()
@@ -266,10 +285,12 @@ mod tests {
         let var = "PKG_CONFIG_PATH_x86_64-unknown-linux-gnu";
         prep.env
             .push((var.to_string(), "/managed/lib/pkgconfig".to_string()));
-        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| match name {
-            "PKG_CONFIG_PATH_x86_64_unknown_linux_gnu" => Some("/scoped".to_string()),
-            "PKG_CONFIG_PATH" => Some("/a".to_string()),
-            _ => None,
+        keep_caller_pkg_config_path(&mut prep, "x86_64-unknown-linux-gnu", |name| {
+            match name.name() {
+                "PKG_CONFIG_PATH_x86_64_unknown_linux_gnu" => Some("/scoped".to_string()),
+                "PKG_CONFIG_PATH" => Some("/a".to_string()),
+                _ => None,
+            }
         });
         let value = &prep
             .env
@@ -319,7 +340,7 @@ mod tests {
     fn clear_openssl_inputs(prefixed: [&'static str; 4]) -> Vec<EnvVarGuard> {
         prefixed
             .into_iter()
-            .chain(CALLER_OWNED_SUFFIXES)
+            .chain(CALLER_OWNED_SUFFIXES.map(|(_, key)| key.name()))
             .map(|name| {
                 EnvVarGuard::remove(crate::core::EnvName::parse(name).expect("openssl-sys input"))
             })

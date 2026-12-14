@@ -312,13 +312,13 @@ def run_step(step: Step, *, repo: Path, transcript: list[str] | None = None) -> 
         env.pop(name)
     env.update((var.name, var.value) for var in step.env)
     if transcript is None:
-        subprocess.run(step.argv, cwd=repo, env=env, check=True)
+        subprocess.run(step.argv, cwd=repo, env=_env.child_env(env), check=True)
         return
     # Tee, never swallow: every line still reaches the lane log as it arrives.
     with subprocess.Popen(
         step.argv,
         cwd=repo,
-        env=env,
+        env=_env.child_env(env),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -616,7 +616,7 @@ def prepare_host(repo: Path) -> HostRun:
     pin = pinned_ancestor(layout.tmp)
     if pin is not None:
         raise IsolationError(f"private TMPDIR {layout.tmp} sits below {pin}")
-    env: dict[str, str] = {}
+    env = _env.EnvMap()
     host_environment(layout, caller, Path.home(), env)
     for path in (layout.home, layout.target, layout.tmp):
         path.mkdir(parents=True, exist_ok=True)
@@ -631,8 +631,7 @@ def prepare_host(repo: Path) -> HostRun:
     )
     if summary_line := format_prune_summary(summary):
         print(summary_line, flush=True)
-    os.environ.clear()
-    os.environ.update(env)
+    _env.install_snapshot(env)
     print(
         f"tests lane: host run, private HOME={layout.home}, "
         f"XDG_RUNTIME_DIR={layout.runtime}; each test gets its own root from the nextest wrapper",
@@ -648,8 +647,8 @@ def prepare_host(repo: Path) -> HostRun:
 
 def _prune_cache_cli() -> int:
     summary = prune_local_gate_cache(
-        default_cache_root(os.environ),
-        policy=policy_from_env(os.environ),
+        default_cache_root(_env.snapshot()),
+        policy=policy_from_env(_env.snapshot()),
     )
     if line := format_prune_summary(summary, always=True):
         print(line, flush=True)

@@ -71,7 +71,8 @@ pub fn image_lineage_from_env(binary: &std::path::Path) -> String {
     let anchors: Vec<(&str, std::path::PathBuf)> = SLOT_ANCHOR_ENV_VARS
         .iter()
         .filter_map(|name| {
-            let dir = std::env::var_os(name).filter(|value| !value.is_empty())?;
+            let key = crate::core::EnvKey::from_name(name).expect("registered runner anchor");
+            let dir = key.get_os().filter(|value| !value.is_empty())?;
             Some((*name, std::fs::canonicalize(dir).ok()?))
         })
         .collect();

@@ -6,6 +6,8 @@ from unittest import mock
 
 from conftest import load_script_module
 
+from soldr import _env
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 
@@ -42,7 +44,7 @@ def test_gnu_proof_uses_checkout_owned_wrapper_and_daemon() -> None:
     # broker is the isolated one, so no program name is passed.
     run.assert_called_once_with(
         ["soldr", "broker", "stop"],
-        env=env,
+        env=_env.child_env(env),
         timeout=20,
         check=False,
     )
@@ -77,7 +79,7 @@ def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:
         module.stop_soldr_broker(Path("soldr"), env)
     run.assert_called_once_with(
         ["soldr", "broker", "stop"],
-        env=env,
+        env=_env.child_env(env),
         timeout=20,
         check=False,
     )
@@ -149,7 +151,8 @@ def test_temporary_root_teardown_stops_the_daemon_before_the_broker() -> None:
     verbs = [call.args[0][1:] for call in run.call_args_list]
     assert verbs == [["daemon", "stop"], ["broker", "stop"]], verbs
     for call in run.call_args_list:
-        assert call.kwargs["env"] is env
+        assert call.kwargs["env"] == env
+        assert call.kwargs["env"] is not env
         assert call.kwargs["check"] is False
 
 

@@ -287,7 +287,7 @@ fn maybe_hint_foreign_target_passthrough(args: &[String]) {
         return;
     };
     if !foreign_target_passthrough_needs_hint(triple, crate::pyo3_detect::host_triple(), |key| {
-        std::env::var_os(key).is_some()
+        key.get_os().is_some()
     }) {
         return;
     }
@@ -306,7 +306,7 @@ fn maybe_hint_foreign_target_passthrough(args: &[String]) {
 fn foreign_target_passthrough_needs_hint(
     triple: &str,
     host_triple: &str,
-    env_present: impl Fn(&str) -> bool,
+    env_present: impl Fn(&crate::core::TargetEnvKey) -> bool,
 ) -> bool {
     if triple == host_triple {
         return false;
@@ -323,7 +323,7 @@ fn foreign_target_passthrough_needs_hint(
     let suffix = triple.replace('-', "_");
     // Blessed prep exports CC_<triple>; callers doing it by hand set the
     // same var. Either way a routed toolchain is in scope: stay quiet.
-    !env_present(&format!("CC_{suffix}"))
+    crate::core::EnvFamily::Cc.try_with_segment(&suffix).is_some_and(|key| !env_present(&key))
 }
 
 #[cfg(test)]
@@ -333,7 +333,7 @@ mod foreign_target_hint_tests {
     #[test]
     fn hint_matrix() {
         let host = "x86_64-unknown-linux-gnu";
-        let none = |_: &str| false;
+        let none = |_: &crate::core::TargetEnvKey| false;
         // Foreign managed family, nothing routed: hint.
         assert!(needs_hint("x86_64-pc-windows-gnu", host, none));
         assert!(needs_hint("aarch64-unknown-linux-gnu", host, none));
@@ -343,7 +343,7 @@ mod foreign_target_hint_tests {
         assert!(!needs_hint("wasm32-unknown-unknown", host, none));
         assert!(!needs_hint("x86_64-pc-windows-msvc", host, none));
         // Routed toolchain in scope (blessed prep or caller): quiet.
-        let routed = |key: &str| key == "CC_x86_64_pc_windows_gnu";
+        let routed = |key: &crate::core::TargetEnvKey| key.name() == "CC_x86_64_pc_windows_gnu";
         assert!(!needs_hint("x86_64-pc-windows-gnu", host, routed));
     }
 }

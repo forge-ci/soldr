@@ -77,9 +77,10 @@ pub fn daemon_command(binary: &std::path::Path, unit: &str, own_scope: bool) -> 
     command.args(scope_args(binary, unit));
     // The daemon is spawned from a baseline environment; systemd-run needs
     // the user bus, so carry its coordinates explicitly.
-    for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
+    use crate::bootstrap_env::EnvKey;
+    for key in [EnvKey::XdgRuntimeDir, EnvKey::DbusSessionBusAddress] {
+        if let Some(value) = key.get_os() {
+            key.set_on(&mut command, value);
         }
     }
     command
@@ -129,7 +130,7 @@ fn user_scope_launcher() -> Option<std::path::PathBuf> {
     static LAUNCHER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     LAUNCHER
         .get_or_init(|| {
-            let path = std::env::var_os("PATH")?;
+            let path = crate::bootstrap_env::EnvKey::Path.get_os()?;
             let candidate = std::env::split_paths(&path)
                 .map(|dir| dir.join("systemd-run"))
                 .find(|candidate| candidate.is_file())?;

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import re
 import shlex
 import shutil
@@ -22,7 +21,7 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
-NEXTEST_WRAPPER_UNDER_TEST_ENV = "SOLDR_NEXTEST_WRAPPER_UNDER_TEST"
+NEXTEST_WRAPPER_UNDER_TEST_ENV = EnvKey.SOLDR_NEXTEST_WRAPPER_UNDER_TEST.value
 NEXTEST_WRAPPER_NAME = "soldr-nextest-wrapper"
 
 
@@ -37,7 +36,7 @@ def nextest_wrapper_argv() -> list[str]:
     is a failure, not a skip.
     """
 
-    named = os.environ.get(NEXTEST_WRAPPER_UNDER_TEST_ENV, "").strip()
+    named = _env.get(EnvKey.SOLDR_NEXTEST_WRAPPER_UNDER_TEST, "").strip()
     if named:
         if not Path(named).is_file():
             pytest.fail(

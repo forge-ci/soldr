@@ -357,7 +357,8 @@ fn broker_handoff_ack_latency(
     let started = std::time::Instant::now();
     let (mut control, _client_peer) =
         crate::platform::ipc::handoff::send_test_handoff_descriptor(handoff_endpoint, &token)?;
-    let service_name = std::env::var(running_process::broker::server::BACKEND_ENV_SERVICE_NAME)
+    let service_name = crate::core::EnvKey::RunningProcessBrokerV1ServiceName
+        .var()
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| {

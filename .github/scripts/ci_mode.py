@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -22,6 +21,11 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"ci_mode.py needs Python >= "
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
+
+# Resolve the adapter from the same reviewed checkout as this policy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 SELECTOR_SCHEMA = "fleet-ci-mode/v1"
 
@@ -287,19 +291,19 @@ def verify_checkout(expected_sha: str, checked_out_sha: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
-    parser.add_argument("--event-path", default=os.environ.get("GITHUB_EVENT_PATH", ""))
+    parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
+    parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--candidate-sha", default="")
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--checked-out-sha", required=True)
-    parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
+    parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     args = parser.parse_args()
     event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     permission = (
         lookup_author_permission(
             event,
-            os.environ.get("GITHUB_REPOSITORY", ""),
-            os.environ.get("GITHUB_TOKEN", ""),
+            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+            _env.get(EnvKey.GITHUB_TOKEN, ""),
         )
         if args.event_name == "pull_request"
         else None

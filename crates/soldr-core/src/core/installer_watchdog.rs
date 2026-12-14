@@ -128,7 +128,8 @@ fn heartbeat_line(context: &str, elapsed: Duration, since_output: Duration) -> S
 }
 
 fn positive_env_duration(name: &str) -> Option<Duration> {
-    std::env::var(name)
+    crate::core::EnvKey::from_name(name)?
+        .var()
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|seconds| *seconds > 0)

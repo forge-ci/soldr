@@ -65,8 +65,8 @@ pub async fn run(command: AttestationCommand) -> io::Result<i32> {
         };
         return crate::attest_snapshot::run_cli(*args);
     };
-    let read = credential("SOLDR_ATTESTATION_READ_TOKEN")?;
-    let write = credential("SOLDR_ATTESTATION_WRITE_TOKEN")?;
+    let read = credential(soldr_core::core::EnvKey::SoldrAttestationReadToken)?;
+    let write = credential(soldr_core::core::EnvKey::SoldrAttestationWriteToken)?;
     let state = Arc::new(Server::new(database, &read, &write)?);
     open(&state.database).map_err(io::Error::other)?;
     retain_recent_records(Arc::clone(&state));
@@ -100,8 +100,9 @@ fn retain_recent_records(state: Arc<Server>) {
     });
 }
 
-fn credential(name: &str) -> io::Result<String> {
-    let token = std::env::var(name).unwrap_or_default();
+fn credential(key: soldr_core::core::EnvKey) -> io::Result<String> {
+    let name = key.name();
+    let token = key.var().unwrap_or_default();
     if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(io::Error::other(format!(
             "{name} must be a token of at least 32 printable ASCII bytes"

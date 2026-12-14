@@ -35,7 +35,7 @@ pub(crate) async fn apply_cook_target_prep(
     let feature_args = crate::target_lifecycle::cargo_feature_flags(&args.passthrough);
     let prep =
         crate::target_lifecycle::prepare_for_invocation(&paths, &triple, &feature_args).await?;
-    crate::target_lifecycle::apply_to_process(&prep);
+    crate::target_lifecycle::apply_to_process(&prep)?;
     if !prep.cargo_args.is_empty() {
         // cargo-chef's `cook` takes no `--config`, so `links` syslib
         // overrides reach only the exact-build phase.

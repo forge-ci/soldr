@@ -144,7 +144,11 @@ impl Harness {
         }
     }
 
-    fn run(&self, args: &[&str], extra_env: &[(&str, &str)]) -> std::process::Output {
+    fn run(
+        &self,
+        args: &[&str],
+        extra_env: &[(soldr_cli::core::EnvKey, &str)],
+    ) -> std::process::Output {
         let bundle = self
             .cache_root
             .join("bin")
@@ -219,7 +223,7 @@ impl Harness {
             .env_remove_key(soldr_cli::core::EnvKey::SoldrTestBuildPrepDelayMs)
             .env_remove_key(soldr_cli::core::EnvKey::SoldrTestFakeCargoExit);
         for (name, value) in extra_env {
-            cmd.env(name, value);
+            cmd.env_key(*name, value);
         }
         // soldr#2159: mark each invocation as it starts and finishes, flushed
         // immediately. A watchdog abort kills the process, so anything printed
@@ -351,7 +355,7 @@ fn kill_switch_skips_prefetch() {
     let harness = Harness::new("killswitch", true);
     let output = harness.run(
         &["--no-cache", "build", "--target", TARGET],
-        &[("SOLDR_FETCH_OVERLAP", "0")],
+        &[(soldr_cli::core::EnvKey::SoldrFetchOverlap, "0")],
     );
     assert_success(&output, "soldr build --target with SOLDR_FETCH_OVERLAP=0");
 
@@ -367,7 +371,7 @@ fn failing_prefetch_does_not_fail_the_build() {
     let harness = Harness::new("besteffort", true);
     let output = harness.run(
         &["--no-cache", "build", "--target", TARGET],
-        &[("SOLDR_TEST_FAKE_CARGO_EXIT", "101")],
+        &[(soldr_cli::core::EnvKey::SoldrTestFakeCargoExit, "101")],
     );
     assert_success(
         &output,

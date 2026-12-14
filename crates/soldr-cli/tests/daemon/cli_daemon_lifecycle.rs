@@ -30,11 +30,20 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn isolated_env(cache_root: &Path, home_root: &Path) -> Vec<(&'static str, OsString)> {
+fn isolated_env(cache_root: &Path, home_root: &Path) -> Vec<(soldr_cli::core::EnvKey, OsString)> {
     vec![
-        ("SOLDR_CACHE_DIR", cache_root.as_os_str().to_os_string()),
-        ("HOME", home_root.as_os_str().to_os_string()),
-        ("USERPROFILE", home_root.as_os_str().to_os_string()),
+        (
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            cache_root.as_os_str().to_os_string(),
+        ),
+        (
+            soldr_cli::core::EnvKey::Home,
+            home_root.as_os_str().to_os_string(),
+        ),
+        (
+            soldr_cli::core::EnvKey::Userprofile,
+            home_root.as_os_str().to_os_string(),
+        ),
     ]
 }
 
@@ -74,7 +83,7 @@ fn run_soldr(args: &[&str], cache_root: &Path, home_root: &Path) -> std::process
     scrub_outer_soldr_runtime(&mut cmd);
     cmd.args(args);
     for (k, v) in isolated_env(cache_root, home_root) {
-        cmd.env(k, v);
+        cmd.env_key(k, v);
     }
     cmd.env_key(
         soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
@@ -97,7 +106,7 @@ fn run_soldr_with_timeout(
     scrub_outer_soldr_runtime(&mut cmd);
     cmd.args(args).current_dir(current_dir);
     for (k, v) in isolated_env(cache_root, home_root) {
-        cmd.env(k, v);
+        cmd.env_key(k, v);
     }
     cmd.env_key(
         soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
@@ -689,7 +698,7 @@ fn install_servicedef_writes_running_process_definition() {
         "--json",
     ]);
     for (k, v) in isolated_env(&cache_root, &home_root) {
-        cmd.env(k, v);
+        cmd.env_key(k, v);
     }
     cmd.env_key(
         soldr_cli::core::EnvKey::RunningProcessServiceDefDir,

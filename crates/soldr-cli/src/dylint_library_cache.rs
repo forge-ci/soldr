@@ -68,7 +68,7 @@ fn canonicalize_target(value: &mut String) {
 pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
     if !crate::toolchain_dir_name::effective_command_env(
         command,
-        crate::cache_lib::ZCCACHE_PATH_REMAP_ENV_VAR,
+        crate::core::EnvKey::ZccachePathRemap,
     )
     .is_some_and(|value| value.eq_ignore_ascii_case("auto"))
     {
@@ -83,14 +83,16 @@ pub(crate) fn apply_target_remap(command: &mut Command, args: &[String]) {
         &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, args),
     );
     if let Some(target) = target {
-        if let Some(source) = crate::toolchain_dir_name::effective_command_env(command, SOURCE_ROOT)
-            .or_else(|| {
-                crate::toolchain_dir_name::effective_command_env(
-                    command,
-                    crate::cache_lib::ZCCACHE_WORKTREE_ROOT_ENV_VAR,
-                )
-            })
-        {
+        if let Some(source) = crate::toolchain_dir_name::effective_command_env(
+            command,
+            crate::core::EnvKey::SoldrDylintLibrarySourceRoot,
+        )
+        .or_else(|| {
+            crate::toolchain_dir_name::effective_command_env(
+                command,
+                crate::core::EnvKey::ZccacheWorktreeRoot,
+            )
+        }) {
             command.env_key(crate::core::EnvKey::SoldrDylintLibrarySourceRoot, source);
         }
         command.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, target);

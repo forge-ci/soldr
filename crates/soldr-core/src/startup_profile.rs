@@ -325,61 +325,39 @@ mod tests {
 
     /// Test-wide lock that serializes the env-var mutations below.
     /// Without it, parallel test execution can clobber
-    /// `SOLDR_PROFILE_STARTUP` between `EnvGuard::set` and the
+    /// `SOLDR_PROFILE_STARTUP` between `EnvGuard::profile` and the
     /// next-line `WrapperProfile::new()` read — caught by CI Linux
     /// x64 where `mark_records_phase_when_enabled` flaked with
     /// `phases.len() == 0` instead of `2`. Reproes locally too if
     /// you re-run the suite a few times.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Local RAII guard that sets / restores the profile env var
-    /// AND holds `ENV_LOCK` for the lifetime of the guard.
+    // The value must be restored before releasing the lock.
     struct EnvGuard {
-        key: &'static str,
-        prior: Option<std::ffi::OsString>,
+        _value: crate::test_util::ScopedEnv,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        fn profile(value: Option<&str>) -> Self {
             let guard = ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let prior = std::env::var_os(key);
-            std::env::set_var(key, value);
+            let key = crate::core::EnvKey::SoldrProfileStartup;
+            let value = match value {
+                Some(value) => crate::test_util::ScopedEnv::set(key, value),
+                None => crate::test_util::ScopedEnv::remove(key),
+            };
             Self {
-                key,
-                prior,
+                _value: value,
                 _guard: guard,
-            }
-        }
-
-        fn unset(key: &'static str) -> Self {
-            let guard = ENV_LOCK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let prior = std::env::var_os(key);
-            std::env::remove_var(key);
-            Self {
-                key,
-                prior,
-                _guard: guard,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.prior {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
             }
         }
     }
 
     #[test]
     fn disabled_when_env_var_unset() {
-        let _g = EnvGuard::unset(SOLDR_PROFILE_STARTUP_ENV_VAR);
+        let _g = EnvGuard::profile(None);
         let profile = WrapperProfile::new();
         assert!(!profile.is_enabled());
         assert!(profile.start.is_none());
@@ -387,7 +365,7 @@ mod tests {
 
     #[test]
     fn disabled_when_env_var_empty() {
-        let _g = EnvGuard::set(SOLDR_PROFILE_STARTUP_ENV_VAR, "");
+        let _g = EnvGuard::profile(Some(""));
         let profile = WrapperProfile::new();
         assert!(
             !profile.is_enabled(),
@@ -397,7 +375,7 @@ mod tests {
 
     #[test]
     fn enabled_when_env_var_set_to_anything_non_empty() {
-        let _g = EnvGuard::set(SOLDR_PROFILE_STARTUP_ENV_VAR, "1");
+        let _g = EnvGuard::profile(Some("1"));
         let profile = WrapperProfile::new();
         assert!(profile.is_enabled());
         assert!(profile.start.is_some());
@@ -405,7 +383,7 @@ mod tests {
 
     #[test]
     fn mark_records_phase_when_enabled() {
-        let _g = EnvGuard::set(SOLDR_PROFILE_STARTUP_ENV_VAR, "1");
+        let _g = EnvGuard::profile(Some("1"));
         let mut profile = WrapperProfile::new();
         profile.mark("first_phase");
         profile.mark("second_phase");
@@ -418,7 +396,7 @@ mod tests {
 
     #[test]
     fn mark_is_no_op_when_disabled() {
-        let _g = EnvGuard::unset(SOLDR_PROFILE_STARTUP_ENV_VAR);
+        let _g = EnvGuard::profile(None);
         let mut profile = WrapperProfile::new();
         for i in 0..1000 {
             profile.mark(if i % 2 == 0 { "even" } else { "odd" });
@@ -431,7 +409,7 @@ mod tests {
 
     #[test]
     fn finish_is_no_op_when_disabled() {
-        let _g = EnvGuard::unset(SOLDR_PROFILE_STARTUP_ENV_VAR);
+        let _g = EnvGuard::profile(None);
         let profile = WrapperProfile::new();
         // No panic, no stderr noise — this is the dominant production
         // path so we lock in that it stays cheap.

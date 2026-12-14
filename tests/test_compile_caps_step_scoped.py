@@ -42,14 +42,14 @@ class EnvVar:
 class Step:
     """The parts of a workflow step these tests inspect."""
 
-    env: tuple[EnvVar, ...]
+    variables: tuple[EnvVar, ...]
     run: str
 
     def env_names(self) -> set[str]:
-        return {var.name for var in self.env}
+        return {var.name for var in self.variables}
 
     def env_value(self, name: str) -> str | None:
-        return next((var.value for var in self.env if var.name == name), None)
+        return next((var.value for var in self.variables if var.name == name), None)
 
     def has_cap(self) -> bool:
         return bool(CAPS & self.env_names())
@@ -59,7 +59,7 @@ def _step(name: str, job: str, step_name: str) -> Step:
     for step in _load(name)["jobs"][job]["steps"]:
         if step.get("name") == step_name:
             return Step(
-                env=tuple(
+                variables=tuple(
                     EnvVar(str(key), str(value))
                     for key, value in (step.get("env") or {}).items()
                 ),

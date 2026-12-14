@@ -4,7 +4,7 @@
 //! stays comfortably under the 1000-LOC ceiling.
 
 use super::*;
-use crate::core::CommandEnvExt as _;
+use crate::core::{CommandEnvExt as _, CommandTargetEnvExt as _, EnvFamily};
 
 /// Create a directory symlink, or return false when the platform/session
 /// cannot make one (Windows needs Developer Mode or elevation).
@@ -84,10 +84,7 @@ fn remove_env_vars(keys: &[&'static str]) -> Vec<EnvVarGuard> {
         .collect()
 }
 
-fn command_env_override(
-    command: &std::process::Command,
-    key: &'static str,
-) -> Option<Option<OsString>> {
+fn command_env_override(command: &std::process::Command, key: &str) -> Option<Option<OsString>> {
     command
         .get_envs()
         .find(|(candidate, _)| *candidate == OsStr::new(key))
@@ -150,10 +147,9 @@ fn zthreads_fallback_removes_encoded_and_target_tokens() {
         "RUSTC_BOOTSTRAP",
     ]);
     crate::core::EnvKey::CargoEncodedRustflags.set_var("-C\x1fopt-level=2\x1f-Zthreads=4");
-    std::env::set_var(
-        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
-        "-C target-cpu=native -Zthreads=4",
-    );
+    EnvFamily::CargoTargetRustflags
+        .with_segment("X86_64_UNKNOWN_LINUX_GNU")
+        .set_var("-C target-cpu=native -Zthreads=4");
 
     let plan = zthreads_fallback::plan_from_environment().expect("encoded flags are removable");
     assert_eq!(plan.value, "4");
@@ -642,7 +638,10 @@ fn child_cargo_scrubs_inherited_soldr_workspace_state() {
         Some(None)
     );
     assert_eq!(
-        command_env_override(&command, crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR),
+        command_env_override(
+            &command,
+            crate::core::EnvKey::SoldrTargetCacheBundleDir.name()
+        ),
         Some(None)
     );
     assert_eq!(
@@ -1540,10 +1539,9 @@ fn build_env_cache_inputs_include_cross_toolchain_identity() {
         Some("/tmp/arm-cc")
     );
 
-    std::env::set_var(
-        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
-        "/tmp/different-arm-linker",
-    );
+    EnvFamily::CargoTargetLinker
+        .with_segment("AARCH64_UNKNOWN_LINUX_GNU")
+        .set_var("/tmp/different-arm-linker");
     let second_hash = stable_hash_json(&build_env_inputs(None));
     assert_ne!(
         first_hash, second_hash,
@@ -1625,21 +1623,12 @@ fn explicit_cross_linker_and_rustflags_override_soldr_fast() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
 
-    for (target, linker_key, rustflags_key) in [
-        (
-            "aarch64-unknown-linux-gnu",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
-        ),
-        (
-            "aarch64-unknown-linux-musl",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS",
-        ),
-    ] {
+    for target in ["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"] {
+        let linker_key = EnvFamily::CargoTargetLinker.target(target);
+        let rustflags_key = EnvFamily::CargoTargetRustflags.target(target);
         let mut command = std::process::Command::new("cargo");
-        command.env(linker_key, "/tmp/zigbuild-shims/target-linker");
-        command.env(rustflags_key, "-C link-self-contained=no");
+        command.env_target(&linker_key, "/tmp/zigbuild-shims/target-linker");
+        command.env_target(&rustflags_key, "-C link-self-contained=no");
         target::apply_linker_override_blocking(
             &mut command,
             &argvec(&format!("build --target {target}")),
@@ -1649,12 +1638,12 @@ fn explicit_cross_linker_and_rustflags_override_soldr_fast() {
         .unwrap();
 
         assert_eq!(
-            command_env_override(&command, linker_key),
+            command_env_override(&command, linker_key.name()),
             Some(Some("/tmp/zigbuild-shims/target-linker".into())),
             "SOLDR_LINKER=fast must not replace the explicit {target} linker",
         );
         assert_eq!(
-            command_env_override(&command, rustflags_key),
+            command_env_override(&command, rustflags_key.name()),
             Some(Some("-C link-self-contained=no".into())),
             "SOLDR_LINKER=fast must not replace the explicit {target} rustflags",
         );
@@ -1672,8 +1661,8 @@ fn command_target_linker_overrides_parent_environment() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let mut command = std::process::Command::new("cargo");
-    command.env(
-        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
+    command.env_target(
+        &EnvFamily::CargoTargetLinker.target("aarch64-unknown-linux-gnu"),
         "/tmp/command-linker",
     );
 
@@ -1869,7 +1858,7 @@ fn zlib_ng_arm_wrapper_written_only_for_aarch64_msvc() {
     let (key, value) = ensure_zlib_ng_arm_cmake_wrapper(&paths, "aarch64-pc-windows-msvc")
         .unwrap()
         .expect("aarch64-pc-windows-msvc gets the wrapper");
-    assert_eq!(key, "CMAKE_TOOLCHAIN_FILE_aarch64-pc-windows-msvc");
+    assert_eq!(key.name(), "CMAKE_TOOLCHAIN_FILE_aarch64-pc-windows-msvc");
     let body = std::fs::read_to_string(&value).expect("wrapper file exists");
     assert!(
         body.contains("$ENV{CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc}"),
@@ -2498,10 +2487,10 @@ fn explicit_reld_replaces_the_blessed_msvc_lld_link_default() {
     std::fs::write(&fake, "#!/bin/sh\n").unwrap();
     let _reld = EnvVarGuard::set(crate::core::EnvKey::SoldrReldBin, fake.to_str().unwrap());
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
-    let key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER";
+    let key = EnvFamily::CargoTargetLinker.target("x86_64-pc-windows-msvc");
 
     let mut command = std::process::Command::new("cargo");
-    command.env(key, "lld-link");
+    command.env_target(&key, "lld-link");
     target::apply_linker_override_blocking(
         &mut command,
         &argvec("build --target x86_64-pc-windows-msvc"),
@@ -2509,12 +2498,14 @@ fn explicit_reld_replaces_the_blessed_msvc_lld_link_default() {
         &paths,
     )
     .unwrap();
-    let linker = command_env_override(&command, key).flatten().unwrap();
+    let linker = command_env_override(&command, key.name())
+        .flatten()
+        .unwrap();
     assert_ne!(linker, "lld-link", "SOLDR_LINKER=reld was ignored");
     assert!(linker.to_string_lossy().contains("reld"), "{linker:?}");
 
     let mut command = std::process::Command::new("cargo");
-    command.env(key, "/opt/custom/link");
+    command.env_target(&key, "/opt/custom/link");
     target::apply_linker_override_blocking(
         &mut command,
         &argvec("build --target x86_64-pc-windows-msvc"),
@@ -2523,7 +2514,7 @@ fn explicit_reld_replaces_the_blessed_msvc_lld_link_default() {
     )
     .unwrap();
     assert_eq!(
-        command_env_override(&command, key),
+        command_env_override(&command, key.name()),
         Some(Some("/opt/custom/link".into())),
         "a user-set target linker still wins over SOLDR_LINKER"
     );

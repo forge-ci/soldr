@@ -11,7 +11,6 @@ requests run against loopback fixtures.
 
 import base64
 import json
-import os
 import select
 import socket
 import subprocess
@@ -27,6 +26,10 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread
 from urllib.request import urlopen
 from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
+from soldr import _env  # noqa: E402
+from soldr._env import EnvKey  # noqa: E402
 
 CACHE = "/twirp/github.actions.results.api.v1.CacheService/"
 ARTIFACT = "/twirp/github.actions.results.api.v1.ArtifactService/"
@@ -104,27 +107,28 @@ def token(reference):
 def run_action(root, action, gateway, reference, key, *, expect_hit=None):
     output = root / "output"
     output.write_text("")
-    env = {
-        **os.environ,
-        "NO_PROXY": "127.0.0.1",
-        "ACTIONS_RESULTS_URL": gateway + "/",
-        "ACTIONS_RUNTIME_TOKEN": token(reference),
-        "ACTIONS_CACHE_SERVICE_V2": "true",
-        "GITHUB_EVENT_NAME": "push",
-        "GITHUB_REF": reference,
-        "GITHUB_WORKSPACE": str(root),
-        "GITHUB_OUTPUT": str(output),
-        "GITHUB_REPOSITORY": "forge-ci/soldr",
-        "GITHUB_RUN_ID": "1",
-        "RUNNER_TEMP": str(root),
-        "INPUT_KEY": key,
-        "INPUT_NAME": key,
-        "INPUT_PATH": "payload",
-        "INPUT_COMPRESSION-LEVEL": "0",
-        "INPUT_OVERWRITE": "false",
-        "INPUT_INCLUDE-HIDDEN-FILES": "false",
-        "INPUT_IF-NO-FILES-FOUND": "error",
-    }
+    env = _env.child_env(
+        values={
+            EnvKey.NO_PROXY: "127.0.0.1",
+            EnvKey.ACTIONS_RESULTS_URL: gateway + "/",
+            EnvKey.ACTIONS_RUNTIME_TOKEN: token(reference),
+            EnvKey.ACTIONS_CACHE_SERVICE_V2: "true",
+            EnvKey.GITHUB_EVENT_NAME: "push",
+            EnvKey.GITHUB_REF: reference,
+            EnvKey.GITHUB_WORKSPACE: str(root),
+            EnvKey.GITHUB_OUTPUT: str(output),
+            EnvKey.GITHUB_REPOSITORY: "forge-ci/soldr",
+            EnvKey.GITHUB_RUN_ID: "1",
+            EnvKey.RUNNER_TEMP: str(root),
+            EnvKey.INPUT_KEY: key,
+            EnvKey.INPUT_NAME: key,
+            EnvKey.INPUT_PATH: "payload",
+            EnvKey.INPUT_COMPRESSION_LEVEL: "0",
+            EnvKey.INPUT_OVERWRITE: "false",
+            EnvKey.INPUT_INCLUDE_HIDDEN_FILES: "false",
+            EnvKey.INPUT_IF_NO_FILES_FOUND: "error",
+        }
+    )
     with TemporaryFile(mode="w+t") as log:
         result = subprocess.run(
             ["node", str(root / f"{action}.js")],
@@ -273,11 +277,12 @@ def scenario(root, executable, module):
                 "--exact",
                 f"{module.split('::', 1)[1]}::actions_cache_v4_proxy_child",
                 "--nocapture",
-                env={
-                    **os.environ,
-                    "SOLDR_TEST_ACTIONS_STORE": str(store),
-                    "SOLDR_TEST_ACTIONS_ORIGIN": origin_url,
-                },
+                env=_env.child_env(
+                    values={
+                        EnvKey.SOLDR_TEST_ACTIONS_STORE: str(store),
+                        EnvKey.SOLDR_TEST_ACTIONS_ORIGIN: origin_url,
+                    }
+                ),
                 stdout=subprocess.PIPE,
                 bufsize=0,
             )

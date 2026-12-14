@@ -34,11 +34,8 @@ pub(crate) fn exported_env_pairs(
     prep: &crate::blessed_build::BlessedPrep,
     target_triple: &str,
 ) -> Result<Vec<(String, String)>, SoldrError> {
-    let mut pairs = Vec::new();
-    for (key, value) in crate::target_lifecycle::resolved_env(prep) {
-        std::env::set_var(&key, &value);
-        pairs.push((key, value));
-    }
+    let mut pairs = crate::target_lifecycle::resolved_env(prep);
+    crate::target_lifecycle::apply_plan_env(&pairs)?;
     // Cross-target aliases must stay scoped: Cargo also builds host-only build
     // scripts, and a global CC would make those use the target compiler. Native
     // preparation can still expose the conventional aliases to external tools.
@@ -107,6 +104,10 @@ mod tests {
     fn github_env_file_matches_exported_pairs_exactly() {
         let _lock = ENV_LOCK.lock();
         let saved_path = crate::core::EnvKey::Path.get_os();
+        let _compiler = crate::EnvVarGuard::remove(crate::core::EnvKey::CmakeCCompiler);
+        let _cc = crate::EnvVarGuard::remove(
+            crate::core::EnvFamily::Cc.target_underscored("x86_64-unknown-linux-gnu"),
+        );
 
         let prep = crate::blessed_build::BlessedPrep {
             env: vec![
@@ -155,7 +156,5 @@ mod tests {
             Some(value) => crate::core::EnvKey::Path.set_var(value),
             None => crate::core::EnvKey::Path.remove_var(),
         }
-        crate::core::EnvKey::CmakeCCompiler.remove_var();
-        std::env::remove_var("CC_x86_64_unknown_linux_gnu");
     }
 }

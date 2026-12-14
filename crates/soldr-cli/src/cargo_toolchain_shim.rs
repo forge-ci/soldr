@@ -29,9 +29,10 @@ pub(crate) fn shim_dir_for(
     paths: &SoldrPaths,
     real_cargo: &Path,
 ) -> Result<Option<PathBuf>, SoldrError> {
-    let Some(toolchain) =
-        crate::toolchain_dir_name::effective_command_env(command, "RUSTUP_TOOLCHAIN")
-    else {
+    let Some(toolchain) = crate::toolchain_dir_name::effective_command_env(
+        command,
+        crate::core::EnvKey::RustupToolchain,
+    ) else {
         return Ok(None);
     };
     let Some(toolchain) = toolchain.to_str() else {

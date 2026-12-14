@@ -485,8 +485,9 @@ fn build_child_cargo_command(
     // caller-set value — don't clobber if the user already exported
     // their own CC / CXX / AR.
     for (key, value) in &subcommand_env_overrides {
-        if std::env::var_os(key).is_none() {
-            command.env(key, value);
+        let key = crate::core::EnvName::from_plan(key)?;
+        if key.get_os().is_none() {
+            key.set_on(&mut command, value);
         }
     }
     // Apply transitive-bootstrap env overrides (e.g. SDKROOT for explicit
@@ -495,7 +496,7 @@ fn build_child_cargo_command(
     // / ensure_zig / etc. The functions themselves already gate on
     // `var_os` being unset before pushing, so just apply them.
     for (key, value) in spec.transitive_env_overrides {
-        command.env(key, value);
+        crate::core::EnvName::from_plan(key)?.set_on(&mut command, value);
     }
 
     emit_zig_cross_linker_preflight(&command, args)?;
@@ -542,12 +543,10 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     crate::toolchain_dir_name::apply_installed_toolchain_dir_name(command);
     if spec.dylint_dependency_cook {
         command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-        for (name, _) in crate::core::snapshot_vars_os() {
-            let text = name.to_string_lossy();
-            if text.starts_with("DYLINT_") || text == "ZCCACHE_DYLINT_CACHE_INPUT_HASH" {
-                command.env_remove(name);
-            }
-        }
+        crate::core::env::remove_inherited_where(command, |name, _| {
+            name.to_string_lossy().starts_with("DYLINT_") ||
+                crate::core::EnvKey::ZccacheDylintCacheInputHash.matches(name)
+        });
     }
 }
 
@@ -705,7 +704,7 @@ async fn apply_child_path_and_target(
         );
         pyo3_plan.materialize_compatibility(spec.paths).await?;
         pyo3_plan.emit_diagnostic();
-        pyo3_plan.apply_to_command(command);
+        pyo3_plan.apply_to_command(command)?;
     }
     let native_cache_target = known_cargo_target.filter(|target| target.ends_with("-apple-darwin"));
 

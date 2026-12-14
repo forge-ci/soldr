@@ -218,7 +218,7 @@ def run_streaming(
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
-        env=full_env,
+        env=_env.child_env(full_env),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
@@ -378,7 +378,7 @@ def time_build(
         )
         profiler.start()
     try:
-        run_streaming(label, cmd, cwd, env=env)
+        run_streaming(label, cmd, cwd, env=_env.child_env(env))
     finally:
         stop_event.set()
         if profiler is not None:

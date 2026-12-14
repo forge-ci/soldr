@@ -76,14 +76,14 @@ pub(crate) const LINT_EXTRA_EDGE: &str = "SOLDR_INTERNAL_LINT_EXTRA";
 /// Internal spawn edges that legitimately re-enter Soldr. Each variable is
 /// set by exactly one sanctioned producer at its spawn/exec boundary; their
 /// presence identifies the edge without argv guessing.
-const SANCTIONED_EDGE_ENV_VARS: &[&str] = &[
-    "SOLDR_INTERNAL_BROKER_INSTANCE_ID",
-    "SOLDR_INTERNAL_DAEMON_EXE",
-    "SOLDR_INTERNAL_DAEMON_REEXECED",
-    "SOLDR_INTERNAL_INHERIT_PROCESS_GROUP",
-    "SOLDR_TRAMPOLINING",
-    GLOBAL_DELEGATION_EDGE,
-    LINT_EXTRA_EDGE,
+const SANCTIONED_EDGE_ENV_VARS: &[crate::core::EnvKey] = &[
+    crate::core::EnvKey::SoldrInternalBrokerInstanceId,
+    crate::core::EnvKey::SoldrInternalDaemonExe,
+    crate::core::EnvKey::SoldrInternalDaemonReexeced,
+    crate::core::EnvKey::SoldrInternalInheritProcessGroup,
+    crate::core::EnvKey::SoldrTrampolining,
+    crate::core::EnvKey::SoldrGlobalDelegating,
+    crate::core::EnvKey::SoldrInternalLintExtra,
     // soldr#2739: self-relocation re-runs soldr from `~/.soldr/runtime/` and
     // is a *spawn*, not an exec -- the child has its own pid, so the same-pid
     // self-exec rule cannot recognise it and it read as an unsanctioned
@@ -94,7 +94,7 @@ const SANCTIONED_EDGE_ENV_VARS: &[&str] = &[
     // that `relocation_guard_active` reads: that one is inherited by every
     // descendant, so sanctioning on it would exempt the whole subtree beneath
     // a relocated soldr. This one is consumed below, right after judgment.
-    soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR,
+    crate::core::EnvKey::SoldrInternalSelfSpawnEdge,
 ];
 
 /// What kind of Soldr process this is, as far as the guard needs to care.
@@ -319,7 +319,8 @@ pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> 
     let sanctioned_edges: Vec<&str> = SANCTIONED_EDGE_ENV_VARS
         .iter()
         .copied()
-        .filter(|name| std::env::var_os(name).is_some())
+        .filter(|name| name.get_os().is_some())
+        .map(crate::core::EnvKey::name)
         .filter(|name| *name != LINT_EXTRA_EDGE || lint_extra_command)
         .chain(crate::remote_build::auto::runtime_edge(raw_args))
         .collect();
@@ -373,11 +374,12 @@ pub(crate) fn native_forward_edge_allowed(pid: u32) -> bool {
         return false;
     }
     let edges: Vec<_> = [
-        GLOBAL_DELEGATION_EDGE,
-        crate::version_trampoline::SOLDR_TRAMPOLINING_ENV_VAR,
+        crate::core::EnvKey::SoldrGlobalDelegating,
+        crate::core::EnvKey::SoldrTrampolining,
     ]
     .into_iter()
-    .filter(|key| std::env::var_os(key).is_some())
+    .filter(|key| key.get_os().is_some())
+    .map(crate::core::EnvKey::name)
     .collect();
     !edges.is_empty()
         && decide(
@@ -396,11 +398,11 @@ pub(crate) fn native_forward_edge_allowed(pid: u32) -> bool {
 /// credentials, registry tokens, or signing material elsewhere in the
 /// environment, and soldr#2547 item 5 requires everything unrelated to how
 /// this process came to exist to stay out of the record.
-const DISCLOSED_ROUTING_ENV_VARS: &[&str] = &[
-    "RUSTC_WRAPPER",
-    "SOLDR_RUSTC_WRAPPER",
-    "SOLDR_GLOBAL_DELEGATING",
-    "SOLDR_TRAMPOLINING",
+const DISCLOSED_ROUTING_ENV_VARS: &[crate::core::EnvKey] = &[
+    crate::core::EnvKey::RustcWrapper,
+    crate::core::EnvKey::SoldrRustcWrapper,
+    crate::core::EnvKey::SoldrGlobalDelegating,
+    crate::core::EnvKey::SoldrTrampolining,
 ];
 
 /// How many argv entries the record keeps. Bounded per soldr#2547 item 5;
@@ -440,10 +442,8 @@ fn emit_rejection(
         reason = reason.as_str(),
         role = parent_role.map_or("unknown", Role::as_str),
     );
-    for name in DISCLOSED_ROUTING_ENV_VARS {
-        if let Ok(value) = std::env::var(name) {
-            eprintln!("soldr:   {name}={value}");
-        }
+    for (name, value) in disclosed_routing_env() {
+        eprintln!("soldr:   {name}={value}");
     }
     eprintln!("soldr: {}", reason.explain());
     // soldr#2547 item 5: the diagnostic must survive stderr being redirected
@@ -506,9 +506,9 @@ fn disclosed_routing_env() -> Vec<(String, String)> {
     DISCLOSED_ROUTING_ENV_VARS
         .iter()
         .filter_map(|name| {
-            std::env::var(name)
+            name.var()
                 .ok()
-                .map(|value| ((*name).to_string(), value))
+                .map(|value| (name.name().to_string(), value))
         })
         .collect()
 }

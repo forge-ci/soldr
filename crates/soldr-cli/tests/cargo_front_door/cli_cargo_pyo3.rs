@@ -35,11 +35,9 @@ fn cargo_front_door_probes_pyo3_only_without_caller_configuration() {
             .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
             .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
             .env_key(soldr_cli::core::EnvKey::SoldrLinker, "default");
-        for (name, _) in soldr_cli::core::snapshot_vars_os() {
-            if name.to_string_lossy().starts_with("PYO3_") {
-                command.env_remove(name);
-            }
-        }
+        soldr_cli::core::env::remove_inherited_where(&mut command, |name, _| {
+            name.to_string_lossy().starts_with("PYO3_")
+        });
         if configured {
             command.env_key(soldr_cli::core::EnvKey::Pyo3Python, "python3");
         }

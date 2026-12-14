@@ -38,7 +38,7 @@ pub(crate) fn archive_store_max_bytes(value: Option<&str>) -> Option<u64> {
 /// the toolchain object store, so it is shared by every root that shares
 /// that store.
 fn archive_store() -> Option<ArchiveStore> {
-    let limit = std::env::var(EnvKey::SoldrRustupArchiveCacheMaxMb.name()).ok();
+    let limit = EnvKey::SoldrRustupArchiveCacheMaxMb.var().ok();
     let max_bytes = archive_store_max_bytes(limit.as_deref())?;
     let paths = crate::core::SoldrPaths::new().ok()?;
     Some(ArchiveStore::new(paths.toolchain_store, max_bytes))
@@ -71,7 +71,7 @@ pub(crate) fn report_lines(channel: &str, report: &PreseedReport) -> Vec<String>
 
 /// Pre-seed `rustup_home/downloads` for `request`. Best effort.
 pub(crate) fn preseed(rustup_home: &Path, request: PlanRequest) {
-    let switch = std::env::var(EnvKey::SoldrRustupPreseed.name()).ok();
+    let switch = EnvKey::SoldrRustupPreseed.var().ok();
     let fake_rustup = crate::core::EnvKey::SoldrTestRustupBin
         .get_os()
         .is_some_and(|value| !value.is_empty());

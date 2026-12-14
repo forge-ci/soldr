@@ -58,7 +58,11 @@ fn broken_cargo_stub(dir: &Path) -> PathBuf {
     path
 }
 
-fn run_soldr<I, S>(project: &Path, env: &[(&str, &str)], args: I) -> std::process::Output
+fn run_soldr<I, S>(
+    project: &Path,
+    env: &[(soldr_cli::core::EnvKey, &str)],
+    args: I,
+) -> std::process::Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -81,7 +85,7 @@ where
     command.env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode);
     command.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
     for (name, value) in env {
-        command.env(name, value);
+        command.env_key(*name, value);
     }
     command.output().expect("spawn soldr")
 }
@@ -127,7 +131,7 @@ fn assert_invokes_cargo(project: &Path, args: &[&str], context: &str) {
     let broken = broken.to_string_lossy().into_owned();
     let out = run_soldr(
         project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken)],
         args.iter().copied(),
     );
     assert_eq!(

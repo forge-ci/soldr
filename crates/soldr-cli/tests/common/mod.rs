@@ -284,18 +284,19 @@ pub(crate) fn pin_free_working_dir() -> PathBuf {
 /// Ambient variables that can select a daemon route independently of the
 /// fixture's explicit HOME/root. Nested Soldr commands must start without
 /// these values; a test that needs one sets it after calling the helper.
-pub(crate) const OUTER_ROUTE_ENV_VARS: &[&str] = &[
-    soldr_cli::core::SOLDR_CACHE_DIR_ENV_VAR,
-    soldr_cli::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR,
-    soldr_cli::daemon::lifecycle::SOLDR_DAEMON_EXE_ENV_VAR,
-    soldr_cli::daemon::session_endpoint::SOLDR_SESSION_ENDPOINT_PATH_ENV,
-    soldr_cli::daemon::session_endpoint::SOLDR_CONTROL_ENDPOINT_PATH_ENV,
-    "SOLDR_INTERNAL_BROKER_INSTANCE_ID",
-    "RUNNING_PROCESS_SERVICE_DEF_DIR",
+pub(crate) const OUTER_ROUTE_ENV_VARS: &[soldr_cli::core::EnvKey] = &[
+    soldr_cli::core::EnvKey::SoldrCacheDir,
+    soldr_cli::core::EnvKey::SoldrBrokerService,
+    soldr_cli::core::EnvKey::SoldrInternalDaemonExe,
+    soldr_cli::core::EnvKey::SoldrSessionEndpointPath,
+    soldr_cli::core::EnvKey::SoldrDaemonControlEndpointPath,
+    soldr_cli::core::EnvKey::SoldrInternalBrokerInstanceId,
+    soldr_cli::core::EnvKey::RunningProcessServiceDefDir,
 ];
 
 pub(crate) fn is_outer_route_env(name: &str) -> bool {
-    OUTER_ROUTE_ENV_VARS.contains(&name) || name.starts_with("RUNNING_PROCESS_BROKER_V1_")
+    OUTER_ROUTE_ENV_VARS.iter().any(|key| key.name() == name)
+        || name.starts_with("RUNNING_PROCESS_BROKER_V1_")
 }
 
 /// Stop the stable broker a fixture's front-door calls may have started
@@ -522,10 +523,10 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
         .env_remove_key(soldr_cli::core::EnvKey::XdgDataHome)
         .env_remove_key(soldr_cli::core::EnvKey::XdgCacheHome);
     for name in OUTER_ROUTE_ENV_VARS {
-        command.env_remove(name);
+        command.env_remove_key(*name);
     }
-    for (name, _) in soldr_cli::core::snapshot_vars_os() {
-        let should_scrub = name.to_str().is_some_and(|name| {
+    soldr_cli::core::env::remove_inherited_where(command, |name, _| {
+        name.to_str().is_some_and(|name| {
             is_outer_route_env(name)
                 || name.starts_with("CARGO_TARGET_")
                 // Outer cache controls and machine-wide Cargo front-door exports
@@ -535,11 +536,8 @@ pub(crate) fn scrub_outer_soldr_env(command: &mut Command) -> &mut Command {
                 // flags must never bypass the SESSION route under test.
                 || name.starts_with("SOLDR_REAL_")
                 || matches!(name, "ZCCACHE_DISABLE" | soldr_cli::cache_lib::CACHE_ENABLED_ENV_VAR)
-        });
-        if should_scrub {
-            command.env_remove(name);
-        }
-    }
+        })
+    });
     command
 }
 

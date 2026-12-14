@@ -171,7 +171,10 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
         tmp.path().join("mingw").to_string_lossy()
     );
     assert_eq!(
-        std::env::var("PKG_CONFIG_PATH_x86_64-pc-windows-gnu").expect("pkg-config env"),
+        crate::core::EnvFamily::PkgConfigPath
+            .target("x86_64-pc-windows-gnu")
+            .var()
+            .expect("pkg-config env"),
         pkgconfig.to_string_lossy()
     );
 
@@ -238,15 +241,24 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
     apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
         .expect("apply prep env");
     assert_eq!(
-        std::env::var("CC_x86_64_pc_windows_msvc").expect("cc env"),
+        crate::core::EnvFamily::Cc
+            .target("x86_64_pc_windows_msvc")
+            .var()
+            .expect("cc env"),
         "clang"
     );
     assert_eq!(
-        std::env::var("AR_x86_64_pc_windows_msvc").expect("ar env"),
+        crate::core::EnvFamily::Ar
+            .target("x86_64_pc_windows_msvc")
+            .var()
+            .expect("ar env"),
         "llvm-lib"
     );
     assert_eq!(
-        std::env::var("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER").expect("linker env"),
+        crate::core::EnvFamily::CargoTargetLinker
+            .target("x86_64-pc-windows-msvc")
+            .var()
+            .expect("linker env"),
         "lld-link"
     );
     assert_eq!(
@@ -254,7 +266,10 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
         xwin_dir.to_string_lossy()
     );
     assert_eq!(
-        std::env::var("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS").expect("rustflags env"),
+        crate::core::EnvFamily::CargoTargetRustflags
+            .target("x86_64-pc-windows-msvc")
+            .var()
+            .expect("rustflags env"),
         rustflags
     );
 

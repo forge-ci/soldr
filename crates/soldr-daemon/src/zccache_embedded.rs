@@ -678,6 +678,7 @@ mod adopt;
 #[path = "zccache_disk_limits.rs"]
 mod disk_limits;
 use disk_limits::disk_cache_limits_from_env;
+#[cfg(test)]
 pub(crate) use disk_limits::{CACHE_SIZE_BYTES_ENV, CACHE_SIZE_PERCENT_ENV};
 
 #[cfg(test)]

@@ -326,8 +326,9 @@ mod tests {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
             return;
         }
-        const CHILD_ENV: &str = "SOLDR_TEST_AFFINITY_CHILD";
-        if std::env::var_os(CHILD_ENV).is_some() {
+        use crate::core::CommandEnvExt as _;
+        const CHILD_ENV: crate::core::EnvKey = crate::core::EnvKey::SoldrTestAffinityChild;
+        if CHILD_ENV.get_os().is_some() {
             let logical = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(0);
@@ -392,7 +393,7 @@ mod tests {
                 "--exact",
                 "core::jobs::tests::default_compile_jobs_follows_linux_affinity_mask",
             ])
-            .env(CHILD_ENV, "1");
+            .env_key(CHILD_ENV, "1");
         let output = match crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
         {
             Ok(output) => output,

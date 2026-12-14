@@ -71,6 +71,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -186,7 +190,7 @@ NOT_APPLICABLE = 75
 
 
 def _base_ref() -> str:
-    base = os.environ.get("GITHUB_BASE_REF") or "main"
+    base = _env.get(EnvKey.GITHUB_BASE_REF) or "main"
     return f"origin/{base}"
 
 
@@ -223,15 +227,8 @@ def checks(base: str | None = None) -> list[Check]:
             "guards",
             needs_base=True,
         ),
-        # forge-ci/ci.yml#647 (ENV-002 candidate, soldr#4856) — raw env
-        # access (std::env, Command env builders, os.environ) may only shrink
-        # per file against the merge base while the tree moves onto EnvKey.
-        Check(
-            "Raw env-access ratchet",
-            (*script("env_access_ratchet.py"), "--base-ref", base),
-            "guards",
-            needs_base=True,
-        ),
+        # ENV-002 checks the whole tree even in a shallow checkout.
+        Check("Raw env-access ratchet", script("env_access_ratchet.py"), "guards"),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
         # production file under crates/*/src must be at or under 1000 lines.
@@ -844,7 +841,7 @@ def report_results(
     if failed or (hosted_attestation and skipped):
         return 1
     if hosted_attestation:
-        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+        with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
             summary.write("Hosted Soldr lint passed for the checked-out commit.\n")
@@ -900,8 +897,8 @@ def _prune_sandboxes() -> int:
     )
 
     summary = prune_local_gate_cache(
-        default_cache_root(os.environ),
-        policy=policy_from_env(os.environ),
+        default_cache_root(_env.snapshot()),
+        policy=policy_from_env(_env.snapshot()),
     )
     if line := format_prune_summary(summary, always=True):
         print(line, flush=True)
@@ -938,14 +935,13 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     if args.prune:
         return _prune_sandboxes()
 
-    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    event = _env.get(EnvKey.GITHUB_EVENT_NAME, "")
     wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)
     hosted_attestation = (
-        args.lane == "lint"
-        and os.environ.get("SOLDR_HOSTED_LINT_ATTESTATION") == "true"
+        args.lane == "lint" and _env.get(EnvKey.SOLDR_HOSTED_LINT_ATTESTATION) == "true"
     )
     signed_main = (
-        args.lane == "lint" and os.environ.get("SOLDR_SIGNED_MAIN_LINT") == "true"
+        args.lane == "lint" and _env.get(EnvKey.SOLDR_SIGNED_MAIN_LINT) == "true"
     )
     if hosted_attestation or signed_main:
         wanted = (*wanted, "rust")
@@ -962,7 +958,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     if hosted_attestation:
         message = "UNATTESTED: running hosted soldr lint"
         print(f"::warning::{message}", flush=True)
-        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+        with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
             summary.write(f"### {message}\n\n")

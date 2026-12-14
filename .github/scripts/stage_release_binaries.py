@@ -295,7 +295,7 @@ def find_cross_gnu_tool(target: str, name: str) -> str | None:
     """
     if "-linux-" not in target:
         return None
-    ar = os.environ.get(f"AR_{target.replace('-', '_')}")
+    ar = _env.target_archiver(target)
     if not ar:
         return None
     ar_path = Path(ar)

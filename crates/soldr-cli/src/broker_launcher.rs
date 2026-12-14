@@ -20,9 +20,7 @@ use running_process::broker::backend_handle::BackendHandle;
 use running_process::broker::protocol::Endpoint;
 use running_process::broker::server::{
     BackendKey, BackendLaunchError, BackendLaunchRequest, BackendLauncher, BrokerInstanceKey,
-    CombinedServiceDefinitionLoader, TraceContext, BACKEND_ENV_ENDPOINT_NAMESPACE,
-    BACKEND_ENV_ENDPOINT_PATH, BACKEND_ENV_INSTANCE, BACKEND_ENV_SERVICE_NAME,
-    BACKEND_ENV_SERVICE_VERSION, BACKEND_ENV_TRACEPARENT, BACKEND_ENV_TRACESTATE,
+    CombinedServiceDefinitionLoader, TraceContext,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -326,12 +324,20 @@ impl SoldrBackendLauncher {
         );
         // soldr#3516: keep the daemon under the broker's own HOME. Applied
         // first so the route's `SOLDR_*` labels and root below still win.
-        command.envs(crate::broker_spawn::daemon_home_identity_env());
+        for (name, value) in crate::broker_spawn::daemon_home_identity_env() {
+            crate::core::env::DaemonEnvKey::home(&name)
+                .expect("broker filtered home identity")
+                .set_on(&mut command, value);
+        }
         let daemon_env = crate::daemon::service_definition::daemon_env_from_labels(
             &request.service_definition.labels,
         )
         .map_err(|err| BackendLaunchError::Launcher(err.to_string()))?;
-        command.envs(daemon_env);
+        for (name, value) in daemon_env {
+            crate::core::env::DaemonEnvKey::route(&name)
+                .expect("validated daemon label")
+                .set_on(&mut command, value);
+        }
         command.env_key(crate::core::EnvKey::SoldrCacheDir, &paths.root);
         // soldr#4308: one daemon per scope, and its compiler cache knows it.
         crate::core::scope::apply_scope_daemon_env(&mut command, &paths);
@@ -782,11 +788,26 @@ fn configure_backend_command(
     endpoint: &Endpoint,
 ) {
     command
-        .env(BACKEND_ENV_SERVICE_NAME, &request.key.service_name)
-        .env(BACKEND_ENV_SERVICE_VERSION, &request.key.service_version)
-        .env(BACKEND_ENV_ENDPOINT_PATH, &endpoint.path)
-        .env(BACKEND_ENV_ENDPOINT_NAMESPACE, &endpoint.namespace_id)
-        .env(BACKEND_ENV_INSTANCE, request.key.instance.id());
+        .env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1ServiceName,
+            &request.key.service_name,
+        )
+        .env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1ServiceVersion,
+            &request.key.service_version,
+        )
+        .env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1BackendPipe,
+            &endpoint.path,
+        )
+        .env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1BackendNamespace,
+            &endpoint.namespace_id,
+        )
+        .env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1Instance,
+            request.key.instance.id(),
+        );
     command.env_key(
         crate::core::EnvKey::SoldrSessionEndpointPath,
         &endpoint.path,
@@ -796,10 +817,16 @@ fn configure_backend_command(
         crate::daemon::session_endpoint::private_control_endpoint_from_session(&endpoint.path),
     );
     if !request.trace_context.traceparent.is_empty() {
-        command.env(BACKEND_ENV_TRACEPARENT, &request.trace_context.traceparent);
+        command.env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1Traceparent,
+            &request.trace_context.traceparent,
+        );
     }
     if !request.trace_context.tracestate.is_empty() {
-        command.env(BACKEND_ENV_TRACESTATE, &request.trace_context.tracestate);
+        command.env_key(
+            crate::core::EnvKey::RunningProcessBrokerV1Tracestate,
+            &request.trace_context.tracestate,
+        );
     }
 }
 

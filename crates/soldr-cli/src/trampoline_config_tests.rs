@@ -4,25 +4,8 @@
 use super::*;
 use std::fs;
 
-/// Env vars (`CARGO_HOME`, `HOME`, `USERPROFILE`) are process-global, so
-/// tests that mutate them must serialize.
-///
-/// soldr#1938: this was a module-local `static ENV_LOCK: Mutex<()>`. Two
-/// mutexes over one process environment exclude nothing -- each test took
-/// *a* lock, so every one read as correct in isolation, and you had to
-/// notice the locks were different objects.
-///
-/// These three are worse than a private-lock variable that nobody else
-/// writes, because they are **ambient**: `trampoline_config.rs`,
-/// `binaries.rs`, `exec_cmd.rs`, and `rust_plan_memo.rs` all read them to
-/// resolve paths. Any concurrent test that resolves a path at all is a
-/// reader, whether or not it knows this module exists -- so the barrier
-/// has to be the one the rest of the crate uses.
-use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
-
-/// Build a tempdir-anchored test bed and return `(tempdir, manifest_dir,
-/// cargo_home)`. We override `CARGO_HOME` and `HOME` per test so the
-/// walker can't reach into the developer's real `~/.cargo`.
+/// Pass a temporary Cargo home to discovery so tests do not change
+/// process-wide paths or consult the user's Cargo configuration.
 fn temp_layout(
     label: &str,
 ) -> (
@@ -47,46 +30,9 @@ fn write_config(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     path
 }
 
-/// Helper that scopes env-var mutations for the duration of one test.
-/// `std::env::set_var` is process-global; with `cargo test` running
-/// these tests serially within the binary, restoring on drop is enough.
-struct EnvGuard {
-    keys: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        Self { keys: Vec::new() }
-    }
-    fn set(&mut self, key: &'static str, value: &std::path::Path) {
-        let prev = std::env::var_os(key);
-        std::env::set_var(key, value);
-        self.keys.push((key, prev));
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, prev) in self.keys.drain(..) {
-            match prev {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
-
 #[test]
 fn discovers_configs_walking_up_three_levels() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("walk-three-levels");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    // Point HOME at the tempdir too so the walker can't escape.
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
     // Layout: tmp/a/b/c/proj/Cargo.toml — `proj` is the manifest dir.
     // Place .cargo/config.toml at depths 1, 2, and 3 above it.
@@ -105,7 +51,7 @@ fn discovers_configs_walking_up_three_levels() {
         "[registries]\n",
     );
 
-    let files = discover_cargo_config_files(&deep_manifest);
+    let files = discover_with_home(&deep_manifest, Some(&cargo_home));
     let strs: Vec<String> = files
         .iter()
         .map(|p| p.to_string_lossy().to_string())
@@ -128,17 +74,10 @@ fn discovers_configs_walking_up_three_levels() {
 
 #[test]
 fn discovers_cargo_home_config() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("cargo-home");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
     let home_config = write_config(&cargo_home, "[build]\nrustflags = []\n");
-    let files = discover_cargo_config_files(&manifest_dir);
+    let files = discover_with_home(&manifest_dir, Some(&cargo_home));
     let canon_home = fs::canonicalize(&home_config)
         .unwrap_or(home_config.clone())
         .to_string_lossy()
@@ -155,14 +94,7 @@ fn discovers_cargo_home_config() {
 
 #[test]
 fn discovers_legacy_config_file_without_extension() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("legacy-name");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
     // Use the legacy bare-`config` name.
     let cargo_dir = manifest_dir.join(".cargo");
@@ -170,7 +102,7 @@ fn discovers_legacy_config_file_without_extension() {
     let legacy = cargo_dir.join("config");
     fs::write(&legacy, "[build]\n").expect("write legacy config");
 
-    let files = discover_cargo_config_files(&manifest_dir);
+    let files = discover_with_home(&manifest_dir, Some(&cargo_home));
     let canon = fs::canonicalize(&legacy)
         .unwrap_or(legacy.clone())
         .to_string_lossy()
@@ -187,83 +119,55 @@ fn discovers_legacy_config_file_without_extension() {
 
 #[test]
 fn digest_changes_when_config_content_changes() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("content-change");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
     let cfg_path = write_config(
         &manifest_dir,
         "[build]\nrustflags = [\"-C\", \"opt-level=0\"]\n",
     );
-    let before = cargo_config_digest(&manifest_dir);
+    let before = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
 
     fs::write(
         &cfg_path,
         "[build]\nrustflags = [\"-C\", \"opt-level=0\", \"-C\", \"debug-assertions=on\"]\n",
     )
     .expect("rewrite config");
-    let after = cargo_config_digest(&manifest_dir);
+    let after = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
 
     assert_ne!(before, after, "digest must change when rustflags change");
 }
 
 #[test]
 fn digest_changes_when_config_appears() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("appears");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
-    let before = cargo_config_digest(&manifest_dir);
+    let before = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
     write_config(&manifest_dir, "[build]\nrustflags = []\n");
-    let after = cargo_config_digest(&manifest_dir);
+    let after = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
     assert_ne!(before, after, "digest must change when a config appears");
 }
 
 #[test]
 fn digest_stable_for_unchanged_inputs() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("stable");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
     write_config(
         &manifest_dir,
         "[build]\nrustflags = [\"-C\", \"opt-level=3\"]\n",
     );
-    let a = cargo_config_digest(&manifest_dir);
-    let b = cargo_config_digest(&manifest_dir);
+    let a = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
+    let b = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
     assert_eq!(a, b, "digest must be deterministic");
     assert!(a.starts_with("blake3:"), "digest format: {a}");
 }
 
 #[test]
 fn digest_with_no_configs_is_well_defined() {
-    let _guard = ENV_LOCK.lock();
     let (_tmp, manifest_dir, cargo_home) = temp_layout("no-configs");
-    let mut env = EnvGuard::new();
-    env.set("CARGO_HOME", &cargo_home);
-    env.set("HOME", _tmp.path());
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        env.set("USERPROFILE", _tmp.path());
-    }
 
-    let d = cargo_config_digest(&manifest_dir);
+    let d = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
     assert!(d.starts_with("blake3:"));
     // Empty input is still deterministic.
-    let d2 = cargo_config_digest(&manifest_dir);
+    let d2 = config_digest(&discover_with_home(&manifest_dir, Some(&cargo_home)));
     assert_eq!(d, d2);
 }

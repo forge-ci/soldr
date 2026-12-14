@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,14 +72,16 @@ def classify(ran: bool, hit: bool, layer: str) -> Outcome:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, lookup: Callable[[EnvKey], str | None] = _env.get
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     args = parser.parse_args(argv)
 
-    ran = truthy(_env.get(EnvKey.COOK_RAN))
-    hit = truthy(_env.get(EnvKey.COOK_HIT))
-    layer = (_env.get(EnvKey.COOK_LAYER) or "").strip()
+    ran = truthy(lookup(EnvKey.COOK_RAN))
+    hit = truthy(lookup(EnvKey.COOK_HIT))
+    layer = (lookup(EnvKey.COOK_LAYER) or "").strip()
 
     outcome = classify(ran, hit, layer)
     level, message = outcome.level, outcome.message
@@ -89,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"::{level} title=cook {args.target}::{message}")
     print(line)
 
-    summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
+    summary = lookup(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         try:
             with pathlib.Path(summary).open("a", encoding="utf-8") as handle:

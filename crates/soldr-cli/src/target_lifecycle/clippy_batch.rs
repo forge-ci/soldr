@@ -63,7 +63,7 @@ pub(crate) fn apply_clippy_batch_prep(
         }
         batch.cargo_args.extend(prep.cargo_args.iter().cloned());
     }
-    apply_to_process_target_scoped(&batch);
+    apply_to_process_target_scoped(&batch)?;
     Ok(crate::cli_dispatch::insert_cargo_config_args(
         args,
         &batch.cargo_args,

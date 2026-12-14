@@ -19,7 +19,6 @@ import datetime
 import hashlib
 import io
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,11 +26,13 @@ from typing import Any
 import pytest
 from conftest import load_script_module
 
+from soldr import _env
+
 
 @pytest.fixture(autouse=True)
 def _isolate_runner_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests deterministic even when pytest executes on a Forge Dell runner."""
-    for key in list(os.environ):
+    for key in _env.snapshot():
         if key.startswith("FORGE_") or key in {
             "RUNNER_ENVIRONMENT",
             "RUNNER_NAME",

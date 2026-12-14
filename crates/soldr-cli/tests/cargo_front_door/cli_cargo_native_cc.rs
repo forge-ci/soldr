@@ -118,32 +118,34 @@ fn skip_on_windows(test_name: &str) -> bool {
 }
 
 fn remove_inherited_native_cache_env(cmd: &mut Command) {
+    use soldr_cli::core::{CommandTargetEnvExt as _, EnvFamily, EnvKey};
     for key in [
-        "CC",
-        "CXX",
-        "CC_KNOWN_WRAPPER_CUSTOM",
-        "CC_x86_64_unknown_linux_gnu",
-        "CXX_x86_64_unknown_linux_gnu",
-        "CC_x86_64_apple_darwin",
-        "CXX_x86_64_apple_darwin",
-        "CC_aarch64_apple_darwin",
-        "CXX_aarch64_apple_darwin",
-        "CC_x86_64_pc_windows_msvc",
-        "CXX_x86_64_pc_windows_msvc",
-        "CC_aarch64_pc_windows_msvc",
-        "CXX_aarch64_pc_windows_msvc",
-        "CARGO_TARGET_DIR",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "SOLDR_RUSTC_WRAPPER",
-        "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
-        "SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN",
-        "SOLDR_NATIVE_CACHE",
-        "SOLDR_ZCCACHE_LOCAL_DIR",
-        "ZCCACHE_CACHE_DIR",
+        EnvKey::Cc,
+        EnvKey::Cxx,
+        EnvKey::CcKnownWrapperCustom,
+        EnvKey::CargoTargetDir,
+        EnvKey::RustcWrapper,
+        EnvKey::RustcWorkspaceWrapper,
+        EnvKey::SoldrRustcWrapper,
+        EnvKey::SoldrEffectiveRustcWrapper,
+        EnvKey::SoldrEffectiveRustcWrapperOrigin,
+        EnvKey::SoldrNativeCache,
+        EnvKey::ZccacheCacheDir,
     ] {
-        cmd.env_remove(key);
+        cmd.env_remove_key(key);
     }
+    for target in [
+        "x86_64_unknown_linux_gnu",
+        "x86_64_apple_darwin",
+        "aarch64_apple_darwin",
+        "x86_64_pc_windows_msvc",
+        "aarch64_pc_windows_msvc",
+    ] {
+        for family in [EnvFamily::Cc, EnvFamily::Cxx] {
+            cmd.env_remove_target(&family.with_segment(target));
+        }
+    }
+    soldr_cli::core::env::RetiredCacheKey::LocalDir.remove_from(cmd);
 }
 
 /// Build a project whose `build.rs` writes the env it sees to a single
@@ -205,7 +207,10 @@ fn main() {{
     dir
 }
 
-fn run_soldr_cargo_build(project: &Path, env_overrides: &[(&str, &str)]) -> std::process::Output {
+fn run_soldr_cargo_build(
+    project: &Path,
+    env_overrides: &[(soldr_cli::core::EnvKey, &str)],
+) -> std::process::Output {
     let _guard = soldr_cargo_build_lock();
     let mut cmd = Command::new(soldr_bin());
     cmd.current_dir(project);
@@ -218,7 +223,7 @@ fn run_soldr_cargo_build(project: &Path, env_overrides: &[(&str, &str)]) -> std:
     cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode);
     cmd.env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode);
     for (k, v) in env_overrides {
-        cmd.env(k, v);
+        cmd.env_key(*k, v);
     }
     cmd.args(["cargo", "build", "--no-trampoline"]);
     cmd.output().expect("spawn soldr cargo build")
@@ -317,7 +322,10 @@ fn soldr_native_cache_off_disables_injection() {
         return;
     }
     let project = make_env_capture_project("native-cc-disabled");
-    let output = run_soldr_cargo_build(&project, &[("SOLDR_NATIVE_CACHE", "0")]);
+    let output = run_soldr_cargo_build(
+        &project,
+        &[(soldr_cli::core::EnvKey::SoldrNativeCache, "0")],
+    );
     assert_command_success(&output, "soldr cargo build");
     let env = parse_captured_env(&project.join("env-capture.txt"));
     // CC stays at whatever the build.rs's inherited env had (likely
@@ -355,7 +363,10 @@ fn explicit_user_cc_is_wrapped_on_every_platform() {
     // with zccache. This is the path that lets Windows users opt
     // into native-cache by setting CC explicitly.
     let project = make_env_capture_project("native-cc-explicit");
-    let output = run_soldr_cargo_build(&project, &[("CC", "fake-compiler-doesnt-exist")]);
+    let output = run_soldr_cargo_build(
+        &project,
+        &[(soldr_cli::core::EnvKey::Cc, "fake-compiler-doesnt-exist")],
+    );
     assert_command_success(&output, "soldr cargo build");
     let env = parse_captured_env(&project.join("env-capture.txt"));
 
@@ -382,7 +393,7 @@ fn pre_wrapped_user_cc_is_not_double_wrapped() {
     }
     // CC="sccache clang" → must remain as-is (no double-wrap).
     let project = make_env_capture_project("native-cc-no-double-wrap");
-    let output = run_soldr_cargo_build(&project, &[("CC", "sccache clang")]);
+    let output = run_soldr_cargo_build(&project, &[(soldr_cli::core::EnvKey::Cc, "sccache clang")]);
     assert_command_success(&output, "soldr cargo build");
     let env = parse_captured_env(&project.join("env-capture.txt"));
 

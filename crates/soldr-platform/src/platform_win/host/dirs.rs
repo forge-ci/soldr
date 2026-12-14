@@ -4,5 +4,7 @@ use std::path::PathBuf;
 
 /// The current user's home directory (`USERPROFILE`).
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(PathBuf::from)
+    crate::bootstrap_env::EnvKey::Userprofile
+        .get_os()
+        .map(PathBuf::from)
 }

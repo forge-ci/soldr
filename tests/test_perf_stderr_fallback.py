@@ -55,7 +55,7 @@ def run_bash(script: str, env: dict) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         check=False,
-        env=env,
+        env=_env.child_env(env),
     )
 
 

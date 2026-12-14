@@ -43,8 +43,11 @@ fn signaled_cargo_reports_signal_even_when_descendant_holds_stderr() {
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, root.join("target"))
-        .env("SIGNAL_TEST_READY", root.join("descendant-ready"))
-        .env("SIGNAL_TEST_RELEASE", &release)
+        .env_key(
+            soldr_cli::core::EnvKey::SignalTestReady,
+            root.join("descendant-ready"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SignalTestRelease, &release)
         .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "45")
         .env_key(soldr_cli::core::EnvKey::SoldrNoCargoTimeoutRetry, "1")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrEmbedPackedDwarf)

@@ -51,27 +51,22 @@ pub(super) fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
 /// download knobs).
 pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-pub(super) fn clear_segmented_env() {
-    for var in [
-        SEGMENTED_DOWNLOAD_ENV_VAR,
-        SEGMENTED_DOWNLOAD_N_ENV_VAR,
-        CONNECT_TIMEOUT_ENV_VAR,
-        STALL_TIMEOUT_ENV_VAR,
-        SEGMENT_RETRIES_ENV_VAR,
-        GLOBAL_TIMEOUT_ENV_VAR,
-        MAX_SOCKETS_ENV_VAR,
-        QUICK_POOL_ENV_VAR,
-        QUICK_THRESHOLD_ENV_VAR,
-        AUTH_TOKEN_ENV_VAR,
-    ] {
-        std::env::remove_var(var);
-    }
-}
-
-pub(super) fn set_segmented_env(pairs: &[(&str, &str)]) {
-    for (key, value) in pairs {
-        std::env::set_var(key, value);
-    }
+pub(super) fn clear_segmented_env() -> Vec<soldr_core::test_util::ScopedEnv> {
+    [
+        crate::core::EnvKey::SoldrSegmentedDownload,
+        crate::core::EnvKey::SoldrSegmentedDownloadN,
+        crate::core::EnvKey::SoldrDownloadConnectTimeoutSecs,
+        crate::core::EnvKey::SoldrDownloadStallTimeoutSecs,
+        crate::core::EnvKey::SoldrDownloadSegmentRetries,
+        crate::core::EnvKey::SoldrDownloadTimeoutSecs,
+        crate::core::EnvKey::SoldrDownloadMaxSockets,
+        crate::core::EnvKey::SoldrDownloadQuickPool,
+        crate::core::EnvKey::SoldrDownloadQuickThresholdBytes,
+        crate::core::EnvKey::SoldrToolchainAuthToken,
+    ]
+    .into_iter()
+    .map(soldr_core::test_util::ScopedEnv::remove)
+    .collect()
 }
 
 #[test]
@@ -266,7 +261,7 @@ fn more_segments_than_bytes_collapses_without_empty_segments() {
 #[test]
 fn opt_out_recognizes_common_spellings_default_is_enabled() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
 
     assert!(
         !opted_out(SEGMENTED_DOWNLOAD_ENV_VAR),
@@ -286,13 +281,12 @@ fn opt_out_recognizes_common_spellings_default_is_enabled() {
             "{other:?} must NOT opt out -- only the documented falsy spellings do"
         );
     }
-    clear_segmented_env();
 }
 
 #[test]
 fn default_segment_count_is_sixteen() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(
         parse_segment_count(),
         16,
@@ -300,13 +294,12 @@ fn default_segment_count_is_sixteen() {
     );
     assert_eq!(DEFAULT_SEGMENT_COUNT, 16);
     assert_eq!(MAX_SEGMENTS, 16);
-    clear_segmented_env();
 }
 
 #[test]
 fn segment_count_env_override_is_clamped_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
 
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("1");
     assert_eq!(
@@ -328,7 +321,7 @@ fn segment_count_env_override_is_clamped_and_fails_safe() {
         DEFAULT_SEGMENT_COUNT,
         "junk falls back to default"
     );
-    clear_segmented_env();
+
     assert_eq!(
         parse_segment_count(),
         DEFAULT_SEGMENT_COUNT,
@@ -339,7 +332,7 @@ fn segment_count_env_override_is_clamped_and_fails_safe() {
 #[test]
 fn connect_timeout_defaults_to_ten_seconds_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_connect_timeout(), Duration::from_secs(10));
 
     soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs.set_var("3");
@@ -352,13 +345,12 @@ fn connect_timeout_defaults_to_ten_seconds_and_fails_safe() {
     );
     soldr_core::core::EnvKey::SoldrDownloadConnectTimeoutSecs.set_var("nope");
     assert_eq!(parse_connect_timeout(), Duration::from_secs(10));
-    clear_segmented_env();
 }
 
 #[test]
 fn stall_timeout_defaults_to_thirty_seconds_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_stall_timeout(), Duration::from_secs(30));
 
     soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("5");
@@ -371,13 +363,12 @@ fn stall_timeout_defaults_to_thirty_seconds_and_fails_safe() {
     );
     soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("banana");
     assert_eq!(parse_stall_timeout(), Duration::from_secs(30));
-    clear_segmented_env();
 }
 
 #[test]
 fn segment_retries_defaults_to_three_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_segment_retries(), 3);
 
     soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("0");
@@ -390,13 +381,12 @@ fn segment_retries_defaults_to_three_and_fails_safe() {
     assert_eq!(parse_segment_retries(), MAX_SEGMENT_RETRIES);
     soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("nope");
     assert_eq!(parse_segment_retries(), 3);
-    clear_segmented_env();
 }
 
 #[test]
 fn global_timeout_disabled_by_default_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_global_timeout(), None, "disabled by default");
 
     soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("0");
@@ -405,13 +395,12 @@ fn global_timeout_disabled_by_default_and_fails_safe() {
     assert_eq!(parse_global_timeout(), None, "junk fails safe to disabled");
     soldr_core::core::EnvKey::SoldrDownloadTimeoutSecs.set_var("45");
     assert_eq!(parse_global_timeout(), Some(Duration::from_secs(45)));
-    clear_segmented_env();
 }
 
 #[test]
 fn max_sockets_defaults_to_sixteen_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_max_sockets(), Some(16));
 
     soldr_core::core::EnvKey::SoldrDownloadMaxSockets.set_var("4");
@@ -420,13 +409,12 @@ fn max_sockets_defaults_to_sixteen_and_fails_safe() {
     assert_eq!(parse_max_sockets(), None, "0 disables the Bulk pool cap");
     soldr_core::core::EnvKey::SoldrDownloadMaxSockets.set_var("banana");
     assert_eq!(parse_max_sockets(), Some(16));
-    clear_segmented_env();
 }
 
 #[test]
 fn quick_pool_size_defaults_to_four_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     assert_eq!(parse_quick_pool_size(), Some(4));
 
     soldr_core::core::EnvKey::SoldrDownloadQuickPool.set_var("8");
@@ -439,13 +427,12 @@ fn quick_pool_size_defaults_to_four_and_fails_safe() {
     );
     soldr_core::core::EnvKey::SoldrDownloadQuickPool.set_var("nope");
     assert_eq!(parse_quick_pool_size(), Some(4));
-    clear_segmented_env();
 }
 
 #[test]
 fn quick_threshold_defaults_and_fails_safe() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     // cfg(test) default is intentionally small -- see the constant's docs.
     assert_eq!(parse_quick_threshold(), DEFAULT_QUICK_THRESHOLD_BYTES);
 
@@ -459,7 +446,6 @@ fn quick_threshold_defaults_and_fails_safe() {
     );
     soldr_core::core::EnvKey::SoldrDownloadQuickThresholdBytes.set_var("not-a-number");
     assert_eq!(parse_quick_threshold(), DEFAULT_QUICK_THRESHOLD_BYTES);
-    clear_segmented_env();
 }
 
 // ---- end-to-end segmented behavior against a local mock server ----
@@ -564,7 +550,7 @@ async fn serve_stalling_then_recovering(body: Vec<u8>) -> (String, Arc<Mutex<Vec
 #[test]
 fn stalling_segment_trips_watchdog_recovers_and_resumes_from_offset() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
     soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("1");
@@ -603,8 +589,6 @@ fn stalling_segment_trips_watchdog_recovers_and_resumes_from_offset() {
                      every subsequent request must resume, never restart from 0: {ranges:?}"
         );
     });
-
-    clear_segmented_env();
 }
 
 /// A server whose plain GET advertises Range support (and serves the
@@ -648,7 +632,7 @@ async fn serve_range_always_failing(body: Vec<u8>) -> String {
 #[test]
 fn segment_retry_exhaustion_falls_back_to_single_stream() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
     soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("1");
@@ -666,8 +650,6 @@ fn segment_retry_exhaustion_falls_back_to_single_stream() {
         assert_eq!(asset.bytes(), body.len() as u64);
         assert_eq!(asset.sha256(), super::super::trust::sha256_of(&body));
     });
-
-    clear_segmented_env();
 }
 
 /// A server that advertises Range support but IGNORES the `Range` header,
@@ -707,7 +689,7 @@ async fn serve_range_ignored_returns_200_full_body(body: Vec<u8>) -> String {
 #[test]
 fn range_ignoring_server_returning_200_never_corrupts_the_file() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
     soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("1");
@@ -735,14 +717,12 @@ fn range_ignoring_server_returning_200_never_corrupts_the_file() {
             "assembled file must match the source exactly"
         );
     });
-
-    clear_segmented_env();
 }
 
 #[test]
 fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
     soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("30");
@@ -797,14 +777,12 @@ fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
                     "error must name the env var that controls this deadline: {message}"
                 );
             });
-
-    clear_segmented_env();
 }
 
 #[test]
 fn segmentation_never_attempted_when_response_lacks_accept_ranges() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
 
     runtime().block_on(async {
@@ -818,8 +796,6 @@ fn segmentation_never_attempted_when_response_lacks_accept_ranges() {
             .expect("must succeed via the untouched single-stream path");
         assert_eq!(asset.bytes(), 4);
     });
-
-    clear_segmented_env();
 }
 
 // ---- threshold routing: quick vs bulk, quick == never segmented ----
@@ -963,7 +939,7 @@ pub(super) async fn serve_range_tracking_concurrency(
 #[test]
 fn pool_bounds_concurrent_segment_connections() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
 
@@ -990,14 +966,12 @@ fn pool_bounds_concurrent_segment_connections() {
             high_water.load(Ordering::SeqCst)
         );
     });
-
-    clear_segmented_env();
 }
 
 #[test]
 fn two_concurrent_downloads_share_one_pool() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
     soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("2");
 
@@ -1036,8 +1010,6 @@ fn two_concurrent_downloads_share_one_pool() {
             "neither server should ever see more than the pool's total capacity in flight"
         );
     });
-
-    clear_segmented_env();
 }
 
 /// A server that never responds to a Range GET at all (accepts, then
@@ -1241,7 +1213,7 @@ fn redirect_hop_resets_connect_clock() {
 #[test]
 fn cross_origin_redirect_does_not_forward_bearer_token() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_segmented_env();
+    let _environment = clear_segmented_env();
     soldr_core::core::EnvKey::SoldrToolchainAuthToken.set_var("secret-token");
     runtime().block_on(async {
             let listener_b = TcpListener::bind("127.0.0.1:0").await.expect("bind b");
@@ -1290,7 +1262,6 @@ fn cross_origin_redirect_does_not_forward_bearer_token() {
                 .to_ascii_lowercase()
                 .contains("authorization:"));
         });
-    clear_segmented_env();
 }
 
 // ---- permit preemption ----

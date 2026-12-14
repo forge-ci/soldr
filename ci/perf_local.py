@@ -60,7 +60,7 @@ VOLUME_PREFIX = "soldr-perf"
 # Bumped from "1": schema 1 runners are the pre-per-root shared containers.
 RUNNER_SCHEMA = "7"
 LABEL_PREFIX = "io.soldr.perf-local"
-PTRACE_ENV = "SOLDR_PERF_LOCAL_PTRACE"
+PTRACE_ENV = EnvKey.SOLDR_PERF_LOCAL_PTRACE.value
 BUILDER_NAME = "soldr-perf-local"
 GC_MAX_AGE_SECS = 24 * 60 * 60
 MAX_RUNNER_GROUPS = 3
@@ -716,7 +716,11 @@ def create_command(runner: Runner, image_id: str) -> list[str]:
 
 
 def ptrace_enabled() -> bool:
-    return os.environ.get(PTRACE_ENV, "").strip().lower() in ("1", "true", "yes")
+    return _env.get(EnvKey.SOLDR_PERF_LOCAL_PTRACE, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 def exec_command(

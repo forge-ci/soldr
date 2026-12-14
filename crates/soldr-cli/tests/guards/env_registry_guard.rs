@@ -174,3 +174,45 @@ fn cli_env_list_emits_valid_json_and_hides_internal_without_all() {
         render_registry_schema_json()
     );
 }
+
+#[test]
+fn env_list_reports_credential_presence_without_printing_secrets() {
+    use soldr_cli::core::CommandEnvExt as _;
+    let marker = "env-list-private-fixture-value";
+    for json in [false, true] {
+        let mut cmd = std::process::Command::new(common::soldr_bin());
+        cmd.args(["env", "list", "--all"])
+            .env_key(EnvKey::GithubToken, marker)
+            .env_key(EnvKey::SoldrS3CacheSecretKey, marker)
+            .env_remove_key(EnvKey::SoldrS3CacheAccessKey);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().expect("run env list");
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).expect("utf8");
+        assert!(!text.contains(marker));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(marker));
+        if json {
+            let doc: serde_json::Value = serde_json::from_str(&text).expect("list JSON");
+            let entries = doc["keys"].as_array().unwrap();
+            let row = |key: EnvKey| {
+                entries
+                    .iter()
+                    .find(|entry| entry["name"] == key.name())
+                    .unwrap()
+            };
+            for key in [EnvKey::GithubToken, EnvKey::SoldrS3CacheSecretKey] {
+                assert_eq!(row(key)["set"], true);
+                assert_eq!(row(key)["value"], "[redacted]");
+            }
+            assert_eq!(row(EnvKey::SoldrS3CacheAccessKey)["set"], false);
+            assert!(row(EnvKey::SoldrS3CacheAccessKey)["value"].is_null());
+        } else {
+            assert!(text
+                .lines()
+                .any(|line| line.starts_with(EnvKey::GithubToken.name())
+                    && line.contains("[redacted]")));
+        }
+    }
+}

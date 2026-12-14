@@ -8,10 +8,6 @@ use crate::core::{
 };
 use crate::fetch::VersionSpec;
 use crate::platform::sync::Mutex;
-use crate::{
-    REAL_TOOLCHAIN_BINARY_ENV_PREFIX, TEST_CARGO_BIN_ENV_VAR, TEST_RUSTC_BIN_ENV_VAR,
-    TEST_RUSTUP_BIN_ENV_VAR,
-};
 use kernal_api::hash::Sha256Hasher;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -379,7 +375,7 @@ fn repo_local_cargo_home_binary(
 }
 
 fn explicit_rustup_toolchain_binary(tool: &str) -> Option<std::path::PathBuf> {
-    non_empty_env_path("RUSTUP_HOME")
+    non_empty_env_path(crate::core::EnvKey::RustupHome)
         .and_then(|path| rustup_home_single_toolchain_binary(&path, tool))
 }
 
@@ -605,7 +601,11 @@ fn apply_rustup_toolchain_library_path_on_macos(
         return;
     }
     if let Some(library_dir) = rustup_toolchain_library_dir(binary) {
-        prepend_loader_library_path(command, "DYLD_FALLBACK_LIBRARY_PATH", library_dir);
+        prepend_loader_library_path(
+            command,
+            crate::core::EnvKey::DyldFallbackLibraryPath,
+            library_dir,
+        );
     }
 }
 
@@ -626,21 +626,21 @@ fn rustup_toolchain_library_dir(binary: &Path) -> Option<PathBuf> {
 
 fn prepend_loader_library_path(
     command: &mut std::process::Command,
-    variable: &str,
+    variable: crate::core::EnvKey,
     library_dir: PathBuf,
 ) {
     let existing = command
         .get_envs()
-        .find(|(key, _)| *key == variable)
+        .find(|(key, _)| *key == variable.name())
         .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-        .unwrap_or_else(|| std::env::var_os(variable));
+        .unwrap_or_else(|| variable.get_os());
     let mut entries = vec![library_dir];
     if let Some(existing) = existing.filter(|value| !value.is_empty()) {
         entries.extend(std::env::split_paths(&existing));
     }
     entries.dedup();
     if let Ok(value) = std::env::join_paths(entries) {
-        command.env(variable, value);
+        command.env_key(variable, value);
     }
 }
 
@@ -671,8 +671,8 @@ fn apply_managed_toolchain_library_path_if_available(
     paths: &SoldrPaths,
 ) {
     let loader_library_path = match crate::platform::host::facts::os() {
-        crate::platform::host::facts::HostOs::Linux => "LD_LIBRARY_PATH",
-        crate::platform::host::facts::HostOs::MacOs => "DYLD_FALLBACK_LIBRARY_PATH",
+        crate::platform::host::facts::HostOs::Linux => crate::core::EnvKey::LdLibraryPath,
+        crate::platform::host::facts::HostOs::MacOs => crate::core::EnvKey::DyldFallbackLibraryPath,
         crate::platform::host::facts::HostOs::Windows => return,
     };
     let Some(library_dir) = managed_toolchain_library_dir(binary, paths) else {
@@ -680,9 +680,9 @@ fn apply_managed_toolchain_library_path_if_available(
     };
     let existing = command
         .get_envs()
-        .find(|(key, _)| *key == loader_library_path)
+        .find(|(key, _)| *key == loader_library_path.name())
         .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-        .unwrap_or_else(|| std::env::var_os(loader_library_path));
+        .unwrap_or_else(|| loader_library_path.get_os());
     let mut entries = vec![library_dir];
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux {
         if let Some(nix_library_path) = crate::core::EnvKey::NixLdLibraryPath
@@ -700,7 +700,7 @@ fn apply_managed_toolchain_library_path_if_available(
     }
     entries.dedup();
     if let Ok(value) = std::env::join_paths(entries) {
-        command.env(loader_library_path, value);
+        command.env_key(loader_library_path, value);
     }
 }
 
@@ -786,19 +786,19 @@ pub(crate) fn parse_tool_spec(spec: &str) -> (String, VersionSpec) {
 
 fn toolchain_binary_override(tool: &str) -> Option<std::path::PathBuf> {
     let env_var = match tool {
-        "cargo" => TEST_CARGO_BIN_ENV_VAR,
-        "rustc" => TEST_RUSTC_BIN_ENV_VAR,
+        "cargo" => crate::core::EnvKey::SoldrTestCargoBin,
+        "rustc" => crate::core::EnvKey::SoldrTestRustcBin,
         _ => return real_toolchain_binary_override(tool),
     };
     non_empty_env_path(env_var).or_else(|| real_toolchain_binary_override(tool))
 }
 
 fn real_toolchain_binary_override(tool: &str) -> Option<std::path::PathBuf> {
-    non_empty_env_path(&real_toolchain_binary_env_var(tool))
+    non_empty_env_path(real_toolchain_binary_env_var(tool)?)
 }
 
-fn real_toolchain_binary_env_var(tool: &str) -> String {
-    let mut value = String::from(REAL_TOOLCHAIN_BINARY_ENV_PREFIX);
+fn real_toolchain_binary_env_var(tool: &str) -> Option<crate::core::TargetEnvKey> {
+    let mut value = String::new();
     for ch in tool.chars() {
         if ch.is_ascii_alphanumeric() {
             value.push(ch.to_ascii_uppercase());
@@ -806,7 +806,7 @@ fn real_toolchain_binary_env_var(tool: &str) -> String {
             value.push('_');
         }
     }
-    value
+    crate::core::EnvFamily::SoldrRealTool.try_with_segment(&value)
 }
 
 /// Resolve the rustup binary to spawn for any subprocess call. Always
@@ -816,7 +816,7 @@ fn real_toolchain_binary_env_var(tool: &str) -> String {
 /// triggers a one-shot bootstrap (`rustup-init`) that installs rustup into
 /// the soldr-managed bin dir before returning that path.
 pub(crate) fn rustup_binary() -> std::path::PathBuf {
-    if let Some(path) = non_empty_env_path(TEST_RUSTUP_BIN_ENV_VAR) {
+    if let Some(path) = non_empty_env_path(crate::core::EnvKey::SoldrTestRustupBin) {
         return path;
     }
     if let Ok(paths) = SoldrPaths::new() {
@@ -843,8 +843,10 @@ pub(crate) fn rustup_binary() -> std::path::PathBuf {
     "rustup".into()
 }
 
-pub(crate) fn non_empty_env_path(env_var: &str) -> Option<std::path::PathBuf> {
-    let value = std::env::var_os(env_var)?;
+pub(crate) fn non_empty_env_path(
+    env_var: impl Into<crate::core::EnvName>,
+) -> Option<std::path::PathBuf> {
+    let value = env_var.into().get_os()?;
     if value.is_empty() {
         return None;
     }

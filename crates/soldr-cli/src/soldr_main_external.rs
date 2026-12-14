@@ -268,9 +268,7 @@ async fn prepare_maturin_child(
     crate::blessed_build::inject_cmake_tooling(&paths, &mut prep).await;
     // Mutate our own env (inherited by the child) so the
     // shim-dir PATH prepend below composes on top.
-    for (k, v) in &prep.env {
-        std::env::set_var(k, v);
-    }
+    crate::target_lifecycle::apply_plan_env(&prep.env)?;
     for dir in &prep.path_dirs {
         prepend_to_path_env(dir);
     }
@@ -292,7 +290,7 @@ async fn prepare_maturin_child(
         );
         pyo3_plan.materialize_compatibility(&pep517.paths).await?;
         pyo3_plan.emit_diagnostic();
-        pyo3_plan.apply_to_command(command);
+        pyo3_plan.apply_to_command(command)?;
         Some(pep517)
     } else {
         None
@@ -376,7 +374,7 @@ async fn apply_maturin_build_target(
     ) {
         let target_prep =
             crate::target_lifecycle::prepare_for_invocation(paths, maturin_target, &[]).await?;
-        crate::target_lifecycle::apply_to_process(&target_prep);
+        crate::target_lifecycle::apply_to_process(&target_prep)?;
         // Maturin forwards Cargo's unstable --config option.
         // Preserve target-scoped build-script overrides just as
         // the direct cargo lifecycle does.

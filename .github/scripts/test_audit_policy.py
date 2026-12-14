@@ -1,7 +1,5 @@
-import os
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _script_loader import load_script_module
 
@@ -13,16 +11,15 @@ class AuditPolicyTests(unittest.TestCase):
     """soldr#3785: advisories block only where the change owns its deps."""
 
     def run_main(self, event, audit_code, changed):
-        env = {k: v for k, v in os.environ.items() if k != "GITHUB_EVENT_NAME"}
-        if event is not None:
-            env["GITHUB_EVENT_NAME"] = event
+        key = policy.EnvKey.GITHUB_EVENT_NAME
+        values = {key: event} if event is not None else {}
         diffs = []
 
         def diff(base):
             diffs.append(base)
             return changed
 
-        with mock.patch.dict(os.environ, env, clear=True):
+        with policy._env.patch(values, remove=[] if values else [key]):
             code = policy.main(
                 ["--base-ref", "origin/main"], audit=lambda: audit_code, diff=diff
             )

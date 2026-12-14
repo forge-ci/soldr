@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from soldr import _env
+from soldr._env import EnvKey
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/cross-compile-all-targets.yml"
 BANNER = ROOT / ".github/scripts/print_build_banner.sh"
@@ -34,7 +37,7 @@ def run_banner(env):
     with tempfile.TemporaryFile(mode="w+") as output:
         subprocess.run(
             [BASH, str(BANNER), "demo", "debug", "target", "soldr cargo"],
-            env=env,
+            env=_env.child_env(env),
             stdout=output,
             text=True,
             check=True,
@@ -75,7 +78,7 @@ def test_banner_queries_soldr_and_handles_probe_failure(tmp_path, capfd):
     forbidden = tmp_path / "rustc"
     forbidden.write_text("#!/bin/sh\necho WRONG-RUSTC\n")
     forbidden.chmod(0o755)
-    env = dict(os.environ, PATH=banner_path(tmp_path, tmp_path))
+    env = _env.child_env(values={EnvKey.PATH: banner_path(tmp_path, tmp_path)})
     output = run_banner(env)
     assert "WRONG-RUSTC" not in output
     assert "soldr rustc unavailable" in output
@@ -87,7 +90,7 @@ def test_banner_queries_soldr_and_handles_probe_failure(tmp_path, capfd):
     os.name == "nt", reason="the workflow and its shell banner run on Linux"
 )
 def test_banner_reports_missing_soldr_without_using_rustc(tmp_path):
-    env = dict(os.environ, PATH=banner_path(tmp_path))
+    env = _env.child_env(values={EnvKey.PATH: banner_path(tmp_path)})
     output = run_banner(env)
     assert "soldr rustc unavailable" in output
     assert "soldr not on PATH yet" in output
@@ -103,7 +106,7 @@ def test_banner_uses_soldr_compiler_probe(tmp_path):
         'else echo "soldr 0.9"; fi\n'
     )
     fake.chmod(0o755)
-    env = dict(os.environ, PATH=banner_path(tmp_path, tmp_path))
+    env = _env.child_env(values={EnvKey.PATH: banner_path(tmp_path, tmp_path)})
     output = run_banner(env)
     assert "rustc      : rustc 1.98.1" in output
     assert "soldr      : soldr 0.9" in output

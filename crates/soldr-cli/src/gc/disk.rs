@@ -140,9 +140,10 @@ pub(crate) fn check_disk_or_warn_or_block(workdir: &Path) -> DiskCheckOutcome {
     if !auto_prune_enabled() {
         return DiskCheckOutcome::Disabled;
     }
-    let warn_gib = env_u64(WARN_FREE_GB_ENV_VAR).unwrap_or(DEFAULT_WARN_FREE_GB);
-    let block_gib =
-        env_u64(BLOCK_FREE_GB_ENV_VAR).unwrap_or_else(|| default_block_free_gb(on_ci()));
+    let warn_gib =
+        env_u64(crate::core::EnvKey::SoldrTargetWarnFreeGb).unwrap_or(DEFAULT_WARN_FREE_GB);
+    let block_gib = env_u64(crate::core::EnvKey::SoldrTargetBlockFreeGb)
+        .unwrap_or_else(|| default_block_free_gb(on_ci()));
 
     // Why: if the user inverts thresholds, prefer "block wins" so the
     // safety net is conservative rather than silently broken.
@@ -192,8 +193,8 @@ fn auto_prune_enabled() -> bool {
     }
 }
 
-fn env_u64(name: &str) -> Option<u64> {
-    let raw = std::env::var(name).ok()?;
+fn env_u64(name: crate::core::EnvKey) -> Option<u64> {
+    let raw = name.var().ok()?;
     raw.trim().parse::<u64>().ok()
 }
 

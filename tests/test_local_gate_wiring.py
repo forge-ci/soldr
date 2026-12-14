@@ -23,6 +23,8 @@ import pytest
 import yaml
 from conftest import load_script_module
 
+from soldr import _env
+
 ROOT = Path(__file__).resolve().parent.parent
 GATE = load_script_module(ROOT / "ci" / "local_gate.py", "soldr_local_gate_wiring")
 WRAPPER = ROOT / ".github" / "scripts" / "nextest_wrapper.sh"
@@ -320,7 +322,7 @@ def _shim(args: list[str], native: str | None, **extra: str) -> WrapperRun:
     (zackees/ci.yml PY-003). ``native`` sets SOLDR_NEXTEST_NATIVE_WRAPPER."""
     env = {
         k: v
-        for k, v in os.environ.items()
+        for k, v in _env.snapshot().items()
         if k
         not in ("CI", "SOLDR_TEST_ISOLATED", "SOLDR_NEXTEST_NATIVE_WRAPPER", "CARGO")
     }
@@ -330,7 +332,7 @@ def _shim(args: list[str], native: str | None, **extra: str) -> WrapperRun:
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.run(
             ["sh", str(WRAPPER), *args],
-            env=env,
+            env=_env.child_env(env),
             stdout=out,
             stderr=err,
             check=False,

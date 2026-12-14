@@ -51,11 +51,20 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn isolated_env(cache_root: &Path, home_root: &Path) -> Vec<(&'static str, OsString)> {
+fn isolated_env(cache_root: &Path, home_root: &Path) -> Vec<(soldr_cli::core::EnvKey, OsString)> {
     vec![
-        ("SOLDR_CACHE_DIR", cache_root.as_os_str().to_os_string()),
-        ("HOME", home_root.as_os_str().to_os_string()),
-        ("USERPROFILE", home_root.as_os_str().to_os_string()),
+        (
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            cache_root.as_os_str().to_os_string(),
+        ),
+        (
+            soldr_cli::core::EnvKey::Home,
+            home_root.as_os_str().to_os_string(),
+        ),
+        (
+            soldr_cli::core::EnvKey::Userprofile,
+            home_root.as_os_str().to_os_string(),
+        ),
     ]
 }
 
@@ -64,7 +73,7 @@ fn soldr_command(args: &[&str], cache_root: &Path, home_root: &Path) -> Command 
     common::scrub_outer_soldr_env(&mut cmd);
     cmd.args(args);
     for (k, v) in isolated_env(cache_root, home_root) {
-        cmd.env(k, v);
+        cmd.env_key(k, v);
     }
     cmd.env_key(
         soldr_cli::core::EnvKey::SoldrInternalDaemonExe,

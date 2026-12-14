@@ -45,8 +45,10 @@ pub(super) fn ensure_prebuilt_if_needed(
         return Ok(());
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let env_target_dir = command_env_or_process(&prepared.command, "CARGO_TARGET_DIR");
-    let env_target = command_env_or_process(&prepared.command, "CARGO_BUILD_TARGET");
+    let env_target_dir =
+        command_env_or_process(&prepared.command, crate::core::EnvKey::CargoTargetDir);
+    let env_target =
+        command_env_or_process(&prepared.command, crate::core::EnvKey::CargoBuildTarget);
     let Some(plan) = plan_prebuild(
         &prepared.args,
         &cwd,
@@ -65,16 +67,7 @@ pub(super) fn ensure_prebuilt_if_needed(
         if let Some(dir) = prepared.command.get_current_dir() {
             build.current_dir(dir);
         }
-        for (key, value) in prepared.command.get_envs() {
-            match value {
-                Some(val) => {
-                    build.env(key, val);
-                }
-                None => {
-                    build.env_remove(key);
-                }
-            }
-        }
+        crate::core::env::copy_command_env(&prepared.command, &mut build);
         let status =
             crate::platform::wait::status_for(&mut build, crate::platform::wait::LONG_CHILD)
                 .map_err(|err| {
@@ -95,15 +88,18 @@ pub(super) fn ensure_prebuilt_if_needed(
     Ok(())
 }
 
-fn command_env_or_process(command: &std::process::Command, key: &str) -> Option<String> {
-    if let Some((_, value)) = command.get_envs().find(|(k, _)| *k == OsStr::new(key)) {
+fn command_env_or_process(
+    command: &std::process::Command,
+    key: crate::core::EnvKey,
+) -> Option<String> {
+    if let Some((_, value)) = command.get_envs().find(|(k, _)| key.matches(k)) {
         return value
             .and_then(OsStr::to_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
     }
-    std::env::var(key)
+    key.var()
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())

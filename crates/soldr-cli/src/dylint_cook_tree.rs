@@ -144,9 +144,7 @@ pub(crate) fn apply_dylint_ui_test_environment(
         })?;
         crate::core::EnvKey::Path.set_var(joined);
     }
-    for (key, value) in &bootstrap.env {
-        std::env::set_var(key, value);
-    }
+    crate::target_lifecycle::apply_plan_env(&bootstrap.env)?;
     crate::core::EnvKey::SoldrLinker.set_var("default");
     crate::core::EnvKey::SoldrNoGcTarget.set_var("1");
     Ok(())

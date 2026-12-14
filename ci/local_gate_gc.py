@@ -30,12 +30,16 @@ import errno
 import os
 import shutil
 import stat
+import sys
 import time
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, TracebackType
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 fcntl: ModuleType | None
 try:
@@ -170,7 +174,7 @@ class SandboxLock:
 
 def default_cache_root(env: Mapping[str, str] | None = None) -> Path:
     """Resolve ``$XDG_CACHE_HOME/soldr-local-gate`` (default ``~/.cache/soldr-local-gate``)."""
-    source = os.environ if env is None else env
+    source = _env.snapshot() if env is None else env
     xdg = source.get("XDG_CACHE_HOME", "").strip()
     cache_home = Path(xdg) if xdg else Path.home() / ".cache"
     return cache_home / "soldr-local-gate"
@@ -198,7 +202,7 @@ def _parse_non_negative_float(raw: str | None, default: float) -> float:
 
 def policy_from_env(env: Mapping[str, str] | None = None) -> RetentionPolicy:
     """Build a ``RetentionPolicy`` from environment variables with safe defaults."""
-    source = os.environ if env is None else env
+    source = _env.snapshot() if env is None else env
     return RetentionPolicy(
         keep_max=_parse_non_negative_int(source.get(ENV_KEEP_MAX), DEFAULT_KEEP_MAX),
         max_age_hours=_parse_non_negative_float(
@@ -582,10 +586,10 @@ def main(argv: list[str] | None = None) -> int:
         help="report what would be pruned without deleting anything",
     )
     args = parser.parse_args(argv)
-    cache_root = args.cache_root or default_cache_root(os.environ)
+    cache_root = args.cache_root or default_cache_root(_env.snapshot())
     summary = prune_local_gate_cache(
         cache_root,
-        policy=policy_from_env(os.environ),
+        policy=policy_from_env(_env.snapshot()),
         dry_run=args.dry_run,
     )
     line = format_prune_summary(summary, dry_run=args.dry_run, always=True)

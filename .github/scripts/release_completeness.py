@@ -26,13 +26,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import tomllib
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -47,7 +50,7 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 NPM_PACKAGE = "@zackees/soldr"
 PYPI_PROJECT = "soldr"
-GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "zackees/soldr")
+GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
 
 # Wheel platform tag per canonical triple. Parity with the contract's
 # included targets is unit-tested; a new target must extend this table
@@ -385,7 +388,7 @@ def fetch_json(url: str, headers: dict[str, str] | None = None) -> dict:
 
 def fetch_github_assets(tag: str) -> list[str]:
     headers = {"Accept": "application/vnd.github+json"}
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
     data = fetch_json(

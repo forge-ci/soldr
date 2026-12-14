@@ -35,8 +35,8 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 DEFAULT_TARGET = "x86_64-apple-darwin"
 
 
-def tool(name: str) -> str:
-    override = os.environ.get(f"LLVM_{name.removeprefix('llvm-').upper()}")
+def tool(name: str, key: EnvKey) -> str:
+    override = _env.get(key)
     candidates = [override] if override else []
     llvm_dir = _env.get(EnvKey.SOLDR_LLVM_DIR)
     if llvm_dir:
@@ -103,7 +103,7 @@ def check_target(target: str) -> None:
 
         nm = run(
             [
-                tool("llvm-nm"),
+                tool("llvm-nm", EnvKey.LLVM_NM),
                 "--defined-only",
                 "--demangle",
                 "--numeric-sort",
@@ -122,7 +122,12 @@ def check_target(target: str) -> None:
         if not address:
             raise RuntimeError(f"{target}: llvm-nm could not find symbol_probe")
         symbolized = run(
-            [tool("llvm-symbolizer"), "--inlining=false", f"--obj={binary}", address],
+            [
+                tool("llvm-symbolizer", EnvKey.LLVM_SYMBOLIZER),
+                "--inlining=false",
+                f"--obj={binary}",
+                address,
+            ],
             cwd=project,
         )
         if "main.rs" not in symbolized:

@@ -15,6 +15,8 @@ from conftest import (
     write_fake_soldr_console,
 )
 
+from soldr import _env
+
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / ".github" / "scripts"
 PUBLISHED_WORKFLOW = ROOT / ".github" / "workflows" / "published-dylint-smoke.yml"
@@ -301,7 +303,7 @@ def test_install_retries_only_while_the_version_is_not_yet_resolvable(
     smoke.install_published(
         venv=tmp_path / "venv",
         version="0.9.35",
-        env={},
+        env=_env.child_env({}),
         cwd=tmp_path,
         sleep=sleeps.append,
     )
@@ -326,7 +328,7 @@ def test_install_gives_up_after_the_last_attempt_and_on_other_errors(
         smoke.install_published(
             venv=tmp_path / "v",
             version="9.9.9",
-            env={},
+            env=_env.child_env({}),
             cwd=tmp_path,
             sleep=lambda _s: None,
         )
@@ -345,7 +347,7 @@ def test_install_gives_up_after_the_last_attempt_and_on_other_errors(
         smoke.install_published(
             venv=tmp_path / "v",
             version="0.9.35",
-            env={},
+            env=_env.child_env({}),
             cwd=tmp_path,
             sleep=lambda _s: None,
         )
@@ -367,5 +369,5 @@ def test_teardown_is_best_effort_and_never_raises(
         return SimpleNamespace(returncode=3, stdout="", stderr="not running")
 
     monkeypatch.setattr(smoke, "run_captured", fake_run)
-    smoke.stop_private_services(soldr, env={}, cwd=tmp_path)
+    smoke.stop_private_services(soldr, env=_env.child_env({}), cwd=tmp_path)
     assert calls == smoke.teardown_commands(soldr)

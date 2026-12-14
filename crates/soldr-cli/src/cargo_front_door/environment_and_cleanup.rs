@@ -4,72 +4,36 @@ pub(crate) const NO_GC_TARGET_BEFORE_FLAG: &str = "--no-gc-target-before";
 pub(crate) const NO_GC_TARGET_AFTER_FLAG: &str = "--no-gc-target-after";
 pub(crate) const DYLINT_DEPENDENCY_COOK_FLAG: &str = "--soldr-dylint-dependency-cook";
 
-const INHERITED_SOLDR_WORKSPACE_ENV_VARS: &[&str] = &[
-    crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR,
-    crate::cache_lib::MANAGED_ZCCACHE_CACHE_DIR_ENV_VAR,
-    crate::cache_lib::ZCCACHE_SESSION_ID_ENV_VAR,
-    crate::wrapper_target::TARGET_REGISTRY_RECORDED_ENV_VAR,
-    crate::TARGET_CACHE_MODE_ENV_VAR,
-    "SOLDR_TARGET_CACHE_DIR",
-    crate::TARGET_CACHE_BUNDLE_DIR_ENV_VAR,
-    crate::TARGET_CACHE_PROFILE_ENV_VAR,
-    crate::TARGET_CACHE_BACKEND_ENV_VAR,
-    crate::TARGET_CACHE_TAR_THREADS_ENV_VAR,
-    "SOLDR_TARGET_CACHE_COMPRESS",
-    "SOLDR_TARGET_CACHE_COMPRESS_LEVEL",
-    "SOLDR_BUILD_CACHE_MODE",
+const INHERITED_SOLDR_WORKSPACE_ENV_VARS: &[crate::core::EnvKey] = &[
+    crate::core::EnvKey::ZccacheCacheDir,
+    crate::core::EnvKey::SoldrManagedZccacheCacheDir,
+    crate::core::EnvKey::ZccacheSessionId,
+    crate::core::EnvKey::SoldrTargetRegistryRecorded,
+    crate::core::EnvKey::SoldrTargetCacheMode,
+    crate::core::EnvKey::SoldrTargetCacheDir,
+    crate::core::EnvKey::SoldrTargetCacheBundleDir,
+    crate::core::EnvKey::SoldrTargetCacheProfile,
+    crate::core::EnvKey::SoldrTargetCacheBackend,
+    crate::core::EnvKey::SoldrTargetCacheTarThreads,
+    crate::core::EnvKey::SoldrTargetCacheCompress,
+    crate::core::EnvKey::SoldrTargetCacheCompressLevel,
+    crate::core::EnvKey::SoldrBuildCacheMode,
 ];
 
-struct EnvRestore {
-    key: OsString,
-    previous: Option<OsString>,
-}
-
 struct FreshSoldrWorkspaceEnvGuard {
-    entries: Vec<EnvRestore>,
+    _hidden: crate::core::env::HiddenEnvironment,
 }
 
 impl FreshSoldrWorkspaceEnvGuard {
     fn apply_unless_trusted(trust_inherited_soldr_env: bool) -> Self {
         if trust_inherited_soldr_env {
-            return Self {
-                entries: Vec::new(),
-            };
+            return Self { _hidden: Default::default() };
         }
-
         let node_cache = crate::cache_lib::forge_node_zccache_dir().is_some();
-        let mut keys: Vec<OsString> = INHERITED_SOLDR_WORKSPACE_ENV_VARS
-            .iter()
-            .filter(|&&key| !node_cache || key != crate::cache_lib::ZCCACHE_CACHE_DIR_ENV_VAR)
-            .map(OsString::from)
+        let keys: Vec<_> = INHERITED_SOLDR_WORKSPACE_ENV_VARS.iter().copied()
+            .filter(|&key| !node_cache || key != crate::core::EnvKey::ZccacheCacheDir)
             .collect();
-        keys.extend(
-            crate::core::snapshot_vars_os()
-                .map(|(key, _)| key)
-                .filter(|key| key.to_string_lossy().starts_with("SETUP_SOLDR_")),
-        );
-        keys.sort();
-        keys.dedup();
-
-        let mut entries = Vec::new();
-        for key in keys {
-            let previous = std::env::var_os(&key);
-            if previous.is_some() {
-                std::env::remove_var(&key);
-                entries.push(EnvRestore { key, previous });
-            }
-        }
-        Self { entries }
-    }
-}
-
-impl Drop for FreshSoldrWorkspaceEnvGuard {
-    fn drop(&mut self) {
-        for entry in self.entries.iter().rev() {
-            if let Some(value) = &entry.previous {
-                std::env::set_var(&entry.key, value);
-            }
-        }
+        Self { _hidden: crate::core::env::HiddenEnvironment::hide(&keys, "SETUP_SOLDR_") }
     }
 }
 
@@ -377,17 +341,12 @@ pub(crate) fn apply_library_backtrace_policy(
 fn scrub_inherited_soldr_workspace_env_for_child_cargo(command: &mut std::process::Command) {
     let node_cache = crate::cache_lib::forge_node_zccache_dir();
     for key in INHERITED_SOLDR_WORKSPACE_ENV_VARS {
-        command.env_remove(key);
+        command.env_remove_key(*key);
     }
     if let Some(path) = node_cache {
         command.env_key(crate::core::EnvKey::ZccacheCacheDir, path);
     }
-    for key in crate::core::snapshot_vars_os()
-        .map(|(key, _)| key)
-        .filter(|key| key.to_string_lossy().starts_with("SETUP_SOLDR_"))
-    {
-        command.env_remove(key);
-    }
+    crate::core::env::remove_inherited_where(command, |name, _| name.to_string_lossy().starts_with("SETUP_SOLDR_"));
 }
 
 fn maybe_apply_rustfmt_zccache_shim(

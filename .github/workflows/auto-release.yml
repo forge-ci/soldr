@@ -1034,6 +1034,10 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_completeness.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
             Cargo.toml
             ci/canonical-targets.json
             .github/workflows/ci.yml
@@ -1484,6 +1488,10 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/dev_build_gate.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
             .github/scripts/fleet_route.py
             Cargo.toml
           sparse-checkout-cone-mode: false

@@ -24,7 +24,7 @@ fn shell_child(script: &str, fixture_dir: Option<&std::path::Path>) -> Child {
     let mut command = Command::new("sh");
     command.args(["-c", script]);
     if let Some(directory) = fixture_dir {
-        command.env("FIXTURE_DIR", directory);
+        command.env_key(crate::core::EnvKey::FixtureDir, directory);
     }
     crate::cargo_front_door::configure_cargo_child_for_timeout(&mut command);
     command
@@ -223,9 +223,9 @@ fn only_nextest_execution_receives_the_memory_admission_controls() {
     };
     let execution = admission_keys("nextest");
     for key in [
-        super::super::test_pressure::ADMISSION_DIR_ENV,
-        super::super::test_pressure::SUMMARY_ENV,
-        super::super::test_pressure::CEILING_ENV,
+        super::super::test_pressure::ADMISSION_DIR_ENV.name(),
+        super::super::test_pressure::SUMMARY_ENV.name(),
+        super::super::test_pressure::CEILING_ENV.name(),
     ] {
         assert!(
             execution.iter().any(|seen| seen == key),

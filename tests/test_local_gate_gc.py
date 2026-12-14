@@ -385,8 +385,7 @@ def test_prepare_host_locks_current_sandbox_and_prunes_stale_siblings(
     finally:
         if run is not None and run.lock is not None:
             run.lock.close()
-        os.environ.clear()
-        os.environ.update(saved_env)
+        _env.install_snapshot(saved_env)
 
     out = capsys.readouterr().out
     assert "local-gate gc: pruned 2 sandbox(es)" in out

@@ -202,7 +202,7 @@ def _run_one(
     with tempfile.TemporaryFile() as out:
         status = subprocess.run(
             check.command,
-            env=env,
+            env=_env.child_env(env),
             stdout=out,
             stderr=subprocess.STDOUT,
             check=False,
@@ -440,7 +440,7 @@ def run_rust_lint() -> int:
         # locks out every installed 0.9.66 build on the host mid-build). Give
         # it a private root under the target dir unless the caller chose one,
         # and never shut down or remove the ambient daemon/broker.
-        isolated = isolated_cache_root(os.environ, base_target_dir)
+        isolated = isolated_cache_root(_env.snapshot(), base_target_dir)
         if isolated is not None:
             isolated.mkdir(parents=True, exist_ok=True)
             _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(isolated))

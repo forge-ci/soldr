@@ -72,11 +72,7 @@ pub fn run(args: &[String], allow_ci: bool) -> Result<i32, SoldrError> {
     eprintln!("soldr: note: blaze bypasses the pinned toolchain and its borrow checker is partial; cargo and CI remain the authority on whether this compiles.");
     let mut command = Command::new(binary);
     command.args(args);
-    for (name, _) in crate::core::snapshot_vars_os() {
-        if scrubbed_variable(&name) {
-            command.env_remove(name);
-        }
-    }
+    crate::core::env::remove_inherited_where(&mut command, |name, _| scrubbed_variable(name));
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|error| {
             SoldrError::Other(format!(

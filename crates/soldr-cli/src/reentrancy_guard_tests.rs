@@ -66,7 +66,9 @@ fn every_first_party_self_spawn_site_is_covered() {
     // All three pass the same one-hop edge marker, so one entry covers
     // them; the sentinels stay distinct because they mean different things.
     assert!(
-        SANCTIONED_EDGE_ENV_VARS.contains(&soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR),
+        SANCTIONED_EDGE_ENV_VARS
+            .iter()
+            .any(|key| key.name() == soldr_core::self_relocate::SELF_SPAWN_EDGE_ENV_VAR),
         "the self-spawn edge must stay sanctioned or every internal retry \
          and relocation is rejected under default-on enforcement"
     );
@@ -81,7 +83,9 @@ fn the_persistent_relocation_marker_is_not_an_edge() {
     // subtree beneath a relocated soldr, and the canary caught it by
     // exiting 0 where it must exit 1.
     assert!(
-        !SANCTIONED_EDGE_ENV_VARS.contains(&"SOLDR_RELOCATED_EXE"),
+        !SANCTIONED_EDGE_ENV_VARS
+            .iter()
+            .any(|key| key.name() == "SOLDR_RELOCATED_EXE"),
         "the persistent relocation marker must never sanction an edge; \
          use the one-hop SELF_SPAWN_EDGE_ENV_VAR, which is consumed after \
          judgment"
@@ -349,8 +353,12 @@ fn record_discloses_only_routing_variables() {
     );
     assert!(
         DISCLOSED_ROUTING_ENV_VARS.len() == 4
-            && !DISCLOSED_ROUTING_ENV_VARS.contains(&"PATH")
-            && !DISCLOSED_ROUTING_ENV_VARS.contains(&"HOME"),
+            && !DISCLOSED_ROUTING_ENV_VARS
+                .iter()
+                .any(|key| key.name() == "PATH")
+            && !DISCLOSED_ROUTING_ENV_VARS
+                .iter()
+                .any(|key| key.name() == "HOME"),
         "the disclosure allowlist must stay narrow: {DISCLOSED_ROUTING_ENV_VARS:?}"
     );
 }
@@ -420,7 +428,8 @@ fn each_sanctioned_edge_passes() {
 fn the_delegation_opt_out_is_not_a_sanctioned_edge() {
     assert!(
         !SANCTIONED_EDGE_ENV_VARS
-            .contains(&crate::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR),
+            .iter()
+            .any(|key| key.name() == crate::global_upgrade::GLOBAL_DELEGATION_DISABLE_ENV_VAR),
         "opting out of the delegation probe must not sanction re-entrancy"
     );
     assert_ne!(

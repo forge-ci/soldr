@@ -724,7 +724,7 @@ def memory_pressure_lines(
     environ: dict[str, str] | None = None,
 ) -> list[str]:
     """Host/container memory facts, plus whether the kernel OOM-killed here."""
-    env = os.environ if environ is None else environ
+    env = _env.snapshot() if environ is None else environ
     lines = [f"## {label} memory pressure"]
 
     memory_max = cgroup_root / "memory.max"

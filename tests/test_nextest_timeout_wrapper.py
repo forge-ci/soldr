@@ -80,7 +80,7 @@ def _start_wrapper(child: str, env: dict[str, str]) -> subprocess.Popen[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=env,
+        env=_env.child_env(env),
     )
 
 
@@ -763,7 +763,7 @@ def _run_wrapper_under_tmpdir(
 ) -> TmpdirRun:
     """Run the leaking child through the wrapper; return the TMPDIR it saw."""
 
-    env = {**os.environ, "TMPDIR": str(base)}
+    env = _env.child_env(values={_env.EnvKey.TMPDIR: str(base)})
     env.pop("SOLDR_NEXTEST_KEEP_TMPDIR", None)
     env.update(extra_env or {})
     result = run_captured(
@@ -776,7 +776,7 @@ def _run_wrapper_under_tmpdir(
         ],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env.child_env(env),
         timeout=60,
         check=False,
     )
@@ -827,7 +827,7 @@ print(os.environ.get("RUSTUP_AUTO_INSTALL", "<unset>"))
 def _wrapper_env_for(extra_env: dict[str, str]) -> list[str]:
     """Run a child through the wrapper and return the two guard values it saw."""
 
-    env = {**os.environ, **extra_env}
+    env = {**_env.snapshot(), **extra_env}
     for key in ("SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL", "RUSTUP_AUTO_INSTALL"):
         if key not in extra_env:
             env.pop(key, None)
@@ -835,7 +835,7 @@ def _wrapper_env_for(extra_env: dict[str, str]) -> list[str]:
         [*nextest_wrapper_argv(), sys.executable, "-c", _ENV_CHILD],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env.child_env(env),
         timeout=60,
         check=False,
     )
@@ -863,7 +863,7 @@ def test_every_test_process_names_its_binary_for_the_target_tripwire() -> None:
 
     env = {
         key: value
-        for key, value in os.environ.items()
+        for key, value in _env.snapshot().items()
         if key != "SOLDR_TEST_FORBID_TARGET_CONTAINING"
     }
     child = "import os; print(os.environ['SOLDR_TEST_FORBID_TARGET_CONTAINING'])"
@@ -871,7 +871,7 @@ def test_every_test_process_names_its_binary_for_the_target_tripwire() -> None:
         [*nextest_wrapper_argv(), sys.executable, "-c", child],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env.child_env(env),
         timeout=60,
         check=False,
     )

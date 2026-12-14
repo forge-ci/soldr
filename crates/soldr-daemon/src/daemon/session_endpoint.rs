@@ -743,13 +743,13 @@ pub(crate) async fn serve_handoff_endpoint_with_readiness(
 ) -> io::Result<()> {
     use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
 
-    let expected_service_name =
-        std::env::var(running_process::broker::server::BACKEND_ENV_SERVICE_NAME)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| {
-                crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_NAME.to_string()
-            });
+    let expected_service_name = crate::core::EnvKey::RunningProcessBrokerV1ServiceName
+        .var()
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_NAME.to_string()
+        });
 
     loop {
         let control = listener.accept().await?;

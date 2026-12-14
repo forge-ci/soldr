@@ -36,7 +36,7 @@ fn broker_row(pid: u32, home: &Path) -> serde_json::Value {
 /// `soldr broker serve` under `home` with both pipes draining from spawn
 /// (soldr#3197): the broker may outlive the test body, and an undrained
 /// pipe would stall it.
-fn spawn_broker(home: &Path, extra_env: &[(&str, &str)]) -> TrackedChild {
+fn spawn_broker(home: &Path, extra_env: &[(soldr_cli::core::EnvKey, &str)]) -> TrackedChild {
     let mut command = common::isolated_soldr_command();
     command
         .args(["broker", "serve"])
@@ -44,7 +44,7 @@ fn spawn_broker(home: &Path, extra_env: &[(&str, &str)]) -> TrackedChild {
         .env_key(soldr_cli::core::EnvKey::Userprofile, home)
         .stdin(Stdio::null());
     for (key, value) in extra_env {
-        command.env(key, value);
+        command.env_key(*key, value);
     }
     common::tracked_child::spawn_tracked(&mut command).expect("spawn soldr broker serve")
 }
@@ -210,7 +210,7 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
         &root,
         &[broker_row(std::process::id(), &root.join("elsewhere"))],
     );
-    let notice = |extra: &[(&str, &str)], args: &[&str]| {
+    let notice = |extra: &[(soldr_cli::core::EnvKey, &str)], args: &[&str]| {
         let mut command = soldr_under(&own);
         command
             .current_dir(&own)
@@ -221,7 +221,7 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
             .env_key(soldr_cli::core::EnvKey::SoldrBrokerLeakToast, "always")
             .args(args);
         for (key, value) in extra {
-            command.env(key, value);
+            command.env_key(*key, value);
         }
         let (_, stderr, _) = run(&mut command);
         stderr.contains("leaked soldr-broker")
@@ -236,14 +236,20 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
     );
     assert!(
         notice(
-            &[("SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS", "0")],
+            &[(
+                soldr_cli::core::EnvKey::SoldrBrokerLeakToastIntervalSecs,
+                "0"
+            )],
             &["doctor"]
         ),
         "a zero interval warns every time"
     );
     assert!(
         !notice(
-            &[("SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS", "0")],
+            &[(
+                soldr_cli::core::EnvKey::SoldrBrokerLeakToastIntervalSecs,
+                "0"
+            )],
             &["doctor", "--json"]
         ),
         "machine-parsed output is never interrupted"
@@ -251,8 +257,11 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
     assert!(
         !notice(
             &[
-                ("SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS", "0"),
-                ("SOLDR_BROKER_LEAK_TOAST", "0")
+                (
+                    soldr_cli::core::EnvKey::SoldrBrokerLeakToastIntervalSecs,
+                    "0"
+                ),
+                (soldr_cli::core::EnvKey::SoldrBrokerLeakToast, "0")
             ],
             &["doctor"]
         ),
@@ -260,7 +269,10 @@ fn the_leak_notice_fires_once_per_interval_and_never_for_machine_output() {
     );
     assert!(
         !notice(
-            &[("SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS", "0")],
+            &[(
+                soldr_cli::core::EnvKey::SoldrBrokerLeakToastIntervalSecs,
+                "0"
+            )],
             &["broker", "status"]
         ),
         "a `soldr broker` verb is the remedy surface, not a place to nag"
@@ -285,7 +297,10 @@ fn the_autospawn_switch_leaves_no_broker_behind() {
 fn an_idle_broker_stands_itself_down() {
     let home = common::unique_temp_dir("broker-purge-idle");
     std::fs::create_dir_all(&home).expect("mkdir");
-    let mut broker = spawn_broker(&home, &[("SOLDR_BROKER_IDLE_EXIT_SECS", "1")]);
+    let mut broker = spawn_broker(
+        &home,
+        &[(soldr_cli::core::EnvKey::SoldrBrokerIdleExitSecs, "1")],
+    );
     assert!(
         broker.wait_for_stdout("stable endpoint bound at", Instant::now() + READY_TIMEOUT),
         "broker never bound"

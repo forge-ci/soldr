@@ -74,7 +74,8 @@ fn lower_toolchain_add(
 /// `SOLDR_TOOLCHAIN_LOWER_STRICT`, still fails with the typed read-only error.
 /// `SOLDR_TOOLCHAIN_LOWER_STRICT`: a lower miss fails instead of being tolerated.
 fn lower_is_strict() -> bool {
-    std::env::var(crate::core::env::EnvKey::SoldrToolchainLowerStrict.name())
+    crate::core::env::EnvKey::SoldrToolchainLowerStrict
+        .var()
         .is_ok_and(|value| crate::core::flag_value(&value))
 }
 

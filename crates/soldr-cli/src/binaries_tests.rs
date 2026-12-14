@@ -703,7 +703,7 @@ fn prepend_loader_library_path_keeps_existing_entries_after_the_toolchain() {
 
     prepend_loader_library_path(
         &mut command,
-        "SOLDR_TEST_LOADER_PATH",
+        crate::core::EnvKey::SoldrTestLoaderPath,
         PathBuf::from("/toolchain/lib"),
     );
 

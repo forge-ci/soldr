@@ -3,6 +3,7 @@
 //! The libtest binary re-enters itself to become the helper (and, for the
 //! owner-death test, an owner process) through the `*_entry_point` tests.
 
+use crate::bootstrap_env::EnvKey;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -12,8 +13,8 @@ use std::io;
 use kernal_api::spawn_helper::{enable_with_command, helper_pid, run_if_requested};
 use kernal_api::{run_bounded_command, BoundedProcessError, SpawnSpec};
 
-const OWNER_ENV: &str = "KERNAL_API_SPAWN_HELPER_TEST_OWNER";
-const HELPER_DEATH_ENV: &str = "KERNAL_API_SPAWN_HELPER_TEST_HELPER_DEATH";
+const OWNER_ENV: EnvKey = EnvKey::KernalApiSpawnHelperTestOwner;
+const HELPER_DEATH_ENV: EnvKey = EnvKey::KernalApiSpawnHelperTestHelperDeath;
 
 fn reentry(test: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("test exe"));
@@ -32,7 +33,7 @@ fn helper_entry_point() {
 
 #[test]
 fn owner_entry_point() {
-    let Some(dir) = std::env::var_os(OWNER_ENV) else {
+    let Some(dir) = OWNER_ENV.get_os() else {
         return;
     };
     let dir = PathBuf::from(dir);
@@ -94,9 +95,11 @@ fn read_pid(path: &std::path::Path, within: Duration) -> u32 {
 fn spawns_through_the_helper_and_reports_exit_and_output() {
     enable();
     let helper = helper_pid().expect("helper");
-    let spec = SpawnSpec::new("sh")
-        .args(["-c", "echo out; echo err >&2; echo \"$PPID\" >&2; exit 7"])
-        .env("KSH_TEST", "1");
+    let spec = SpawnSpec::new("sh").args([
+        "-c",
+        "test \"$KSH_TEST\" = 1 || exit 9; echo out; echo err >&2; echo \"$PPID\" >&2; exit 7",
+    ]);
+    let spec = EnvKey::KshTest.set_on_spec(spec, "1");
     let output = run_bounded_command(spec, Duration::from_secs(30), 4096).expect("run");
     assert_eq!(output.exit.raw_code(), 7);
     assert_eq!(output.stdout, b"out\n");
@@ -165,8 +168,11 @@ fn output_limit_kills_the_child() {
 #[test]
 fn killing_the_owner_kills_the_helper_and_its_children() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let mut owner = reentry("platform_linux::process::spawn_helper::tests::owner_entry_point")
-        .env(OWNER_ENV, dir.path())
+    let mut owner = OWNER_ENV
+        .set_on(
+            &mut reentry("platform_linux::process::spawn_helper::tests::owner_entry_point"),
+            dir.path(),
+        )
         .stdout(std::process::Stdio::null())
         .spawn()
         .expect("spawn owner");
@@ -246,7 +252,7 @@ fn session_kill_reaps_the_child() {
 
 #[test]
 fn helper_death_entry_point() {
-    if std::env::var_os(HELPER_DEATH_ENV).is_none() {
+    if HELPER_DEATH_ENV.get_os().is_none() {
         return;
     }
     enable();
@@ -294,8 +300,11 @@ fn helper_death_entry_point() {
 
 #[test]
 fn a_dead_helper_fails_in_flight_runs_promptly_and_later_runs_fall_back() {
-    let status = reentry("platform_linux::process::spawn_helper::tests::helper_death_entry_point")
-        .env(HELPER_DEATH_ENV, "1")
+    let status = HELPER_DEATH_ENV
+        .set_on(
+            &mut reentry("platform_linux::process::spawn_helper::tests::helper_death_entry_point"),
+            "1",
+        )
         .status()
         .expect("run helper-death scenario");
     assert!(status.success(), "helper-death scenario failed: {status:?}");

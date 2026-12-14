@@ -93,7 +93,7 @@ def source_build_environment(
 
 def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:
     print(f"soldr-maturin installer: $ {shlex.join(command)}", flush=True)
-    subprocess.run(command, check=True, env=dict(env))
+    subprocess.run(command, check=True, env=_env.child_env(env))
 
 
 def main() -> int:
@@ -128,7 +128,7 @@ def main() -> int:
     cargo = SOLDR_TOOLCHAIN_SHIMS / f"cargo{suffix}"
     env = source_build_environment(base_env, rustc=rustc, cargo=cargo)
     python = Path(sys.executable)
-    run(install_command(python), env=env)
+    run(install_command(python), env=_env.child_env(env))
     dist = distribution()
     package, version = dist.package, dist.version
     run(
@@ -139,7 +139,7 @@ def main() -> int:
                 f"from importlib.metadata import version; assert version('{package}') == '{version}'"
             ),
         ],
-        env=env,
+        env=_env.child_env(env),
     )
     return 0
 

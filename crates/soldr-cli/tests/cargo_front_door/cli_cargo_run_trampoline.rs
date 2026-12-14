@@ -86,7 +86,11 @@ fn broken_cargo_stub(dir: &Path) -> PathBuf {
     path
 }
 
-fn run_soldr<I, S>(project: &Path, env_overrides: &[(&str, &str)], args: I) -> std::process::Output
+fn run_soldr<I, S>(
+    project: &Path,
+    env_overrides: &[(soldr_cli::core::EnvKey, &str)],
+    args: I,
+) -> std::process::Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -96,7 +100,7 @@ where
     cmd.current_dir(project);
     cmd.args(args);
     for (k, v) in env_overrides {
-        cmd.env(k, v);
+        cmd.env_key(*k, v);
     }
     // Trampoline should not pull in zccache or the cache daemon.
     cmd.env_key(
@@ -229,7 +233,7 @@ fn warm_invocation_skips_cargo_and_execs_binary() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--", "ping"],
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -270,7 +274,7 @@ fn edit_source_forces_fall_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -290,7 +294,7 @@ fn no_trampoline_flag_forces_fall_through_to_cargo() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--no-trampoline"],
     );
     assert!(
@@ -311,8 +315,8 @@ fn env_var_opt_out_forces_fall_through() {
     let out = run_soldr(
         &project,
         &[
-            ("SOLDR_TEST_CARGO_BIN", &broken_str),
-            ("SOLDR_NO_TRAMPOLINE", "1"),
+            (soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str),
+            (soldr_cli::core::EnvKey::SoldrNoTrampoline, "1"),
         ],
         ["--no-cache", "cargo", "run"],
     );
@@ -333,7 +337,7 @@ fn features_change_forces_fall_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--features", "alpha"],
     );
     assert!(
@@ -354,8 +358,8 @@ fn rustflags_change_forces_fall_through() {
     let out = run_soldr(
         &project,
         &[
-            ("SOLDR_TEST_CARGO_BIN", &broken_str),
-            ("RUSTFLAGS", "--cfg trampoline_test"),
+            (soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str),
+            (soldr_cli::core::EnvKey::Rustflags, "--cfg trampoline_test"),
         ],
         ["--no-cache", "cargo", "run"],
     );
@@ -396,7 +400,7 @@ fn cargo_config_rustflags_edit_forces_fall_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -427,7 +431,7 @@ fn release_profile_has_distinct_sidecar() {
     let broken_str = broken.to_string_lossy().to_string();
     let warm_debug = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -437,7 +441,7 @@ fn release_profile_has_distinct_sidecar() {
     );
     let warm_release = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--release"],
     );
     assert!(
@@ -463,7 +467,7 @@ fn binary_missing_falls_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -490,7 +494,7 @@ fn stale_fingerprint_falls_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -586,7 +590,7 @@ fn content_edit_with_spoofed_old_mtime_forces_fall_through() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -622,7 +626,7 @@ fn mtime_epoch_restore_with_unchanged_content_still_hits_trampoline() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--", "epoch"],
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -681,7 +685,7 @@ fn binary_swap_with_matching_mtime_size_is_detected() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -720,7 +724,7 @@ fn legacy_sidecar_without_content_hash_forces_rewrite() {
     let broken_str = broken.to_string_lossy().to_string();
     let out = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run"],
     );
     assert!(
@@ -746,7 +750,7 @@ fn trailing_args_pass_through_to_binary() {
     let broken_str = broken.to_string_lossy().to_string();
     let warm = run_soldr(
         &project,
-        &[("SOLDR_TEST_CARGO_BIN", &broken_str)],
+        &[(soldr_cli::core::EnvKey::SoldrTestCargoBin, &broken_str)],
         ["--no-cache", "cargo", "run", "--", "gamma", "delta"],
     );
     let stdout = String::from_utf8_lossy(&warm.stdout);

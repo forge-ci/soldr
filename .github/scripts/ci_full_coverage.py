@@ -6,11 +6,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+# Resolve the adapter from the same reviewed checkout as this policy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTRA_REQUIRED = {
@@ -145,14 +150,14 @@ def main() -> int:
     contract_path = args.contract or ROOT / "ci" / "canonical-targets.json"
     raw = contract_path.read_bytes()
     contract = JsonDocument(json.loads(raw))
-    needs = JsonDocument(json.loads(os.environ["CI_NEEDS_JSON"]))
+    needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
     if args.contract and "required_jobs" not in contract.fields:
         raise ValueError("portable contract requires explicit required_jobs")
     if (args.contract or args.report) and (
         not args.expected_sha or not args.selected_sha
     ):
         raise ValueError("portable coverage and reports require both candidate SHAs")
-    skip_lint = os.environ.get("CI_SKIP_LINT") == "true"
+    skip_lint = _env.get(EnvKey.CI_SKIP_LINT) == "true"
     failures = coverage_failures(
         contract,
         needs,

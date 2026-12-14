@@ -720,11 +720,12 @@ def test_guest_phase_timing_runs_under_posix_sh(tmp_path: Path) -> None:
     with (tmp_path / "phase-output.log").open("w", encoding="utf-8") as output:
         subprocess.run(
             ["sh", str(guest)],
-            env={
-                **os.environ,
-                "PATH": f"{bin_dir}:{_env.require(EnvKey.PATH)}",
-                "DATE_STATE": str(tmp_path / "date-state"),
-            },
+            env=_env.child_env(
+                values={
+                    EnvKey.PATH: f"{bin_dir}:{_env.require(EnvKey.PATH)}",
+                    EnvKey.DATE_STATE: str(tmp_path / "date-state"),
+                }
+            ),
             stdout=output,
             stderr=subprocess.STDOUT,
             check=True,
@@ -792,12 +793,13 @@ def test_toolchain_stage_exposes_the_bootstrapped_rustup(tmp_path: Path) -> None
         ["sh", str(guest)],
         capture_output=True,
         text=True,
-        env={
-            **os.environ,
-            "HOME": str(home),
-            "WORK": str(tmp_path),
-            "SOLDR_BIN": str(soldr),
-        },
+        env=_env.child_env(
+            values={
+                EnvKey.HOME: str(home),
+                EnvKey.WORK: str(tmp_path),
+                EnvKey.SOLDR_BIN: str(soldr),
+            }
+        ),
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "installed-toolchain"

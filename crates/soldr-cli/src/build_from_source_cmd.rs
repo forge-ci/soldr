@@ -166,7 +166,6 @@ pub fn resolve_plan(
 /// `off`, case-insensitive) restore the historical fully-uncached
 /// behavior. `ZCCACHE_DISABLE` (the standard cache kill switch) is
 /// honored too.
-pub(crate) const SOURCE_BUILD_CACHE_ENV_VAR: &str = "SOLDR_SOURCE_BUILD_CACHE";
 
 fn source_build_cache_disabled() -> bool {
     let falsy = |value: std::ffi::OsString| crate::core::is_off_value(&value.to_string_lossy());
@@ -741,13 +740,9 @@ mod tests {
 
     #[test]
     fn source_build_cache_gate_honors_both_kill_switches() {
-        // Serialize against other env-mutating tests in this binary.
-        let restore = |key: &str, previous: Option<std::ffi::OsString>| match previous {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        };
-        let prev_cache = crate::core::EnvKey::SoldrSourceBuildCache.get_os();
-        let prev_disable = crate::core::EnvKey::ZccacheDisable.get_os();
+        use soldr_core::test_util::ScopedEnv;
+        let _cache = ScopedEnv::restore_on_drop(crate::core::EnvKey::SoldrSourceBuildCache);
+        let _disable = ScopedEnv::restore_on_drop(crate::core::EnvKey::ZccacheDisable);
 
         crate::core::EnvKey::SoldrSourceBuildCache.remove_var();
         crate::core::EnvKey::ZccacheDisable.remove_var();
@@ -766,8 +761,5 @@ mod tests {
             source_build_cache_disabled(),
             "the standard zccache kill switch must also disable source-build caching"
         );
-
-        restore(SOURCE_BUILD_CACHE_ENV_VAR, prev_cache);
-        restore("ZCCACHE_DISABLE", prev_disable);
     }
 }

@@ -50,8 +50,12 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
             .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(&poison))
             .env_key(soldr_cli::core::EnvKey::SoldrCacheEnabled, "1")
             .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
-            .env(
-                format!("SOLDR_REAL_{}", tool.replace('-', "_").to_ascii_uppercase()),
+            .env_key(
+                match tool {
+                    "rustc" => soldr_cli::core::EnvKey::SoldrRealRustc,
+                    "clippy-driver" => soldr_cli::core::EnvKey::SoldrRealClippyDriver,
+                    other => panic!("unexpected compiler {other}"),
+                },
                 &real,
             );
     };

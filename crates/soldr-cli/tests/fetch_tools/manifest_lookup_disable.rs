@@ -15,21 +15,19 @@
 use std::time::Duration;
 
 use crate::common::catalogue_env::CatalogueEnvGuard;
-use soldr_cli::fetch::manifest_lookup::{
-    get_or_fetch, MANIFEST_DISABLE_ENV_VAR, TOOLCHAIN_CATALOGUE_URL_ENV_VAR,
-};
+use soldr_cli::fetch::manifest_lookup::get_or_fetch;
 
 #[test]
 fn manifest_disable_env_var_bypasses_lookup() {
     let env = CatalogueEnvGuard::acquire();
-    env.set(MANIFEST_DISABLE_ENV_VAR, "1");
+    env.set(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
     // Point at a URL we never bind. If the disable env var weren't
     // honored, the fetch would hang up to the 30s budget (or fail
     // after the TCP timeout, which on Windows is several seconds).
     // With disable on, the fetch is skipped entirely and the
     // function returns instantly.
     env.set(
-        TOOLCHAIN_CATALOGUE_URL_ENV_VAR,
+        soldr_cli::core::EnvKey::SoldrToolchainCatalogueUrl,
         "http://127.0.0.1:1/never-bound.json",
     );
 

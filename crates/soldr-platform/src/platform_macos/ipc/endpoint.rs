@@ -26,7 +26,8 @@ pub fn sun_path_capacity() -> usize {
 /// A deterministic machine-local runtime directory for socket fallbacks:
 /// `$TMPDIR/soldr-<uid>` (macOS convention), else `/tmp/soldr-<uid>`.
 pub fn machine_runtime_dir() -> PathBuf {
-    std::env::var_os("TMPDIR")
+    crate::bootstrap_env::EnvKey::Tmpdir
+        .get_os()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))

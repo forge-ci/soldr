@@ -412,11 +412,12 @@ fn add_msvc_tool_env(prep: &mut BlessedPrep, target: &str, driver: &Path) {
     let target_u_upper = target_u.to_uppercase();
     // cc-rs checks the dashed spelling before the underscored spelling.
     // Inherit either explicit setting, including non-UTF-8 executable paths.
-    for prefix in ["CC", "CXX"] {
-        let key = format!("{prefix}_{target_u}");
-        let dashed = format!("{prefix}_{target}");
-        if std::env::var_os(&key).is_none() && std::env::var_os(&dashed).is_none() {
-            prep.env.push((key, driver.to_string_lossy().into_owned()));
+    for family in [crate::core::EnvFamily::Cc, crate::core::EnvFamily::Cxx] {
+        let key = family.target_underscored(target);
+        let dashed = family.target(target);
+        if key.get_os().is_none() && dashed.get_os().is_none() {
+            prep.env
+                .push((key.name().to_owned(), driver.to_string_lossy().into_owned()));
         }
     }
     prep.env
@@ -593,8 +594,11 @@ pub async fn inject_cmake_tooling(paths: &SoldrPaths, prep: &mut BlessedPrep) {
     }
     // Respect explicit user config: a pre-set CMAKE or CMAKE_GENERATOR
     // means someone already made this decision.
-    for user_var in ["CMAKE", "CMAKE_GENERATOR"] {
-        if std::env::var_os(user_var).is_some_and(|v| !v.is_empty()) {
+    for user_var in [
+        crate::core::EnvKey::Cmake,
+        crate::core::EnvKey::CmakeGenerator,
+    ] {
+        if user_var.get_os().is_some_and(|v| !v.is_empty()) {
             return;
         }
     }

@@ -15,6 +15,7 @@ use super::catalogue_model::Part;
 use super::catalogue_transport::materialize_catalogue_part;
 use super::download_mirror_tests::MirrorEnv;
 use crate::fetch::proxy::{Proxy, ProxyStats};
+use soldr_core::test_util::ScopedEnv;
 
 const BODY: &[u8] = b"soldr proxy read-through fixture\n";
 const ORIGIN_URL: &str = "https://github.com/forge-ci/proxy-fixture/releases/download/v1/part.bin";
@@ -155,7 +156,7 @@ fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime().block_on(async {
-        let _trees = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", "off");
+        let _trees = ScopedEnv::set(crate::core::EnvKey::SoldrExtractCacheDir, "off");
         let (upstream, count) = spawn_upstream(BODY, Duration::ZERO).await;
         let (mirror, stats, store) = start_proxy(&upstream).await;
         let _mirror = MirrorEnv::set(&mirror, true);
@@ -175,7 +176,7 @@ fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
         };
         let first_paths = SoldrPaths::with_root(first.path().to_owned());
         let second_paths = SoldrPaths::with_root(second.path().to_owned());
-        let _disabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "0");
+        let _disabled = ScopedEnv::set(crate::core::EnvKey::SoldrStoreReadThrough, "0");
         let asset = materialize_catalogue_entry(&first_paths, &entry)
             .await
             .unwrap();
@@ -186,7 +187,7 @@ fn warm_proxy_keeps_second_slot_catalogue_store_payload_free() {
             .join(&entry.sha256)
             .is_file());
 
-        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+        let _enabled = ScopedEnv::set(crate::core::EnvKey::SoldrStoreReadThrough, "1");
         let asset = materialize_catalogue_entry(&second_paths, &entry)
             .await
             .unwrap();
@@ -258,8 +259,8 @@ fn read_through_tree_materialization_leaves_shared_tree_and_metadata_untouched()
         let counters = shared.path().join("stats.json");
         let before_counters = std::fs::read(&counters).ok();
         let _mirror = MirrorEnv::set("", false);
-        let _tree = TreeEnv::set("SOLDR_EXTRACT_CACHE_DIR", shared.path());
-        let _enabled = TreeEnv::set("SOLDR_STORE_READ_THROUGH", "1");
+        let _tree = ScopedEnv::set(crate::core::EnvKey::SoldrExtractCacheDir, shared.path());
+        let _enabled = ScopedEnv::set(crate::core::EnvKey::SoldrStoreReadThrough, "1");
 
         extract_cache::catalogue(
             &paths,
@@ -468,7 +469,10 @@ async fn background_tree_case(archive: &'static [u8], requests: usize, succeeds:
     });
     let (catalogue_url, _) =
         spawn_upstream(catalogue.to_string().into_bytes(), Duration::ZERO).await;
-    let _catalogue = TreeEnv::set("SOLDR_TOOLCHAIN_CATALOGUE_URL", &catalogue_url);
+    let _catalogue = ScopedEnv::set(
+        crate::core::EnvKey::SoldrToolchainCatalogueUrl,
+        &catalogue_url,
+    );
     let (upstream, count) = spawn_upstream(archive, Duration::ZERO).await;
     let (mirror, stats, store) = start_proxy(&upstream).await;
     let mut fetches = kernal_api::rt::tokio::task::JoinSet::new();
@@ -600,27 +604,6 @@ fn background_tree_ignores_stream_only_archives() {
         assert_eq!(stats.tree_extracted.load(Ordering::Relaxed), 0);
         assert!(!store.path().join("trees/v1").exists());
     });
-}
-
-// Nextest runs these tests in separate processes.
-struct TreeEnv(&'static str, Option<std::ffi::OsString>);
-
-impl TreeEnv {
-    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(name);
-        std::env::set_var(name, value);
-        Self(name, previous)
-    }
-}
-
-impl Drop for TreeEnv {
-    fn drop(&mut self) {
-        if let Some(previous) = self.1.take() {
-            std::env::set_var(self.0, previous);
-        } else {
-            std::env::remove_var(self.0);
-        }
-    }
 }
 
 async fn tree_hit_status(mirror: &str, key: &str, length: usize) -> u16 {

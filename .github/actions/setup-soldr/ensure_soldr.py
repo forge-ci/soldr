@@ -14,6 +14,10 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
 # The sibling module lives beside this file, which is executed as a script by
 # the action rather than imported as a package -- so sys.path must be extended
 # before the import, and the import genuinely cannot move to the top.
@@ -94,15 +98,15 @@ def _release_url(repo: str, version: str) -> str:
 
 
 def _auth_token_for_repo(repo: str) -> str:
-    explicit = os.environ.get("SETUP_SOLDR_GITHUB_TOKEN", "").strip()
+    explicit = _env.get(EnvKey.SETUP_SOLDR_GITHUB_TOKEN, "").strip()
     if explicit:
         return explicit
 
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = _env.get(EnvKey.GITHUB_TOKEN, "").strip()
     if not token:
         return ""
 
-    current_repo = os.environ.get("GITHUB_REPOSITORY", "").strip().lower()
+    current_repo = _env.get(EnvKey.GITHUB_REPOSITORY, "").strip().lower()
     if current_repo == repo.strip().lower():
         return token
     return ""
@@ -237,16 +241,16 @@ def _bundled_files_present(install_dir: Path, bases: tuple[str, ...]) -> bool:
 
 
 def _export_bundle_env(install_dir: Path) -> None:
-    github_env = os.environ.get("GITHUB_ENV")
+    github_env = _env.get(EnvKey.GITHUB_ENV)
     if not github_env:
         return
     with open(github_env, "a", encoding="utf-8") as fh:
-        if not os.environ.get(CRGX_LOCAL_DIR_ENV) and _bundled_files_present(
+        if not _env.get(EnvKey(CRGX_LOCAL_DIR_ENV)) and _bundled_files_present(
             install_dir,
             (CRGX_BUNDLED_BINARY,),
         ):
             fh.write(f"{CRGX_LOCAL_DIR_ENV}={install_dir}\n")
-        if not os.environ.get(CARGO_CHEF_LOCAL_DIR_ENV) and _bundled_files_present(
+        if not _env.get(EnvKey(CARGO_CHEF_LOCAL_DIR_ENV)) and _bundled_files_present(
             install_dir,
             (CARGO_CHEF_BUNDLED_BINARY,),
         ):
@@ -254,11 +258,11 @@ def _export_bundle_env(install_dir: Path) -> None:
 
 
 def main() -> None:  # noqa: C901
-    install_dir = Path(os.environ["SOLDR_INSTALL_DIR"])
+    install_dir = Path(_env.require(EnvKey.SOLDR_INSTALL_DIR))
     install_dir.mkdir(parents=True, exist_ok=True)
     binary_name = "soldr.exe" if os.name == "nt" else "soldr"
     binary_path = install_dir / binary_name
-    requested_version = os.environ.get("SETUP_SOLDR_VERSION", "").strip()
+    requested_version = _env.get(EnvKey.SETUP_SOLDR_VERSION, "").strip()
 
     current = _installed_version(binary_path)
     if current is not None:
@@ -266,13 +270,13 @@ def main() -> None:  # noqa: C901
             requested_version
         ):
             _export_bundle_env(install_dir)
-            output = os.environ.get("GITHUB_OUTPUT")
+            output = _env.get(EnvKey.GITHUB_OUTPUT)
             if output:
                 with open(output, "a", encoding="utf-8") as fh:
                     fh.write(f"installed_version={current}\n")
             return
 
-    repo = os.environ.get("SOLDR_REPO", "zackees/soldr").strip() or "zackees/soldr"
+    repo = _env.get(EnvKey.SOLDR_REPO, "zackees/soldr").strip() or "zackees/soldr"
     host = _detect_target()
     target, binary_name = host.triple, host.binary_name
     release = _fetch_release(repo, requested_version)
@@ -357,7 +361,7 @@ def main() -> None:  # noqa: C901
 
     _export_bundle_env(install_dir)
 
-    output = os.environ.get("GITHUB_OUTPUT")
+    output = _env.get(EnvKey.GITHUB_OUTPUT)
     if output:
         with open(output, "a", encoding="utf-8") as fh:
             fh.write(f"installed_version={tag_name}\n")

@@ -30,6 +30,8 @@ import pytest
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
@@ -75,13 +77,13 @@ def _run_install(
         "container",
         "SOLDR_INSTALL_CONTAINER_CHECK",
     }
-    env = {key: value for key, value in os.environ.items() if key not in scrubbed}
+    env = {key: value for key, value in _env.snapshot().items() if key not in scrubbed}
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env.update(extra_env)
     result = run_captured(
         ["bash", str(INSTALL)],
         cwd=workdir,
-        env=env,
+        env=_env.child_env(env),
         text=True,
         capture_output=True,
         check=False,

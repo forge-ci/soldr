@@ -72,8 +72,14 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
     });
     // These are exactly the variables dylint_internal 6.2 sanitizes, plus
     // RUSTFLAGS removed by cargo-dylint before building metadata entries.
-    for name in ["CARGO", "RUSTC", "RUSTUP_TOOLCHAIN", "RUSTFLAGS"] {
-        command.env_remove(name);
+    for name in [
+        crate::core::EnvKey::Cargo,
+        crate::core::EnvKey::Rustc,
+        crate::core::EnvKey::RustupToolchain,
+        crate::core::EnvKey::Rustflags,
+    ] {
+        use crate::core::CommandEnvExt as _;
+        command.env_remove_key(name);
     }
     let get = |key: &str| {
         command

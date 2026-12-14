@@ -27,6 +27,10 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/settings_audit.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
             ci/repo-settings.json
           sparse-checkout-cone-mode: false
           persist-credentials: false

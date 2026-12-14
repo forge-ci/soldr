@@ -896,7 +896,7 @@ def smoke_version(binary: Path, *, tool: str, version: str, target: str) -> str:
         arguments,
         check=False,
         capture_output=True,
-        env=environment,
+        env=_env.child_env(environment),
         text=True,
         timeout=SMOKE_TIMEOUT_SECS,
     )
@@ -956,7 +956,10 @@ def fetch_default_catalogue(catalogue_url: str | None) -> JsonObject:
     (redirect manifest, then built-ins), failing over only when an origin is
     unavailable; a catalogue that answers but does not validate stays fatal.
     """
-    explicit = catalogue_url or os.environ.get(CATALOGUE_V2_URL_ENV_VAR, "").strip()
+    explicit = (
+        catalogue_url
+        or _env.get(_env.EnvKey.SOLDR_TOOLCHAIN_CATALOGUE_V2_URL, "").strip()
+    )
     if explicit:
         return fetch_catalogue(explicit)
     return with_origin_failover(

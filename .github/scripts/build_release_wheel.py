@@ -215,7 +215,7 @@ def resolve_toolchain_rustc(driver: Path, env: Mapping[str, str]) -> Path:
     completed = run_captured(
         [str(driver), "rustup", "which", "rustc"],
         check=True,
-        env=dict(env),
+        env=_env.child_env(env),
         capture_stdout=True,
         text=True,
     )
@@ -246,7 +246,7 @@ def run(command: Sequence[str], *, env: Mapping[str, str]) -> None:
     """Run one visible release helper command."""
 
     print(f"release wheel helper: $ {shlex.join(command)}", flush=True)
-    subprocess.run(command, check=True, env=dict(env))
+    subprocess.run(command, check=True, env=_env.child_env(env))
 
 
 def read_github_env(path: Path) -> MappingProxyType[str, str]:
@@ -279,7 +279,7 @@ def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
             str(SOLDR_TOOLCHAIN_SHIMS),
             "--force",
         ],
-        env=host_env,
+        env=_env.child_env(host_env),
     )
     rustc = resolve_toolchain_rustc(driver, host_env)
     host_env = with_toolchain_shims(host_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
@@ -292,10 +292,10 @@ def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
             "--clear",
             str(SOLDR_MATURIN_VENV),
         ],
-        env=host_env,
+        env=_env.child_env(host_env),
     )
     python = venv_executable(SOLDR_MATURIN_VENV, "python")
-    run(soldr_maturin_install_command(python), env=host_env)
+    run(soldr_maturin_install_command(python), env=_env.child_env(host_env))
     run(
         [
             str(python),
@@ -306,7 +306,7 @@ def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
                 f"'{SOLDR_MATURIN_VERSION}'"
             ),
         ],
-        env=host_env,
+        env=_env.child_env(host_env),
     )
     maturin = venv_executable(SOLDR_MATURIN_VENV, "maturin")
     target_env = with_toolchain_shims(target_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
@@ -315,7 +315,7 @@ def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
     print(
         f"Maturin distribution: {SOLDR_MATURIN_REQUIREMENT} (source-built)", flush=True
     )
-    run(maturin_build_command(maturin, target), env=target_env)
+    run(maturin_build_command(maturin, target), env=_env.child_env(target_env))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 def _command_name(command: list[str]) -> str:
@@ -56,8 +60,8 @@ def _is_transient_zccache_status_failure(exc: subprocess.CalledProcessError) -> 
 
 
 def main() -> None:
-    binary = os.environ["SETUP_SOLDR_PATH"]
-    output_path = os.environ["GITHUB_OUTPUT"]
+    binary = _env.require(EnvKey.SETUP_SOLDR_PATH)
+    output_path = _env.require(EnvKey.GITHUB_OUTPUT)
 
     version_json = _check_output([binary, "version", "--json"])
     payload = json.loads(version_json)

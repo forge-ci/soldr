@@ -100,7 +100,11 @@ fn build_script(marker: &Path, nested_args: &[&str], extra_env: &[(&str, &str)])
     )
 }
 
-fn run_outer_build(workspace: &Path, cache_root: &Path, extra_env: &[(&str, &str)]) -> Output {
+fn run_outer_build(
+    workspace: &Path,
+    cache_root: &Path,
+    extra_env: &[(soldr_cli::core::EnvKey, &str)],
+) -> Output {
     let mut command = isolated_soldr_command();
     command
         .args(["--no-cache", "cargo", "build"])
@@ -113,7 +117,7 @@ fn run_outer_build(workspace: &Path, cache_root: &Path, extra_env: &[(&str, &str
         .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "45")
         .env_remove_key(soldr_cli::core::EnvKey::SoldrNestedCargo);
     for (key, value) in extra_env {
-        command.env(key, value);
+        command.env_key(*key, value);
     }
     command.output().expect("run soldr cargo build")
 }
@@ -300,7 +304,11 @@ fn env_only_target_override_requires_the_scoped_permit() {
 
     let (root, workspace) = nested_workspace("nested-cargo-env-permit", &build_rs);
     let cache_root = root.join("soldr-cache");
-    let permitted = run_outer_build(&workspace, &cache_root, &[(NESTED_CARGO_ENV, "allow")]);
+    let permitted = run_outer_build(
+        &workspace,
+        &cache_root,
+        &[(soldr_cli::core::EnvKey::SoldrNestedCargo, "allow")],
+    );
     assert!(
         permitted.status.success(),
         "the explicit permit must let the isolated nested build run\n{}",
