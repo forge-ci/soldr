@@ -351,9 +351,6 @@ fn collect_session_compile_env() -> Vec<SessionEnvVar> {
         .map(|(key, value)| SessionEnvVar { key, value })
         .collect();
     crate::dylint_library_cache::apply_compile_root(&mut env);
-    for var in &mut env {
-        soldr_daemon::frontend_budget::stamp_client_limits(&var.key, &mut var.value);
-    }
     env.retain(|v| {
         v.key != soldr_daemon::admission_progress::CLIENT_TOKEN
             && (soldr_daemon::daemon::compile_request::is_compile_env_var(&v.key)

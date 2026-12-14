@@ -141,8 +141,11 @@ async fn negotiate_session(
 pub(super) fn compile_session_start(
     rustc_argv: &[String],
     cwd: String,
-    env: Vec<running_process::broker::protocol_v2::SessionEnvVar>,
+    mut env: Vec<running_process::broker::protocol_v2::SessionEnvVar>,
 ) -> SessionStart {
+    for var in &mut env {
+        soldr_daemon::frontend_budget::stamp_client_limits(&var.key, &mut var.value);
+    }
     SessionStart {
         program: rustc_argv.first().cloned().unwrap_or_default(),
         args: rustc_argv.get(1..).unwrap_or_default().to_vec(),
