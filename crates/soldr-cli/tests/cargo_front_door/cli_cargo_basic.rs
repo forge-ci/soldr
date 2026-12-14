@@ -1305,23 +1305,16 @@ fn windows_worktree_copy_relocates_wrapper_and_original_dir_can_be_removed() {
 
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
-    let output = Command::new(&copied_soldr)
+    // #4989: keep the copied executable, but isolate its fake build from
+    // checkout pins, global delegation, catalogue fetches and relocation guards.
+    let output = common::scrub_outer_soldr_env(&mut Command::new(&copied_soldr))
+        .current_dir(common::pin_free_working_dir())
         .args(["cargo", "build"])
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
-        // Strip any relocation guard the parent process might be carrying
-        // (it inherits these when the test suite itself is run via
-        // `soldr cargo test`, because the outer soldr self-relocates and
-        // exports SOLDR_RELOCATED_EXE / SOLDR_ORIGINAL_EXE in its env).
-        // Leaving them set short-circuits relocation_guard_active() inside
-        // the copied soldr, so RUSTC_WRAPPER would point at the worktree copy
-        // instead of the cache-root/version/shims compiler identity asserted
-        // below.
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrRelocatedExe)
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrOriginalExe)
         .output()
         .expect("failed to run copied soldr exe");
 
