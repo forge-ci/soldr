@@ -125,6 +125,7 @@ jobs:
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
       - name: Decide runner routing policy
         id: policy
@@ -157,6 +158,7 @@ jobs:
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
           filter: blob:none
           persist-credentials: false

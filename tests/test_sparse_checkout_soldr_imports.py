@@ -26,6 +26,8 @@ SOLDR_SRC = REPO_ROOT / "src" / "soldr"
 
 # `from soldr import _env, _process`, `from soldr._env import EnvKey`.
 IMPORT_RE = re.compile(r"^\s*from soldr(?:\.(\w+))? import \(?([\w, ]+)", re.MULTILINE)
+# `from ._process import run_captured` inside the package.
+RELATIVE_RE = re.compile(r"^\s*from \.(\w+) import", re.MULTILINE)
 
 
 def _soldr_modules(source: str) -> set[str]:
@@ -38,6 +40,7 @@ def _soldr_modules(source: str) -> set[str]:
             name = name.strip()
             if name and (SOLDR_SRC / f"{name}.py").is_file():
                 modules.add(name)
+    modules.update(RELATIVE_RE.findall(source))
     return modules
 
 
@@ -45,6 +48,10 @@ def _required_files(script: Path) -> set[str]:
     """Repo-relative `src/soldr` files a script needs, transitively."""
     required: set[str] = set()
     pending = list(_soldr_modules(script.read_text(encoding="utf-8")))
+    if pending:
+        # Importing any `soldr.<module>` first runs the package's
+        # `__init__.py`, which imports modules of its own.
+        pending.append("__init__")
     while pending:
         module = pending.pop()
         path = SOLDR_SRC / f"{module}.py"
@@ -91,8 +98,9 @@ def test_regex_reads_the_import_forms_ci_scripts_use():
         "from soldr._process import (  # noqa: E402\n"
         "    run_captured,\n"
         ")\n"
+        "from ._env_keys import EnvKey\n"
     )
-    assert _soldr_modules(source) == {"_env", "_process"}
+    assert _soldr_modules(source) == {"_env", "_process", "_env_keys"}
 
 
 def test_sparse_checkouts_ship_the_soldr_modules_their_scripts_import():
