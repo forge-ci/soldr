@@ -53,7 +53,10 @@ pub(crate) async fn discover_worker() -> io::Result<Option<WorkerGrant>> {
         .join("forge-ci");
     let paths = SoldrPaths::new().map_err(io::Error::other)?;
     let Some(credential) = load_current(&directory, &paths.root)? else {
-        return Ok(None);
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Forge CI registration is missing. Run soldr pair to connect this machine.",
+        ));
     };
     let (status, body) = ForgeCiHttp::new()?
         .post(WORKER_URL, Some(&credential.token))

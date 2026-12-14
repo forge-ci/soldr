@@ -62,12 +62,9 @@ pub(crate) struct ReadyRoute {
 
 /// Broker-unreachable errors return immediately; an existing broker gets the
 /// bounded `BrokerDeadlines::route_ceiling` window to launch or reconnect the
-/// requested daemon partition. Its default is 120 seconds and it is configured
-/// by `SOLDR_ROUTE_ACQUIRE_CEILING_MS`.
+/// requested daemon partition. The default is 15 seconds off fleet and 120
+/// seconds on fleet, configurable via `SOLDR_ROUTE_ACQUIRE_CEILING_MS`.
 /// Mandatory SESSION compile hot path: relay client → broker → daemon.
-/// A missing broker fails immediately; an existing broker gets the bounded
-/// route-acquisition ceiling to provide the requested route. Every terminal
-/// infrastructure error is hard because there is no legacy acquisition path.
 pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
     let service_name = match crate::daemon::backend_handle_adoption::broker_service_name() {
         Ok(service_name) => service_name,
@@ -174,7 +171,10 @@ fn is_connection_failure(err: &SessionError) -> bool {
     if err.broker_unreachable {
         return true;
     }
-    let reply_timeout = err.source.to_string().contains("reply did not complete");
+    let reply_timeout = err
+        .source
+        .get_ref()
+        .is_some_and(|cause| cause.is::<failure::CompileReplyTimeout>());
     !reply_timeout
         && matches!(
             err.source.kind(),
@@ -411,8 +411,9 @@ async fn run_session_compile_async(
     cwd: String,
     env: Vec<SessionEnvVar>,
 ) -> Result<SessionCompileOutcome, SessionError> {
+    let route_ceiling = crate::broker_deadlines::BrokerDeadlines::from_env().route_ceiling;
     let setup_timeout = session_setup_timeout(
-        crate::broker_deadlines::BrokerDeadlines::from_env().route_ceiling,
+        route_ceiling,
         crate::core::EnvKey::SoldrConnectDeadlineSecs
             .var()
             .ok()
@@ -430,8 +431,13 @@ async fn run_session_compile_async(
             return Err(SessionError::pre_output(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "SESSION setup did not complete within {}ms",
-                    setup_timeout.as_millis()
+                    "broker SESSION setup did not complete within {}ms ({}); raise the deadline if the broker is busy",
+                    setup_timeout.as_millis(),
+                    if setup_timeout < route_ceiling {
+                        CONNECTION_LIVENESS_DEADLINE_ENV
+                    } else {
+                        crate::core::EnvKey::SoldrRouteAcquireCeilingMs.name()
+                    }
                 ),
             )))
         }
@@ -794,11 +800,7 @@ where
             broker_unreachable: false,
             source: io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!(
-                    "SESSION compile reply did not complete within {}s; adjust {} only while diagnosing",
-                    reply_timeout.as_secs_f64(),
-                    crate::daemon::client::REPLY_TIMEOUT_ENV
-                ),
+                failure::CompileReplyTimeout(reply_timeout),
             ),
         }),
     }

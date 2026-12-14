@@ -38,5 +38,6 @@ mod cli_wrapper_identity;
 mod cli_wrapper_output_detach;
 mod cli_wrapper_perf;
 mod cold_first_compile;
+mod contributor_mode;
 mod fixture_daemon_isolation;
 mod zccache_trampoline_gate;

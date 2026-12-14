@@ -15,7 +15,8 @@ use std::time::Duration;
 /// silence budget that bounds a stalled one.
 const DEFAULT_FIRST_RESPONSE_MS: u64 = 10_000;
 const DEFAULT_PROGRESS_SILENCE_MS: u64 = 5_000;
-const DEFAULT_ROUTE_CEILING_MS: u64 = 120_000;
+const CONTRIBUTOR_ROUTE_CEILING_MS: u64 = 15_000;
+const FLEET_ROUTE_CEILING_MS: u64 = 120_000;
 const DEFAULT_BUSY_BUDGET_MS: u64 = 1_000;
 
 // soldr#3449: a 3.4 s first reply on a loaded runner is a busy broker, so the
@@ -23,7 +24,7 @@ const DEFAULT_BUSY_BUDGET_MS: u64 = 1_000;
 // must stay inside the route ceiling.
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= 4_000);
 const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS >= DEFAULT_PROGRESS_SILENCE_MS);
-const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS < DEFAULT_ROUTE_CEILING_MS);
+const _: () = assert!(DEFAULT_FIRST_RESPONSE_MS < CONTRIBUTOR_ROUTE_CEILING_MS);
 
 /// soldr#4902: a broker whose cgroup the kernel is throttling (`memory.high`,
 /// or CFS quota exhaustion on a CPU-starved job container) cannot write its
@@ -161,7 +162,7 @@ impl BrokerDeadlines {
             busy_budget: Duration::from_millis(DEFAULT_BUSY_BUDGET_MS),
             first_response: Duration::from_millis(DEFAULT_FIRST_RESPONSE_MS),
             progress_silence: Duration::from_millis(DEFAULT_PROGRESS_SILENCE_MS),
-            route_ceiling: Duration::from_millis(DEFAULT_ROUTE_CEILING_MS),
+            route_ceiling: Duration::from_millis(FLEET_ROUTE_CEILING_MS),
         }
     }
 
@@ -178,7 +179,7 @@ impl BrokerDeadlines {
             ),
             route_ceiling: env_duration(
                 EnvKey::SoldrRouteAcquireCeilingMs,
-                DEFAULT_ROUTE_CEILING_MS,
+                configured_route_ceiling_ms(),
             ),
         }
     }
@@ -217,7 +218,7 @@ pub(crate) fn doctor_deadlines() -> Vec<DoctorBrokerDeadline> {
         (
             "broker route ceiling",
             EnvKey::SoldrRouteAcquireCeilingMs,
-            DEFAULT_ROUTE_CEILING_MS,
+            configured_route_ceiling_ms(),
             effective.route_ceiling,
         ),
     ]
@@ -254,6 +255,22 @@ pub(crate) fn print_doctor_deadlines() {
             "  {:<24} {:>7} ms  [{} via {}]",
             row.name, row.effective_ms, row.source, row.env_var
         );
+    }
+}
+
+fn configured_route_ceiling_ms() -> u64 {
+    route_ceiling_default_ms(
+        EnvKey::ForgeCi.var().as_deref() == Ok("1")
+            || EnvKey::ForgeNodeCache.var().as_deref() == Ok("1")
+            || EnvKey::SoldrForgeWorkerBuild.get_os().is_some(),
+    )
+}
+
+fn route_ceiling_default_ms(fleet: bool) -> u64 {
+    if fleet {
+        FLEET_ROUTE_CEILING_MS
+    } else {
+        CONTRIBUTOR_ROUTE_CEILING_MS
     }
 }
 
@@ -321,6 +338,12 @@ pub(crate) fn handshake_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_ceiling_defaults_to_15_seconds_for_contributors_and_120_for_fleet() {
+        assert_eq!(route_ceiling_default_ms(false), 15_000);
+        assert_eq!(route_ceiling_default_ms(true), 120_000);
+    }
 
     fn psi(some: f64, full: f64) -> Psi {
         Psi { some, full }

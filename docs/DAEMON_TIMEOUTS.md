@@ -53,8 +53,8 @@ suspect it whenever a "hang" reproduces only under nesting.
 | Bound | Default | Override | Notes |
 |---|---:|---|---|
 | Broker front-door readiness | 5 s | — | Active control + SESSION socket probes; log text is not readiness |
-| Broker daemon-route acquisition | 120 s | `SOLDR_ROUTE_ACQUIRE_CEILING_MS` | The outer route ceiling enforced by `BrokerDeadlines`; the launcher uses a 45 s readiness window inside it and watches early exit |
-| Explicit `soldr daemon start` caller safeguard | 180 s | — | An enclosing lifecycle-command wait for image staging, spawn, and readiness; negotiated route acquisition still stops at `BrokerDeadlines::route_ceiling` (120 s by default, configurable with `SOLDR_ROUTE_ACQUIRE_CEILING_MS`) |
+| Broker daemon-route acquisition | 15 s off fleet, 120 s on fleet | `SOLDR_ROUTE_ACQUIRE_CEILING_MS` | The outer route ceiling enforced by `BrokerDeadlines`; the launcher uses a 45 s readiness window inside it and watches early exit |
+| Explicit `soldr daemon start` caller safeguard | 180 s | — | An enclosing lifecycle-command wait for image staging, spawn, and readiness; negotiated route acquisition still stops at `BrokerDeadlines::route_ceiling` (15 s off fleet or 120 s on fleet, configurable with `SOLDR_ROUTE_ACQUIRE_CEILING_MS`) |
 | Status / shutdown reply | 2 s | — | Health handshakes should be immediate |
 | Cache flush reply | 5 min | — | Large index/LTO flushes may be slow |
 | Compile reply | 30 min | `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` | Shorten for diagnostic fail-fast behavior |

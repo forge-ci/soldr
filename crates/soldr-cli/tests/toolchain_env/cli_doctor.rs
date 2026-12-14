@@ -329,6 +329,9 @@ fn issue_2476_doctor_json_reports_broker_deadline_provenance() {
         .env_key(soldr_cli::core::EnvKey::Home, &workspace)
         .env_key(soldr_cli::core::EnvKey::Userprofile, &workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &workspace)
+        .env_remove_key(soldr_cli::core::EnvKey::ForgeCi)
+        .env_remove_key(soldr_cli::core::EnvKey::ForgeNodeCache)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrForgeWorkerBuild)
         .env_key(soldr_cli::core::EnvKey::SoldrBrokerBusyBudgetMs, "17")
         .env_key(soldr_cli::core::EnvKey::SoldrBrokerFirstResponseMs, "0")
         .env_key(soldr_cli::core::EnvKey::SoldrBrokerProgressSilenceMs, "23")
@@ -367,7 +370,7 @@ fn issue_2476_doctor_json_reports_broker_deadline_provenance() {
     assert_eq!(row("SOLDR_BROKER_PROGRESS_SILENCE_MS")["effective_ms"], 23);
     assert_eq!(
         row("SOLDR_ROUTE_ACQUIRE_CEILING_MS")["effective_ms"],
-        120_000
+        15_000
     );
     assert_eq!(json["broker_endpoint"]["resolution_error"], Value::Null);
     assert!(json["broker_endpoint"]["executable_path"]

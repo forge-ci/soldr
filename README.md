@@ -53,6 +53,7 @@ Current release line:
 - practical integration examples for local builds and GitHub Actions live in [INTEGRATION.md](./INTEGRATION.md)
 
 ## Quick start
+[Contributor mode](docs/contributor-mode.md) covers local builds without Forge CI credentials, optional services, and remote-only gates.
 
 ```bash
 # 1. Install or upgrade (same command)

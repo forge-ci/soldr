@@ -112,6 +112,7 @@ env_keys! {
     ForgeArtifactUploaderUrl = "FORGE_ARTIFACT_UPLOADER_URL": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_UPLOADER_URL` read from or set for child tools.";
     ForgeArtifactUploadToken = "FORGE_ARTIFACT_UPLOAD_TOKEN": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_UPLOAD_TOKEN` read from or set for child tools.";
     ForgeArtifactUseOidc = "FORGE_ARTIFACT_USE_OIDC": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_USE_OIDC` read from or set for child tools.";
+    ForgeCi = "FORGE_CI": Bool, foreign, public, "Forge runner marker; 1 selects the fleet broker route deadline.";
     ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
     ForgeNodeCacheTrust = "FORGE_NODE_CACHE_TRUST": String, foreign, public, "Foreign variable `FORGE_NODE_CACHE_TRUST` read from or set for child tools.";
     ForgePrIsFork = "FORGE_PR_IS_FORK": String, foreign, public, "Foreign variable `FORGE_PR_IS_FORK` read from or set for child tools.";
@@ -565,7 +566,7 @@ env_keys! {
     SoldrRoleTestTarget = "SOLDR_ROLE_TEST_TARGET": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_TARGET` (tests and child plumbing).";
     SoldrRoleTestTool = "SOLDR_ROLE_TEST_TOOL": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_TOOL` (tests and child plumbing).";
     SoldrRoot = "SOLDR_ROOT": Path, owned, internal, "Soldr internal variable `SOLDR_ROOT` (tests and child plumbing).";
-    SoldrRouteAcquireCeilingMs = "SOLDR_ROUTE_ACQUIRE_CEILING_MS": DurationMs, owned, public, "Soldr configuration variable `SOLDR_ROUTE_ACQUIRE_CEILING_MS`.";
+    SoldrRouteAcquireCeilingMs = "SOLDR_ROUTE_ACQUIRE_CEILING_MS": DurationMs, owned, public, "Broker route deadline in milliseconds. Defaults to 15000 off fleet and 120000 on fleet.";
     SoldrRunnerCpus = "SOLDR_RUNNER_CPUS": Int, owned, internal, "Soldr configuration variable `SOLDR_RUNNER_CPUS`.";
     SoldrRustcWrapper = "SOLDR_RUSTC_WRAPPER": Path, owned, public, "Override the compiler wrapper binary passed to Cargo.";
     SoldrRustfmtAdmissionTrace = "SOLDR_RUSTFMT_ADMISSION_TRACE": Bool, owned, public, "Soldr configuration variable `SOLDR_RUSTFMT_ADMISSION_TRACE`.";

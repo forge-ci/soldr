@@ -458,17 +458,25 @@ fn connection_loss_is_a_loud_error_with_recovery_steps() {
 }
 
 /// A long compile on a live daemon is not a connection failure.
-#[test]
-fn reply_timeout_is_not_a_connection_failure() {
-    let err = SessionError {
-        output_started: false,
-        broker_unreachable: false,
-        source: io::Error::new(
-            io::ErrorKind::TimedOut,
-            "SESSION compile reply did not complete within 1800s",
-        ),
-    };
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn stalled_compile_reply_times_out_without_reconnecting() {
+    let (_relay, mut wrapper) = kernal_api::rt::tokio::io::duplex(128);
+    let mut probe = RelayProbe::new(&[]);
+    let err = pump_session_output_with_timeout(&mut wrapper, Duration::ZERO, &mut probe)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.source.kind(), io::ErrorKind::TimedOut);
+    assert!(err
+        .source
+        .to_string()
+        .contains("SESSION compile reply did not complete"));
+    assert!(err
+        .source
+        .to_string()
+        .contains(crate::daemon::client::REPLY_TIMEOUT_ENV));
     assert!(!is_connection_failure(&err));
+    assert!(!relay_lost_before_output(&err));
 }
 
 /// soldr#3815 follow-up: SESSION setup includes the broker launching the
