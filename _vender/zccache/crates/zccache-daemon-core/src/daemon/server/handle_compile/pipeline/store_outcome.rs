@@ -51,6 +51,7 @@ pub(super) struct StoreOutcomeRequest<'a> {
     pub(super) stderr: Arc<Vec<u8>>,
     pub(super) exit_code: i32,
     pub(super) depfile_strategy: DepfileStrategy,
+    pub(super) is_plain_assembly: bool,
     pub(super) compiler_dependency_scan: Option<crate::depgraph::ScanResult>,
     /// Issue #401: pre-compile hashes already produced by `hash_and_verify`
     /// on the cc/cpp miss path. `None` means the pre-compile hash phase did
@@ -194,6 +195,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         stderr,
         exit_code,
         depfile_strategy,
+        is_plain_assembly,
         compiler_dependency_scan,
         pre_hashed,
         compiler_priority_decision,
@@ -348,6 +350,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         source_path: source_path.clone(),
         cwd_path: cwd_path.clone(),
         depfile_strategy,
+        is_plain_assembly,
         compiler_dependency_scan,
         include_search: ctx.include_search.clone(),
         scan_cache: Arc::clone(&state.include_scan_cache),

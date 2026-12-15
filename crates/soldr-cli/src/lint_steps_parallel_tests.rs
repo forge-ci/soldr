@@ -26,8 +26,6 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 1,
-        inherited_jobs: true,
-        step_jobs: 1,
         verbose_progress: false,
     };
     let (started, launches) = std::sync::mpsc::channel();
@@ -105,14 +103,16 @@ fn only_clippy_and_dylint_cargo_steps_are_parallelizable() {
 }
 
 #[test]
-fn parallelism_stays_serial_on_small_or_low_memory_hosts_and_scales_up() {
+fn parallelism_stays_serial_on_small_or_low_memory_hosts_and_scales_past_six() {
     assert_eq!(compute_lint_parallelism(1, 64, Some(64 * GIB)), 1);
     assert_eq!(compute_lint_parallelism(6, 2, Some(64 * GIB)), 1);
     assert_eq!(compute_lint_parallelism(6, 8, Some(7 * GIB)), 1);
-    assert_eq!(compute_lint_parallelism(6, 4, Some(16 * GIB)), 2);
-    assert_eq!(compute_lint_parallelism(6, 8, Some(32 * GIB)), 3);
-    assert_eq!(compute_lint_parallelism(10, 64, Some(128 * GIB)), 6);
+    assert_eq!(compute_lint_parallelism(6, 4, Some(16 * GIB)), 4);
+    assert_eq!(compute_lint_parallelism(6, 8, Some(32 * GIB)), 6);
+    // soldr#4778: no static cap at 6 workers; memory-bounded up to wave_len.
+    assert_eq!(compute_lint_parallelism(10, 64, Some(128 * GIB)), 10);
     assert_eq!(compute_lint_parallelism(3, 64, Some(128 * GIB)), 3);
+    assert_eq!(compute_lint_parallelism(10, 64, None), 2);
 }
 
 #[test]
@@ -166,11 +166,19 @@ fn disjoint_target_dir_isolates_only_cross_targets_without_explicit_target_dir()
 }
 
 #[test]
-fn per_step_build_jobs_divides_host_cpus_without_starving_workers() {
-    assert_eq!(per_step_build_jobs(8, 2), 6);
-    assert_eq!(per_step_build_jobs(8, 4), 3);
-    assert_eq!(per_step_build_jobs(64, 6), 16);
-    assert_eq!(per_step_build_jobs(4, 4), 2);
+fn standard_wave_step_does_not_inject_per_step_build_jobs() {
+    // soldr#4778: `spawn_wave_step` relies on `soldr-daemon` IPC admission
+    // instead of slicing `CARGO_BUILD_JOBS` per worker.
+    let cmd = cargo_step_command(
+        Path::new("soldr"),
+        &["clippy".into(), "--workspace".into()],
+        true,
+        false,
+    );
+    let has_jobs = cmd
+        .get_envs()
+        .any(|(key, _)| key == std::ffi::OsStr::new("CARGO_BUILD_JOBS"));
+    assert!(!has_jobs);
 }
 
 #[test]
@@ -249,8 +257,6 @@ fn attestation_runs_cross_target_steps_concurrently() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 2,
-        inherited_jobs: true,
-        step_jobs: 1,
         verbose_progress: false,
     };
     let blocker = std::sync::Arc::new(std::sync::Mutex::new(None));

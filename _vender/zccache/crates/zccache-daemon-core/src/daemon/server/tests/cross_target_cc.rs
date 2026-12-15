@@ -405,3 +405,94 @@ async fn compile_units(
     }
     hits
 }
+
+/// soldr#4979: OpenSSL perlasm generates lowercase `.s` files staged in
+/// `OUT_DIR` and compiles them without `-MMD` (`$CC $CFLAGS -c -o foo.o foo.s`).
+/// Because GCC/Clang skips the C preprocessor on `.s`, injecting `-MMD -MF` +
+/// `-H` previously produced no depfile, setting `has_computed = true` and
+/// causing every subsequent build across target dirs to miss with
+/// `input_fingerprint_mismatch`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn plain_assembly_staged_in_out_dir_hits_across_target_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _env_lock = CacheDirEnvGuard::lock();
+    let Some((server, cc)) = server(tmp.path()) else {
+        return;
+    };
+    let cc = cc.as_path();
+    let root = tmp.path().join("ws");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let first = staged_out_dir(&root, "tA");
+    let second = staged_out_dir(&root, "target/fresh-longer");
+    let asm = ".text\n.globl perlasm_demo\nperlasm_demo:\n\tret\n";
+    for out_dir in [&first, &second] {
+        let src = out_dir.join("build/src");
+        std::fs::write(src.join("perlasm_demo.s"), asm).unwrap();
+    }
+
+    for (out_dir, expect_hit) in [(&first, false), (&second, true)] {
+        let cwd = out_dir.join("build/src");
+        let args = vec![
+            "-fPIC".to_string(),
+            "-O3".to_string(),
+            "-c".to_string(),
+            "-o".to_string(),
+            "perlasm_demo.o".to_string(),
+            "perlasm_demo.s".to_string(),
+        ];
+        let hit = run(&server.state, cc, &cwd, out_dir, args, Some(&root)).await;
+        assert_eq!(
+            hit,
+            expect_hit,
+            "lowercase .s compile in {} must match expected cache verdict",
+            out_dir.display()
+        );
+    }
+}
+
+/// soldr#4979 safety: a `.s` file containing an assembler `.include` directive
+/// must fail closed (`has_computed = true`) so edits to included assembly
+/// fragments can never serve stale objects.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn plain_assembly_with_dot_include_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _env_lock = CacheDirEnvGuard::lock();
+    let Some((server, cc)) = server(tmp.path()) else {
+        return;
+    };
+    let cc = cc.as_path();
+    let root = tmp.path().join("ws");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let first = staged_out_dir(&root, "tA");
+    let second = staged_out_dir(&root, "tB");
+    for out_dir in [&first, &second] {
+        let src = out_dir.join("build/src");
+        std::fs::write(src.join("frag.inc"), ".nop\n").unwrap();
+        std::fs::write(
+            src.join("with_inc.s"),
+            ".text\n.globl inc_demo\ninc_demo:\n\t.include \"frag.inc\"\n\tret\n",
+        )
+        .unwrap();
+    }
+
+    for out_dir in [&first, &second] {
+        let cwd = out_dir.join("build/src");
+        let args = vec![
+            "-fPIC".to_string(),
+            "-c".to_string(),
+            "-o".to_string(),
+            "with_inc.o".to_string(),
+            "with_inc.s".to_string(),
+        ];
+        let hit = run(&server.state, cc, &cwd, out_dir, args, Some(&root)).await;
+        assert!(
+            !hit,
+            ".s file with .include directive must fail closed in {}",
+            out_dir.display()
+        );
+    }
+}

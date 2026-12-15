@@ -20,4 +20,5 @@ mod fetch_crgx;
 mod manifest_lookup;
 mod manifest_lookup_disable;
 mod manifest_lookup_url_override;
+mod proxy_auth;
 mod toolchain_redirect;

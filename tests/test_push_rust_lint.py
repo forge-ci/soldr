@@ -285,7 +285,7 @@ def test_isolated_cache_root_shares_bootstrap_root_across_sibling_worktrees(
 @pytest.mark.parametrize(
     ("cpus", "workers"),
     [
-        (128, 6),
+        (128, 10),
         (16, 4),
         (8, 3),
         (4, 2),
@@ -293,11 +293,11 @@ def test_isolated_cache_root_shares_bootstrap_root_across_sibling_worktrees(
         (2, 4),
     ],
 )
-def test_check_env_overrides_never_oversubscribes_cpus(
+def test_check_env_overrides_delegates_concurrency_to_daemon_admission(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cpus: int, workers: int
 ) -> None:
-    """CARGO_BUILD_JOBS must not inflate past cpus across concurrent workers
-    and must preserve any explicit caller CARGO_BUILD_JOBS (soldr#5022)."""
+    """soldr#4778: push_rust_lint must not inject per-step CARGO_BUILD_JOBS
+    slicing; soldr-daemon IPC admission governs compiler concurrency."""
     runner = _load_runner(monkeypatch)
     monkeypatch.setattr(runner.os, "cpu_count", lambda: cpus)
     host = "x86_64-unknown-linux-gnu"
@@ -307,11 +307,7 @@ def test_check_env_overrides_never_oversubscribes_cpus(
     overrides = runner.check_env_overrides(
         check, host, tmp_path / "target", workers, False
     )
-    assert overrides.cargo_build_jobs is not None
-    jobs = int(overrides.cargo_build_jobs)
-    assert jobs >= 1
-    if workers <= cpus:
-        assert jobs * workers <= cpus
+    assert overrides.cargo_build_jobs is None
 
     explicit = runner.check_env_overrides(
         check, host, tmp_path / "target", workers, True
@@ -320,6 +316,19 @@ def test_check_env_overrides_never_oversubscribes_cpus(
 
     single = runner.check_env_overrides(check, host, tmp_path / "target", 1, False)
     assert single.cargo_build_jobs is None
+
+
+def test_resolve_parallelism_scales_past_six_when_memory_allows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#4778: drop the hard min(6, ...) cap when available memory allows."""
+    runner = _load_runner(monkeypatch)
+    monkeypatch.delenv("SOLDR_LINT_PARALLELISM", raising=False)
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 128 * 1024**3)
+    assert runner.resolve_parallelism(10) == 10
+    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 7 * 1024**3)
+    assert runner.resolve_parallelism(10) == 1
 
 
 def test_parse_soldr_version_and_prep_change_classification(

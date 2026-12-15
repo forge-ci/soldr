@@ -268,6 +268,19 @@ def test_the_push_gate_is_lint_only() -> None:
     assert '"ci/push_prooft.py"' in push and "--test" not in push
 
 
+def test_local_gate_all_lane_does_not_duplicate_cross_lint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#4775: `--lane all` must not run the redundant `cross` lane
+    alongside `--lane rust` (`ci/push_rust_lint.py` already covers every
+    canonical target)."""
+    assert GATE.main(["--lane", "all", "--list"]) == 0
+    listed = capsys.readouterr().out
+    assert "[rust]" in listed
+    assert "[cross]" not in listed
+    assert "ci/cross_dylint.py" not in listed
+
+
 def test_pull_requests_run_the_tests_on_the_pool() -> None:
     workflow = (ROOT / ".github" / "workflows" / "_build-and-test.yml").read_text(
         encoding="utf-8"

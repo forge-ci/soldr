@@ -11,6 +11,7 @@ pub(super) struct CompileScanRequest {
     pub(super) source_path: NormalizedPath,
     pub(super) cwd_path: NormalizedPath,
     pub(super) depfile_strategy: DepfileStrategy,
+    pub(super) is_plain_assembly: bool,
     pub(super) compiler_dependency_scan: Option<crate::depgraph::ScanResult>,
     pub(super) include_search: crate::depgraph::IncludeSearchPaths,
     pub(super) dependency_mode: DependencyDiscoveryMode,
@@ -51,6 +52,7 @@ fn collect_compile_scan(req: CompileScanRequest) -> CompileScanCollection {
         source_path,
         cwd_path,
         depfile_strategy,
+        is_plain_assembly,
         compiler_dependency_scan,
         include_search,
         dependency_mode,
@@ -179,6 +181,9 @@ fn collect_compile_scan(req: CompileScanRequest) -> CompileScanCollection {
                     &scan_cache,
                 )
             }),
+        DepfileStrategy::Unsupported if is_plain_assembly => {
+            scan_plain_assembly_dependencies(&source_path)
+        }
         DepfileStrategy::Unsupported => {
             used_static_fallback = true;
             crate::depgraph::scanner::scan_recursive_cached(
@@ -214,6 +219,83 @@ pub(super) fn apply_static_fallback_policy(
     }
 }
 
+/// soldr#4979: plain non-preprocessed assembly (`.s` / `-x assembler`) skips
+/// the C preprocessor, so its only possible external file inputs are GNU/LLVM
+/// assembler `.include` or `.incbin` directives. A self-contained `.s` file
+/// (such as OpenSSL's perlasm outputs) has no external dependencies; if any
+/// `.include`/`.incbin` directive is present (or the file cannot be read),
+/// fail closed with `has_computed = true` so edits to included files never
+/// produce stale hits.
+fn scan_plain_assembly_dependencies(source_path: &NormalizedPath) -> crate::depgraph::ScanResult {
+    match std::fs::read(source_path.as_path()) {
+        Ok(bytes) if !assembly_has_include_directive(&bytes) => crate::depgraph::ScanResult {
+            resolved: Vec::new(),
+            unresolved: Vec::new(),
+            has_computed: false,
+        },
+        Ok(_) => crate::depgraph::ScanResult {
+            resolved: Vec::new(),
+            unresolved: vec!["assembly .include/.incbin directive".to_string()],
+            has_computed: true,
+        },
+        Err(error) => crate::depgraph::ScanResult {
+            resolved: Vec::new(),
+            unresolved: vec![format!("failed to read assembly source: {error}")],
+            has_computed: true,
+        },
+    }
+}
+
+fn assembly_has_include_directive(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let mut in_block_comment = false;
+    for raw_line in text.lines() {
+        let mut line = String::with_capacity(raw_line.len());
+        let mut chars = raw_line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_block_comment {
+                if ch == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block_comment = false;
+                }
+                continue;
+            }
+            if ch == '/' && chars.peek() == Some(&'*') {
+                chars.next();
+                in_block_comment = true;
+                continue;
+            }
+            if ch == '#' || (ch == '/' && chars.peek() == Some(&'/')) {
+                break;
+            }
+            line.push(ch);
+        }
+        // Multiple assembler statements may appear on one line separated by `;`.
+        for stmt in line.split(';') {
+            let mut rest = stmt.trim();
+            // Strip any leading labels (`foo:`).
+            while let Some((label, after)) = rest.split_once(':') {
+                if !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+                {
+                    rest = after.trim_start();
+                } else {
+                    break;
+                }
+            }
+            let directive = rest.split_whitespace().next().unwrap_or("");
+            if directive.eq_ignore_ascii_case(".include")
+                || directive.eq_ignore_ascii_case(".incbin")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +319,7 @@ mod tests {
             depfile_strategy: DepfileStrategy::InjectedMmd {
                 path: depfile.into(),
             },
+            is_plain_assembly: false,
             compiler_dependency_scan: Some(crate::depgraph::ScanResult {
                 resolved: vec![header.clone()],
                 unresolved: Vec::new(),
@@ -274,6 +357,7 @@ mod tests {
                     path: depfile.into(),
                     augment_system_headers: false,
                 },
+                is_plain_assembly: false,
                 compiler_dependency_scan: None,
                 include_search: Default::default(),
                 dependency_mode: DependencyDiscoveryMode::AllHeaders,
@@ -320,6 +404,7 @@ mod tests {
                 path: depfile.into(),
                 augment_system_headers: true,
             },
+            is_plain_assembly: false,
             compiler_dependency_scan: None,
             include_search: Default::default(),
             dependency_mode: DependencyDiscoveryMode::AllHeaders,

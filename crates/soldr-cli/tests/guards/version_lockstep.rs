@@ -475,3 +475,43 @@ fn no_profile_pins_a_single_codegen_unit() {
          intent instead (SOLDR_RELEASE_CI / SOLDR_CODEGEN_UNITS, soldr#4014): {pinned:?}"
     );
 }
+
+/// soldr#4775: every `opt-level = 0` profile that runs soldr binaries (`dev`,
+/// `test`, `ci-bootstrap`, `ci-nextest`) must optimize `blake3` and `sha2` (and
+/// their hot-path helpers) so cold broker/daemon bringup stays <250 ms instead
+/// of ~8.9 s.
+#[test]
+fn opt_level_zero_profiles_optimize_hash_crates() {
+    let root = repo_root();
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace manifest");
+    let doc: toml::Value = toml::from_str(&manifest).expect("parse workspace Cargo.toml");
+    let profiles = doc
+        .get("profile")
+        .and_then(toml::Value::as_table)
+        .expect("[profile] table in Cargo.toml");
+
+    for profile_name in ["dev", "test", "ci-bootstrap", "ci-nextest"] {
+        let profile = profiles
+            .get(profile_name)
+            .and_then(toml::Value::as_table)
+            .unwrap_or_else(|| panic!("[profile.{profile_name}] must exist in Cargo.toml"));
+        let packages = profile
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .unwrap_or_else(|| {
+                panic!("[profile.{profile_name}.package] must optimize hash crates (soldr#4775)")
+            });
+        for crate_name in ["blake3", "constant_time_eq", "arrayvec", "sha2", "cpufeatures"] {
+            let opt = packages
+                .get(crate_name)
+                .and_then(toml::Value::as_table)
+                .and_then(|pkg| pkg.get("opt-level"))
+                .and_then(toml::Value::as_integer);
+            assert_eq!(
+                opt,
+                Some(3),
+                "[profile.{profile_name}.package.{crate_name}] must set opt-level = 3 (soldr#4775)"
+            );
+        }
+    }
+}

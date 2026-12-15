@@ -537,7 +537,14 @@ jobs:
       - name: Verify soldr is the artifact build
         if: steps.gate.outputs.selected == 'true'
         run: |
-          which soldr
+          set -euo pipefail
+          expected="$HOME/.local/bin/soldr"
+          resolved="$(command -v soldr)"
+          echo "soldr resolved to: ${resolved} (expected: ${expected})"
+          if [ "${resolved}" != "${expected}" ]; then
+            echo "::error::perf-matrix resolved soldr to ${resolved} instead of the branch artifact ${expected} (soldr#4982)"
+            exit 1
+          fi
           soldr version --json
 
       - name: Run selected scenarios
