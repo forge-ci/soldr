@@ -26,54 +26,57 @@ use std::path::Path;
 const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
 
-#[test]
-fn include_only_out_dir_crate_hits_in_a_fresh_worktree() {
-    let workdir = unique_temp_dir("out-dir-cross-worktree");
-    let cache_dir = workdir.join("shared-cache");
-    // soldr#3823: an isolated home, so the builds use this fixture's own
-    // broker. On a CI runner the default home already holds a broker from an
-    // earlier step (a different Soldr image); routed through it, the compile
-    // journal this test tails for HIT/MISS lines is never written.
-    let home = workdir.join("home");
-    fs::create_dir_all(&home).expect("create isolated home");
-    let _broker = common::BrokerHomeGuard::new(&cache_dir, &home);
-    let guard = FixtureGuard::new(workdir.clone(), cache_dir.clone()).with_home(home.clone());
-    let vendor = workdir.join("vendor");
-    write_vendored_crates(&vendor);
-    let repo = workdir.join("repo");
-    write_app(&repo, &vendor);
+/// Two git worktrees of one app over the vendored registry crates, sharing
+/// one cache and one isolated home.
+struct Worktrees {
+    _broker: common::BrokerHomeGuard,
+    guard: FixtureGuard,
+    workdir: std::path::PathBuf,
+    cache_dir: std::path::PathBuf,
+    home: std::path::PathBuf,
+    first: std::path::PathBuf,
+    second: std::path::PathBuf,
+}
 
-    git(&["init", "-q"], &repo);
-    git(&["add", "."], &repo);
-    git(
-        &[
-            "-c",
-            "user.email=test@soldr.invalid",
-            "-c",
-            "user.name=test",
-            "commit",
-            "-q",
-            "-m",
-            "initial",
-        ],
-        &repo,
-    );
-    let first = workdir.join("wt-first");
-    let second = workdir.join("wt-second");
-    for worktree in [&first, &second] {
-        git(
-            &[
-                "worktree",
-                "add",
-                "-q",
-                worktree.to_str().expect("utf-8 worktree path"),
-                "HEAD",
-            ],
-            &repo,
-        );
+impl Worktrees {
+    fn new(label: &str) -> Self {
+        let workdir = unique_temp_dir(label);
+        let cache_dir = workdir.join("shared-cache");
+        // soldr#3823: an isolated home, so the builds use this fixture's own
+        // broker. On a CI runner the default home already holds a broker from
+        // an earlier step (a different Soldr image); routed through it, the
+        // compile journal this test tails for HIT/MISS lines is never written.
+        let home = workdir.join("home");
+        fs::create_dir_all(&home).expect("create isolated home");
+        let broker = common::BrokerHomeGuard::new(&cache_dir, &home);
+        let guard = FixtureGuard::new(workdir.clone(), cache_dir.clone()).with_home(home.clone());
+        let vendor = workdir.join("vendor");
+        write_vendored_crates(&vendor);
+        let repo = workdir.join("repo");
+        write_app(&repo, &vendor);
+        let (first, second) = add_worktrees(&repo, &workdir);
+        Self {
+            _broker: broker,
+            guard,
+            workdir,
+            cache_dir,
+            home,
+            first,
+            second,
+        }
     }
 
-    let cold = soldr_cargo_check(&first, &cache_dir, &home);
+    fn check(&self, worktree: &Path, target_dir: Option<&Path>) -> String {
+        soldr_cargo_check(worktree, &self.cache_dir, &self.home, target_dir)
+    }
+}
+
+#[test]
+fn include_only_out_dir_crate_hits_in_a_fresh_worktree() {
+    let fixture = Worktrees::new("out-dir-cross-worktree");
+    let (first, second) = (&fixture.first, &fixture.second);
+
+    let cold = fixture.check(first, None);
     assert_eq!(
         crate_outcome(&cold, "gen_dep"),
         Some(Outcome::Miss),
@@ -81,7 +84,7 @@ fn include_only_out_dir_crate_hits_in_a_fresh_worktree() {
     );
 
     // The fresh worktree differs from the first only in where it lives.
-    let warm = soldr_cargo_check(&second, &cache_dir, &home);
+    let warm = fixture.check(second, None);
     assert_eq!(
         crate_outcome(&warm, "gen_dep"),
         Some(Outcome::Hit),
@@ -95,13 +98,84 @@ fn include_only_out_dir_crate_hits_in_a_fresh_worktree() {
 
     // A hit must hand Cargo dep-info for *this* worktree's OUT_DIR; otherwise
     // Cargo sees a changed env dependency and recompiles on every build.
-    let rerun = soldr_cargo_check(&second, &cache_dir, &home);
+    let rerun = fixture.check(second, None);
     assert_eq!(
         crate_outcome(&rerun, "gen_dep"),
         None,
         "cargo must consider the replayed crate fresh: {rerun}"
     );
-    guard.stop_and_assert_exited();
+    fixture.guard.stop_and_assert_exited();
+}
+
+/// zccache#2359: the same sharing when each worktree's `CARGO_TARGET_DIR`
+/// lies outside it (Docker volumes, bosn, `ci/perf_local.py`). The root remap
+/// does not cover such an `OUT_DIR`, so the generated file's absolute path
+/// stayed in the `.rmeta`; the crate and every dependent (`gen_user`) missed.
+#[test]
+fn include_only_out_dir_crate_hits_with_external_target_dirs() {
+    let fixture = Worktrees::new("out-dir-external-target");
+    let target_first = fixture.workdir.join("target-first");
+    let target_second = fixture.workdir.join("target-second");
+
+    let cold = fixture.check(&fixture.first, Some(&target_first));
+    assert_eq!(
+        crate_outcome(&cold, "gen_dep"),
+        Some(Outcome::Miss),
+        "{cold}"
+    );
+    let warm = fixture.check(&fixture.second, Some(&target_second));
+    for crate_name in ["gen_dep", "gen_user"] {
+        assert_eq!(
+            crate_outcome(&warm, crate_name),
+            Some(Outcome::Hit),
+            "{crate_name} must be shared across worktrees with external target dirs: {warm}"
+        );
+    }
+    assert_eq!(
+        crate_outcome(&warm, "embed_dep"),
+        Some(Outcome::Miss),
+        "a crate that embeds its OUT_DIR path must never be served across worktrees: {warm}"
+    );
+    let rerun = fixture.check(&fixture.second, Some(&target_second));
+    assert_eq!(
+        crate_outcome(&rerun, "gen_dep"),
+        None,
+        "cargo must consider the replayed crate fresh: {rerun}"
+    );
+    fixture.guard.stop_and_assert_exited();
+}
+
+fn add_worktrees(repo: &Path, workdir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    git(&["init", "-q"], repo);
+    git(&["add", "."], repo);
+    git(
+        &[
+            "-c",
+            "user.email=test@soldr.invalid",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-q",
+            "-m",
+            "initial",
+        ],
+        repo,
+    );
+    let first = workdir.join("wt-first");
+    let second = workdir.join("wt-second");
+    for worktree in [&first, &second] {
+        git(
+            &[
+                "worktree",
+                "add",
+                "-q",
+                worktree.to_str().expect("utf-8 worktree path"),
+                "HEAD",
+            ],
+            repo,
+        );
+    }
+    (first, second)
 }
 
 fn write_vendored_crates(vendor: &Path) {
@@ -120,15 +194,27 @@ pub fn value() -> u32 {
         r#"pub const OUT_DIR: &str = env!("OUT_DIR");
 "#,
     );
+    // A dependent of the include-only crate: it misses whenever gen-dep's
+    // rlib differs between worktrees.
+    write_vendored_with(
+        vendor,
+        "gen-user",
+        "pub fn doubled() -> u32 {\n    gen_dep::value() * 2\n}\n",
+        "\n[dependencies]\ngen-dep = \"0.1.0\"\n",
+    );
 }
 
 fn write_vendored(vendor: &Path, name: &str, lib: &str) {
+    write_vendored_with(vendor, name, lib, "");
+}
+
+fn write_vendored_with(vendor: &Path, name: &str, lib: &str, dependencies: &str) {
     let dir = vendor.join(name);
     fs::create_dir_all(dir.join("src")).expect("create vendored src");
     fs::write(
         dir.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n{dependencies}"
         ),
     )
     .expect("write vendored manifest");
@@ -165,13 +251,14 @@ edition = "2021"
 
 [dependencies]
 gen-dep = "0.1.0"
+gen-user = "0.1.0"
 embed-dep = "0.1.0"
 "#,
     )
     .expect("write app manifest");
     fs::write(
         repo.join("src").join("main.rs"),
-        "fn main() {\n    println!(\"{} {}\", gen_dep::value(), embed_dep::OUT_DIR);\n}\n",
+        "fn main() {\n    println!(\"{} {} {}\", gen_dep::value(), gen_user::doubled(), embed_dep::OUT_DIR);\n}\n",
     )
     .expect("write app main.rs");
     fs::write(
@@ -184,9 +271,14 @@ embed-dep = "0.1.0"
     .expect("write cargo config");
 }
 
-/// Runs `soldr cargo check` with the target dir left inside the worktree, the
-/// layout every real checkout uses, and returns soldr's combined output.
-fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, home: &Path) -> String {
+/// Runs `soldr cargo check` and returns soldr's combined output. The target
+/// dir stays inside the worktree unless `target_dir` names one outside it.
+fn soldr_cargo_check(
+    worktree: &Path,
+    cache_dir: &Path,
+    home: &Path,
+    target_dir: Option<&Path>,
+) -> String {
     let mut command = common::isolated_soldr_command();
     command
         .args(["cargo", "check", "--offline"])
@@ -199,6 +291,9 @@ fn soldr_cargo_check(worktree: &Path, cache_dir: &Path, home: &Path) -> String {
         .env_key(soldr_cli::core::EnvKey::CargoHome, home.join("cargo"))
         .env_key(soldr_cli::core::EnvKey::SoldrAllowUnpinned, "1")
         .env_remove_key(soldr_cli::core::EnvKey::CargoTargetDir);
+    if let Some(target_dir) = target_dir {
+        command.arg("--target-dir").arg(target_dir);
+    }
     let started = std::time::Instant::now();
     let output = command.output().expect("spawn soldr cargo check");
     eprintln!(
