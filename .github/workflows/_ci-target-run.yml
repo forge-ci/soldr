@@ -510,22 +510,22 @@ jobs:
           archive="artifact/${{ inputs.artifact_name }}-tests.tar.zst"
           test -f "$archive"
 
-          # soldr#2933: fail on the disk, at the disk. `report_free_space.py`
-          # is deliberately incapable of failing (soldr#2734), which is why
-          # run 33065541438's exhaustion surfaced as three unrelated-looking
-          # test failures carrying `Os { code: 112, kind: StorageFull }`
-          # instead of as itself. This guard states a floor and refuses to
-          # start below it, naming the path, the volume, the free bytes and
-          # the archive size. The floor tracks the archive (4x compressed)
-          # because debug test binaries decompress several times over, so a
-          # constant would silently stop being enough as the archive grows.
-          #
+          # soldr#2933 / soldr#4020: fail on the disk, at the disk.
+          # `report_free_space.py` is deliberately incapable of failing
+          # (soldr#2734), which is why run 33065541438's exhaustion surfaced as
+          # three unrelated-looking test failures carrying `Os { code: 112,
+          # kind: StorageFull }` instead of as itself. This guard sizes the
+          # pre-extract floor from the 10 GiB post-extraction reserve plus a 12x
+          # compressed-archive expansion allowance so small archives (e.g.
+          # 258 MiB musl -> 1.91 GiB extracted -> 12.88 GiB required) run on
+          # 13.98 GiB Dell slot volumes while oversized archives still fail
+          # before extraction.
           python .github/scripts/assert_free_space.py \
             --label pre-extract \
             --path "$NEXTEST_EXTRACT_DIR" \
             --archive "$archive" \
-            --archive-multiple 4 \
-            --min-free-gib 20
+            --reserve-gib 10 \
+            --archive-multiple 12
 
           # soldr#2933: this is the *only* extraction in the shard.
           #
