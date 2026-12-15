@@ -1569,10 +1569,12 @@ jobs:
 
   reld-live-fetch-macos-arm64:
     name: reld live fetch (macos arm64)
-    needs: [ci-mode, e2e-macos-arm64-build]
+    # soldr#5011: serialize after e2e-macos-arm64 so two macos-15 jobs do not
+    # contend for the same hosted macOS runner pool simultaneously.
+    needs: [ci-mode, e2e-macos-arm64-build, e2e-macos-arm64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       id-token: write
@@ -1719,13 +1721,13 @@ jobs:
   full-coverage:
     name: Full coverage
     needs: [route, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
-    # soldr#4624: the sentinel still runs `always()` so a failed full run
-    # gets an explicit red verdict, but once any need failed or was cancelled
-    # it goes to a hosted runner: a forge-pool job queued on a dead run can sit
-    # forever (timeout-minutes does not bound queue time) and keeps the run
-    # out of `completed`, which blocked ci/release.py.
+    # soldr#4624, soldr#5011: the sentinel still runs `always()` so a failed
+    # full run gets an explicit red verdict, but once cancelled or any need
+    # failed/was cancelled it goes to a hosted runner: a forge-pool job queued
+    # on a dead run can sit forever (timeout-minutes does not bound queue
+    # time) and keeps the run out of `completed`, which blocked ci/release.py.
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1772,7 +1774,9 @@ jobs:
       contents: read
       actions: write
       id-token: write
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    # soldr#5011: same dead-run fallback as full-coverage (soldr#4624) so an
+    # always() summary never stalls queued on forge-pool after failure/cancel.
+    runs-on: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1794,6 +1798,7 @@ jobs:
             .github/scripts/ci_summary.py
             .github/scripts/ci_failure_reasons.py
             .github/scripts/ci_full_coverage.py
+            .github/scripts/forge_artifact_transfer.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -1836,7 +1841,7 @@ jobs:
   cancel-on-bootstrap-failure:
     name: Cancel run (bootstrap soldr failed)
     needs: e2e-cross-bootstrap-soldr
-    if: failure() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && failure() && needs.e2e-cross-bootstrap-soldr.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
@@ -1853,7 +1858,7 @@ jobs:
   cancel-on-e2e-linux-x64-failure:
     name: Cancel run (e2e-linux-x64 build failed)
     needs: e2e-linux-x64
-    if: failure() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && failure() && needs.e2e-linux-x64.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:

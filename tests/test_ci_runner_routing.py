@@ -23,10 +23,11 @@ QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
 # uv seeded in the forge-quick image tool cache (soldrix image/quick).
 FORGE_QUICK_UV = "0.13.7"
 ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
-# soldr#4624: full-coverage falls back to hosted ubuntu-24.04 once any need
-# failed or was cancelled so a dead run cannot stall in the forge pool queue.
+# soldr#4624, soldr#5011: always() jobs fall back to hosted ubuntu-24.04 once
+# cancelled or any need failed/was cancelled so a dead run cannot stall in the
+# forge pool queue.
 ROUTED_WHEN_GREEN = (
-    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    "${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
     " && fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
 )
 ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
@@ -47,7 +48,7 @@ EXPECTED = {
         "wheel-cross-policy": QUICK,
         "reld-dogfood-proof-linux": ROUTED,
         "full-coverage": ROUTED_WHEN_GREEN,
-        "ci-summary": ROUTED,
+        "ci-summary": ROUTED_WHEN_GREEN,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
         "queue-cache-janitor": QUICK,
@@ -255,7 +256,7 @@ def test_no_workflow_has_inline_forge_pool_labels_runs_on_expressions() -> None:
         (w, j)
         for w, jobs in sorted(EXPECTED.items())
         for j, r in sorted(jobs.items())
-        if r in (ROUTED, ROUTED_LINT)
+        if r in (ROUTED, ROUTED_LINT, ROUTED_WHEN_GREEN)
     ],
 )
 def test_routed_jobs_depend_on_route(workflow: str, job_id: str) -> None:
@@ -267,3 +268,73 @@ def test_ci_pre_has_no_route_job() -> None:
     assert "route" not in _jobs("ci-pre.yml")
     assert "fleet" not in _jobs("ci-pre.yml")
     assert "needs" not in _jobs("ci.yml")["ci-pre"]
+
+
+def _ancestors(jobs: dict, job_id: str) -> set[str]:
+    seen: set[str] = set()
+    stack = list(_needs(jobs[job_id]))
+    while stack:
+        dep = stack.pop()
+        if dep in seen or dep not in jobs:
+            continue
+        seen.add(dep)
+        stack.extend(_needs(jobs[dep]))
+    return seen
+
+
+def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -> None:
+    # soldr#5011: every always() job in ci.yml must run on forge-quick or gate
+    # needs.route.outputs.* behind !cancelled() and green needs, so a failed or
+    # cancelled run never stalls queued on forge-pool.
+    jobs = _jobs("ci.yml")
+    always_jobs: set[str] = set()
+    for job_id, job in jobs.items():
+        if "always()" in str(job.get("if") or ""):
+            always_jobs.add(job_id)
+            assert job.get("runs-on") in (QUICK, ROUTED_WHEN_GREEN), (
+                f"ci.yml:{job_id} uses always() without QUICK or ROUTED_WHEN_GREEN: "
+                f"{job.get('runs-on')!r}"
+            )
+    assert {"full-coverage", "ci-summary", "queue-cache-janitor"} <= always_jobs
+
+
+def test_cancel_run_sentinels_scope_failure_to_direct_dependency() -> None:
+    # soldr#5011: bare failure() fires on transitive ancestor failures even when
+    # the direct dependency was skipped. Scope each Cancel run sentinel to its
+    # direct dependency failing and exclude already-cancelled runs.
+    jobs = _jobs("ci.yml")
+    expected = {
+        "cancel-on-bootstrap-failure": "e2e-cross-bootstrap-soldr",
+        "cancel-on-e2e-linux-x64-failure": "e2e-linux-x64",
+    }
+    cancel_jobs = {j for j in jobs if j.startswith("cancel-on-")}
+    assert cancel_jobs == set(expected)
+    for job_id, direct_dep in expected.items():
+        job = jobs[job_id]
+        assert _needs(job) == [direct_dep], job_id
+        assert job.get("if") == (
+            f"${{{{ !cancelled() && failure() && needs.{direct_dep}.result == 'failure'"
+            " && github.event_name == 'pull_request' }}"
+        ), job_id
+
+
+def test_macos_15_jobs_do_not_race_concurrently_on_same_build() -> None:
+    # soldr#5011: serialize macos-15 jobs so e2e-macos-arm64 and
+    # reld-live-fetch-macos-arm64 do not compete for the same hosted runner
+    # pool simultaneously after e2e-macos-arm64-build finishes.
+    jobs = _jobs("ci.yml")
+    macos_15_jobs = sorted(
+        job_id
+        for job_id, job in jobs.items()
+        if job.get("runs-on") == "macos-15"
+        or (job.get("with") or {}).get("runs_on") == "macos-15"
+    )
+    assert {"e2e-macos-arm64", "reld-live-fetch-macos-arm64"} <= set(macos_15_jobs)
+    for i, left in enumerate(macos_15_jobs):
+        for right in macos_15_jobs[i + 1 :]:
+            assert left in _ancestors(jobs, right) or right in _ancestors(jobs, left), (
+                f"ci.yml macos-15 jobs {left!r} and {right!r} can race concurrently"
+            )
+    probe = jobs["reld-live-fetch-macos-arm64"]
+    assert "e2e-macos-arm64" in _needs(probe)
+    assert probe["timeout-minutes"] >= 25
