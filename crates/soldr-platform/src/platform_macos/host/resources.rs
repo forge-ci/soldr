@@ -140,6 +140,21 @@ fn available_bytes(page_counts: [u64; 4], page_size: u64) -> Option<u64> {
     pages.checked_mul(page_size)
 }
 
+/// Per-process memory usage breakdown for `pid`, in bytes (soldr#5009).
+///
+/// macOS currently falls back to `ps -o rss=` for both `vm_rss_bytes` and
+/// `private_bytes` until Mach `task_vm_info` (`phys_footprint`) is wired.
+pub fn process_memory_usage(pid: u32) -> Option<crate::host::resources::ProcessMemoryUsage> {
+    let vm_rss_bytes = process_rss_bytes(pid)?;
+    Some(crate::host::resources::ProcessMemoryUsage {
+        vm_rss_bytes,
+        private_bytes: vm_rss_bytes,
+        rss_anon_bytes: None,
+        rss_file_bytes: None,
+        rss_shmem_bytes: None,
+    })
+}
+
 /// Resident set size for `pid`, in bytes.
 ///
 /// Shells out to `ps` rather than the `mach_task_self`/`task_info` FFI
