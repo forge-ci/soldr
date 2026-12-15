@@ -1,6 +1,5 @@
 #![feature(rustc_private)]
 
-extern crate rustc_ast;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
@@ -10,69 +9,34 @@ extern crate rustc_span;
 use rustc_lint::LintStore;
 use rustc_session::Session;
 
-mod ban_platform_cfg_outside_boundary;
-mod ban_raw_env_flag;
 mod ban_raw_ipc_transport;
 mod ban_raw_local_socket_name;
 mod ban_raw_network_access;
 mod ban_raw_process_creation;
 mod ban_raw_sync_primitive;
 mod ban_swallowed_child_stdio;
+mod late_pass;
 
 dylint_linting::dylint_library!();
 
 #[no_mangle]
 #[allow(clippy::no_mangle_with_rust_abi)]
-pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
-    dylint_linting::init_config(sess);
-    lint_store
-        .register_lints(&[ban_platform_cfg_outside_boundary::BAN_PLATFORM_CFG_OUTSIDE_BOUNDARY]);
-    lint_store.register_pre_expansion_lint_pass(Box::new(|| {
-        Box::new(ban_platform_cfg_outside_boundary::BanPlatformCfgOutsideBoundary::default())
-    }));
-    lint_store.register_lints(&[ban_raw_env_flag::BAN_RAW_ENV_FLAG]);
-    lint_store.register_pre_expansion_lint_pass(Box::new(|| {
-        Box::new(ban_raw_env_flag::BanRawEnvFlag::default())
-    }));
-    lint_store.register_lints(&[ban_raw_ipc_transport::BAN_RAW_IPC_TRANSPORT]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_raw_ipc_transport::BanRawIpcTransport)
-    }));
-    lint_store.register_lints(&[ban_raw_local_socket_name::BAN_RAW_LOCAL_SOCKET_NAME]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_raw_local_socket_name::BanRawLocalSocketName)
-    }));
-    lint_store.register_lints(&[ban_raw_network_access::BAN_RAW_NETWORK_ACCESS]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_raw_network_access::BanRawNetworkAccess)
-    }));
-    lint_store.register_lints(&[ban_raw_process_creation::BAN_RAW_PROCESS_CREATION]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_raw_process_creation::BanRawProcessCreation)
-    }));
-    lint_store.register_lints(&[
-        ban_raw_sync_primitive::BAN_RAW_SYNC_PRIMITIVE,
-        ban_raw_sync_primitive::BAN_PRODUCTION_BARRIER,
-        ban_raw_sync_primitive::BAN_BLOCKING_IN_RAYON,
-        ban_raw_sync_primitive::BAN_LONG_CHILD_INTERNAL_SYNC,
-        ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
-        ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
-    ]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_raw_sync_primitive::BanRawSyncPrimitive)
-    }));
-    lint_store.register_lints(&[ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO]);
-    lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(ban_swallowed_child_stdio::BanSwallowedChildStdio)
-    }));
+pub fn register_lints(_sess: &Session, lint_store: &mut LintStore) {
+    // soldr#4776: no lint reads dylint.toml, so skip the config loader, which
+    // spawns a Cargo metadata query once per checked crate.
+    // soldr#4776: the two whole-file text scans (platform cfg boundary, env
+    // flag parsing) run in the gate over every crates/**.rs file instead:
+    // .github/scripts/platform_cfg_boundary_ratchet.py and env_flag_boundary.py.
+    // soldr#4776: one late pass runs every late lint, so each expression's
+    // filename and callee path are resolved once instead of once per lint.
+    lint_store.register_lints(&late_pass::late_lints());
+    lint_store.register_late_lint_pass(Box::new(|_| Box::new(late_pass::SoldrLatePass)));
 }
 
 #[cfg(test)]
 fn test_ui(lint: &str) {
     // Each fixture suite originally loaded only its own lint.
     let flags = [
-        "ban_platform_cfg_outside_boundary",
-        "ban_raw_env_flag",
         "ban_raw_ipc_transport",
         "ban_raw_local_socket_name",
         "ban_raw_network_access",

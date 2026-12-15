@@ -1,8 +1,9 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind, Item};
-use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents};
+use rustc_hir::{Item, ItemKind};
+use rustc_lint::{LateContext, LintContext};
+use rustc_span::symbol::Symbol;
+
+use crate::late_pass::{normalized_filename, path_ends_with, ExprCtx};
 
 dylint_linting::declare_lint! {
     /// ### What it does
@@ -17,8 +18,6 @@ dylint_linting::declare_lint! {
     Deny,
     "require running-process as the daemon process-creation boundary"
 }
-
-dylint_linting::declare_lint_pass!(BanRawProcessCreation => [BAN_RAW_PROCESS_CREATION]);
 
 const BANNED_METHOD_SUFFIXES: &[&[&str]] = &[
     &["std", "process", "Command", "spawn"],
@@ -49,60 +48,43 @@ const RAW_PROCESS_FUNCTIONS: &[&str] = &[
     "execle",
 ];
 
-impl<'tcx> LateLintPass<'tcx> for BanRawProcessCreation {
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        if !span_is_in_scope(cx, expr.span) {
-            return;
-        }
-
-        match expr.kind {
-            ExprKind::MethodCall(..) => {
-                let Some(def_id) = cx.typeck_results().type_dependent_def_id(expr.hir_id) else {
-                    return;
-                };
-                check_resolved_path(cx, expr.span, def_id);
-            }
-            // Associated functions can be invoked with UFCS or stored as
-            // function items. Resolved paths cover both forms, while a
-            // Call-only matcher can be bypassed mechanically.
-            ExprKind::Path(qpath) => {
-                let Res::Def(_, def_id) = cx.qpath_res(&qpath, expr.hir_id) else {
-                    return;
-                };
-                check_resolved_path(cx, expr.span, def_id);
-            }
-            _ => {}
-        }
+/// Method calls and resolved paths. Associated functions can be invoked with
+/// UFCS or stored as function items; resolved paths cover both forms, while
+/// a Call-only matcher can be bypassed mechanically.
+pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
+    if !filename_is_in_scope(&ctx.file) {
+        return;
     }
+    let Some(path) = ctx.def_path() else {
+        return;
+    };
+    check_resolved_path(ctx.cx, ctx.expr.span, path);
+}
 
-    fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
-        if !span_is_in_scope(cx, item.span) {
-            return;
-        }
-        let Ok(snippet) = cx.sess().source_map().span_to_snippet(item.span) else {
-            return;
-        };
-        if !snippet.contains("extern ") {
-            return;
-        }
-        for name in RAW_PROCESS_FUNCTIONS {
-            if snippet.contains(&format!("fn {name}")) {
-                emit_raw_platform(cx, item.span, name);
-                return;
-            }
-        }
+/// A raw process-creation function declared in an `extern` block.
+pub(crate) fn check_item<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+    let ItemKind::ForeignMod { items, .. } = item.kind else {
+        return;
+    };
+    if !filename_is_in_scope(&normalized_filename(cx, item.span)) {
+        return;
+    }
+    let declared: Vec<Symbol> = items
+        .iter()
+        .map(|id| cx.tcx.hir_foreign_item(*id).ident.name)
+        .collect();
+    if let Some(name) = RAW_PROCESS_FUNCTIONS
+        .iter()
+        .find(|name| declared.iter().any(|symbol| symbol.as_str() == **name))
+    {
+        emit_raw_platform(cx, item.span, name);
     }
 }
 
-fn check_resolved_path(
-    cx: &LateContext<'_>,
-    span: rustc_span::Span,
-    def_id: rustc_hir::def_id::DefId,
-) {
-    let path = cx.get_def_path(def_id);
+fn check_resolved_path(cx: &LateContext<'_>, span: rustc_span::Span, path: &[Symbol]) {
     if let Some(banned) = BANNED_METHOD_SUFFIXES
         .iter()
-        .find(|banned| path_ends_with(&path, banned))
+        .find(|banned| path_ends_with(path, banned))
     {
         emit(
             cx,
@@ -116,7 +98,7 @@ fn check_resolved_path(
         return;
     }
 
-    if path.last() == Some(&Symbol::intern("creation_flags")) {
+    if path.last().map(|symbol| symbol.as_str()) == Some("creation_flags") {
         emit(
             cx,
             span,
@@ -131,7 +113,7 @@ fn check_resolved_path(
         return;
     };
     if RAW_PROCESS_FUNCTIONS.contains(&name) {
-        emit_raw_platform(cx, span, &name);
+        emit_raw_platform(cx, span, name);
     }
 }
 
@@ -156,40 +138,13 @@ fn emit(cx: &LateContext<'_>, span: rustc_span::Span, message: String) {
     );
 }
 
-fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
-    let filename = source_filename(cx, span);
-    let normalized = filename.replace('\\', "/");
+fn filename_is_in_scope(normalized: &str) -> bool {
     let is_ui_fixture = normalized.starts_with("ui/") || normalized.contains("/ui/");
     let is_daemon_source = normalized.contains("/crates/soldr-daemon/src/")
         || normalized.starts_with("crates/soldr-daemon/src/");
     let is_test_fixture =
         normalized.contains("/crates/soldr-daemon/src/") && normalized.contains("/tests/");
     is_ui_fixture || (is_daemon_source && !is_test_fixture)
-}
-
-fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
-    match cx.sess().source_map().span_to_filename(span) {
-        FileName::Real(real_filename) => real_filename
-            .local_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                real_filename
-                    .path(RemapPathScopeComponents::DIAGNOSTICS)
-                    .to_string_lossy()
-                    .into_owned()
-            }),
-        filename => filename
-            .display(RemapPathScopeComponents::DIAGNOSTICS)
-            .to_string(),
-    }
-}
-
-fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
-    path.len() >= expected.len()
-        && path[path.len() - expected.len()..]
-            .iter()
-            .zip(expected)
-            .all(|(actual, expected)| *actual == Symbol::intern(expected))
 }
 
 #[test]
