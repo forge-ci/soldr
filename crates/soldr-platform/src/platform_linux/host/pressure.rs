@@ -296,6 +296,47 @@ mod cgroup_tests {
     }
 
     #[test]
+    fn unbounded_cache_heavy_host_uses_memavailable() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let (_fixture, proc, root) = setup_fixture();
+        fs::write(
+            proc.join("meminfo"),
+            format!(
+                "MemTotal: {} kB\nMemFree: {} kB\nMemAvailable: {} kB\n",
+                251 * GIB / 1024,
+                6 * GIB / 1024,
+                206 * GIB / 1024,
+            ),
+        )
+        .unwrap();
+        fs::write(
+            proc.join("pressure/memory"),
+            "some avg10=0.40\nfull avg10=0.00\n",
+        )
+        .unwrap();
+        for (path, current) in [
+            (root.clone(), 202 * GIB),
+            (root.join("slice"), 138 * GIB),
+            (root.join("slice/job"), 38 * GIB),
+        ] {
+            fs::write(path.join("memory.max"), "max\n").unwrap();
+            fs::write(path.join("memory.high"), "max\n").unwrap();
+            fs::write(path.join("memory.current"), current.to_string()).unwrap();
+            fs::write(
+                path.join("memory.pressure"),
+                "some avg10=0.40\nfull avg10=0.00\n",
+            )
+            .unwrap();
+        }
+
+        let sampled = sample_at(10.0, &proc, &root).unwrap();
+        assert_eq!(sampled.available_bytes, Some(206 * GIB));
+        assert_eq!(sampled.effective_memory_limit_bytes, Some(251 * GIB));
+        assert!(!sampled.available_is_cgroup);
+        assert_eq!(sampled.cgroup_memory.unwrap().some, 0.4);
+    }
+
+    #[test]
     fn memory_pressure_prefers_the_own_cgroup_hierarchy_and_falls_back_to_host() {
         let (_fixture, proc, root) = setup_fixture();
         let cgroup = root.join("slice/job");

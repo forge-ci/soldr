@@ -956,7 +956,7 @@ the output of steps that passed is folded into the log. The `deps`, `ci` and
 
 With no explicit cap, the Soldr daemon starts from the existing
 topology-based default, `max(1, min(logical CPUs - 1, physical cores + 2))`
-on SMT hosts, clamped immediately at startup by available memory headroom.
+on SMT hosts. This default is also the minimum adaptive limit.
 It adjusts the budget across Linux, macOS, and Windows using CPU
 utilization and effective memory headroom (plus Linux PSI). On Linux, each
 pressure stall average (`avg10`) takes the worst reading across the
@@ -968,16 +968,17 @@ On macOS, CPU utilization and memory headroom come from Mach
 come from `GetSystemTimes` and `GlobalMemoryStatusEx` (the tighter of
 available physical memory and remaining commit charge).
 
-Total adaptive slots are bounded by
-`max(1, (min(available, effective_limit) - reserve) / per_slot)`, so tight
-containers and memory-constrained hosts throttle below the CPU topology
-floor down to 1 slot instead of OOM-killing. Growth requires at least
-2 GiB available and at least 15% of the effective memory limit. Ordinary
-PSI-driven and CPU-driven changes wait at least five seconds. Memory
-headroom caps take effect immediately, and a drop below 1 GiB or 5% of the
-effective memory limit throttles immediately to 1 slot (preserving one
-compiler slot beside any active resident lease). Shrinking lets current
+Memory headroom, the effective memory limit, and any configured memory budget
+cap growth above the floor. The estimate subtracts the reserve from the smallest
+of those inputs and divides by the per-slot memory cost. A shortage can reduce
+the limit immediately, down to the topology floor. Shrinking lets current
 compiles finish and delays new grants until the budget has room.
+
+Growth starts after five seconds of low pressure, regardless of how many
+compiles are completing. It requires at least 2 GiB available and at least 15%
+of the effective memory limit. Subsequent increases are spaced at least five
+seconds apart. The daemon status line reports the current ceiling, pressure, or recovery dwell,
+including changes that leave the slot count at the same value.
 
 ```toml
 [jobs]
