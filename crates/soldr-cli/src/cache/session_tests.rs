@@ -1,0 +1,251 @@
+use super::super::report::zccache_analyze_failure_note;
+use super::super::{output_snippet, ANALYZE_NOTE_LIMIT};
+use super::{
+    clear_session_artifacts, compilation_delta, compute_session_stats,
+    finalize_build_session_stats_with, key_session_stats, session_baseline_path,
+    validate_session_id,
+};
+
+fn compile_stats(total_compilations: u64) -> crate::daemon::protocol::CompileStatsInfo {
+    crate::daemon::protocol::CompileStatsInfo {
+        total_compilations,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn scoped_stats_ignore_other_builds_but_keep_isolated_timings() {
+    let mut ours = compile_stats(13);
+    ours.cache_hits = 7;
+    ours.non_cacheable = 6;
+    let mut all = compile_stats(23);
+    all.cache_hits = 7;
+    all.cache_misses = 4;
+    all.non_cacheable = 12;
+    all.time_saved_ms = 9000;
+    let baseline = compile_stats(0);
+    let overlap = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
+    assert_eq!(overlap["hits"], 7);
+    assert_eq!(overlap["misses"], 0);
+    assert_eq!(overlap["non_cacheable"], 6);
+    assert_eq!(overlap["compilations"], 13);
+    assert_eq!(overlap["time_saved_ms"], 0);
+
+    all = ours.clone();
+    all.time_saved_ms = 1234;
+    let isolated = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
+    assert_eq!(isolated["time_saved_ms"], 1234);
+}
+
+#[test]
+fn session_ids_cannot_escape_baseline_or_archive_directories() {
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "nested/path",
+        r"nested\path",
+        "contains space",
+    ] {
+        assert!(
+            validate_session_id(invalid).is_err(),
+            "{invalid:?} must be rejected"
+        );
+    }
+    let root = std::path::Path::new("/cache");
+    assert_eq!(
+        session_baseline_path(root, "build-1.main_ok").expect("valid id"),
+        root.join("logs/session-build-1.main_ok.baseline.json")
+    );
+}
+
+#[test]
+fn compilation_delta_accepts_monotonic_zero_and_nonzero_counts() {
+    assert_eq!(
+        compilation_delta(&compile_stats(41), &compile_stats(41)),
+        Some(0)
+    );
+    assert_eq!(
+        compilation_delta(&compile_stats(41), &compile_stats(44)),
+        Some(3)
+    );
+}
+
+#[test]
+fn compilation_delta_rejects_daemon_counter_reset() {
+    assert_eq!(
+        compilation_delta(&compile_stats(41), &compile_stats(0)),
+        None,
+        "a daemon restart must be unproven, never misreported as zero compiles"
+    );
+}
+
+/// soldr#3540: whatever a finalize writes must carry the id of the
+/// session that finalized it — the file name is fixed, so the key is the
+/// only thing that lets a later front door refuse these numbers as stale.
+#[test]
+fn session_stats_are_keyed_to_the_session_that_wrote_them() {
+    let mut baseline = compile_stats(10);
+    baseline.cache_hits = 400;
+    baseline.cache_misses = 9;
+    let mut current = compile_stats(460);
+    current.cache_hits = 442;
+    current.cache_misses = 9;
+    let stats = compute_session_stats(Some(&baseline), Some(&current)).expect("stats");
+    let keyed = key_session_stats(stats, "build-session-7f3a");
+    assert_eq!(keyed["session_id"], serde_json::json!("build-session-7f3a"));
+    assert_eq!(keyed["status"], serde_json::json!("ok"));
+    assert_eq!(keyed["hits"], serde_json::json!(42));
+    assert_eq!(keyed["misses"], serde_json::json!(0));
+}
+
+#[test]
+fn session_stats_diff_phase_profile_counters() {
+    let mut baseline = compile_stats(10);
+    baseline.staged_profile = Some(crate::daemon::protocol::StagedProfileInfo {
+        counters: [("published".to_string(), 3)].into(),
+        timings_ns: [("publish".to_string(), 100)].into(),
+        bytes: [("copied".to_string(), 20)].into(),
+        failures: Default::default(),
+    });
+    let mut current = compile_stats(15);
+    current.staged_profile = Some(crate::daemon::protocol::StagedProfileInfo {
+        counters: [("published".to_string(), 7), ("salvaged".to_string(), 1)].into(),
+        timings_ns: [("publish".to_string(), 160)].into(),
+        bytes: [("copied".to_string(), 45)].into(),
+        failures: [("copy".to_string(), 1)].into(),
+    });
+
+    let stats = compute_session_stats(Some(&baseline), Some(&current)).expect("stats");
+    assert_eq!(stats["phase_profile"]["staged"]["counters"]["published"], 4);
+    assert_eq!(stats["phase_profile"]["staged"]["counters"]["salvaged"], 1);
+    assert_eq!(
+        stats["phase_profile"]["staged"]["timings_ns"]["publish"],
+        60
+    );
+    assert_eq!(stats["phase_profile"]["staged"]["bytes"]["copied"], 25);
+    assert_eq!(stats["phase_profile"]["staged"]["failures"]["copy"], 1);
+}
+
+#[test]
+fn clear_session_artifacts_removes_existing_files_only() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let zccache_dir = tmp.path();
+    std::fs::create_dir_all(zccache_dir.join("logs")).expect("logs dir");
+
+    // Only the log file exists; the journal and stats files are absent.
+    let log = crate::cache_lib::session_log_path(zccache_dir);
+    std::fs::write(&log, b"hello").expect("write log");
+
+    let removed = clear_session_artifacts(zccache_dir).expect("clear");
+    assert!(removed, "expected at least one file to be removed");
+    assert!(!log.exists(), "log file should be gone");
+
+    // Calling again on an empty state must succeed and report nothing
+    // removed (idempotency contract for `session-end --clear`).
+    let removed_again = clear_session_artifacts(zccache_dir).expect("clear-twice");
+    assert!(!removed_again, "second clear should be a no-op");
+}
+
+#[test]
+fn output_snippet_omits_empty_output() {
+    assert_eq!(output_snippet(b""), None);
+    assert_eq!(output_snippet(b" \n\t "), None);
+}
+
+#[test]
+fn output_snippet_compacts_whitespace() {
+    assert_eq!(
+        output_snippet(b"  first line\n\nsecond\tline  ").as_deref(),
+        Some("first line second line")
+    );
+}
+
+#[test]
+fn output_snippet_truncates_long_output() {
+    let output = "x".repeat(ANALYZE_NOTE_LIMIT + 10);
+    let snippet = output_snippet(output.as_bytes()).unwrap();
+    assert_eq!(snippet.chars().count(), ANALYZE_NOTE_LIMIT + 3);
+    assert!(snippet.ends_with("..."));
+}
+
+#[test]
+fn zccache_analyze_failure_note_includes_stdout_and_stderr() {
+    let note = zccache_analyze_failure_note(
+        Some(1),
+        br#"{"status":"error","error":"bad input"}"#,
+        b"expected compile journal JSONL\n",
+    );
+    assert!(note.contains("rollups: zccache analyze exited with status Some(1)"));
+    assert!(note.contains("stderr: expected compile journal JSONL"));
+    assert!(note.contains(r#"stdout: {"status":"error","error":"bad input"}"#));
+}
+
+/// soldr#4982: `finalize_build_session_stats` must diagnose unreachable daemon
+/// / missing scoped stats loudly instead of returning silently with no
+/// `last-session-stats.json`.
+#[test]
+fn finalize_build_session_stats_reports_unreachable_daemon_loudly() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: tmp.path().to_path_buf(),
+        session_id: "sess-4982".to_string(),
+        session_log_path: logs.join("session.log"),
+        session_stats_path: logs.join("last-session-stats.json"),
+        journal_path: logs.join("compile_journal.jsonl"),
+        final_stats: std::sync::OnceLock::new(),
+    };
+
+    let err = finalize_build_session_stats_with(&session, None, || {
+        Err("daemon socket /tmp/missing.sock unreachable: NotRunning".to_string())
+    })
+    .expect_err("missing scoped stats must surface a diagnostic");
+    assert!(
+        err.contains("last-session-stats.json") && err.contains("NotRunning"),
+        "expected loud daemon-unreachable diagnostic, got: {err}"
+    );
+    assert!(!session.session_stats_path.exists());
+}
+
+/// soldr#4982: when scoped stats are present but auxiliary `compile_stats`
+/// fails, `last-session-stats.json` is still persisted AND the daemon query
+/// failure is reported rather than swallowed.
+#[test]
+fn finalize_build_session_stats_persists_scoped_and_reports_daemon_stats_error() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: tmp.path().to_path_buf(),
+        session_id: "sess-4982-scoped".to_string(),
+        session_log_path: logs.join("session.log"),
+        session_stats_path: logs.join("last-session-stats.json"),
+        journal_path: logs.join("compile_journal.jsonl"),
+        final_stats: std::sync::OnceLock::new(),
+    };
+    let mut scoped = compile_stats(12);
+    scoped.cache_hits = 10;
+    scoped.cache_misses = 2;
+
+    let warning = finalize_build_session_stats_with(&session, Some(scoped), || {
+        Err("compile_stats RPC failed: connection refused".to_string())
+    })
+    .expect_err("auxiliary daemon compile_stats failure must be diagnosed");
+    assert!(
+        warning.contains("compile_stats") && warning.contains("connection refused"),
+        "unexpected warning: {warning}"
+    );
+    assert!(
+        session.session_stats_path.exists(),
+        "scoped stats must still be persisted to last-session-stats.json"
+    );
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&session.session_stats_path).expect("read stats"),
+    )
+    .expect("json");
+    assert_eq!(written["hits"], 10);
+    assert_eq!(written["misses"], 2);
+}

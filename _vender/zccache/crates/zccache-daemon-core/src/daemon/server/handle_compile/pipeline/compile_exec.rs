@@ -34,6 +34,7 @@ pub(super) struct CompileExecOutcome {
     pub(super) stdout: Arc<Vec<u8>>,
     pub(super) stderr: Arc<Vec<u8>>,
     pub(super) depfile_strategy: DepfileStrategy,
+    pub(super) is_plain_assembly: bool,
     pub(super) dependency_scan: Option<crate::depgraph::ScanResult>,
     pub(super) pre_hashed: Option<HashMap<NormalizedPath, ContentHash>>,
     pub(super) compiler_priority_decision: crate::daemon::process::CompilePriorityDecision,
@@ -101,14 +102,20 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
     // ── Phase: compiler exec (with depfile injection) ────────────────
     let pre_exec_ns = compile_start.elapsed().as_nanos() as u64;
     let t_exec = std::time::Instant::now();
-    let supports_depfile = compilation.family.supports_depfile();
-    let inject_header_trace = should_inject_header_trace_for_source(
-        dependency_mode,
+    let plain_asm = is_non_preprocessed_assembly(
         compilation.family,
         source_path.as_path(),
         effective_args,
-        dep_flags,
     );
+    let supports_depfile = compilation.family.supports_depfile() && !plain_asm;
+    let inject_header_trace = !plain_asm
+        && should_inject_header_trace_for_source(
+            dependency_mode,
+            compilation.family,
+            source_path.as_path(),
+            effective_args,
+            dep_flags,
+        );
     let use_mmd = matches!(
         compilation.family,
         crate::compiler::CompilerFamily::Gcc | crate::compiler::CompilerFamily::Clang
@@ -709,6 +716,7 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
         stdout,
         stderr,
         depfile_strategy,
+        is_plain_assembly: plain_asm,
         dependency_scan,
         pre_hashed,
         compiler_priority_decision,
@@ -883,6 +891,46 @@ fn should_inject_header_trace_for_source(
         && !use_full_clang_depfile_for_cpp(family, source)
 }
 
+/// soldr#4979: GCC and Clang skip the C preprocessor on lowercase `.s`
+/// assembly (unless `-x` overrides the language to a preprocessed mode like
+/// `assembler-with-cpp`), so injected `-MMD`/`-MF`/`-H` flags produce no
+/// depfile. Detecting plain assembly up front prevents a missing injected
+/// depfile from poisoning the context with `has_computed = true`.
+pub(super) fn is_non_preprocessed_assembly(
+    family: crate::compiler::CompilerFamily,
+    source: &Path,
+    args: &[String],
+) -> bool {
+    if !matches!(
+        family,
+        crate::compiler::CompilerFamily::Gcc | crate::compiler::CompilerFamily::Clang
+    ) {
+        return false;
+    }
+    let mut explicit_lang: Option<&str> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "-x" {
+            if let Some(lang) = args.get(idx + 1) {
+                explicit_lang = Some(lang.as_str());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(lang) = arg.strip_prefix("-x") {
+            if !lang.is_empty() {
+                explicit_lang = Some(lang);
+            }
+        }
+        idx += 1;
+    }
+    match explicit_lang {
+        Some("assembler") => true,
+        Some("none") | None => source.extension() == Some(std::ffi::OsStr::new("s")),
+        Some(_) => false,
+    }
+}
+
 #[cfg(test)]
 #[path = "compile_exec_tests.rs"]
 mod tests;
@@ -936,6 +984,7 @@ fn remote_outcome(
         stdout: Arc::new(stdout),
         stderr: Arc::new(stderr),
         depfile_strategy,
+        is_plain_assembly: false,
         dependency_scan,
         pre_hashed: None,
         compiler_priority_decision: crate::daemon::process::CompilePriorityDecision {

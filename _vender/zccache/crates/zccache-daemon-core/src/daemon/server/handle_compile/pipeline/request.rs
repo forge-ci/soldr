@@ -823,6 +823,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         stdout,
         stderr,
         depfile_strategy,
+        is_plain_assembly,
         dependency_scan,
         pre_hashed: exec_pre_hashed,
         compiler_priority_decision,
@@ -986,6 +987,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             stderr: Arc::clone(&artifact_stderr),
             exit_code,
             depfile_strategy,
+            is_plain_assembly,
             compiler_dependency_scan: dependency_scan,
             // Reuse hashes already covered by compiler/resource admission.
             pre_hashed: if is_rustc {
