@@ -890,7 +890,10 @@ fn key_policy_invariance_table_and_miss_diff() {
         ),
         ("NEXTEST_TEST_THREADS".into(), "32".into()),
         ("CARGO_BUILD_JOBS".into(), "16".into()),
-        ("CARGO_TARGET_DIR".into(), "/ci/checkout-b/target-alt".into()),
+        (
+            "CARGO_TARGET_DIR".into(),
+            "/ci/checkout-b/target-alt".into(),
+        ),
         ("NEXTEST_PROFILE".into(), "ci".into()),
         ("RUSTFLAGS".into(), "-D warnings".into()),
     ];

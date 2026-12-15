@@ -40,7 +40,11 @@ fn build_timings_report_extracts_units_counts_and_estimated_critical_path() {
     assert_eq!(report.unit_count, 3);
     assert_eq!(report.hits, 2);
     assert_eq!(report.misses, 1);
-    assert!((report.wall_ms - 3500.0).abs() < 1.0, "wall={}", report.wall_ms);
+    assert!(
+        (report.wall_ms - 3500.0).abs() < 1.0,
+        "wall={}",
+        report.wall_ms
+    );
     assert_eq!(report.slowest_units.len(), 2);
     assert_eq!(report.slowest_units[0].crate_name, "app_bin");
     assert_eq!(report.slowest_units[1].crate_name, "dep_a");

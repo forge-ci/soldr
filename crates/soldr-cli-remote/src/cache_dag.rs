@@ -267,9 +267,8 @@ impl ChunkStore {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut tmp = kernal_api::fs::TemporaryFile::new_in(
-            dest.parent().unwrap_or_else(|| Path::new(".")),
-        )?;
+        let mut tmp =
+            kernal_api::fs::TemporaryFile::new_in(dest.parent().unwrap_or_else(|| Path::new(".")))?;
         tmp.write_all(data)?;
         let _ = tmp.persist(&dest);
         Ok(digest)
@@ -425,7 +424,10 @@ impl DagStore {
             )
             .map_err(|e| format!("insert block: {e}"))?;
         self.conn
-            .execute("DELETE FROM block_parents WHERE child_id = ?1", params![block.block_id])
+            .execute(
+                "DELETE FROM block_parents WHERE child_id = ?1",
+                params![block.block_id],
+            )
             .map_err(|e| format!("clear parents: {e}"))?;
         for parent in &block.header.parent_block_ids {
             self.conn
@@ -436,7 +438,10 @@ impl DagStore {
                 .map_err(|e| format!("insert parent edge: {e}"))?;
         }
         self.conn
-            .execute("DELETE FROM block_chunks WHERE block_id = ?1", params![block.block_id])
+            .execute(
+                "DELETE FROM block_chunks WHERE block_id = ?1",
+                params![block.block_id],
+            )
             .map_err(|e| format!("clear chunks: {e}"))?;
         for chunk in &block.manifest.chunks {
             self.conn
@@ -532,12 +537,15 @@ impl DagStore {
             let replace = match &best {
                 None => true,
                 Some(prev) => {
-                    (exact_compat, std::cmp::Reverse(distance), block.max_trust_tier())
-                        > (
-                            prev.exact_compat,
-                            std::cmp::Reverse(prev.distance),
-                            prev.block.max_trust_tier(),
-                        )
+                    (
+                        exact_compat,
+                        std::cmp::Reverse(distance),
+                        block.max_trust_tier(),
+                    ) > (
+                        prev.exact_compat,
+                        std::cmp::Reverse(prev.distance),
+                        prev.block.max_trust_tier(),
+                    )
                 }
             };
             if replace {
@@ -576,7 +584,10 @@ impl DagStore {
             )
             .map_err(|e| e.to_string())?;
         self.conn
-            .execute("DELETE FROM block_chunks WHERE block_id = ?1", params![block_id])
+            .execute(
+                "DELETE FROM block_chunks WHERE block_id = ?1",
+                params![block_id],
+            )
             .map_err(|e| e.to_string())?;
 
         let mut stmt = self

@@ -214,10 +214,10 @@ pub fn audit_forward(
     expected_root: Option<&Path>,
 ) -> ForwardAuditReport {
     let layout = detect_target_layout(target_dir);
-    let global_cache_registry_entries = cargo_global_cache::read_registry_src_last_used(cargo_home)
-        .map_or(0, |m| m.len());
-    let global_cache_git_entries = cargo_global_cache::read_git_checkout_last_used(cargo_home)
-        .map_or(0, |m| m.len());
+    let global_cache_registry_entries =
+        cargo_global_cache::read_registry_src_last_used(cargo_home).map_or(0, |m| m.len());
+    let global_cache_git_entries =
+        cargo_global_cache::read_git_checkout_last_used(cargo_home).map_or(0, |m| m.len());
 
     let mut findings = Vec::new();
     let mut fingerprint_units = 0usize;
@@ -283,7 +283,9 @@ pub fn audit_forward(
                                 findings.push(ForwardFinding {
                                     kind: "mtime_skew".to_owned(),
                                     unit: unit_name.clone(),
-                                    detail: format!("dependency newer than invoked.timestamp: {tok}"),
+                                    detail: format!(
+                                        "dependency newer than invoked.timestamp: {tok}"
+                                    ),
                                 });
                             }
                         }

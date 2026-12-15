@@ -44,64 +44,225 @@ struct ArgRule {
 /// Exact rules and specific suffix patterns precede broad prefix sweeps.
 const ENV_POLICY: &[EnvRule] = &[
     // Scheduling / output / target-dir noise (Ignore)
-    EnvRule { pattern: "CARGO_TARGET_DIR", class: KeyClass::Ignore },
-    EnvRule { pattern: "CARGO_BUILD_JOBS", class: KeyClass::Ignore },
-    EnvRule { pattern: "CARGO_BUILD_TARGET_DIR", class: KeyClass::Ignore },
-    EnvRule { pattern: "CARGO_BUILD_INCREMENTAL", class: KeyClass::Ignore },
-    EnvRule { pattern: "CARGO_TERM_*", class: KeyClass::Ignore },
-    EnvRule { pattern: "NEXTEST_TEST_THREADS", class: KeyClass::Ignore },
-    EnvRule { pattern: "NEXTEST_STATUS_LEVEL", class: KeyClass::Ignore },
-    EnvRule { pattern: "NEXTEST_FINAL_STATUS_LEVEL", class: KeyClass::Ignore },
-    EnvRule { pattern: "NEXTEST_HIDE_PROGRESS_BAR", class: KeyClass::Ignore },
-    EnvRule { pattern: "NEXTEST_NO_CAPTURE", class: KeyClass::Ignore },
+    EnvRule {
+        pattern: "CARGO_TARGET_DIR",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_JOBS",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_TARGET_DIR",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_INCREMENTAL",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "CARGO_TERM_*",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "NEXTEST_TEST_THREADS",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "NEXTEST_STATUS_LEVEL",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "NEXTEST_FINAL_STATUS_LEVEL",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "NEXTEST_HIDE_PROGRESS_BAR",
+        class: KeyClass::Ignore,
+    },
+    EnvRule {
+        pattern: "NEXTEST_NO_CAPTURE",
+        class: KeyClass::Ignore,
+    },
     // Path-bearing inputs (normalized before hashing)
-    EnvRule { pattern: "CARGO_TARGET_*_RUNNER", class: KeyClass::Path },
-    EnvRule { pattern: "CARGO_TARGET_*_LINKER", class: KeyClass::Path },
-    EnvRule { pattern: "CLIPPY_CONF_DIR", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_SYSROOT", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_C_COMPILER", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_CXX_COMPILER", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_LINKER", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_AR", class: KeyClass::Path },
-    EnvRule { pattern: "CMAKE_RANLIB", class: KeyClass::Path },
+    EnvRule {
+        pattern: "CARGO_TARGET_*_RUNNER",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CARGO_TARGET_*_LINKER",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CLIPPY_CONF_DIR",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_SYSROOT",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_C_COMPILER",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_CXX_COMPILER",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_LINKER",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_AR",
+        class: KeyClass::Path,
+    },
+    EnvRule {
+        pattern: "CMAKE_RANLIB",
+        class: KeyClass::Path,
+    },
     // Semantic inputs (hashed verbatim)
-    EnvRule { pattern: "RUSTFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_ENCODED_RUSTFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "RUSTDOCFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_ENCODED_RUSTDOCFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "RUSTUP_TOOLCHAIN", class: KeyClass::Semantic },
-    EnvRule { pattern: "RUSTC_BOOTSTRAP", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_BUILD_TARGET", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_BUILD_RUSTFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_BUILD_RUSTDOCFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_TARGET_*_RUSTFLAGS", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_PROFILE_*", class: KeyClass::Semantic },
-    EnvRule { pattern: "CARGO_UNSTABLE_*", class: KeyClass::Semantic },
-    EnvRule { pattern: "SOLDR_GNU_LINUX_*", class: KeyClass::Semantic },
-    EnvRule { pattern: "SOLDR_MUSL_LINUX_*", class: KeyClass::Semantic },
-    EnvRule { pattern: "NEXTEST_PROFILE", class: KeyClass::Semantic },
-    EnvRule { pattern: "NEXTEST_RETRIES", class: KeyClass::Semantic },
-    EnvRule { pattern: "NEXTEST_RUN_IGNORED", class: KeyClass::Semantic },
+    EnvRule {
+        pattern: "RUSTFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_ENCODED_RUSTFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "RUSTDOCFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_ENCODED_RUSTDOCFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "RUSTUP_TOOLCHAIN",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "RUSTC_BOOTSTRAP",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_TARGET",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_RUSTFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_BUILD_RUSTDOCFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_TARGET_*_RUSTFLAGS",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_PROFILE_*",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "CARGO_UNSTABLE_*",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "SOLDR_GNU_LINUX_*",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "SOLDR_MUSL_LINUX_*",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "NEXTEST_PROFILE",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "NEXTEST_RETRIES",
+        class: KeyClass::Semantic,
+    },
+    EnvRule {
+        pattern: "NEXTEST_RUN_IGNORED",
+        class: KeyClass::Semantic,
+    },
     // Broad prefix sweeps: anything not classified above lands as `Unknown`
     // (path-normalized, kept in key, and reported visibly).
-    EnvRule { pattern: "CARGO_BUILD_*", class: KeyClass::Unknown },
-    EnvRule { pattern: "CARGO_TARGET_*", class: KeyClass::Unknown },
-    EnvRule { pattern: "CMAKE_*", class: KeyClass::Unknown },
+    EnvRule {
+        pattern: "CARGO_BUILD_*",
+        class: KeyClass::Unknown,
+    },
+    EnvRule {
+        pattern: "CARGO_TARGET_*",
+        class: KeyClass::Unknown,
+    },
+    EnvRule {
+        pattern: "CMAKE_*",
+        class: KeyClass::Unknown,
+    },
 ];
 
 /// Declarative argv flag policy (replaces separate `WITH_VALUE`/`FLAGS` lists).
 const ARG_POLICY: &[ArgRule] = &[
-    ArgRule { flag: "--color", takes_value: true, class: KeyClass::Ignore },
-    ArgRule { flag: "-j", takes_value: true, class: KeyClass::Ignore },
-    ArgRule { flag: "--jobs", takes_value: true, class: KeyClass::Ignore },
-    ArgRule { flag: "--target-dir", takes_value: true, class: KeyClass::Ignore },
-    ArgRule { flag: "--test-threads", takes_value: true, class: KeyClass::Ignore },
-    ArgRule { flag: "-q", takes_value: false, class: KeyClass::Ignore },
-    ArgRule { flag: "--quiet", takes_value: false, class: KeyClass::Ignore },
-    ArgRule { flag: "-v", takes_value: false, class: KeyClass::Ignore },
-    ArgRule { flag: "-vv", takes_value: false, class: KeyClass::Ignore },
-    ArgRule { flag: "--verbose", takes_value: false, class: KeyClass::Ignore },
-    ArgRule { flag: "--timings", takes_value: false, class: KeyClass::Ignore },
+    ArgRule {
+        flag: "--color",
+        takes_value: true,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "-j",
+        takes_value: true,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--jobs",
+        takes_value: true,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--target-dir",
+        takes_value: true,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--test-threads",
+        takes_value: true,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "-q",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--quiet",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "-v",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "-vv",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--verbose",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
+    ArgRule {
+        flag: "--timings",
+        takes_value: false,
+        class: KeyClass::Ignore,
+    },
 ];
 
 /// Known machine/checkout roots replaced by portable tokens when normalizing
@@ -227,11 +388,7 @@ pub struct SelectedEnv {
     pub unclassified: Vec<String>,
 }
 
-pub fn select_env(
-    profile: &Profile,
-    all: Vec<(String, String)>,
-    roots: &PathRoots,
-) -> SelectedEnv {
+pub fn select_env(profile: &Profile, all: Vec<(String, String)>, roots: &PathRoots) -> SelectedEnv {
     let mut values = BTreeMap::new();
     let mut unclassified = Vec::new();
     for (name, value) in all {

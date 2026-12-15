@@ -36,14 +36,17 @@ fn loopback_wormhole_transfer_verifies_blake3_and_emits_benchmark_metrics() {
     let block = test_block(&src_store, &payload);
 
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let (addr, handle) = serve_once(bind, "7-cobalt-tiger", &block, &src_store, None).expect("serve");
+    let (addr, handle) =
+        serve_once(bind, "7-cobalt-tiger", &block, &src_store, None).expect("serve");
     let (received, metrics) =
         receive_once(addr, "7-cobalt-tiger", &block.block_id, &dst_store).expect("recv");
     handle.join().expect("join").expect("sender ok");
 
     assert_eq!(received.block_id, block.block_id);
     assert_eq!(
-        dst_store.assemble_bytes(&received.manifest).expect("assemble"),
+        dst_store
+            .assemble_bytes(&received.manifest)
+            .expect("assemble"),
         payload
     );
     assert_eq!(metrics.path_kind, TransferPathKind::DirectLoopback);
