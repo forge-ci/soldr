@@ -124,6 +124,23 @@ fn unix_millis() -> u128 {
         .unwrap_or(0)
 }
 
+/// Record broker runtime starvation before the first progress frame (soldr#4902).
+pub(crate) fn report_slow_first_progress(
+    service_name: &str,
+    elapsed: std::time::Duration,
+    connections_open: &std::sync::atomic::AtomicU64,
+) {
+    if elapsed >= std::time::Duration::from_secs(1) {
+        eprintln!(
+            "soldr broker: route {} waited {} ms from accept to its first progress frame \
+             (connections open: {}; soldr#4902)",
+            service_name,
+            elapsed.as_millis(),
+            connections_open.load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,22 +187,5 @@ mod tests {
         // No durable log: construction must succeed and phases must not panic.
         let mut recorder = BringupRecorder::new(None);
         recorder.phase(phase::PEER_POLICY);
-    }
-}
-
-/// Record broker runtime starvation before the first progress frame (soldr#4902).
-pub(crate) fn report_slow_first_progress(
-    service_name: &str,
-    elapsed: std::time::Duration,
-    connections_open: &std::sync::atomic::AtomicU64,
-) {
-    if elapsed >= std::time::Duration::from_secs(1) {
-        eprintln!(
-            "soldr broker: route {} waited {} ms from accept to its first progress frame \
-             (connections open: {}; soldr#4902)",
-            service_name,
-            elapsed.as_millis(),
-            connections_open.load(std::sync::atomic::Ordering::Relaxed),
-        );
     }
 }

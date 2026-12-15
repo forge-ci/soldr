@@ -135,8 +135,6 @@ pub(crate) fn client_host_attestation() -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// A first progress frame later than this after accept is logged (soldr#4902).
-
 fn route_progress_heartbeat_interval(progress_silence: Duration) -> Duration {
     (progress_silence / 3)
         .max(Duration::from_millis(1))
