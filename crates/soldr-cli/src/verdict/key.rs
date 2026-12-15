@@ -8,7 +8,7 @@
 //! the derivation cannot account for is a reason not to skip, never a
 //! reason to guess.
 
-use crate::core::CommandEnvExt as _;
+use crate::core::{CommandEnvExt as _, EnvKey};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -317,8 +317,13 @@ fn leaves_repo(path: &Path) -> bool {
 
 /// Drop flags that change only presentation or scheduling. Everything after
 /// `--` is the tool's own argv and is kept verbatim.
+///
+/// `--test-threads` (nextest) only schedules tests (soldr#4637): `soldr
+/// ci-test` chooses it from live memory each run, so keying on it meant the
+/// stage never replayed. A test whose result depends on the count is flaky;
+/// keying on it would hide that, not protect against it.
 pub fn normalize_args(args: &[String]) -> Vec<String> {
-    const WITH_VALUE: &[&str] = &["--color", "-j", "--jobs", "--target-dir"];
+    const WITH_VALUE: &[&str] = &["--color", "-j", "--jobs", "--target-dir", "--test-threads"];
     const FLAGS: &[&str] = &["-q", "--quiet", "-v", "-vv", "--verbose", "--timings"];
     let mut out = Vec::with_capacity(args.len());
     let mut iter = args.iter();
@@ -358,7 +363,7 @@ fn env_selected(name: &str, patterns: &[&str]) -> bool {
 
 /// The selected variables, from `recorded` when re-keying a logged run,
 /// else from this process.
-fn env_component(
+pub(super) fn env_component(
     profile: &Profile,
     recorded: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
@@ -374,7 +379,11 @@ fn env_component(
             .collect(),
     };
     all.into_iter()
-        .filter(|(k, _)| env_selected(k, &patterns) && !ENV_NOISE.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            env_selected(k, &patterns)
+                && !ENV_NOISE.contains(&k.as_str())
+                && !profile.env_exclude.iter().any(|excluded| excluded == k)
+        })
         .collect()
 }
 
@@ -471,9 +480,8 @@ fn identity_components(profile: &Profile, cwd: &Path) -> Result<Vec<(String, Str
     Ok(out)
 }
 
-/// Run an identity probe. A probe starting with `cargo` goes through this
-/// soldr's own front door so it resolves the same tool the check will.
-fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
+/// The command for an identity probe line.
+pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process::Command, String> {
     let words: Vec<&str> = probe_line.split_whitespace().collect();
     let (program, rest) = words
         .split_first()
@@ -481,7 +489,12 @@ fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
     let mut command = if *program == "cargo" {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
         let mut command = std::process::Command::new(exe);
-        command.arg("cargo");
+        // soldr#4637: a self-spawn carrying no sanctioned edge is rejected by
+        // the re-entrancy guard, so the probe failed and the nextest adapter
+        // never gated. The one-hop self-spawn edge is consumed by the child.
+        command
+            .arg("cargo")
+            .env_key(EnvKey::SoldrInternalSelfSpawnEdge, "1");
         command
     } else {
         std::process::Command::new(program)
@@ -491,6 +504,13 @@ fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
         .current_dir(cwd)
         .env_key(crate::core::EnvKey::SoldrVerdicts, "off")
         .stdin(std::process::Stdio::null());
+    Ok(command)
+}
+
+/// Run an identity probe. A probe starting with `cargo` goes through this
+/// soldr's own front door so it resolves the same tool the check will.
+fn run_probe(probe_line: &str, cwd: &Path) -> Result<String, String> {
+    let mut command = probe_command(probe_line, cwd)?;
     let output = probe(&mut command, "verdict identity probe")?;
     if !output.status.success() {
         return Err(format!("identity probe `{probe_line}` failed"));
