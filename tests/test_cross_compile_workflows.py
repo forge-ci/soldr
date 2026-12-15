@@ -887,8 +887,12 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     assert 'CARGO_BUILD_JOBS: "1"' in cross_job
     assert 'SOLDR_JOBS: "1"' in cross_job
     assert "Enlarge swap (OOM headroom)" in cross_job
-    assert "CARGO_BUILD_JOBS: ${{ matrix.jobs }}" in wheel_job
-    assert "SOLDR_JOBS: ${{ matrix.jobs }}" in wheel_job
+    # soldr#5010: wheel-cross-verify relies on soldr-daemon's adaptive and
+    # exclusive amalgamation admission plus hosted swap headroom instead of
+    # serializing the whole job with CARGO_BUILD_JOBS=1 / SOLDR_JOBS=1.
+    assert "CARGO_BUILD_JOBS:" not in wheel_job
+    assert "SOLDR_JOBS:" not in wheel_job
+    assert "Enlarge swap (OOM headroom)" in wheel_job
     assert 'CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS: "4"' in cross_job
     # soldr#3047 / soldr#2996: cook is the only durable dependency cache in
     # this lane now -- Swatinem/rust-cache (and its shared-key) must not

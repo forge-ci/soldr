@@ -1177,6 +1177,16 @@ def release(
     print(f"forge_env: finished {slot} (root={cache_root})")
 
 
+_JIT_SUFFIX_RE = re.compile(r"-jit-[0-9a-f]+$", re.IGNORECASE)
+
+
+def _stable_slot_name(env: Mapping[str, str]) -> str:
+    """Return a stable runner slot identifier without ephemeral JIT suffixes (#5010)."""
+    raw = env.get("FORGE_SLOT_NAME", "").strip() or env.get("RUNNER_NAME", "").strip()
+    stable = _JIT_SUFFIX_RE.sub("", raw)
+    return re.sub(r"[^A-Za-z0-9._-]", "_", stable) or "local"
+
+
 def scope_version(env: Mapping[str, str], workspace: Path) -> None:
     """Point ``SOLDR_CACHE_DIR`` at a per-soldr-version+runner-slot subroot (#4649)."""
     if not env.get("SOLDR_CACHE_DIR"):
@@ -1189,7 +1199,10 @@ def scope_version(env: Mapping[str, str], workspace: Path) -> None:
     if root.name.startswith("soldr-v"):
         print(f"forge_env: already version-scoped at {root}")
         return
-    slot = re.sub(r"[^A-Za-z0-9._-]", "_", env.get("RUNNER_NAME", "")) or "local"
+    # soldr#5010: key by the physical slot name (prefer FORGE_SLOT_NAME and
+    # strip ephemeral `-jit-<hex>` suffixes) so concurrent slots stay isolated
+    # while consecutive runs on the same slot reuse syslibs and cache keys.
+    slot = _stable_slot_name(env)
     scoped = root / f"soldr-v{version}-{slot}"
     scoped.mkdir(parents=True, exist_ok=True)
     entries = [EnvEntry("SOLDR_CACHE_DIR", str(scoped))]
