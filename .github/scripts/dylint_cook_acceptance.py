@@ -182,7 +182,7 @@ class CookRow:
     misses: object
 
 
-def main() -> int:  # noqa: C901
+def _acceptance() -> int:  # noqa: C901
     common_result = run_captured(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
         cwd=ROOT,
@@ -310,6 +310,21 @@ def main() -> int:  # noqa: C901
                     f"{row.hits} | {row.misses} |\n"
                 )
     return 0
+
+
+def main() -> int:
+    """Run the acceptance, then remove its perf_local harness (soldr#4995).
+
+    The job Docker daemon outlives the job and the idle runner keeps its volumes
+    mounted, so nothing else would reclaim them.
+    """
+    try:
+        return _acceptance()
+    finally:
+        subprocess.run(
+            [sys.executable, str(ROOT / "ci" / "perf_local.py"), "--job-end"],
+            check=False,
+        )
 
 
 if __name__ == "__main__":

@@ -85,9 +85,13 @@ usage: python ci/perf_local.py cargo <args...>
        python ci/perf_local.py --stop
        python ci/perf_local.py --reset-runner
        python ci/perf_local.py --wipe
+       python ci/perf_local.py --job-end
 
 Every argument after `cargo` is forwarded verbatim to Cargo in the recycled
 runner. --stop and --reset-runner preserve named volumes; --wipe removes them.
+--job-end is --wipe plus the buildx builder and the cook image: a CI job runs it
+when it finishes so nothing outlives the job on a shared Docker daemon
+(soldr#4995).
 
 The runner and its volumes are per-checkout-root, so sibling checkouts
 (soldr, soldr2, soldr3) never share or evict each other's. --status prints
@@ -406,8 +410,10 @@ def main(argv: list[str]) -> int:  # noqa: C901
         return 0
     if argv[0] == "--status":
         return status(runner)
-    if argv[0] in ("--stop", "--reset-runner", "--wipe"):
+    if argv[0] in ("--stop", "--reset-runner", "--wipe", "--job-end"):
         with runner_lock(source_root):
+            if argv[0] == "--job-end":
+                return job_end(runner)
             if argv[0] == "--stop":
                 return stop_runner(runner)
             if argv[0] == "--reset-runner":
@@ -878,6 +884,22 @@ def wipe(runner: Runner) -> int:
         check=False,
     )
     return out.returncode
+
+
+def job_end(runner: Runner) -> int:
+    """Remove everything this job left on the Docker daemon (soldr#4995).
+
+    A CI host's job daemon outlives the job, and the idle runner keeps its own
+    volumes mounted, so no janitor reclaims them. Every step is best effort so a
+    missing builder or an image another run still uses cannot strand the rest.
+    """
+    result = wipe(runner)
+    subprocess.run(
+        ["docker", "buildx", "rm", "--force", BUILDER_NAME],
+        check=False,
+    )
+    subprocess.run(["docker", "image", "rm", "--force", IMAGE], check=False)
+    return result
 
 
 def status(runner: Runner) -> int:

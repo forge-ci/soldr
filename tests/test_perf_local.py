@@ -650,3 +650,53 @@ def test_the_source_route_never_runs_the_image_nextest_relinks() -> None:
         assert "/target/gate-source/soldr" in text, text
     snapshot = [s for s in plan.setup if s.argv[:2] == ["sh", "-c"]]
     assert len(snapshot) == 1 and plan.setup.index(snapshot[0]) == 1
+
+
+def test_job_end_removes_runner_volumes_builder_and_image(monkeypatch) -> None:
+    """soldr#4995: a CI job must not leave its harness on the job daemon."""
+    runner = perf_local.runner_for(Path("/work/soldr"))
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
+    monkeypatch.setattr(perf_local, "docker_output", lambda _args: "present")
+
+    assert perf_local.job_end(runner) == 0
+
+    assert ["docker", "rm", "-f", runner.container] in calls
+    assert ["docker", "volume", "rm", "--force", *runner.volumes] in calls
+    assert ["docker", "buildx", "rm", "--force", perf_local.BUILDER_NAME] in calls
+    assert ["docker", "image", "rm", "--force", perf_local.IMAGE] in calls
+
+
+def test_job_end_keeps_going_when_a_step_fails(monkeypatch) -> None:
+    """A missing builder must not stop the image from being removed."""
+    runner = perf_local.runner_for(Path("/work/soldr"))
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 1 if "buildx" in argv else 0, "", "")
+
+    monkeypatch.setattr(perf_local.subprocess, "run", fake_run)
+    monkeypatch.setattr(perf_local, "docker_output", lambda _args: "present")
+
+    assert perf_local.job_end(runner) == 0
+    assert ["docker", "image", "rm", "--force", perf_local.IMAGE] in calls
+
+
+def test_usage_documents_job_end() -> None:
+    assert "--job-end" in perf_local.USAGE
+
+
+@pytest.mark.parametrize(
+    "script", ["dylint_cache_acceptance", "dylint_cook_acceptance"]
+)
+def test_ci_acceptance_scripts_tear_the_harness_down(script: str) -> None:
+    source = (
+        Path(__file__).parents[1] / ".github" / "scripts" / f"{script}.py"
+    ).read_text(encoding="utf-8")
+    assert '"--job-end"' in source
