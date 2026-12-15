@@ -23,6 +23,12 @@ use std::time::{Duration, Instant};
 
 use crate::core::SoldrError;
 
+pub(crate) use super::cook_sibling_seed_build_dir::{
+    auto_seed_for_workspace, maybe_auto_seed_from_sibling, sibling_seed_enabled,
+};
+
+use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
+
 /// Options for seeding a destination worktree target dir from a sibling.
 #[derive(Debug, Clone)]
 pub struct SiblingSeedOptions {
@@ -126,7 +132,9 @@ where
         &opts.profile,
     );
     let src_deps = src_profile.join("deps");
-    if !src_deps.is_dir() {
+    let has_legacy_deps = src_deps.is_dir();
+    let has_new_build_dir = has_build_dir_new_layout(&src_profile);
+    if !has_legacy_deps && !has_new_build_dir {
         return Ok(SiblingSeedReport {
             elapsed_ms: started.elapsed().as_millis() as u64,
             ..SiblingSeedReport::default()
@@ -137,13 +145,18 @@ where
     let sibling_target_norm = normalize_path(&opts.sibling_target);
     let dest_cargo_home_norm = normalize_path(&opts.dest_cargo_home);
 
-    let dep_files = collect_dep_info_files(&src_deps)?;
-    let detected_cargo_homes = collect_detected_cargo_homes(&dep_files)?;
-    verify_cargo_home_identity(
-        opts.sibling_cargo_home.as_deref(),
-        &detected_cargo_homes,
-        &dest_cargo_home_norm,
-    )?;
+    let dep_files = if has_legacy_deps {
+        let files = collect_dep_info_files(&src_deps)?;
+        let detected_cargo_homes = collect_detected_cargo_homes(&files)?;
+        verify_cargo_home_identity(
+            opts.sibling_cargo_home.as_deref(),
+            &detected_cargo_homes,
+            &dest_cargo_home_norm,
+        )?;
+        files
+    } else {
+        Vec::new()
+    };
 
     fs::create_dir_all(&dst_profile)?;
     cleanup_stale_staging_dirs(&dst_profile);
@@ -195,6 +208,20 @@ where
         report.units_seeded += 1;
     }
 
+    if has_new_build_dir {
+        seed_build_dir_new_layout(
+            opts,
+            &src_profile,
+            &dst_profile,
+            &sibling_ws_norm,
+            &sibling_target_norm,
+            &dest_cargo_home_norm,
+            &reflink_supported,
+            &mut report,
+            &mut before_unit_commit,
+        )?;
+    }
+
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(report)
 }
@@ -241,7 +268,7 @@ fn resolve_sibling_paths(from_sibling: &Path) -> Result<(PathBuf, PathBuf), Sold
     }
 }
 
-fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
+pub(super) fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
     if let Some(raw) = crate::core::toolchain_homes::ToolchainEnv::from_process()
         .cargo_home
         .filter(|v| !v.is_empty())
@@ -256,14 +283,18 @@ fn resolve_active_cargo_home() -> Result<PathBuf, SoldrError> {
         .ok_or_else(|| SoldrError::Other("cannot resolve CARGO_HOME (HOME unset)".into()))
 }
 
-fn resolve_profile_dir(target_root: &Path, triple: Option<&str>, profile: &str) -> PathBuf {
+pub(super) fn resolve_profile_dir(
+    target_root: &Path,
+    triple: Option<&str>,
+    profile: &str,
+) -> PathBuf {
     match triple {
         Some(t) if !t.is_empty() => target_root.join(t).join(profile),
         _ => target_root.join(profile),
     }
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub(super) fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -280,7 +311,7 @@ fn collect_dep_info_files(deps_dir: &Path) -> Result<Vec<PathBuf>, SoldrError> {
     Ok(files)
 }
 
-fn parse_dep_info_sources(dep_info_path: &Path) -> Result<Vec<PathBuf>, SoldrError> {
+pub(super) fn parse_dep_info_sources(dep_info_path: &Path) -> Result<Vec<PathBuf>, SoldrError> {
     let content = fs::read_to_string(dep_info_path)?;
     let mut sources = Vec::new();
     for line in content.lines() {
@@ -357,7 +388,9 @@ fn infer_cargo_home_from_source(path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn collect_detected_cargo_homes(dep_files: &[PathBuf]) -> Result<BTreeSet<PathBuf>, SoldrError> {
+pub(super) fn collect_detected_cargo_homes(
+    dep_files: &[PathBuf],
+) -> Result<BTreeSet<PathBuf>, SoldrError> {
     let mut homes = BTreeSet::new();
     for dep in dep_files {
         for src in parse_dep_info_sources(dep)? {
@@ -369,7 +402,7 @@ fn collect_detected_cargo_homes(dep_files: &[PathBuf]) -> Result<BTreeSet<PathBu
     Ok(homes)
 }
 
-fn verify_cargo_home_identity(
+pub(super) fn verify_cargo_home_identity(
     explicit_sibling_home: Option<&Path>,
     detected_homes: &BTreeSet<PathBuf>,
     dest_cargo_home_norm: &Path,
@@ -396,7 +429,7 @@ fn verify_cargo_home_identity(
     Ok(())
 }
 
-fn all_sources_are_registry_or_git(
+pub(super) fn all_sources_are_registry_or_git(
     sources: &[PathBuf],
     dest_cargo_home_norm: &Path,
     sibling_target_norm: &Path,
@@ -513,14 +546,18 @@ fn unit_contains_sibling_workspace_path(
     Ok(false)
 }
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+pub(super) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn contains_non_target_workspace_bytes(haystack: &[u8], ws: &[u8], target: &[u8]) -> bool {
+pub(super) fn contains_non_target_workspace_bytes(
+    haystack: &[u8],
+    ws: &[u8],
+    target: &[u8],
+) -> bool {
     if ws.is_empty() || ws.len() > haystack.len() {
         return false;
     }
@@ -650,7 +687,7 @@ where
     Ok(())
 }
 
-fn stage_single_file(
+pub(super) fn stage_single_file(
     src: &Path,
     dst: &Path,
     rewrite_target_prefix: bool,
@@ -711,7 +748,7 @@ fn stage_single_file(
     Ok(())
 }
 
-fn walk_regular_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn walk_regular_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {

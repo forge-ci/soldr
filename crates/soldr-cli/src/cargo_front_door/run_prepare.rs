@@ -84,7 +84,8 @@ async fn prepare_child_cargo(
     // want to start a fetch we'll just drop. `cache_enabled` here is
     // the same flag the original synchronous `CargoCachePlan::prepare`
     // gated on; passing `false` produces a no-op `Disabled` prefetch.
-    let cache_plan_prefetch = cache_plan::CargoCachePlanPrefetch::start(cache_enabled, &paths, &normalized.args);
+    let cache_plan_prefetch =
+        cache_plan::CargoCachePlanPrefetch::start(cache_enabled, &paths, &normalized.args);
 
     // If the user invoked a known ecosystem subcommand (e.g. `cargo nextest`),
     // fetch the corresponding `cargo-<sub>` binary and prepend its directory to
@@ -132,7 +133,6 @@ async fn prepare_child_cargo(
     // hooks (cook hydrate, disk watchdog, target-registry memo) still
     // gate on `build_like_cargo` because those have nothing to do with
     // rustc wrapping — they care about whether `target/` will be touched.
-    let cache_enabled_for_cargo = cache_enabled;
     run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile);
     let child_path = apply_child_path_and_target(
         &mut command,
@@ -145,7 +145,7 @@ async fn prepare_child_cargo(
             existing_path,
             dylint_active: dylint.plan.is_some(),
             dylint_requested: dylint.requested,
-            cache_enabled_for_cargo,
+            cache_enabled_for_cargo: cache_enabled,
             build_like_cargo,
         },
     )
@@ -153,7 +153,7 @@ async fn prepare_child_cargo(
     let cache_plan = finalize_child_cache_plan(
         &mut command,
         cache_plan_prefetch,
-        cache_enabled_for_cargo,
+        cache_enabled,
         child_path.native_cache_target.as_deref(),
         dylint.plan.is_some(),
         &paths,
@@ -176,7 +176,6 @@ async fn prepare_child_cargo(
         profile,
     )?;
 
-    // Capture build diagnostics and non-TTY #422/`-Zthreads` output (also TTY under `-Zthreads`).
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
@@ -190,7 +189,7 @@ async fn prepare_child_cargo(
         command,
         cache_plan,
         build_like_cargo,
-        cache_enabled_for_cargo,
+        cache_enabled_for_cargo: cache_enabled,
         dylint_entrypoint: dylint.entrypoint,
         dylint_plan: dylint.plan,
         cargo_job_budget,
@@ -212,7 +211,10 @@ fn prepared_library_toolchain_covers_manifest(
 ) -> bool {
     if explicit_toolchain.is_some()
         || first_cargo_subcommand(args) != Some("build")
-        || crate::core::EnvKey::DylintBuildingLibraries.var().as_deref() != Ok("1")
+        || crate::core::EnvKey::DylintBuildingLibraries
+            .var()
+            .as_deref()
+            != Ok("1")
         || !crate::dylint_toolchain::prepared_scope_is_inherited()
     {
         return false;
@@ -476,7 +478,12 @@ fn build_child_cargo_command(
     if spec.dylint_plan.is_some() {
         if let Ok(paths) = SoldrPaths::new() {
             let caller_home = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home;
-            crate::dylint_library_cache::apply_homes(&mut command, spec.cargo, &paths, caller_home.as_deref());
+            crate::dylint_library_cache::apply_homes(
+                &mut command,
+                spec.cargo,
+                &paths,
+                caller_home.as_deref(),
+            );
         }
     }
 
@@ -532,7 +539,10 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     // `component_install::maybe_install_component_for_subcommand`.
     if let Some(toolchain) = spec.explicit_toolchain {
         command.env_key(crate::core::EnvKey::RustupToolchain, toolchain);
-    } else if crate::core::toolchain_homes::ToolchainEnv::from_process().rustup_toolchain.is_none() {
+    } else if crate::core::toolchain_homes::ToolchainEnv::from_process()
+        .rustup_toolchain
+        .is_none()
+    {
         crate::toolchain_dir_name::export_manifest_channel(command);
     }
     if let Some(plan) = spec.dylint_plan {
@@ -544,8 +554,8 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
     if spec.dylint_dependency_cook {
         command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
         crate::core::env::remove_inherited_where(command, |name, _| {
-            name.to_string_lossy().starts_with("DYLINT_") ||
-                crate::core::EnvKey::ZccacheDylintCacheInputHash.matches(name)
+            name.to_string_lossy().starts_with("DYLINT_")
+                || crate::core::EnvKey::ZccacheDylintCacheInputHash.matches(name)
         });
     }
 }
@@ -578,6 +588,11 @@ fn run_pre_path_hooks(
     // plus `rustc -V`, `git config --get remote.origin.url` and
     // `git branch --show-current` subprocesses, plus a daemon CookLookup.
     profile.mark("cook_hydrate");
+
+    if build_like_cargo {
+        cook_sibling_seed::maybe_auto_seed_from_sibling(args);
+    }
+    profile.mark("cook_sibling_seed");
 
     if build_like_cargo {
         // Cargo front door only: keep startup/low-disk warnings off unrelated
@@ -653,7 +668,8 @@ async fn apply_child_path_and_target(
     )?);
     path_dirs.push(spec.cargo_bin_dir);
     path_dirs.extend(spec.extra_bin_dirs);
-    command.env_key(crate::core::EnvKey::Path,
+    command.env_key(
+        crate::core::EnvKey::Path,
         disk::prepend_paths(&path_dirs, spec.existing_path.as_deref())?,
     );
     let rustfmt_shim_guard =
@@ -711,8 +727,14 @@ async fn apply_child_path_and_target(
     let targets: Vec<_> = subcommand::cargo_args_targets(args).collect();
     if targets.len() > 1 {
         for triple in targets {
-            target::apply_linker_override(command, args, Some(triple), spec.paths, spec.dylint_active)
-                .await?;
+            target::apply_linker_override(
+                command,
+                args,
+                Some(triple),
+                spec.paths,
+                spec.dylint_active,
+            )
+            .await?;
         }
     } else {
         target::apply_linker_override(
@@ -776,7 +798,10 @@ async fn finalize_child_cache_plan(
     if cache_plan.uses_managed_zccache()
         && env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
     {
-        let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
         crate::dylint_library_cache::apply_target_remap(command, &args);
     }
     Ok(cache_plan)
@@ -808,7 +833,8 @@ fn run_pre_spawn_checks(
     // a cache setting.
     let capture_cargo_artifacts = build_like_cargo
         && !cargo_args_have_message_format(args)
-        && crate::core::EnvKey::SoldrEmbedPackedDwarf.get_os()
+        && crate::core::EnvKey::SoldrEmbedPackedDwarf
+            .get_os()
             .map(|value| crate::core::flag_value(&value.to_string_lossy()))
             .unwrap_or(false);
     if capture_cargo_artifacts {

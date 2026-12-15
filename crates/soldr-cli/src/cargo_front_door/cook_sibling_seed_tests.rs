@@ -336,3 +336,352 @@ fn discover_sibling_worktrees_finds_added_git_worktree() {
         "expected main worktree {canon_main:?} in {siblings:?}"
     );
 }
+
+fn populate_build_dir_new_layout_fixture(
+    build_root: &Path,
+    reg_src: &Path,
+    first_party_src: &Path,
+    sibling_ws: &Path,
+) -> PathBuf {
+    let run_out = build_root.join("serde/run111/out/private.rs");
+    let run_root_output = build_root.join("serde/run111/run/root-output");
+    let run_stdout = build_root.join("serde/run111/run/stdout");
+    write_with_mtime(
+        &run_out,
+        b"pub const X: u32 = 1;\n",
+        1_700_000_110,
+        123_456_789,
+    );
+    write_with_mtime(
+        &run_root_output,
+        format!("{}\n", build_root.join("serde/run111/out").display()).as_bytes(),
+        1_700_000_110,
+        0,
+    );
+    write_with_mtime(
+        &run_stdout,
+        format!(
+            "cargo:rustc-link-search=native={}\n",
+            build_root.join("serde/run111/out").display()
+        )
+        .as_bytes(),
+        1_700_000_110,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("serde/run111/fingerprint/run-build-script"),
+        b"ok",
+        1_700_000_110,
+        0,
+    );
+
+    let serde_rmeta = build_root.join("serde/lib222/out/libserde-lib222.rmeta");
+    let serde_d = build_root.join("serde/lib222/out/serde-lib222.d");
+    write_with_mtime(
+        &serde_rmeta,
+        b"RMETA_SERDE_NEW_LAYOUT",
+        1_700_000_120,
+        987_654_321,
+    );
+    write_with_mtime(
+        &serde_d,
+        format!(
+            "{}: {} {}\n",
+            serde_rmeta.display(),
+            reg_src.display(),
+            run_out.display()
+        )
+        .as_bytes(),
+        1_700_000_120,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("serde/lib222/fingerprint/lib-serde"),
+        b"{}",
+        1_700_000_120,
+        0,
+    );
+    populate_rejected_build_dir_units(build_root, reg_src, first_party_src, sibling_ws);
+    serde_rmeta
+}
+
+fn populate_rejected_build_dir_units(
+    build_root: &Path,
+    reg_src: &Path,
+    first_party_src: &Path,
+    sibling_ws: &Path,
+) {
+    let app_rmeta = build_root.join("my_app/app333/out/libmy_app-app333.rmeta");
+    let app_d = build_root.join("my_app/app333/out/my_app-app333.d");
+    write_with_mtime(&app_rmeta, b"RMETA_FIRST_PARTY", 1_700_000_130, 0);
+    write_with_mtime(
+        &app_d,
+        format!("{}: {}\n", app_rmeta.display(), first_party_src.display()).as_bytes(),
+        1_700_000_130,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("my_app/app333/fingerprint/lib-my_app"),
+        b"{}",
+        1_700_000_130,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("my_app/run333/run/root-output"),
+        format!("{}\n", build_root.join("my_app/run333/out").display()).as_bytes(),
+        1_700_000_130,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("my_app/run333/fingerprint/run-build-script"),
+        b"ok",
+        1_700_000_130,
+        0,
+    );
+
+    let poison_rmeta = build_root.join("poison/bad444/out/libpoison-bad444.rmeta");
+    let poison_d = build_root.join("poison/bad444/out/poison-bad444.d");
+    write_with_mtime(
+        &poison_rmeta,
+        format!("LEAK={}", sibling_ws.display()).as_bytes(),
+        1_700_000_140,
+        0,
+    );
+    write_with_mtime(
+        &poison_d,
+        format!("{}: {}\n", poison_rmeta.display(), reg_src.display()).as_bytes(),
+        1_700_000_140,
+        0,
+    );
+    write_with_mtime(
+        &build_root.join("poison/bad444/fingerprint/lib-poison"),
+        b"{}",
+        1_700_000_140,
+        0,
+    );
+}
+
+#[test]
+fn build_dir_new_layout_seeds_registry_and_build_script_units_skips_first_party_and_leaks() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let cargo_home = tmp.path().join("cargo_home");
+    let reg_src = cargo_home.join("registry/src/index.crates.io-abc/serde-1.0.230/src/lib.rs");
+    write_with_mtime(&reg_src, b"pub fn serde() {}\n", 1_700_000_001, 0);
+
+    let sibling_ws = tmp.path().join("wt-sibling");
+    let sibling_target = sibling_ws.join("target");
+    let first_party_src = sibling_ws.join("crates/my_app/src/lib.rs");
+    write_with_mtime(&first_party_src, b"pub fn app() {}\n", 1_700_000_002, 0);
+
+    let build_root = sibling_target.join("debug/build");
+    let serde_rmeta =
+        populate_build_dir_new_layout_fixture(&build_root, &reg_src, &first_party_src, &sibling_ws);
+
+    let dest_target = tmp.path().join("wt-dest/target");
+    let report = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
+        sibling_workspace: sibling_ws.clone(),
+        sibling_target: sibling_target.clone(),
+        dest_target: dest_target.clone(),
+        target_triple: None,
+        profile: "debug".into(),
+        dest_cargo_home: cargo_home.clone(),
+        sibling_cargo_home: None,
+    })
+    .expect("build-dir-new-layout seed should succeed");
+
+    assert_eq!(report.units_seeded, 2); // serde/run111 + serde/lib222
+    assert_eq!(report.units_skipped_first_party, 2); // my_app/app333 + my_app/run333
+    assert_eq!(report.units_skipped_path_leak, 1); // poison/bad444
+
+    let dst_build = dest_target.join("debug/build");
+    assert!(dst_build
+        .join("serde/lib222/out/libserde-lib222.rmeta")
+        .is_file());
+    assert!(dst_build
+        .join("serde/lib222/fingerprint/lib-serde")
+        .is_file());
+    assert!(dst_build.join("serde/run111/out/private.rs").is_file());
+    assert!(dst_build
+        .join("serde/run111/fingerprint/run-build-script")
+        .is_file());
+    assert!(!dst_build.join("my_app").exists());
+    assert!(!dst_build.join("poison").exists());
+
+    // Verify target path rewriting in .d, run/root-output, and run/stdout
+    let dst_root_out = fs::read_to_string(dst_build.join("serde/run111/run/root-output")).unwrap();
+    assert!(dst_root_out.contains(&dest_target.to_string_lossy().to_string()));
+    assert!(!dst_root_out.contains(&sibling_target.to_string_lossy().to_string()));
+
+    let dst_stdout = fs::read_to_string(dst_build.join("serde/run111/run/stdout")).unwrap();
+    assert!(dst_stdout.contains(&dest_target.to_string_lossy().to_string()));
+    assert!(!dst_stdout.contains(&sibling_target.to_string_lossy().to_string()));
+
+    let dst_d = fs::read_to_string(dst_build.join("serde/lib222/out/serde-lib222.d")).unwrap();
+    assert!(dst_d.contains(&dest_target.to_string_lossy().to_string()));
+    assert!(!dst_d.contains(&sibling_target.to_string_lossy().to_string()));
+
+    // Verify mtime preserved
+    let src_mt = fs::metadata(&serde_rmeta).unwrap().modified().unwrap();
+    let dst_mt = fs::metadata(dst_build.join("serde/lib222/out/libserde-lib222.rmeta"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(src_mt, dst_mt);
+}
+
+#[test]
+fn build_dir_new_layout_refuses_cargo_home_mismatch() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let sib_home = tmp.path().join("cargo_home_a");
+    let dst_home = tmp.path().join("cargo_home_b");
+    let reg_src = sib_home.join("registry/src/index.crates.io-abc/serde-1.0.230/src/lib.rs");
+    write_with_mtime(&reg_src, b"pub fn serde() {}\n", 1_700_000_001, 0);
+
+    let sibling_ws = tmp.path().join("wt-sib");
+    let sibling_target = sibling_ws.join("target");
+    let rmeta = sibling_target.join("debug/build/serde/aaa111/out/libserde-aaa111.rmeta");
+    let d_file = sibling_target.join("debug/build/serde/aaa111/out/serde-aaa111.d");
+    write_with_mtime(&rmeta, b"RMETA", 1_700_000_010, 0);
+    write_with_mtime(
+        &d_file,
+        format!("{}: {}\n", rmeta.display(), reg_src.display()).as_bytes(),
+        1_700_000_010,
+        0,
+    );
+    write_with_mtime(
+        &sibling_target.join("debug/build/serde/aaa111/fingerprint/lib-serde"),
+        b"{}",
+        1_700_000_010,
+        0,
+    );
+
+    let err = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
+        sibling_workspace: sibling_ws,
+        sibling_target,
+        dest_target: tmp.path().join("wt-dst/target"),
+        target_triple: None,
+        profile: "debug".into(),
+        dest_cargo_home: dst_home,
+        sibling_cargo_home: None,
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("CARGO_HOME mismatch"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn build_dir_new_layout_interrupted_seed_commits_fingerprint_last() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let cargo_home = tmp.path().join("cargo_home");
+    let reg_src = cargo_home.join("registry/src/index.crates.io-abc/serde-1.0.230/src/lib.rs");
+    write_with_mtime(&reg_src, b"pub fn serde() {}\n", 1_700_000_001, 0);
+
+    let sibling_ws = tmp.path().join("wt-sib");
+    let sibling_target = sibling_ws.join("target");
+    let rmeta = sibling_target.join("debug/build/serde/aaa111/out/libserde-aaa111.rmeta");
+    let d_file = sibling_target.join("debug/build/serde/aaa111/out/serde-aaa111.d");
+    write_with_mtime(&rmeta, b"RMETA", 1_700_000_010, 0);
+    write_with_mtime(
+        &d_file,
+        format!("{}: {}\n", rmeta.display(), reg_src.display()).as_bytes(),
+        1_700_000_010,
+        0,
+    );
+    write_with_mtime(
+        &sibling_target.join("debug/build/serde/aaa111/fingerprint/lib-serde"),
+        b"{}",
+        1_700_000_010,
+        0,
+    );
+
+    let dest_target = tmp.path().join("wt-dst/target");
+    let opts = SiblingSeedOptions {
+        sibling_workspace: sibling_ws,
+        sibling_target,
+        dest_target: dest_target.clone(),
+        target_triple: None,
+        profile: "debug".into(),
+        dest_cargo_home: cargo_home,
+        sibling_cargo_home: None,
+    };
+    let err = seed_with_unit_hook(&opts, |unit_id| {
+        Err(SoldrError::Other(format!("injected failure on {unit_id}")))
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("injected failure on serde/aaa111"));
+    assert!(
+        !dest_target
+            .join("debug/build/serde/aaa111/fingerprint")
+            .exists(),
+        "interrupted seed must never commit fingerprint/"
+    );
+
+    let resumed = seed_registry_and_git_units_from_sibling(&opts).expect("resume seed");
+    assert_eq!(resumed.units_seeded, 1);
+    assert!(dest_target
+        .join("debug/build/serde/aaa111/fingerprint/lib-serde")
+        .is_file());
+}
+
+#[test]
+fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let main_wt = tmp.path().join("repo-main");
+    let fresh_wt = tmp.path().join("repo-fresh");
+    fs::create_dir_all(&main_wt).unwrap();
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(cwd).args(args);
+        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&main_wt, &["init", "-b", "main"]);
+    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
+    run_git(&main_wt, &["config", "user.name", "Test"]);
+    fs::write(
+        main_wt.join("Cargo.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap();
+    run_git(&main_wt, &["add", "Cargo.toml"]);
+    run_git(&main_wt, &["commit", "-m", "init"]);
+    run_git(
+        &main_wt,
+        &["worktree", "add", "-b", "fresh", fresh_wt.to_str().unwrap()],
+    );
+
+    let active_cargo_home = resolve_active_cargo_home().unwrap();
+    let reg_src =
+        active_cargo_home.join("registry/src/index.crates.io-test5027/fake-0.1.0/src/lib.rs");
+    let sib_target = main_wt.join("target");
+    let rmeta = sib_target.join("debug/build/fake/abc123/out/libfake-abc123.rmeta");
+    let d_file = sib_target.join("debug/build/fake/abc123/out/fake-abc123.d");
+    write_with_mtime(&rmeta, b"RMETA_AUTO_SEED", 1_700_000_200, 0);
+    write_with_mtime(
+        &d_file,
+        format!("{}: {}\n", rmeta.display(), reg_src.display()).as_bytes(),
+        1_700_000_200,
+        0,
+    );
+    write_with_mtime(
+        &sib_target.join("debug/build/fake/abc123/fingerprint/lib-fake"),
+        b"{}",
+        1_700_000_200,
+        0,
+    );
+
+    // Fresh worktree lint target dir (fallback to sibling's `target/`): seeds 1 unit
+    let fresh_lint_target = fresh_wt.join("target/lint-targets/clippy-host");
+    let first = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug")
+        .expect("fresh worktree should auto-seed");
+    assert_eq!(first.units_seeded, 1);
+    assert!(fresh_lint_target
+        .join("debug/build/fake/abc123/out/libfake-abc123.rmeta")
+        .is_file());
+
+    // Second call on now-warm target dir skips immediately (returns None)
+    let second = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug");
+    assert!(second.is_none(), "warm target dir must skip auto-seed");
+}
