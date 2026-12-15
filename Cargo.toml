@@ -110,6 +110,10 @@ url = "2"
 # (issue #349). `bundled` compiles SQLite ourselves so neither the
 # managed wheel nor the cargo-install path needs a system libsqlite3.
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
+# Daemon-private LSM-tree KV store (same exact pin as vendored zccache) used
+# for high-churn daemon-private state such as `unit-memory-kv/` so it never
+# contends with SQLite WAL/exclusive locks.
+fjall = { git = "https://github.com/zackees/fjall.git", rev = "a7e2237b65495a7cacfb0a1638cdce39abae6a49", default-features = false, features = ["lz4"] }
 
 [patch.crates-io]
 # kernal-api snapshot with soldr-specific facade features (crypto, encoding,

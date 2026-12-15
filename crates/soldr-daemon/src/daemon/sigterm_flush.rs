@@ -95,9 +95,8 @@ pub async fn flush_dirty_buffers_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache_lib::state_store::DaemonExclusiveGuard;
     use crate::daemon::db::{list_events_for_session, Event, EventKind};
-    use crate::daemon::unit_memory_history::lookup_in;
+    use crate::daemon::unit_memory_history::UnitMemoryKv;
 
     #[test]
     fn fast_flush_persists_buffered_events_and_unit_memory_within_250ms() {
@@ -107,11 +106,11 @@ mod tests {
             .expect("rt");
         rt.block_on(async {
             let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-            let db_path = dir.path().join("state.sqlite3");
-            let _exclusive = DaemonExclusiveGuard::acquire(&db_path).expect("acquire exclusive db");
+            let events_path = dir.path().join("events.sqlite3");
+            let unit_kv_dir = dir.path().join("unit-memory-kv");
 
-            let batcher = EventBatcher::start(db_path.clone());
-            let unit_history = UnitMemoryHistory::start(db_path.clone());
+            let batcher = EventBatcher::start(events_path.clone());
+            let unit_history = UnitMemoryHistory::start(unit_kv_dir.clone());
             unit_history.ready().await.expect("unit history ready");
 
             // Buffer events + unit memory rows without calling explicit flush.
@@ -154,20 +153,24 @@ mod tests {
                 SIGTERM_FAST_FLUSH_BUDGET
             );
 
-            // Drop exclusive guard to simulate process exit, then verify on-disk survival.
+            // Shut down cleanly to simulate process exit releasing locks, then verify on-disk survival.
+            unit_history
+                .shutdown()
+                .await
+                .expect("shutdown unit history");
             drop(batcher);
             drop(unit_history);
-            drop(_exclusive);
 
-            let events = list_events_for_session(&db_path, 77).expect("read persisted events");
+            let events = list_events_for_session(&events_path, 77).expect("read persisted events");
             assert_eq!(
                 events.len(),
                 32,
                 "all 32 buffered events must survive SIGTERM"
             );
 
-            let reopened = crate::cache_lib::state_store::open_state_db(&db_path).expect("reopen");
-            let unit = lookup_in(&reopened, "heavy_crate/abc")
+            let reopened = UnitMemoryKv::open(&unit_kv_dir).expect("reopen unit-memory-kv");
+            let unit = reopened
+                .lookup("heavy_crate/abc")
                 .expect("lookup")
                 .expect("unit memory row must survive SIGTERM");
             assert_eq!(unit.tree_peak_rss_bytes, 128 * 1024 * 1024);

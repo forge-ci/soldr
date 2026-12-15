@@ -545,6 +545,9 @@ fn best_effort_canonicalize(normalized: &Path) -> PathBuf {
 
 fn looks_like_soldr_root(dir: &Path) -> bool {
     if dir.join("state.sqlite3").is_file()
+        || dir.join("builds.sqlite3").is_file()
+        || dir.join("events.sqlite3").is_file()
+        || dir.join("targets.sqlite3").is_file()
         || dir.join("config.toml").is_file()
         || dir.join("root-owner.lock").is_file()
         || dir.join("build-leases").is_dir()
@@ -958,26 +961,18 @@ pub enum SoldrConfigLoadError {
 }
 
 /// Resolve `$CARGO_HOME` if set and non-empty, otherwise `~/.cargo`.
-/// Returns `None` when neither resolves cleanly.
 pub fn resolve_cargo_home() -> Option<PathBuf> {
-    if let Some(path) = non_empty_env_path(
-        super::toolchain_homes::ToolchainEnv::from_process()
-            .cargo_home
-            .as_deref(),
-    ) {
+    let env = super::toolchain_homes::ToolchainEnv::from_process();
+    if let Some(path) = non_empty_env_path(env.cargo_home.as_deref()) {
         return Some(path);
     }
     home_dir().ok().map(|home| home.join(".cargo"))
 }
 
 /// Resolve `$RUSTUP_HOME` if set and non-empty, otherwise `~/.rustup`.
-/// Returns `None` when neither resolves cleanly.
 pub fn resolve_rustup_home() -> Option<PathBuf> {
-    if let Some(path) = non_empty_env_path(
-        super::toolchain_homes::ToolchainEnv::from_process()
-            .rustup_home
-            .as_deref(),
-    ) {
+    let env = super::toolchain_homes::ToolchainEnv::from_process();
+    if let Some(path) = non_empty_env_path(env.rustup_home.as_deref()) {
         return Some(path);
     }
     home_dir().ok().map(|home| home.join(".rustup"))

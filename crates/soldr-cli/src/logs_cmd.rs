@@ -207,7 +207,7 @@ pub(crate) fn collect_logs_list_output_for_paths(
     paths: &SoldrPaths,
     limit: u32,
 ) -> Result<LogsListOutput, SoldrError> {
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::builds_db_path(paths);
     let records = daemon_list_builds(paths, limit)?;
     Ok(LogsListOutput {
         schema_version: SCHEMA_VERSION,
@@ -223,7 +223,7 @@ pub(crate) fn collect_logs_show_output_for_paths(
     paths: &SoldrPaths,
     launch_id: &str,
 ) -> Result<LogsShowOutput, SoldrError> {
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::builds_db_path(paths);
     // The daemon owns these tables. Prefixes resolve through its list query;
     // the selected session's events come from its exact-session query.
     let (record, events) = daemon_logs_show_inputs(paths, launch_id)?;

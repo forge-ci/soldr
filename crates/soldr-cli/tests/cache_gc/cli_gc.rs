@@ -283,7 +283,7 @@ fn gc_purge_all_json_reports_error_log_path_and_keeps_failed_row() {
     );
 
     let registry = soldr_cli::cache_lib::target_registry::TargetRegistry::open(
-        &cache_root.join("state.sqlite3"),
+        &cache_root.join("targets.sqlite3"),
     )
     .expect("failed to open target registry");
     assert!(
@@ -725,6 +725,7 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
     // sandbox RUSTUP_HOME now that `gc list` reports rustup toolchains.
     let sandbox_cargo_home = unique_temp_dir("gc-list-prune-cargo-home");
     let sandbox_rustup_home = unique_temp_dir("gc-list-prune-rustup-home");
+    let sandbox_home = unique_temp_dir("gc-list-prune-home");
 
     let live_workspace = dev_root.join("live-project");
     let live_target = live_workspace.join("target");
@@ -735,7 +736,7 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
 
     {
         let registry = soldr_cli::cache_lib::target_registry::TargetRegistry::open(
-            &cache_root.join("state.sqlite3"),
+            &cache_root.join("targets.sqlite3"),
         )
         .expect("failed to open target registry");
         let now = soldr_cli::cache_lib::target_registry::current_unix_seconds()
@@ -757,6 +758,8 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .env_key(soldr_cli::core::EnvKey::CargoHome, &sandbox_cargo_home)
         .env_key(soldr_cli::core::EnvKey::RustupHome, &sandbox_rustup_home)
+        .env_key(soldr_cli::core::EnvKey::Home, &sandbox_home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &sandbox_home)
         .output()
         .expect("failed to run soldr gc list --json");
     assert!(
@@ -779,7 +782,7 @@ fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
     }
 
     let registry_after = soldr_cli::cache_lib::target_registry::TargetRegistry::open(
-        &cache_root.join("state.sqlite3"),
+        &cache_root.join("targets.sqlite3"),
     )
     .expect("failed to reopen registry");
     assert!(

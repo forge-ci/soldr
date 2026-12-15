@@ -13,9 +13,9 @@ use rusqlite::Connection;
 
 use crate::cache_lib::gc_policy::{
     DAEMON_BUILDS_FULL_AGE, DAEMON_BUILDS_MAX_ROWS, DAEMON_EVENTS_FULL_AGE, DAEMON_EVENTS_MAX_ROWS,
-    DAEMON_EVENTS_SIZE_CAP, UNIT_MEMORY_HISTORY_MAX_ROWS,
+    DAEMON_EVENTS_SIZE_CAP,
 };
-use crate::cache_lib::state_store::open_state_db;
+use crate::cache_lib::state_store::open_events_db;
 
 /// Number of freelist pages reclaimed per idle tick via
 /// `PRAGMA incremental_vacuum(N)`. At SQLite's default 4 KiB page size,
@@ -53,38 +53,19 @@ pub struct TableRetentionSpec {
 const DAY_SECS: u64 = 24 * 60 * 60;
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// Authoritative retention specification for every table in `state.sqlite3`.
-pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = &[
-    TableRetentionSpec {
-        table: "target_registry_targets",
-        kind: TableRetentionKind::BoundedByAgeAndBytes {
-            max_age_secs: 30 * DAY_SECS,
-            max_bytes: None,
-            max_rows: None,
-        },
-        enforcer: "gc::apply_purge_outcomes / maintenance::sweep_workspace_targets",
+/// Retention specs for `builds.sqlite3` (`daemon_builds`).
+pub const BUILDS_RETENTION_SPECS: &[TableRetentionSpec] = &[TableRetentionSpec {
+    table: "daemon_builds",
+    kind: TableRetentionKind::BoundedByAgeAndBytes {
+        max_age_secs: DAEMON_BUILDS_FULL_AGE.as_secs(),
+        max_bytes: None,
+        max_rows: Some(DAEMON_BUILDS_MAX_ROWS),
     },
-    TableRetentionSpec {
-        table: "cargo_debug_default_warning_repos",
-        kind: TableRetentionKind::BoundedByKeyCount { max_rows: 4_096 },
-        enforcer: "distinct local repository paths warned once per host",
-    },
-    TableRetentionSpec {
-        table: "meta",
-        kind: TableRetentionKind::SingletonMeta {
-            justification: "fixed set of state-store schema and migration bookkeeping keys",
-        },
-        enforcer: "singleton key allowlist",
-    },
-    TableRetentionSpec {
-        table: "daemon_builds",
-        kind: TableRetentionKind::BoundedByAgeAndBytes {
-            max_age_secs: DAEMON_BUILDS_FULL_AGE.as_secs(),
-            max_bytes: None,
-            max_rows: Some(DAEMON_BUILDS_MAX_ROWS),
-        },
-        enforcer: "daemon::db_prune::prune_builds_chunk_in",
-    },
+    enforcer: "daemon::db_prune::prune_builds_chunk_in",
+}];
+
+/// Retention specs for `events.sqlite3` (`daemon_events`, `daemon_meta`).
+pub const EVENTS_RETENTION_SPECS: &[TableRetentionSpec] = &[
     TableRetentionSpec {
         table: "daemon_events",
         kind: TableRetentionKind::BoundedByAgeAndBytes {
@@ -101,21 +82,18 @@ pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = &[
         },
         enforcer: "singleton key allowlist",
     },
+];
+
+/// Retention specs for `targets.sqlite3` (`target_registry_targets`, `target_inventory`, `private_soldr_roots`).
+pub const TARGETS_RETENTION_SPECS: &[TableRetentionSpec] = &[
     TableRetentionSpec {
-        table: "cook_index_v2",
+        table: "target_registry_targets",
         kind: TableRetentionKind::BoundedByAgeAndBytes {
             max_age_secs: 30 * DAY_SECS,
-            max_bytes: Some(10 * GIB),
+            max_bytes: None,
             max_rows: None,
         },
-        enforcer: "cache_lib::cook_gc::cook_evict_pass_with_absolute_age",
-    },
-    TableRetentionSpec {
-        table: "unit_memory_history",
-        kind: TableRetentionKind::BoundedByKeyCount {
-            max_rows: UNIT_MEMORY_HISTORY_MAX_ROWS,
-        },
-        enforcer: "daemon::unit_memory_history::prune_unit_memory_chunk_in",
+        enforcer: "gc::apply_purge_outcomes / maintenance::sweep_workspace_targets",
     },
     TableRetentionSpec {
         table: "target_inventory",
@@ -137,6 +115,36 @@ pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = &[
             "gc::stale_targets::reclaim_idle_private_roots / target_inventory::remove_private_root",
     },
 ];
+
+/// Retention specs for `cook.sqlite3` (`cook_index_v2`).
+pub const COOK_RETENTION_SPECS: &[TableRetentionSpec] = &[TableRetentionSpec {
+    table: "cook_index_v2",
+    kind: TableRetentionKind::BoundedByAgeAndBytes {
+        max_age_secs: 30 * DAY_SECS,
+        max_bytes: Some(10 * GIB),
+        max_rows: None,
+    },
+    enforcer: "cache_lib::cook_gc::cook_evict_pass_with_absolute_age",
+}];
+
+/// Retention specs for `state.sqlite3` (`cargo_debug_default_warning_repos`, `meta`).
+pub const CLI_STATE_RETENTION_SPECS: &[TableRetentionSpec] = &[
+    TableRetentionSpec {
+        table: "cargo_debug_default_warning_repos",
+        kind: TableRetentionKind::BoundedByKeyCount { max_rows: 4_096 },
+        enforcer: "distinct local repository paths warned once per host",
+    },
+    TableRetentionSpec {
+        table: "meta",
+        kind: TableRetentionKind::SingletonMeta {
+            justification: "fixed set of state-store schema and migration bookkeeping keys",
+        },
+        enforcer: "singleton key allowlist",
+    },
+];
+
+/// Authoritative retention specification for `state.sqlite3` (CLI state store).
+pub const TABLE_RETENTION_SPECS: &[TableRetentionSpec] = CLI_STATE_RETENTION_SPECS;
 
 /// Inspect `sqlite_master` on `conn` and verify that every non-internal SQLite
 /// table has a unique declared [`TableRetentionSpec`] and no spec is orphaned.
@@ -301,6 +309,6 @@ pub fn reclaim_state_db_pages(
     db_path: &Path,
     should_yield: &dyn Fn() -> bool,
 ) -> std::io::Result<PageReclaimReport> {
-    let handle = open_state_db(db_path)?;
+    let handle = open_events_db(db_path)?;
     reclaim_state_db_pages_in(&handle, should_yield).map_err(std::io::Error::other)
 }

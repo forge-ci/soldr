@@ -25,7 +25,7 @@ use rusqlite::Connection;
 use soldr_platform::sync::{Condvar, Mutex};
 
 use crate::cache_lib::state_store::{
-    ensure_schema_pub, remove_legacy_redb_sibling_pub, retry_on_busy_pub, sqlite_io_pub,
+    ensure_events_schema_pub, remove_legacy_redb_sibling_pub, retry_on_busy_pub, sqlite_io_pub,
     REQUIRED_BUSY_TIMEOUT,
 };
 
@@ -124,7 +124,7 @@ fn open_exclusive_connection(path: &Path, busy: Duration) -> std::io::Result<Con
     )
     .map_err(sqlite_io_pub)?;
 
-    retry_on_busy_pub(busy, || ensure_schema_pub(&conn)).map_err(sqlite_io_pub)?;
+    retry_on_busy_pub(busy, || ensure_events_schema_pub(&conn)).map_err(sqlite_io_pub)?;
 
     // Perform one write transaction so SQLite immediately acquires and retains
     // the OS-level EXCLUSIVE lock for the lifetime of this connection.
@@ -262,7 +262,7 @@ pub(crate) fn try_lease_exclusive(
         })),
         None => Some(Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "daemon-exclusive state.sqlite3 lease timed out",
+            "daemon-exclusive telemetry.sqlite3 lease timed out",
         ))),
     }
 }
@@ -284,18 +284,18 @@ pub fn idle_wal_checkpoint_passive_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache_lib::state_store::open_state_db;
+    use crate::cache_lib::state_store::open_events_db;
 
     #[test]
     fn daemon_exclusive_guard_configures_pragmas_and_eliminates_concurrent_busy_errors() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let db_path = dir.path().join("state.sqlite3");
+        let db_path = dir.path().join("events.sqlite3");
 
         let guard = DaemonExclusiveGuard::acquire(&db_path).expect("acquire exclusive guard");
 
         // Verify PRAGMA contract on the leased daemon handle.
         {
-            let handle = open_state_db(&db_path).expect("lease handle");
+            let handle = open_events_db(&db_path).expect("lease handle");
             assert!(handle.is_daemon_exclusive());
             let locking_mode: String = handle
                 .query_row("PRAGMA locking_mode", [], |row| row.get(0))
@@ -323,7 +323,7 @@ mod tests {
             let path = db_path.clone();
             handles.push(std::thread::spawn(move || {
                 for step in 0..WRITES_PER_THREAD {
-                    let db = open_state_db(&path).expect("lease in worker thread");
+                    let db = open_events_db(&path).expect("lease in worker thread");
                     let tx = db.unchecked_transaction().expect("begin tx");
                     let key = format!("t{tid}_s{step}");
                     tx.execute(
@@ -359,14 +359,14 @@ mod tests {
 
         // Idle WAL checkpoint succeeds when idle and yields when active.
         {
-            let db = open_state_db(&db_path).expect("lease for checkpoint");
+            let db = open_events_db(&db_path).expect("lease for checkpoint");
             assert!(!idle_wal_checkpoint_passive_in(&db, &|| true).expect("yielded"));
             assert!(idle_wal_checkpoint_passive_in(&db, &|| false).expect("checkpoint"));
         }
 
         // Dropping the exclusive guard releases the OS lock so offline fallback succeeds.
         drop(guard);
-        let offline = open_state_db(&db_path).expect("offline reopen after guard drop");
+        let offline = open_events_db(&db_path).expect("offline reopen after guard drop");
         assert!(!offline.is_daemon_exclusive());
         let count: i64 = offline
             .query_row(

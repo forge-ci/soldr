@@ -273,7 +273,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         tick: crate::cache_lib::gc_policy::TickKind::Pressure,
         free_by_volume: Vec::new(),
         config: full_config.clone(),
-        daemon_events_available: crate::cache_lib::data_db_path(&paths).exists(),
+        daemon_events_available: crate::cache_lib::events_db_path(&paths).exists(),
         daemon_live: crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths).is_some(),
     };
     let cli_policy_actions = crate::cache_lib::gc_policy::plan(
@@ -519,7 +519,7 @@ fn run_offline_root_wide_maintenance(
     cook_config: &crate::core::CookConfig,
     has_policy_action: &dyn Fn(&str) -> bool,
 ) {
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::events_db_path(paths);
     if has_policy_action("daemon_events")
         && db_path.exists()
         && crate::daemon::lifecycle::claimed_daemon_occupies_route(paths).is_none()
@@ -603,7 +603,7 @@ fn run_offline_daemon_event_prune(
         return Ok(None);
     };
     // soldr-state-db: offline-root-owner
-    crate::daemon::db::prune_events_older_than(&crate::cache_lib::data_db_path(paths), cutoff_ms)
+    crate::daemon::db::prune_events_older_than(&crate::cache_lib::events_db_path(paths), cutoff_ms)
         .map(Some)
         .map_err(|error| error.to_string())
 }

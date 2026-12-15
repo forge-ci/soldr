@@ -512,14 +512,33 @@ fn cook_record_waits_for_sqlite_writer_and_returns_the_committed_row() {
     let _daemon = common::isolated_daemon::IsolatedDaemon::spawn(&soldr_daemon_bin(), &root, &home);
     let sock = direct_sock(&root);
     let paths = soldr_cli::core::SoldrPaths::with_root(root.clone());
-    // While the daemon owns `state.sqlite3` exclusively, a competing external
-    // best-effort writer must be refused rather than racing WAL snapshots.
-    let external = soldr_cli::cache_lib::state_store::open_state_db_best_effort(
-        &soldr_cli::cache_lib::data_db_path(&paths),
+    // All split domain SQLite stores run in concurrent WAL mode without
+    // `locking_mode=EXCLUSIVE`, so external readers/writers on `builds.sqlite3`,
+    // `events.sqlite3`, `targets.sqlite3`, and `cook.sqlite3` never block each
+    // other while the live daemon serves `cook_record` and `cook_lookup`.
+    let builds = soldr_cli::cache_lib::state_store::open_builds_db_best_effort(
+        &soldr_cli::cache_lib::builds_db_path(&paths),
     );
     assert!(
-        external.is_err(),
-        "external writer must be blocked while daemon holds locking_mode=EXCLUSIVE"
+        builds.is_ok(),
+        "builds.sqlite3 must stay concurrently accessible while daemon is live: {:?}",
+        builds.err()
+    );
+    let events = soldr_cli::cache_lib::state_store::open_events_db_best_effort(
+        &soldr_cli::cache_lib::events_db_path(&paths),
+    );
+    assert!(
+        events.is_ok(),
+        "events.sqlite3 must stay concurrently accessible while daemon is live: {:?}",
+        events.err()
+    );
+    let targets = soldr_cli::cache_lib::state_store::open_targets_db_best_effort(
+        &soldr_cli::cache_lib::targets_db_path(&paths),
+    );
+    assert!(
+        targets.is_ok(),
+        "targets.sqlite3 must stay concurrently accessible while daemon is live: {:?}",
+        targets.err()
     );
     let (triple, profile, channel, rustc) = standard_key_fields();
     cook_record(

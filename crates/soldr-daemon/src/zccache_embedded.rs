@@ -307,7 +307,7 @@ impl SoldrZccacheService {
 
         // zccache calls the host gate only after a cache miss.
         let unit_history = crate::daemon::unit_memory_history::UnitMemoryHistory::start(
-            crate::cache_lib::state_db_path(paths),
+            crate::cache_lib::unit_memory_kv_dir(paths),
         );
         let compile_admission = Arc::new(
             crate::resident_compile_admission::ResidentCompileAdmission::for_daemon(

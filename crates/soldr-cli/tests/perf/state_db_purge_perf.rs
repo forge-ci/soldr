@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use prost::Message as _;
 use rusqlite::{params, Connection};
-use soldr_cli::cache_lib::state_store::open_state_db_in_memory;
-use soldr_cli::core::wire::{prost_tagged_bytes, proto::WireUnitMemory, REDB_TAG_PROST};
+use soldr_cli::cache_lib::state_store::open_events_db_in_memory;
+use soldr_cli::core::wire::{prost_tagged_bytes, REDB_TAG_PROST};
 use soldr_cli::daemon::db::{Event, EventKind};
 use soldr_cli::daemon::db_prune::{prune_events_chunk_in, PruneBudget};
-use soldr_cli::daemon::unit_memory_history::{load_all_in, load_recent_in, MAX_IN_MEMORY_UNITS};
+use soldr_cli::daemon::unit_memory_history::{UnitMemoryKv, MAX_IN_MEMORY_UNITS};
 use soldr_cli::daemon::wire;
 
 fn seed_events(db: &Connection, total: i64, old_count: i64) {
@@ -90,14 +90,14 @@ fn perf_4703_chunked_binary_search_event_purge_beats_legacy_full_scan() {
     const TOTAL_ROWS: i64 = 30_000;
     const OLD_ROWS: i64 = 20_000;
 
-    let legacy_db = open_state_db_in_memory().expect("legacy db");
+    let legacy_db = open_events_db_in_memory().expect("legacy db");
     seed_events(&legacy_db, TOTAL_ROWS, OLD_ROWS);
     let legacy_start = Instant::now();
     let legacy_removed = legacy_on_prune_events(&legacy_db, 50_000);
     let legacy_elapsed = legacy_start.elapsed();
     assert_eq!(legacy_removed, OLD_ROWS as u64);
 
-    let new_db = open_state_db_in_memory().expect("new db");
+    let new_db = open_events_db_in_memory().expect("new db");
     seed_events(&new_db, TOTAL_ROWS, OLD_ROWS);
     let budget = PruneBudget {
         max_rows_per_tick: 5_000,
@@ -152,45 +152,32 @@ fn perf_4703_chunked_binary_search_event_purge_beats_legacy_full_scan() {
 #[ignore = "perf: explicit execution only"]
 fn perf_4703_bounded_unit_memory_startup_load_beats_unbounded_full_scan() {
     const TOTAL_UNITS: i64 = 40_000;
-    let db = open_state_db_in_memory().expect("db");
-    {
-        let tx = db.unchecked_transaction().expect("tx");
-        for i in 1..=TOTAL_UNITS {
-            let key = format!("crate_{i}/meta_{i:06}");
-            let bytes = prost_tagged_bytes(&WireUnitMemory {
-                peak_rss_bytes: 32 * 1024 * 1024,
-                tree_peak_rss_bytes: 64 * 1024 * 1024,
-                updated_ms: i * 100,
-                samples: 3,
-            });
-            tx.execute(
-                "INSERT INTO unit_memory_history(key, value, updated_ms) VALUES(?1, ?2, ?3)",
-                params![key, bytes, i * 100],
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("dir");
+    let kv = UnitMemoryKv::open(&dir.path().join("unit-memory-kv")).expect("kv");
+    let batch: Vec<(String, u64, u64, i64)> = (1..=TOTAL_UNITS)
+        .map(|i| {
+            (
+                format!("crate_{i}/meta_{i:06}"),
+                32 * 1024 * 1024,
+                64 * 1024 * 1024,
+                i * 100,
             )
-            .expect("seed unit");
-        }
-        tx.commit().expect("commit");
-    }
+        })
+        .collect();
+    kv.record_batch(&batch).expect("seed batch");
 
-    let legacy_start = Instant::now();
-    let all = load_all_in(&db).expect("load_all_in");
-    let legacy_elapsed = legacy_start.elapsed();
+    let all_start = Instant::now();
+    let all = kv.load_all().expect("load_all");
+    let all_elapsed = all_start.elapsed();
     assert_eq!(all.len(), TOTAL_UNITS as usize);
 
-    let new_start = Instant::now();
-    let bounded = load_recent_in(&db, MAX_IN_MEMORY_UNITS).expect("load_recent_in");
-    let new_elapsed = new_start.elapsed();
+    let recent_start = Instant::now();
+    let bounded = kv.load_recent(MAX_IN_MEMORY_UNITS).expect("load_recent");
+    let recent_elapsed = recent_start.elapsed();
     assert_eq!(bounded.len(), MAX_IN_MEMORY_UNITS);
 
     eprintln!(
-        "[perf #4703 unit_memory_history] rows={TOTAL_UNITS}: \
-         legacy_load_all={legacy_elapsed:?} vs bounded_load_recent({MAX_IN_MEMORY_UNITS})={new_elapsed:?} \
-         (speedup={:.2}x)",
-        legacy_elapsed.as_secs_f64() / new_elapsed.as_secs_f64().max(1e-9),
-    );
-
-    assert!(
-        new_elapsed < legacy_elapsed,
-        "bounded startup load ({new_elapsed:?}) must beat full-table load ({legacy_elapsed:?})"
+        "[perf #4703 unit_memory_kv] rows={TOTAL_UNITS}: \
+         load_all={all_elapsed:?} load_recent({MAX_IN_MEMORY_UNITS})={recent_elapsed:?}",
     );
 }

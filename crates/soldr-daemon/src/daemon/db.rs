@@ -32,7 +32,7 @@
 //! the pre-#580 bincode-row sweep is gone because a legacy redb file is
 //! deleted whole by `state_store` on first SQLite open.
 
-use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_builds_db, open_events_db, StateDbHandle};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::daemon::protocol::{BuildRecord, WireDecodeError};
 use crate::daemon::wire::{self, prost_tagged_bytes, REDB_TAG_PROST};
@@ -69,22 +69,42 @@ pub struct Event {
     pub exit_code: Option<i32>,
 }
 
-fn open_db(path: &Path) -> Result<StateDbHandle, RegistryError> {
-    Ok(open_state_db(path)?)
+fn open_builds(path: &Path) -> Result<StateDbHandle, RegistryError> {
+    Ok(open_builds_db(path)?)
 }
 
-/// Public [`open_db`]: acquire the state database **once** for a caller
-/// that is about to run several operations through the `_in` variants
-/// (soldr#2224).
+fn open_events(path: &Path) -> Result<StateDbHandle, RegistryError> {
+    Ok(open_events_db(path)?)
+}
+
+/// Public [`open_builds`]: acquire the build-record database **once** for a
+/// caller that is about to run several build operations through the `_in`
+/// variants (soldr#2224).
 pub fn open_handle(db_path: &Path) -> Result<StateDbHandle, RegistryError> {
-    open_db(db_path)
+    open_builds(db_path)
 }
 
-/// Open + initialize the daemon tables in the shared state store.
-/// Idempotent — the schema is created by the open itself.
-pub fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
-    let _db = open_db(db_path)?;
+/// Public [`open_events`]: acquire the compile-event database **once** for a
+/// caller performing event operations through the `_in` variants.
+pub fn open_events_handle(db_path: &Path) -> Result<StateDbHandle, RegistryError> {
+    open_events(db_path)
+}
+
+/// Open + initialize the build-record store (`builds.sqlite3`).
+pub fn ensure_builds_initialized(db_path: &Path) -> Result<(), RegistryError> {
+    let _db = open_builds(db_path)?;
     Ok(())
+}
+
+/// Open + initialize the compile-event store (`events.sqlite3`).
+pub fn ensure_events_initialized(db_path: &Path) -> Result<(), RegistryError> {
+    let _db = open_events(db_path)?;
+    Ok(())
+}
+
+/// Legacy alias initializing `builds.sqlite3`.
+pub fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
+    ensure_builds_initialized(db_path)
 }
 
 fn next_event_id(db: &Connection) -> Result<u64, RegistryError> {
@@ -120,7 +140,7 @@ pub fn append_event_in(db: &Connection, event: &Event) -> Result<(), RegistryErr
 }
 
 pub fn append_event(db_path: &Path, event: &Event) -> Result<(), RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_events(db_path)?;
     append_event_in(&db, event)
 }
 
@@ -136,7 +156,7 @@ pub fn upsert_build_in(db: &Connection, record: &BuildRecord) -> Result<(), Regi
 }
 
 pub fn upsert_build(db_path: &Path, record: &BuildRecord) -> Result<(), RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     upsert_build_in(&db, record)
 }
 
@@ -159,7 +179,7 @@ pub fn get_build_in(
 }
 
 pub fn get_build(db_path: &Path, session_id: u64) -> Result<Option<BuildRecord>, RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     get_build_in(&db, session_id)
 }
 
@@ -205,7 +225,7 @@ fn session_event_rows(
 /// held off for long. Returns the number of rows indexed.
 pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
     const CHUNK: i64 = 20_000;
-    let db = open_db(db_path)?;
+    let db = open_events(db_path)?;
     let mut indexed = 0;
     loop {
         let rows: Vec<(i64, Vec<u8>)> = {
@@ -249,7 +269,7 @@ pub fn mark_archives_unavailable(
     if session_ids.is_empty() {
         return Ok(0);
     }
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     let tx = db.unchecked_transaction()?;
     let mut updated = 0_u64;
     for id in session_ids
@@ -296,7 +316,7 @@ pub fn clear_legacy_archive_paths(
     if session_ids.is_empty() {
         return Ok(0);
     }
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     let tx = db.unchecked_transaction()?;
     let mut updated = 0_u64;
     for id in session_ids
@@ -350,7 +370,7 @@ pub fn finalize_build(
     aggregate: (u32, Option<u64>, Option<String>),
 ) -> Result<BuildRecord, RegistryError> {
     let (crate_count, slowest_crate_us, slowest_crate_name) = aggregate;
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     let tx = db.unchecked_transaction()?;
     let existing: Option<Vec<u8>> = tx
         .query_row(
@@ -423,7 +443,7 @@ pub fn list_builds(
     limit: u32,
     since_ms: Option<i64>,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     let mut rows: Vec<BuildRecord> = Vec::new();
     for (_, bytes) in raw_build_rows(&db)? {
         let record = decode_build_row(&bytes)?;
@@ -444,7 +464,7 @@ pub fn list_slow_builds(
     threshold_ms: u64,
     limit: u32,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_builds(db_path)?;
     let mut rows: Vec<BuildRecord> = Vec::new();
     for (_, bytes) in raw_build_rows(&db)? {
         let record = decode_build_row(&bytes)?;
@@ -465,7 +485,7 @@ pub fn list_events_for_session(
     db_path: &Path,
     session_id: u64,
 ) -> Result<Vec<Event>, RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_events(db_path)?;
     list_events_for_session_in(&db, session_id)
 }
 
@@ -490,7 +510,7 @@ pub fn aggregate_session(
     db_path: &Path,
     session_id: u64,
 ) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
-    let db = open_db(db_path)?;
+    let db = open_events(db_path)?;
     aggregate_session_in(&db, session_id)
 }
 
@@ -546,7 +566,7 @@ pub fn prune_events_older_than(db_path: &Path, cutoff_ms: i64) -> Result<u64, Re
 /// Convenience wrapper used by integration tests and the CLI: derive
 /// the db path from `SoldrPaths` once.
 pub fn db_path(paths: &crate::core::SoldrPaths) -> PathBuf {
-    crate::cache_lib::data_db_path(paths)
+    crate::cache_lib::builds_db_path(paths)
 }
 
 #[cfg(test)]

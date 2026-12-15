@@ -3,10 +3,52 @@
 
 use super::*;
 
+use crate::cache_lib::state_store_retention::validate_table_retention_against;
+
 #[test]
 fn all_production_tables_have_retention_specs() {
-    let db = open_state_db_in_memory().expect("open in-memory state db");
-    if let Err(errors) = validate_table_retention(&db) {
+    let builds = open_builds_db_in_memory().expect("open in-memory builds db");
+    if let Err(errors) =
+        validate_table_retention_against(&builds, "builds.sqlite3", BUILDS_RETENTION_SPECS)
+    {
+        panic!(
+            "builds.sqlite3 retention guard failed:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    let events = open_events_db_in_memory().expect("open in-memory events db");
+    if let Err(errors) =
+        validate_table_retention_against(&events, "events.sqlite3", EVENTS_RETENTION_SPECS)
+    {
+        panic!(
+            "events.sqlite3 retention guard failed:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    let targets = open_targets_db_in_memory().expect("open in-memory targets db");
+    if let Err(errors) =
+        validate_table_retention_against(&targets, "targets.sqlite3", TARGETS_RETENTION_SPECS)
+    {
+        panic!(
+            "targets.sqlite3 retention guard failed:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    let cook = open_cook_db_in_memory().expect("open in-memory cook db");
+    if let Err(errors) =
+        validate_table_retention_against(&cook, "cook.sqlite3", COOK_RETENTION_SPECS)
+    {
+        panic!(
+            "cook.sqlite3 retention guard failed:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    let cli_state = open_cli_state_db_in_memory().expect("open in-memory state db");
+    if let Err(errors) = validate_table_retention(&cli_state) {
         panic!(
             "state.sqlite3 retention guard failed:\n  {}",
             errors.join("\n  ")
@@ -16,10 +58,10 @@ fn all_production_tables_have_retention_specs() {
 
 #[test]
 fn unregistered_table_fails_retention_guard() {
-    let db = open_state_db_in_memory().expect("open in-memory state db");
+    let db = open_events_db_in_memory().expect("open in-memory events db");
     db.execute_batch("CREATE TABLE foo (id INTEGER PRIMARY KEY, payload BLOB NOT NULL);")
         .expect("create unregistered table");
-    let errors = validate_table_retention(&db)
+    let errors = validate_table_retention_against(&db, "events.sqlite3", EVENTS_RETENTION_SPECS)
         .expect_err("an unregistered table must fail the TableRetentionSpec CI guard");
     assert!(
         errors.iter().any(|message| message.contains("foo")),
@@ -30,8 +72,8 @@ fn unregistered_table_fails_retention_guard() {
 #[test]
 fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let db_path = dir.path().join("state.sqlite3");
-    let db = open_state_db(&db_path).expect("open fresh db");
+    let db_path = dir.path().join("events.sqlite3");
+    let db = open_events_db(&db_path).expect("open fresh db");
 
     // Seed ~4 MiB of payload across 1,024 rows so SQLite allocates >1,000 pages.
     let payload = vec![0xABu8; 4096];
@@ -97,7 +139,7 @@ fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
 #[test]
 fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let db_path = dir.path().join("state.sqlite3");
+    let db_path = dir.path().join("events.sqlite3");
 
     // Create a legacy DB explicitly with auto_vacuum = 0 (NONE).
     {
@@ -113,7 +155,7 @@ fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
         .expect("legacy schema");
     }
 
-    let db = open_state_db(&db_path).expect("open legacy db");
+    let db = open_events_db(&db_path).expect("open legacy db");
     let mode_before: i64 = db
         .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
         .expect("auto_vacuum before");

@@ -308,7 +308,7 @@ async fn shadow_looks_up_the_units_history_by_unit_key() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let log = temp.path().join("admission-estimate.jsonl");
     let history = crate::daemon::unit_memory_history::UnitMemoryHistory::start(
-        temp.path().join("state.sqlite3"),
+        temp.path().join("unit-memory-kv"),
     );
     // Realistic peaks: readings under the history's 8 MiB trust floor are
     // spawn-instant samples and are deliberately not remembered.

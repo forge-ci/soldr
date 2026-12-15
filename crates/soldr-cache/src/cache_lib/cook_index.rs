@@ -30,7 +30,7 @@
 //! their zero defaults deliberately mean "observation unavailable" to the
 //! cook cost gate.
 
-use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_cook_db, StateDbHandle};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::core::wire::{prost_tagged_bytes, proto, WireDecodeError, REDB_TAG_PROST};
 use prost::Message;
@@ -88,7 +88,13 @@ fn wire_err(e: WireDecodeError) -> RegistryError {
 /// no per-module init and no legacy-table migration: a legacy redb file
 /// is deleted whole by `state_store` on first open.
 fn open_db(path: &Path) -> Result<StateDbHandle, RegistryError> {
-    Ok(open_state_db(path)?)
+    Ok(open_cook_db(path)?)
+}
+
+/// Public handle opener for callers performing multiple cook lookups on one
+/// connection (e.g. `Request::CookLookup`: exact -> origin fallback -> drift).
+pub fn open_handle(db_path: &Path) -> Result<StateDbHandle, RegistryError> {
+    open_db(db_path)
 }
 
 /// Idempotent: open the state store, which ensures `cook_index_v2`
@@ -221,9 +227,8 @@ pub fn upsert(db_path: &Path, key: &CookKey, entry: &CookEntry) -> Result<(), Re
     Ok(())
 }
 
-/// Look up a single entry by the full key tuple.
-pub fn lookup(db_path: &Path, key: &CookKey) -> Result<Option<CookEntry>, RegistryError> {
-    let db = open_db(db_path)?;
+/// Look up a single entry by the full key tuple on an existing handle.
+pub fn lookup_in(db: &StateDbHandle, key: &CookKey) -> Result<Option<CookEntry>, RegistryError> {
     let key_bytes = encode_key(key);
     let row: Option<Vec<u8>> = db
         .query_row(
@@ -238,11 +243,15 @@ pub fn lookup(db_path: &Path, key: &CookKey) -> Result<Option<CookEntry>, Regist
     Ok(Some(decode_entry(&bytes)?))
 }
 
-/// Best-effort same-origin fallback used when the exact recipe hash
-/// misses. Returns the highest-ranked compatible row and the key it
-/// was stored under.
-pub fn lookup_origin_fallback(
-    db_path: &Path,
+/// Look up a single entry by the full key tuple.
+pub fn lookup(db_path: &Path, key: &CookKey) -> Result<Option<CookEntry>, RegistryError> {
+    let db = open_db(db_path)?;
+    lookup_in(&db, key)
+}
+
+/// Best-effort same-origin fallback on an existing handle.
+pub fn lookup_origin_fallback_in(
+    db: &StateDbHandle,
     miss_key: &CookKey,
     origin_url_normalized: Option<&str>,
     branch_lineage: &[String],
@@ -250,9 +259,8 @@ pub fn lookup_origin_fallback(
     let Some(origin) = origin_url_normalized else {
         return Ok(None);
     };
-    let db = open_db(db_path)?;
     let mut best: Option<(usize, u64, CookKey, CookEntry)> = None;
-    for (k_bytes, v_bytes) in raw_rows(&db)? {
+    for (k_bytes, v_bytes) in raw_rows(db)? {
         let Ok(stored_key) = decode_key(&k_bytes) else {
             continue;
         };
@@ -283,6 +291,22 @@ pub fn lookup_origin_fallback(
     Ok(best.map(|(_, _, key, entry)| (key, entry)))
 }
 
+/// Best-effort same-origin fallback used when the exact recipe hash
+/// misses. Returns the highest-ranked compatible row and the key it
+/// was stored under.
+pub fn lookup_origin_fallback(
+    db_path: &Path,
+    miss_key: &CookKey,
+    origin_url_normalized: Option<&str>,
+    branch_lineage: &[String],
+) -> Result<Option<(CookKey, CookEntry)>, RegistryError> {
+    if origin_url_normalized.is_none() {
+        return Ok(None);
+    }
+    let db = open_db(db_path)?;
+    lookup_origin_fallback_in(&db, miss_key, origin_url_normalized, branch_lineage)
+}
+
 fn fallback_branch_rank(branch_name: Option<&str>, branch_lineage: &[String]) -> Option<usize> {
     if branch_lineage.is_empty() {
         return Some(0);
@@ -295,12 +319,9 @@ fn fallback_branch_rank(branch_name: Option<&str>, branch_lineage: &[String]) ->
     }
 }
 
-/// Drift diagnostic: given a (missing) lookup key, scan v2 for other
-/// rows whose `(origin_url_normalized, target_triple, profile,
-/// channel, rustc_version)` match — but whose `recipe_hash` differs.
-/// Returns up to `limit` previous recipe hashes, newest-first.
-pub fn drift_recipe_hashes(
-    db_path: &Path,
+/// Drift diagnostic on an existing handle.
+pub fn drift_recipe_hashes_in(
+    db: &StateDbHandle,
     miss_key: &CookKey,
     origin_url_normalized: Option<&str>,
     limit: usize,
@@ -308,9 +329,8 @@ pub fn drift_recipe_hashes(
     let Some(origin) = origin_url_normalized else {
         return Ok(Vec::new());
     };
-    let db = open_db(db_path)?;
     let mut out: Vec<([u8; 32], u64)> = Vec::new();
-    for (k_bytes, v_bytes) in raw_rows(&db)? {
+    for (k_bytes, v_bytes) in raw_rows(db)? {
         let Ok(stored_key) = decode_key(&k_bytes) else {
             continue;
         };
@@ -328,6 +348,23 @@ pub fn drift_recipe_hashes(
     out.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     out.truncate(limit);
     Ok(out.into_iter().map(|(h, _)| h).collect())
+}
+
+/// Drift diagnostic: given a (missing) lookup key, scan v2 for other
+/// rows whose `(origin_url_normalized, target_triple, profile,
+/// channel, rustc_version)` match — but whose `recipe_hash` differs.
+/// Returns up to `limit` previous recipe hashes, newest-first.
+pub fn drift_recipe_hashes(
+    db_path: &Path,
+    miss_key: &CookKey,
+    origin_url_normalized: Option<&str>,
+    limit: usize,
+) -> Result<Vec<[u8; 32]>, RegistryError> {
+    if origin_url_normalized.is_none() {
+        return Ok(Vec::new());
+    }
+    let db = open_db(db_path)?;
+    drift_recipe_hashes_in(&db, miss_key, origin_url_normalized, limit)
 }
 
 fn key_matches_origin_matrix(stored: &CookKey, miss: &CookKey) -> bool {

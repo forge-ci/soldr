@@ -7,11 +7,11 @@
 //! query an ordered shortlist in milliseconds with **zero filesystem walks**
 //! and **zero network access**.
 
-use crate::cache_lib::state_db::STATE_DB_FILE;
 use crate::cache_lib::state_store::{
-    open_state_db, open_state_db_best_effort, open_state_db_in_memory, StateDbHandle,
+    open_targets_db, open_targets_db_best_effort, open_targets_db_in_memory, StateDbHandle,
 };
 use crate::cache_lib::target_registry::{strip_verbatim_prefix, workspace_root_for_target};
+use crate::cache_lib::TARGETS_DB_FILE;
 use crate::core::SoldrPaths;
 use rusqlite::{params, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -96,19 +96,19 @@ pub struct TargetInventory {
 impl TargetInventory {
     pub fn open(path: &Path) -> Result<Self, InventoryError> {
         Ok(Self {
-            db: open_state_db(path)?,
+            db: open_targets_db(path)?,
         })
     }
 
     pub fn open_best_effort(path: &Path) -> Result<Self, InventoryError> {
         Ok(Self {
-            db: open_state_db_best_effort(path)?,
+            db: open_targets_db_best_effort(path)?,
         })
     }
 
     pub fn open_in_memory() -> Result<Self, InventoryError> {
         Ok(Self {
-            db: open_state_db_in_memory()?,
+            db: open_targets_db_in_memory()?,
         })
     }
 
@@ -552,7 +552,7 @@ pub fn register_private_root_into_home(
     now_unix: i64,
     allocated_bytes: u64,
 ) -> bool {
-    let db_path = home_root.join(STATE_DB_FILE);
+    let db_path = home_root.join(TARGETS_DB_FILE);
     match TargetInventory::open_best_effort(&db_path) {
         Ok(inv) => inv
             .record_private_root(private_root, now_unix, allocated_bytes)

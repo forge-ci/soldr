@@ -4393,6 +4393,7 @@ dependencies = [
 name = "soldr-daemon"
 version = "0.9.68"
 dependencies = [
+ "fjall",
  "kernal-api",
  "prost",
  "running-process",
