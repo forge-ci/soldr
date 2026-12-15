@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -45,9 +46,11 @@ struct ParsedEntry {
 type ParsedCache = HashMap<(ContentHash, ContentHash), Arc<ParsedEntry>>;
 type DirectoryCache = HashMap<(NormalizedPath, ContentHash, Option<String>), NormalizedPath>;
 type RegularArchiveCache = HashMap<ContentHash, u64>;
+type CompilerVersionCache = HashMap<ContentHash, String>;
 static PARSED: OnceLock<Box<[State<ParsedCache>]>> = OnceLock::new();
 static DIRECTORIES: OnceLock<State<DirectoryCache>> = OnceLock::new();
 static REGULAR_ARCHIVES: OnceLock<Box<[State<RegularArchiveCache>]>> = OnceLock::new();
+static COMPILER_VERSIONS: OnceLock<State<CompilerVersionCache>> = OnceLock::new();
 static ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
 
 fn next_tick() -> u64 {
@@ -58,6 +61,33 @@ fn shard_index<K: Hash>(key: &K) -> usize {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     (hasher.finish() as usize) % NUM_SHARDS
+}
+
+/// Record the first line of `<compiler> -vV` (e.g.
+/// `rustc 1.102.0-nightly (8eb778d04 2026-11-12)`) against its identity hash so
+/// metadata inspection can reject version-mismatched artifacts before spawning
+/// `-Zls=root` (soldr#4969).
+pub(in crate::daemon::server) fn record_compiler_version(
+    compiler_hash: ContentHash,
+    version_line: &str,
+) {
+    let cache = COMPILER_VERSIONS.get_or_init(|| State::new(HashMap::new()));
+    let _ = cache.try_with_blocking_for(STATE_WAIT, |cache| {
+        if cache.len() >= 64 && !cache.contains_key(&compiler_hash) {
+            if let Some(old) = cache.keys().next().copied() {
+                cache.remove(&old);
+            }
+        }
+        cache.insert(compiler_hash, version_line.to_owned());
+    });
+}
+
+fn recorded_compiler_version(compiler_hash: ContentHash) -> Option<String> {
+    let cache = COMPILER_VERSIONS.get()?;
+    cache
+        .try_with_blocking_for(STATE_WAIT, |cache| cache.get(&compiler_hash).cloned())
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -344,9 +374,308 @@ fn probe(spec: kernal_api::SpawnSpec, compiler: &Path) -> Result<String, &'stati
     )
     .map_err(|_| "rustc library inspection failed")?;
     if output.exit.raw_code() != 0 {
+        tracing::debug!(
+            event = "rustc_library_metadata_probe_failed",
+            compiler = %compiler.display(),
+            exit_code = output.exit.raw_code(),
+            stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+            "rustc library metadata probe exited unsuccessfully; failing closed"
+        );
         return Err("rustc library inspection exited unsuccessfully");
     }
     String::from_utf8(output.stdout).map_err(|_| "non-UTF8 rustc library inspection")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct EmbeddedMetadataHeader {
+    rustc_version: String,
+    is_stub: bool,
+}
+
+const METADATA_HEADER_PREFIX_BYTES: usize = 512;
+const AR_MAGIC: &[u8; 8] = b"!<arch>\n";
+const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
+const RUST_META_MAGIC: &[u8; 4] = b"rust";
+const MAX_AR_MEMBERS_SCANNED: usize = 4096;
+const MAX_ELF_SECTIONS: usize = 4096;
+const MAX_ELF_SHSTRTAB_BYTES: usize = 1_048_576;
+const MAX_NON_ELF_RMETA_SCAN_BYTES: usize = 8192;
+
+fn read_prefix_at(file: &mut std::fs::File, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = vec![0u8; max_len];
+    let mut read_total = 0usize;
+    while read_total < max_len {
+        match file.read(&mut buf[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    buf.truncate(read_total);
+    Some(buf)
+}
+
+/// Read the first `METADATA_HEADER_PREFIX_BYTES` of the `.rustc` section from
+/// an ELF64 little-endian object or shared library located at
+/// `[base_offset..base_offset + region_len]`.
+fn read_elf64_rustc_section_prefix(
+    file: &mut std::fs::File,
+    base_offset: u64,
+    region_len: u64,
+) -> Option<Vec<u8>> {
+    let ehdr = read_prefix_at(file, base_offset, 64)?;
+    if ehdr.len() < 64 || &ehdr[0..4] != ELF_MAGIC || ehdr[4] != 2 || ehdr[5] != 1 {
+        return None;
+    }
+    let e_shoff = u64::from_le_bytes(ehdr[40..48].try_into().ok()?);
+    let e_shentsize = u64::from(u16::from_le_bytes(ehdr[58..60].try_into().ok()?));
+    let e_shnum = usize::from(u16::from_le_bytes(ehdr[60..62].try_into().ok()?));
+    let e_shstrndx = usize::from(u16::from_le_bytes(ehdr[62..64].try_into().ok()?));
+    if e_shoff == 0
+        || e_shentsize < 64
+        || e_shnum == 0
+        || e_shnum > MAX_ELF_SECTIONS
+        || e_shstrndx >= e_shnum
+    {
+        return None;
+    }
+    let sh_table_size = e_shentsize.checked_mul(e_shnum as u64)?;
+    if e_shoff.checked_add(sh_table_size)? > region_len {
+        return None;
+    }
+    let sh_table_len = usize::try_from(sh_table_size).ok()?;
+    let sh_table = read_prefix_at(file, base_offset.checked_add(e_shoff)?, sh_table_len)?;
+    if sh_table.len() < sh_table_len {
+        return None;
+    }
+    let shentsize = usize::try_from(e_shentsize).ok()?;
+    let strtab_hdr_start = e_shstrndx.checked_mul(shentsize)?;
+    let strtab_hdr = sh_table.get(strtab_hdr_start..strtab_hdr_start.checked_add(64)?)?;
+    let strtab_off = u64::from_le_bytes(strtab_hdr[24..32].try_into().ok()?);
+    let strtab_size = u64::from_le_bytes(strtab_hdr[32..40].try_into().ok()?);
+    if strtab_size == 0
+        || strtab_size > MAX_ELF_SHSTRTAB_BYTES as u64
+        || strtab_off.checked_add(strtab_size)? > region_len
+    {
+        return None;
+    }
+    let strtab_len = usize::try_from(strtab_size).ok()?;
+    let strtab = read_prefix_at(file, base_offset.checked_add(strtab_off)?, strtab_len)?;
+    if strtab.len() < strtab_len {
+        return None;
+    }
+    for idx in 0..e_shnum {
+        let start = idx.checked_mul(shentsize)?;
+        let sh = sh_table.get(start..start.checked_add(64)?)?;
+        let name_off = usize::try_from(u32::from_le_bytes(sh[0..4].try_into().ok()?)).ok()?;
+        let name_tail = strtab.get(name_off..)?;
+        if name_tail.starts_with(b".rustc\0") || name_tail.starts_with(b".rmeta\0") {
+            let sec_off = u64::from_le_bytes(sh[24..32].try_into().ok()?);
+            let sec_size = u64::from_le_bytes(sh[32..40].try_into().ok()?);
+            if sec_size == 0 || sec_off.checked_add(sec_size)? > region_len {
+                return None;
+            }
+            let want = usize::try_from(sec_size.min(METADATA_HEADER_PREFIX_BYTES as u64)).ok()?;
+            return read_prefix_at(file, base_offset.checked_add(sec_off)?, want);
+        }
+    }
+    None
+}
+
+/// Extract the leading bytes of the embedded rustc metadata blob inside an
+/// `.rmeta`, `.rlib`, or ELF64 `.so` artifact. Returns `None` when the file is
+/// not a recognized rustc metadata container (e.g. synthetic test fixtures).
+fn extract_metadata_prefix(path: &Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let head = read_prefix_at(&mut file, 0, METADATA_HEADER_PREFIX_BYTES)?;
+    if head.starts_with(RUST_META_MAGIC) {
+        return Some(head);
+    }
+    if head.starts_with(ELF_MAGIC) {
+        return read_elf64_rustc_section_prefix(&mut file, 0, file_len);
+    }
+    if head.starts_with(AR_MAGIC) {
+        let mut pos = AR_MAGIC.len() as u64;
+        for _ in 0..MAX_AR_MEMBERS_SCANNED {
+            if pos.checked_add(60)? > file_len {
+                break;
+            }
+            let hdr = read_prefix_at(&mut file, pos, 60)?;
+            if hdr.len() < 60 || &hdr[58..60] != b"\x60\n" {
+                break;
+            }
+            let size = std::str::from_utf8(&hdr[48..58])
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            let raw_name = std::str::from_utf8(&hdr[0..16]).ok()?.trim_end();
+            let member_start = pos.checked_add(60)?;
+            let member_end = member_start.checked_add(size)?;
+            if member_end > file_len {
+                break;
+            }
+            let (name, data_start, data_len) =
+                if let Some(ext_len_str) = raw_name.strip_prefix("#1/") {
+                    let ext_len = ext_len_str.trim().parse::<u64>().ok()?;
+                    if ext_len > size || ext_len > 256 {
+                        return None;
+                    }
+                    let name_bytes =
+                        read_prefix_at(&mut file, member_start, usize::try_from(ext_len).ok()?)?;
+                    let name = std::str::from_utf8(&name_bytes)
+                        .ok()?
+                        .trim_end_matches('\0')
+                        .to_owned();
+                    (name, member_start.checked_add(ext_len)?, size - ext_len)
+                } else {
+                    (
+                        raw_name.trim_end_matches('/').to_owned(),
+                        member_start,
+                        size,
+                    )
+                };
+            if name == "lib.rmeta" {
+                let want =
+                    usize::try_from(data_len.min(METADATA_HEADER_PREFIX_BYTES as u64)).ok()?;
+                let member_head = read_prefix_at(&mut file, data_start, want)?;
+                if member_head.starts_with(RUST_META_MAGIC) {
+                    return Some(member_head);
+                }
+                if member_head.starts_with(ELF_MAGIC) {
+                    return read_elf64_rustc_section_prefix(&mut file, data_start, data_len);
+                }
+                let scan_len =
+                    usize::try_from(data_len.min(MAX_NON_ELF_RMETA_SCAN_BYTES as u64)).ok()?;
+                let scan = read_prefix_at(&mut file, data_start, scan_len)?;
+                let magic_pos = scan
+                    .windows(7)
+                    .position(|window| window == b"rust\x00\x00\x00")?;
+                return Some(scan[magic_pos..].to_vec());
+            }
+            pos = if member_end % 2 == 1 {
+                member_end.checked_add(1)?
+            } else {
+                member_end
+            };
+        }
+    }
+    None
+}
+
+/// Parse the leading bytes of a rustc metadata blob (format versions 10..=12).
+/// Unknown future format versions return `None` so inspection falls through to
+/// `-Zls=root` instead of falsely rejecting newer compilers.
+fn parse_embedded_metadata_header(raw: &[u8]) -> Option<EmbeddedMetadataHeader> {
+    if raw.len() < 24 || &raw[0..4] != RUST_META_MAGIC {
+        return None;
+    }
+    // Shared libraries (`.so`/`.dylib`/`.dll`) wrap the metadata in a 16-byte
+    // outer header (`"rust" + be32(version) + le64(payload_len)`) followed by
+    // the inner metadata header with the same magic and version.
+    let buf = if raw.len() >= 40 && &raw[16..20] == RUST_META_MAGIC && raw[20..24] == raw[4..8] {
+        &raw[16..]
+    } else {
+        raw
+    };
+    let version = u32::from_be_bytes(buf[4..8].try_into().ok()?);
+    match version {
+        // rustc 1.95..1.99:
+        // [0..4]   "rust"
+        // [4..8]   be32(10)
+        // [8..16]  le64(header_pos)
+        // [16]     len(rustc_version) (< 128)
+        // [17..]   rustc_version bytes
+        // Stub metadata (sysroot `.rlib`/`.so`, `-Z embed-metadata=no`) places
+        // `CrateHeader` immediately after `rustc_version` + 1 tag byte with no
+        // encoded `CrateRoot`.
+        10 => {
+            let header_pos = u64::from_le_bytes(buf[8..16].try_into().ok()?);
+            let slen = usize::from(*buf.get(16)?);
+            if slen == 0 || slen >= 128 {
+                return None;
+            }
+            let rver = std::str::from_utf8(buf.get(17..17 + slen)?).ok()?;
+            if !rver.starts_with("rustc ") {
+                return None;
+            }
+            let is_stub = header_pos <= (18 + slen) as u64;
+            Some(EmbeddedMetadataHeader {
+                rustc_version: rver.to_owned(),
+                is_stub,
+            })
+        }
+        // rustc 1.100+ / nightly-2026-11-13 (versions 11 and 12):
+        // [0..4]   "rust"
+        // [4..8]   be32(version)
+        // [8..16]  le64(header_pos)
+        // [16..24] le64(root_pos)  -- 0 for stub metadata without CrateRoot
+        // [24..40] 16-byte crate hash
+        // [40]     len(rustc_version) (< 128)
+        // [41..]   rustc_version bytes
+        11 | 12 => {
+            if buf.len() < 42 {
+                return None;
+            }
+            let header_pos = u64::from_le_bytes(buf[8..16].try_into().ok()?);
+            let root_pos = u64::from_le_bytes(buf[16..24].try_into().ok()?);
+            let slen = usize::from(*buf.get(40)?);
+            if slen == 0 || slen >= 128 {
+                return None;
+            }
+            let rver = std::str::from_utf8(buf.get(41..41 + slen)?).ok()?;
+            if !rver.starts_with("rustc ") {
+                return None;
+            }
+            let is_stub = header_pos > 0 && root_pos == 0;
+            Some(EmbeddedMetadataHeader {
+                rustc_version: rver.to_owned(),
+                is_stub,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn validate_embedded_metadata_header(
+    snapshot: &Path,
+    compiler: &Path,
+    library: &Path,
+    compiler_hash: ContentHash,
+) -> Result<(), &'static str> {
+    let Some(raw) = extract_metadata_prefix(snapshot) else {
+        return Ok(());
+    };
+    let Some(header) = parse_embedded_metadata_header(&raw) else {
+        return Ok(());
+    };
+    if header.is_stub {
+        tracing::debug!(
+            event = "rustc_library_metadata_stub_skipped",
+            compiler = %compiler.display(),
+            library = %library.display(),
+            artifact_rustc_version = %header.rustc_version,
+            "skipping -Zls=root on stub rustc metadata without CrateRoot"
+        );
+        return Err("rustc library contains stub metadata without CrateRoot");
+    }
+    if let Some(expected_version) = recorded_compiler_version(compiler_hash) {
+        if header.rustc_version != expected_version {
+            tracing::debug!(
+                event = "rustc_library_metadata_version_mismatch",
+                compiler = %compiler.display(),
+                library = %library.display(),
+                expected_rustc_version = %expected_version,
+                artifact_rustc_version = %header.rustc_version,
+                "skipping -Zls=root on rustc metadata produced by a different compiler version"
+            );
+            return Err("rustc library metadata compiler version mismatch");
+        }
+    }
+    Ok(())
 }
 
 fn snapshot(
@@ -471,10 +800,24 @@ pub(super) fn inspect(
             {
                 super::native_inputs::require_regular_archive(&snapshot)?;
             }
+            validate_embedded_metadata_header(
+                snapshot.as_path(),
+                compiler.as_path(),
+                library.as_path(),
+                compiler_hash,
+            )?;
+            let probe_cwd = if super::super::compiler_spawn::probe_needs_checkout_cwd(
+                compiler.as_path(),
+                ctx.env,
+            ) {
+                ctx.effective_cwd()
+            } else {
+                _snapshot_dir.path()
+            };
             let spec = super::super::compiler_spawn::rustc_library_metadata_probe_spawn(
                 compiler.as_path(),
                 &snapshot,
-                ctx.effective_cwd(),
+                probe_cwd,
                 ctx.env,
             );
             let text = probe(spec, compiler.as_path())?;
@@ -559,10 +902,16 @@ pub(super) fn target_directory(
     {
         return Ok(path);
     }
+    let probe_cwd =
+        if super::super::compiler_spawn::probe_needs_checkout_cwd(compiler.as_path(), ctx.env) {
+            ctx.effective_cwd()
+        } else {
+            ctx.probe_dir
+        };
     let spec = super::super::compiler_spawn::rustc_target_library_probe_spawn(
         compiler.as_path(),
         triple,
-        ctx.effective_cwd(),
+        probe_cwd,
         ctx.env,
     );
     let output = probe(spec, compiler.as_path())?;

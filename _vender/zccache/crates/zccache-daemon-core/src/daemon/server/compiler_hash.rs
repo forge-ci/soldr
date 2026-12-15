@@ -742,7 +742,16 @@ fn versioned_identity_from_probe(
     let reason = match probe {
         ProbeOutcome::Completed(output) if output.success && !output.stdout.is_empty() => {
             let identity = if version_flag == "-vV" {
-                rustc_vv_identity(&output.stdout, binary)
+                let hash = rustc_vv_identity(&output.stdout, binary);
+                if let Some(first_line) = std::str::from_utf8(&output.stdout)
+                    .ok()
+                    .and_then(|text| text.lines().next())
+                    .map(str::trim)
+                    .filter(|line| line.starts_with("rustc "))
+                {
+                    super::rustc::record_compiler_version(hash, first_line);
+                }
+                hash
             } else {
                 version_and_binary(&output.stdout, binary)
             };
