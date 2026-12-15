@@ -62,7 +62,9 @@ pub fn serve_once(
     corrupt_chunk_index: Option<usize>,
 ) -> Result<(SocketAddr, std::thread::JoinHandle<Result<u64, String>>), String> {
     let listener = TcpListener::bind(bind_addr).map_err(|e| format!("bind transit: {e}"))?;
-    let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| format!("local_addr: {e}"))?;
     let expected_tag = derive_pake_tag(transfer_code, &block.block_id);
     let block_clone = block.clone();
     let store_clone = store.clone();

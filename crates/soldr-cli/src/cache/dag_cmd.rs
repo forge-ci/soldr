@@ -116,11 +116,7 @@ fn run_dag_seal(
     Ok(())
 }
 
-fn run_dag_resolve(
-    store: &DagStore,
-    query: ResolveQuery,
-    json: bool,
-) -> Result<(), SoldrError> {
+fn run_dag_resolve(store: &DagStore, query: ResolveQuery, json: bool) -> Result<(), SoldrError> {
     let resolved = store.resolve_base(&query).map_err(SoldrError::Other)?;
     let out = DagResolveOutput {
         schema_version: JSON_SCHEMA_VERSION,

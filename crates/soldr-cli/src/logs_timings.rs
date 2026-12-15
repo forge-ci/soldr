@@ -387,7 +387,10 @@ fn extract_unit_identity(record: &RawJournalLine) -> (String, Option<String>) {
                     .map(|n| n.to_string_lossy().into_owned())
             });
     }
-    (crate_name.unwrap_or_else(|| "unknown".to_string()), crate_type)
+    (
+        crate_name.unwrap_or_else(|| "unknown".to_string()),
+        crate_type,
+    )
 }
 
 /// Parse an RFC-3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`) into

@@ -80,7 +80,11 @@ fn materialize_and_audit_commands_succeed() {
     std::fs::create_dir_all(src.join("debug/deps")).expect("mkdir deps");
     std::fs::create_dir_all(&cargo_home).expect("mkdir cargo home");
     std::fs::write(src.join("debug/deps/libdemo.rlib"), b"rlib").expect("write rlib");
-    std::fs::write(src.join("debug/.fingerprint/demo-1234/invoked.timestamp"), b"").expect("write ts");
+    std::fs::write(
+        src.join("debug/.fingerprint/demo-1234/invoked.timestamp"),
+        b"",
+    )
+    .expect("write ts");
 
     run_cache_materialize_command(
         CacheMaterializeArgs {

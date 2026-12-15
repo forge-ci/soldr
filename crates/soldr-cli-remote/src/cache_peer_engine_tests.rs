@@ -25,7 +25,11 @@ impl ChunkPeer for MockPeer {
         self.chunks.contains_key(blake3)
     }
 
-    fn fetch_chunk(&mut self, _lease: &NonceLease, blake3: &str) -> Result<Vec<u8>, PeerFetchError> {
+    fn fetch_chunk(
+        &mut self,
+        _lease: &NonceLease,
+        blake3: &str,
+    ) -> Result<Vec<u8>, PeerFetchError> {
         if self.always_timeout {
             std::thread::sleep(Duration::from_millis(15));
             return Err(PeerFetchError::TimedOut);
@@ -48,7 +52,11 @@ impl ChunkPeer for MockPeer {
     }
 }
 
-fn make_block(store: &ChunkStore, data: &[u8], chunk_size: usize) -> (CacheBlock, HashMap<String, Vec<u8>>) {
+fn make_block(
+    store: &ChunkStore,
+    data: &[u8],
+    chunk_size: usize,
+) -> (CacheBlock, HashMap<String, Vec<u8>>) {
     let manifest = store.ingest_bytes(data, chunk_size).unwrap();
     let mut map = HashMap::new();
     for c in &manifest.chunks {
@@ -77,7 +85,12 @@ fn make_block(store: &ChunkStore, data: &[u8], chunk_size: usize) -> (CacheBlock
     (CacheBlock::seal(header, manifest).unwrap(), map)
 }
 
-fn make_lease(signer: &AttestationSigner, block_id: &str, nonce: &str, expires_at: u64) -> NonceLease {
+fn make_lease(
+    signer: &AttestationSigner,
+    block_id: &str,
+    nonce: &str,
+    expires_at: u64,
+) -> NonceLease {
     NonceLease::sign(
         NonceLease {
             lease_id: format!("lease-{nonce}"),
@@ -123,8 +136,9 @@ fn mid_transfer_peer_kill_failover_completes_without_redownload() {
         }),
     ];
 
-    let summary = download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
-        .expect("failover must succeed");
+    let summary =
+        download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
+            .expect("failover must succeed");
     assert_eq!(summary.total_chunks, 10);
     assert_eq!(summary.downloaded_chunks, 10);
     assert_eq!(summary.reused_local_chunks, 0);
@@ -162,8 +176,9 @@ fn byzantine_corrupt_chunk_bans_peer_and_fetches_clean_from_peer_b() {
         }),
     ];
 
-    let summary = download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
-        .expect("byzantine failover must succeed");
+    let summary =
+        download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
+            .expect("byzantine failover must succeed");
     assert_eq!(summary.banned_peers, vec!["rogue-peer".to_string()]);
     assert_eq!(dst.assemble_bytes(&block.manifest).unwrap(), payload);
 }
@@ -190,8 +205,9 @@ fn chunk_level_resume_and_delta_set_difference_skip_existing_chunks() {
         served: 0,
     })];
 
-    let summary = download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
-        .expect("resume ok");
+    let summary =
+        download_block_multi_peer(&block, &lease, &dst, &mut peers, &DownloadBudget::default())
+            .expect("resume ok");
     assert_eq!(summary.reused_local_chunks, 3);
     assert_eq!(summary.downloaded_chunks, 3);
 }
@@ -203,7 +219,9 @@ fn lease_auth_rejects_forged_replayed_and_expired_leases_and_timeout_falls_back(
     let valid = make_lease(&signer, "blk-1", "deadbeef", 1_000);
 
     let mut guard = LeaseReplayGuard::default();
-    guard.accept(&valid, &pinned, "peer-a", 500).expect("first accept");
+    guard
+        .accept(&valid, &pinned, "peer-a", 500)
+        .expect("first accept");
     assert!(
         guard.accept(&valid, &pinned, "peer-a", 501).is_err(),
         "replayed nonce must be rejected"

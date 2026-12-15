@@ -114,7 +114,8 @@ fn explain(cargo_args: &[String], store: &Store) -> Result<i32, SoldrError> {
         ),
         None => {
             if let Some(prior) = store.nearest_for_tool(&derivation.tool) {
-                let diffs = super::policy::diff_components(&prior.components, &derivation.components);
+                let diffs =
+                    super::policy::diff_components(&prior.components, &derivation.components);
                 if !diffs.is_empty() {
                     println!("verdict    miss: {} (vs {})", diffs.join(", "), prior.key);
                 } else {

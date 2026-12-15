@@ -30,12 +30,12 @@ fn sample_header(branch: &str, commit: &str, parents: Vec<String>, compat: &str)
 fn block_id_merkle_root_and_tamper_detection() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let store = DagStore::open(tmp.path().join("dag")).expect("open dag");
-    let manifest = store.chunks().ingest_bytes(b"hello-world-cache-payload", 8).expect("ingest");
-    let mut block = CacheBlock::seal(
-        sample_header("main", "c0", vec![], "compat-a"),
-        manifest,
-    )
-    .expect("seal");
+    let manifest = store
+        .chunks()
+        .ingest_bytes(b"hello-world-cache-payload", 8)
+        .expect("ingest");
+    let mut block =
+        CacheBlock::seal(sample_header("main", "c0", vec![], "compat-a"), manifest).expect("seal");
     block.verify(Some(store.chunks())).expect("valid block");
 
     // Mutating any header field must fail verification.
@@ -64,7 +64,12 @@ fn ed25519_attestation_binding_accepts_valid_and_rejects_forged_or_replayed() {
 
     let m1 = store.chunks().ingest_bytes(b"block-one-bytes", 8).unwrap();
     let mut b1 = CacheBlock::seal(sample_header("main", "c1", vec![], "compat-a"), m1).unwrap();
-    let att = BlockAttestationRef::sign(&signer, &b1.block_id, "sha256-att-v2", TrustTier::FleetAttested);
+    let att = BlockAttestationRef::sign(
+        &signer,
+        &b1.block_id,
+        "sha256-att-v2",
+        TrustTier::FleetAttested,
+    );
     b1.attestations.push(att.clone());
     b1.verify(Some(store.chunks())).expect("valid signature");
     assert_eq!(b1.max_trust_tier(), TrustTier::FleetAttested);
@@ -98,18 +103,42 @@ fn branch_fork_merge_dag_ancestry_resolution_and_refcounted_gc() {
 
     let mk = |branch: &str, commit: &str, parents: Vec<String>, payload: &[u8], tier: TrustTier| {
         let m = store.chunks().ingest_bytes(payload, 8).unwrap();
-        let mut blk = CacheBlock::seal(sample_header(branch, commit, parents, "compat-a"), m).unwrap();
+        let mut blk =
+            CacheBlock::seal(sample_header(branch, commit, parents, "compat-a"), m).unwrap();
         if tier > TrustTier::Unverified {
-            blk.attestations.push(BlockAttestationRef::sign(&signer, &blk.block_id, "att", tier));
+            blk.attestations.push(BlockAttestationRef::sign(
+                &signer,
+                &blk.block_id,
+                "att",
+                tier,
+            ));
         }
         store.put_block(&blk).unwrap();
         blk
     };
 
     let c0 = mk("main", "c0", vec![], &payload_c0, TrustTier::FleetAttested);
-    let c1 = mk("main", "c1", vec![c0.block_id.clone()], &payload_c0, TrustTier::FleetAttested);
-    let a1 = mk("feat-a", "a1", vec![c1.block_id.clone()], &payload_a1, TrustTier::DeveloperSigned);
-    let _b1 = mk("feat-b", "b1", vec![c1.block_id.clone()], &payload_b1, TrustTier::Unverified);
+    let c1 = mk(
+        "main",
+        "c1",
+        vec![c0.block_id.clone()],
+        &payload_c0,
+        TrustTier::FleetAttested,
+    );
+    let a1 = mk(
+        "feat-a",
+        "a1",
+        vec![c1.block_id.clone()],
+        &payload_a1,
+        TrustTier::DeveloperSigned,
+    );
+    let _b1 = mk(
+        "feat-b",
+        "b1",
+        vec![c1.block_id.clone()],
+        &payload_b1,
+        TrustTier::Unverified,
+    );
 
     // Query for feat-a head with FleetAttested requirement falls back to c1 (nearest attested ancestor).
     let resolved = store
@@ -141,5 +170,6 @@ fn branch_fork_merge_dag_ancestry_resolution_and_refcounted_gc() {
     assert_eq!(gc.blocks_removed, 1);
     assert_eq!(gc.chunks_removed, 1);
     assert_eq!(gc.chunks_retained, 1);
-    c1.verify(Some(store.chunks())).expect("c1 still intact after a1 GC");
+    c1.verify(Some(store.chunks()))
+        .expect("c1 still intact after a1 GC");
 }
