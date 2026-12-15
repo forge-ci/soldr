@@ -134,40 +134,43 @@ impl TargetInventory {
         is_linked_worktree: bool,
     ) -> Result<(), InventoryError> {
         let key = normalize_path_key(path);
-        self.db.execute(
-            "INSERT INTO target_inventory(
-                 path, volume_key, last_build_unix, allocated_bytes,
-                 is_linked_worktree, merge_verified, source_commit, updated_at_unix
-             ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-                 volume_key = CASE
-                     WHEN excluded.volume_key != '' THEN excluded.volume_key
-                     ELSE target_inventory.volume_key
-                 END,
-                 last_build_unix = excluded.last_build_unix,
-                 allocated_bytes = CASE
-                     WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
-                     ELSE target_inventory.allocated_bytes
-                 END,
-                 is_linked_worktree = excluded.is_linked_worktree,
-                 merge_verified = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
-                     ELSE target_inventory.merge_verified
-                 END,
-                 source_commit = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
-                     ELSE target_inventory.source_commit
-                 END,
-                 updated_at_unix = excluded.updated_at_unix",
-            params![
-                key,
-                volume_key,
-                now_unix,
-                allocated_bytes as i64,
-                i64::from(is_linked_worktree),
-                now_unix,
-            ],
-        )?;
+        crate::cache_lib::sqlite_open::retry_write_txn(&self.db, self.db.busy_budget(), |tx| {
+            tx.execute(
+                "INSERT INTO target_inventory(
+                     path, volume_key, last_build_unix, allocated_bytes,
+                     is_linked_worktree, merge_verified, source_commit, updated_at_unix
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
+                 ON CONFLICT(path) DO UPDATE SET
+                     volume_key = CASE
+                         WHEN excluded.volume_key != '' THEN excluded.volume_key
+                         ELSE target_inventory.volume_key
+                     END,
+                     last_build_unix = excluded.last_build_unix,
+                     allocated_bytes = CASE
+                         WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
+                         ELSE target_inventory.allocated_bytes
+                     END,
+                     is_linked_worktree = excluded.is_linked_worktree,
+                     merge_verified = CASE
+                         WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
+                         ELSE target_inventory.merge_verified
+                     END,
+                     source_commit = CASE
+                         WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
+                         ELSE target_inventory.source_commit
+                     END,
+                     updated_at_unix = excluded.updated_at_unix",
+                params![
+                    &key,
+                    volume_key,
+                    now_unix,
+                    allocated_bytes as i64,
+                    i64::from(is_linked_worktree),
+                    now_unix,
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -181,31 +184,34 @@ impl TargetInventory {
         now_unix: i64,
     ) -> Result<(), InventoryError> {
         let key = normalize_path_key(&record.path);
-        self.db.execute(
-            "INSERT INTO target_inventory(
-                 path, volume_key, last_build_unix, allocated_bytes,
-                 is_linked_worktree, merge_verified, source_commit, updated_at_unix
-             ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-                 volume_key = CASE
-                     WHEN excluded.volume_key != '' THEN excluded.volume_key
-                     ELSE target_inventory.volume_key
-                 END,
-                 allocated_bytes = CASE
-                     WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
-                     ELSE target_inventory.allocated_bytes
-                 END,
-                 is_linked_worktree = excluded.is_linked_worktree,
-                 updated_at_unix = excluded.updated_at_unix",
-            params![
-                key,
-                record.volume_key,
-                record.last_build_unix,
-                record.allocated_bytes as i64,
-                i64::from(record.is_linked_worktree),
-                now_unix,
-            ],
-        )?;
+        crate::cache_lib::sqlite_open::retry_write_txn(&self.db, self.db.busy_budget(), |tx| {
+            tx.execute(
+                "INSERT INTO target_inventory(
+                     path, volume_key, last_build_unix, allocated_bytes,
+                     is_linked_worktree, merge_verified, source_commit, updated_at_unix
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
+                 ON CONFLICT(path) DO UPDATE SET
+                     volume_key = CASE
+                         WHEN excluded.volume_key != '' THEN excluded.volume_key
+                         ELSE target_inventory.volume_key
+                     END,
+                     allocated_bytes = CASE
+                         WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
+                         ELSE target_inventory.allocated_bytes
+                     END,
+                     is_linked_worktree = excluded.is_linked_worktree,
+                     updated_at_unix = excluded.updated_at_unix",
+                params![
+                    &key,
+                    &record.volume_key,
+                    record.last_build_unix,
+                    record.allocated_bytes as i64,
+                    i64::from(record.is_linked_worktree),
+                    now_unix,
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -218,46 +224,50 @@ impl TargetInventory {
         if entries.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut stmt = tx.prepare_cached(
-            "INSERT INTO target_inventory(
-                 path, volume_key, last_build_unix, allocated_bytes,
-                 is_linked_worktree, merge_verified, source_commit, updated_at_unix
-             ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-                 volume_key = CASE
-                     WHEN excluded.volume_key != '' THEN excluded.volume_key
-                     ELSE target_inventory.volume_key
-                 END,
-                 last_build_unix = excluded.last_build_unix,
-                 allocated_bytes = CASE
-                     WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
-                     ELSE target_inventory.allocated_bytes
-                 END,
-                 is_linked_worktree = excluded.is_linked_worktree,
-                 merge_verified = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
-                     ELSE target_inventory.merge_verified
-                 END,
-                 source_commit = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
-                     ELSE target_inventory.source_commit
-                 END,
-                 updated_at_unix = excluded.updated_at_unix",
+        let written = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO target_inventory(
+                         path, volume_key, last_build_unix, allocated_bytes,
+                         is_linked_worktree, merge_verified, source_commit, updated_at_unix
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
+                     ON CONFLICT(path) DO UPDATE SET
+                         volume_key = CASE
+                             WHEN excluded.volume_key != '' THEN excluded.volume_key
+                             ELSE target_inventory.volume_key
+                         END,
+                         last_build_unix = excluded.last_build_unix,
+                         allocated_bytes = CASE
+                             WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
+                             ELSE target_inventory.allocated_bytes
+                         END,
+                         is_linked_worktree = excluded.is_linked_worktree,
+                         merge_verified = CASE
+                             WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
+                             ELSE target_inventory.merge_verified
+                         END,
+                         source_commit = CASE
+                             WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
+                             ELSE target_inventory.source_commit
+                         END,
+                         updated_at_unix = excluded.updated_at_unix",
+                )?;
+                let mut written = 0usize;
+                for entry in entries {
+                    written += stmt.execute(params![
+                        normalize_path_key(&entry.path),
+                        entry.volume_key,
+                        entry.last_build_unix,
+                        entry.allocated_bytes as i64,
+                        i64::from(entry.is_linked_worktree),
+                        now_unix,
+                    ])?;
+                }
+                Ok(written)
+            },
         )?;
-        let mut written = 0usize;
-        for entry in entries {
-            written += stmt.execute(params![
-                normalize_path_key(&entry.path),
-                entry.volume_key,
-                entry.last_build_unix,
-                entry.allocated_bytes as i64,
-                i64::from(entry.is_linked_worktree),
-                now_unix,
-            ])?;
-        }
-        drop(stmt);
-        tx.commit()?;
         Ok(written)
     }
 
@@ -270,19 +280,22 @@ impl TargetInventory {
         allocated_bytes: u64,
     ) -> Result<(), InventoryError> {
         let key = normalize_path_key(root_path);
-        self.db.execute(
-            "INSERT INTO private_soldr_roots(
-                 root_path, last_used_unix, allocated_bytes, updated_at_unix
-             ) VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(root_path) DO UPDATE SET
-                 last_used_unix = excluded.last_used_unix,
-                 allocated_bytes = CASE
-                     WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
-                     ELSE private_soldr_roots.allocated_bytes
-                 END,
-                 updated_at_unix = excluded.updated_at_unix",
-            params![key, now_unix, allocated_bytes as i64, now_unix],
-        )?;
+        crate::cache_lib::sqlite_open::retry_write_txn(&self.db, self.db.busy_budget(), |tx| {
+            tx.execute(
+                "INSERT INTO private_soldr_roots(
+                     root_path, last_used_unix, allocated_bytes, updated_at_unix
+                 ) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(root_path) DO UPDATE SET
+                     last_used_unix = excluded.last_used_unix,
+                     allocated_bytes = CASE
+                         WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
+                         ELSE private_soldr_roots.allocated_bytes
+                     END,
+                     updated_at_unix = excluded.updated_at_unix",
+                params![&key, now_unix, allocated_bytes as i64, now_unix],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -322,9 +335,15 @@ impl TargetInventory {
     /// Remove a reclaimed or missing private `SOLDR_CACHE_DIR` root row.
     pub fn remove_private_root(&self, root_path: &Path) -> Result<bool, InventoryError> {
         let key = normalize_path_key(root_path);
-        let removed = self.db.execute(
-            "DELETE FROM private_soldr_roots WHERE root_path = ?1",
-            params![key],
+        let removed = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                tx.execute(
+                    "DELETE FROM private_soldr_roots WHERE root_path = ?1",
+                    params![&key],
+                )
+            },
         )?;
         Ok(removed > 0)
     }
@@ -346,13 +365,19 @@ impl TargetInventory {
             .map(str::trim)
             .filter(|commit| !commit.is_empty());
         let verified = merge_verified && normalized_commit.is_some();
-        let updated = self.db.execute(
-            "UPDATE target_inventory
-             SET merge_verified = ?2,
-                 source_commit = ?3,
-                 updated_at_unix = ?4
-             WHERE path = ?1",
-            params![key, i64::from(verified), normalized_commit, now_unix],
+        let updated = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                tx.execute(
+                    "UPDATE target_inventory
+                     SET merge_verified = ?2,
+                         source_commit = ?3,
+                         updated_at_unix = ?4
+                     WHERE path = ?1",
+                    params![&key, i64::from(verified), normalized_commit, now_unix],
+                )
+            },
         )?;
         Ok(updated > 0)
     }
@@ -458,9 +483,16 @@ impl TargetInventory {
     /// Remove a target row from the inventory.
     pub fn remove_entry(&self, path: &Path) -> Result<bool, InventoryError> {
         let key = normalize_path_key(path);
-        let removed = self
-            .db
-            .execute("DELETE FROM target_inventory WHERE path = ?1", params![key])?;
+        let removed = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                tx.execute(
+                    "DELETE FROM target_inventory WHERE path = ?1",
+                    params![&key],
+                )
+            },
+        )?;
         Ok(removed > 0)
     }
 
@@ -469,14 +501,18 @@ impl TargetInventory {
         if paths.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut stmt = tx.prepare_cached("DELETE FROM target_inventory WHERE path = ?1")?;
-        let mut removed = 0usize;
-        for path in paths {
-            removed += stmt.execute(params![normalize_path_key(path)])?;
-        }
-        drop(stmt);
-        tx.commit()?;
+        let removed = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                let mut stmt = tx.prepare_cached("DELETE FROM target_inventory WHERE path = ?1")?;
+                let mut removed = 0usize;
+                for path in paths {
+                    removed += stmt.execute(params![normalize_path_key(path)])?;
+                }
+                Ok(removed)
+            },
+        )?;
         Ok(removed)
     }
 
@@ -488,11 +524,17 @@ impl TargetInventory {
         now_unix: i64,
     ) -> Result<bool, InventoryError> {
         let key = normalize_path_key(path);
-        let updated = self.db.execute(
-            "UPDATE target_inventory
-             SET allocated_bytes = ?2, updated_at_unix = ?3
-             WHERE path = ?1",
-            params![key, bytes as i64, now_unix],
+        let updated = crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.db,
+            self.db.busy_budget(),
+            |tx| {
+                tx.execute(
+                    "UPDATE target_inventory
+                     SET allocated_bytes = ?2, updated_at_unix = ?3
+                     WHERE path = ?1",
+                    params![&key, bytes as i64, now_unix],
+                )
+            },
         )?;
         Ok(updated > 0)
     }

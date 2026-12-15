@@ -107,34 +107,35 @@ pub fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
     ensure_builds_initialized(db_path)
 }
 
-fn next_event_id(db: &Connection) -> Result<u64, RegistryError> {
-    let tx = db.unchecked_transaction()?;
-    let current: i64 = tx
-        .query_row(
-            "SELECT value FROM daemon_meta WHERE key = ?1",
-            params![META_NEXT_EVENT_ID],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(1);
-    let next = (current as u64).saturating_add(1);
-    tx.execute(
-        "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![META_NEXT_EVENT_ID, next as i64],
-    )?;
-    tx.commit()?;
-    Ok(current as u64)
-}
-
 /// Append one event using a handle the caller already owns (soldr#2224).
 pub fn append_event_in(db: &Connection, event: &Event) -> Result<(), RegistryError> {
-    let id = next_event_id(db)?;
     let bytes = prost_tagged_bytes(&wire::event_to_wire(event));
-    db.execute(
-        "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, session_id = excluded.session_id",
-        params![id as i64, bytes, event_session_column(event)],
+    let session_col = event_session_column(event);
+    crate::cache_lib::sqlite_open::retry_write_txn(
+        db,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            let current: i64 = tx
+                .query_row(
+                    "SELECT value FROM daemon_meta WHERE key = ?1",
+                    params![META_NEXT_EVENT_ID],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(1);
+            let next = (current as u64).saturating_add(1);
+            tx.execute(
+                "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![META_NEXT_EVENT_ID, next as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, session_id = excluded.session_id",
+                params![current, &bytes, session_col],
+            )?;
+            Ok(())
+        },
     )?;
     Ok(())
 }
@@ -147,10 +148,17 @@ pub fn append_event(db_path: &Path, event: &Event) -> Result<(), RegistryError> 
 /// Insert-or-replace a build record using a caller-owned handle (soldr#2224).
 pub fn upsert_build_in(db: &Connection, record: &BuildRecord) -> Result<(), RegistryError> {
     let bytes = prost_tagged_bytes(&wire::build_record_to_wire(record));
-    db.execute(
-        "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
-        params![record.session_id as i64, bytes, record.started_at_ms],
+    crate::cache_lib::sqlite_open::retry_write_txn(
+        db,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            tx.execute(
+                "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
+                params![record.session_id as i64, &bytes, record.started_at_ms],
+            )?;
+            Ok(())
+        },
     )?;
     Ok(())
 }
@@ -242,19 +250,20 @@ pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
         if rows.is_empty() {
             return Ok(indexed);
         }
-        let tx = db.unchecked_transaction()?;
-        for (key, bytes) in &rows {
-            // An undecodable row can never match a session; index it so the
-            // backfill makes progress.
-            let session = decode_event_row(bytes)
-                .map(|event| event_session_column(&event))
-                .unwrap_or(NO_SESSION);
-            tx.execute(
-                "UPDATE daemon_events SET session_id = ?2 WHERE key = ?1",
-                params![key, session],
-            )?;
-        }
-        tx.commit()?;
+        crate::cache_lib::sqlite_open::retry_write_txn(&db, db.busy_budget(), |tx| {
+            for (key, bytes) in &rows {
+                // An undecodable row can never match a session; index it so the
+                // backfill makes progress.
+                let session = decode_event_row(bytes)
+                    .map(|event| event_session_column(&event))
+                    .unwrap_or(NO_SESSION);
+                tx.execute(
+                    "UPDATE daemon_events SET session_id = ?2 WHERE key = ?1",
+                    params![key, session],
+                )?;
+            }
+            Ok(())
+        })?;
         indexed += rows.len() as u64;
     }
 }
@@ -270,40 +279,42 @@ pub fn mark_archives_unavailable(
         return Ok(0);
     }
     let db = open_builds(db_path)?;
-    let tx = db.unchecked_transaction()?;
-    let mut updated = 0_u64;
-    for id in session_ids
-        .iter()
-        .copied()
-        .collect::<std::collections::HashSet<_>>()
-    {
-        let row: Option<Vec<u8>> = tx
-            .query_row(
-                "SELECT value FROM daemon_builds WHERE key = ?1",
-                params![id as i64],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(bytes) = row else {
-            continue;
-        };
-        let mut record = decode_build_row(&bytes)?;
-        let Some(paths) = record.log_paths.as_mut() else {
-            continue;
-        };
-        paths.archived_session_log_path = None;
-        paths.archived_journal_path = None;
-        paths.archived_session_stats_path = None;
-        paths.archived_compile_journal_path = None;
-        let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
-        tx.execute(
-            "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
-            params![id as i64, bytes, record.started_at_ms],
-        )?;
-        updated += 1;
-    }
-    tx.commit()?;
-    Ok(updated)
+    let unique_ids: std::collections::HashSet<u64> = session_ids.iter().copied().collect();
+    crate::cache_lib::sqlite_open::retry_write_txn_with(
+        &db,
+        db.busy_budget(),
+        RegistryError::is_busy,
+        |tx| {
+            let mut updated = 0_u64;
+            for &id in &unique_ids {
+                let row: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT value FROM daemon_builds WHERE key = ?1",
+                        params![id as i64],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(bytes) = row else {
+                    continue;
+                };
+                let mut record = decode_build_row(&bytes)?;
+                let Some(paths) = record.log_paths.as_mut() else {
+                    continue;
+                };
+                paths.archived_session_log_path = None;
+                paths.archived_journal_path = None;
+                paths.archived_session_stats_path = None;
+                paths.archived_compile_journal_path = None;
+                let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
+                tx.execute(
+                    "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
+                    params![id as i64, bytes, record.started_at_ms],
+                )?;
+                updated += 1;
+            }
+            Ok(updated)
+        },
+    )
 }
 
 /// Clear only the stale fixed-name zccache session artifacts from completed
@@ -317,47 +328,49 @@ pub fn clear_legacy_archive_paths(
         return Ok(0);
     }
     let db = open_builds(db_path)?;
-    let tx = db.unchecked_transaction()?;
-    let mut updated = 0_u64;
-    for id in session_ids
-        .iter()
-        .copied()
-        .collect::<std::collections::HashSet<_>>()
-    {
-        let row: Option<Vec<u8>> = tx
-            .query_row(
-                "SELECT value FROM daemon_builds WHERE key = ?1",
-                params![id as i64],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(bytes) = row else {
-            continue;
-        };
-        let mut record = decode_build_row(&bytes)?;
-        let Some(paths) = record.log_paths.as_mut() else {
-            continue;
-        };
-        if paths.archived_session_log_path.is_none()
-            && paths.archived_journal_path.is_none()
-            && paths.session_log_path.is_none()
-            && paths.journal_path.is_none()
-        {
-            continue;
-        }
-        paths.session_log_path = None;
-        paths.journal_path = None;
-        paths.archived_session_log_path = None;
-        paths.archived_journal_path = None;
-        let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
-        tx.execute(
-            "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
-            params![id as i64, bytes, record.started_at_ms],
-        )?;
-        updated += 1;
-    }
-    tx.commit()?;
-    Ok(updated)
+    let unique_ids: std::collections::HashSet<u64> = session_ids.iter().copied().collect();
+    crate::cache_lib::sqlite_open::retry_write_txn_with(
+        &db,
+        db.busy_budget(),
+        RegistryError::is_busy,
+        |tx| {
+            let mut updated = 0_u64;
+            for &id in &unique_ids {
+                let row: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT value FROM daemon_builds WHERE key = ?1",
+                        params![id as i64],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(bytes) = row else {
+                    continue;
+                };
+                let mut record = decode_build_row(&bytes)?;
+                let Some(paths) = record.log_paths.as_mut() else {
+                    continue;
+                };
+                if paths.archived_session_log_path.is_none()
+                    && paths.archived_journal_path.is_none()
+                    && paths.session_log_path.is_none()
+                    && paths.journal_path.is_none()
+                {
+                    continue;
+                }
+                paths.session_log_path = None;
+                paths.journal_path = None;
+                paths.archived_session_log_path = None;
+                paths.archived_journal_path = None;
+                let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
+                tx.execute(
+                    "UPDATE daemon_builds SET value = ?2, started_at_ms = ?3 WHERE key = ?1",
+                    params![id as i64, bytes, record.started_at_ms],
+                )?;
+                updated += 1;
+            }
+            Ok(updated)
+        },
+    )
 }
 
 /// Read-modify-write finalization of a BuildRecord in ONE open + one
@@ -371,45 +384,50 @@ pub fn finalize_build(
 ) -> Result<BuildRecord, RegistryError> {
     let (crate_count, slowest_crate_us, slowest_crate_name) = aggregate;
     let db = open_builds(db_path)?;
-    let tx = db.unchecked_transaction()?;
-    let existing: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT value FROM daemon_builds WHERE key = ?1",
-            params![session_id as i64],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let mut record = match existing {
-        Some(bytes) => decode_build_row(&bytes)?,
-        None => BuildRecord {
-            session_id,
-            repo_root: String::new(),
-            started_at_ms: ended_at_ms,
-            ended_at_ms: None,
-            exit_code: None,
-            total_wall_ms: None,
-            crate_count: 0,
-            slowest_crate_us: None,
-            slowest_crate_name: None,
-            cache_summary: None,
-            log_paths: None,
-            miss_reasons: Vec::new(),
+    crate::cache_lib::sqlite_open::retry_write_txn_with(
+        &db,
+        db.busy_budget(),
+        RegistryError::is_busy,
+        |tx| {
+            let existing: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT value FROM daemon_builds WHERE key = ?1",
+                    params![session_id as i64],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut record = match existing {
+                Some(bytes) => decode_build_row(&bytes)?,
+                None => BuildRecord {
+                    session_id,
+                    repo_root: String::new(),
+                    started_at_ms: ended_at_ms,
+                    ended_at_ms: None,
+                    exit_code: None,
+                    total_wall_ms: None,
+                    crate_count: 0,
+                    slowest_crate_us: None,
+                    slowest_crate_name: None,
+                    cache_summary: None,
+                    log_paths: None,
+                    miss_reasons: Vec::new(),
+                },
+            };
+            record.ended_at_ms = Some(ended_at_ms);
+            record.exit_code = Some(exit_code);
+            record.total_wall_ms = Some((ended_at_ms - record.started_at_ms).max(0) as u64);
+            record.crate_count = crate_count;
+            record.slowest_crate_us = slowest_crate_us;
+            record.slowest_crate_name = slowest_crate_name.clone();
+            let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
+            tx.execute(
+                "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
+                params![session_id as i64, bytes, record.started_at_ms],
+            )?;
+            Ok(record)
         },
-    };
-    record.ended_at_ms = Some(ended_at_ms);
-    record.exit_code = Some(exit_code);
-    record.total_wall_ms = Some((ended_at_ms - record.started_at_ms).max(0) as u64);
-    record.crate_count = crate_count;
-    record.slowest_crate_us = slowest_crate_us;
-    record.slowest_crate_name = slowest_crate_name;
-    let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
-    tx.execute(
-        "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, started_at_ms = excluded.started_at_ms",
-        params![session_id as i64, bytes, record.started_at_ms],
-    )?;
-    tx.commit()?;
-    Ok(record)
+    )
 }
 
 /// Strict prost-only decoder. A row that doesn't carry the prost tag

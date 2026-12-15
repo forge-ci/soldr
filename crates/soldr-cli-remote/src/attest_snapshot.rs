@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 use kernal_api::hash::Sha256Hasher;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 #[path = "attest_snapshot_cli.rs"]
@@ -221,49 +221,25 @@ impl SnapshotStore {
     }
 
     fn db(&self) -> io::Result<Connection> {
-        // soldr#4704 + #4695: retried WAL open via sqlite_open boundary with
-        // synchronous=OFF to avoid per-write fsync stalls on disposable catalogs.
-        crate::cache_lib::sqlite_open::open_wal_with_setup(
+        // soldr#4704 + #4695 + #5084: retried WAL open via sqlite_open boundary
+        // with synchronous=OFF, read-only schema check, and single-retry
+        // corruption quarantine-and-recreate on disposable catalogs.
+        crate::cache_lib::sqlite_open::open_wal_with_setup_or_recover(
             &self.root.join("snapshots.sqlite3"),
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |conn| conn.execute_batch("PRAGMA synchronous=OFF;"),
+            |conn| {
+                conn.execute_batch("PRAGMA synchronous=OFF;")?;
+                if snapshots_schema_is_current(conn)? {
+                    return Ok(());
+                }
+                ensure_snapshots_schema(conn)
+            },
         )
         .map_err(io::Error::other)
     }
 
     fn init_db(&self) -> io::Result<()> {
-        let _conn = crate::cache_lib::sqlite_open::open_wal_with_setup(
-            &self.root.join("snapshots.sqlite3"),
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |conn| {
-                conn.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS snapshots (
-                        key_id TEXT PRIMARY KEY,
-                        compat_key TEXT NOT NULL,
-                        repo TEXT NOT NULL,
-                        branch TEXT NOT NULL,
-                        tree_hash TEXT NOT NULL,
-                        toolchain_hash TEXT NOT NULL,
-                        target_triple TEXT NOT NULL,
-                        lockfile_hash TEXT NOT NULL,
-                        created_unix_ms INTEGER NOT NULL,
-                        last_used_unix_ms INTEGER NOT NULL,
-                        total_bytes INTEGER NOT NULL,
-                        file_count INTEGER NOT NULL,
-                        backend TEXT NOT NULL,
-                        path TEXT NOT NULL,
-                        superseded_by TEXT
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_snapshots_compat_tree
-                        ON snapshots(compat_key, tree_hash);
-                    CREATE INDEX IF NOT EXISTS idx_snapshots_branch
-                        ON snapshots(repo, branch, compat_key);
-                    CREATE INDEX IF NOT EXISTS idx_snapshots_lru
-                        ON snapshots(last_used_unix_ms);",
-                )
-            },
-        )
-        .map_err(io::Error::other)?;
+        let _conn = self.db()?;
         Ok(())
     }
 
@@ -330,43 +306,45 @@ impl SnapshotStore {
             superseded_by: None,
         };
 
-        let mut conn = self.db()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
-        // Mark earlier snapshots on the same (repo, branch, compat_key) as superseded.
-        tx.execute(
-            "UPDATE snapshots SET superseded_by = ?1
-             WHERE repo = ?2 AND branch = ?3 AND compat_key = ?4
-               AND key_id != ?1 AND superseded_by IS NULL",
-            params![key_id, record.repo, record.branch, compat_key],
+        let conn = self.db()?;
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            &conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                // Mark earlier snapshots on the same (repo, branch, compat_key) as superseded.
+                tx.execute(
+                    "UPDATE snapshots SET superseded_by = ?1
+                     WHERE repo = ?2 AND branch = ?3 AND compat_key = ?4
+                       AND key_id != ?1 AND superseded_by IS NULL",
+                    params![&key_id, &record.repo, &record.branch, &compat_key],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO snapshots (
+                        key_id, compat_key, repo, branch, tree_hash, toolchain_hash,
+                        target_triple, lockfile_hash, created_unix_ms, last_used_unix_ms,
+                        total_bytes, file_count, backend, path, superseded_by
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
+                    params![
+                        &record.key_id,
+                        &record.compat_key,
+                        &record.repo,
+                        &record.branch,
+                        &record.tree_hash,
+                        &record.toolchain_hash,
+                        &record.target_triple,
+                        &record.lockfile_hash,
+                        i64::try_from(record.created_unix_ms).unwrap_or(i64::MAX),
+                        i64::try_from(record.last_used_unix_ms).unwrap_or(i64::MAX),
+                        i64::try_from(record.total_bytes).unwrap_or(i64::MAX),
+                        i64::try_from(record.file_count).unwrap_or(i64::MAX),
+                        record.backend.as_str(),
+                        record.path.to_string_lossy().into_owned(),
+                    ],
+                )?;
+                Ok(())
+            },
         )
         .map_err(io::Error::other)?;
-        tx.execute(
-            "INSERT OR REPLACE INTO snapshots (
-                key_id, compat_key, repo, branch, tree_hash, toolchain_hash,
-                target_triple, lockfile_hash, created_unix_ms, last_used_unix_ms,
-                total_bytes, file_count, backend, path, superseded_by
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
-            params![
-                record.key_id,
-                record.compat_key,
-                record.repo,
-                record.branch,
-                record.tree_hash,
-                record.toolchain_hash,
-                record.target_triple,
-                record.lockfile_hash,
-                i64::try_from(record.created_unix_ms).unwrap_or(i64::MAX),
-                i64::try_from(record.last_used_unix_ms).unwrap_or(i64::MAX),
-                i64::try_from(record.total_bytes).unwrap_or(i64::MAX),
-                i64::try_from(record.file_count).unwrap_or(i64::MAX),
-                record.backend.as_str(),
-                record.path.to_string_lossy().into_owned(),
-            ],
-        )
-        .map_err(io::Error::other)?;
-        tx.commit().map_err(io::Error::other)?;
         Ok(record)
     }
 
@@ -401,7 +379,10 @@ impl SnapshotStore {
                 if !record.path.is_dir() {
                     continue;
                 }
-                self.touch_lru(&record.key_id, now)?;
+                // Reuse the already-open connection after the read query has
+                // finalized instead of opening a nested second connection
+                // while holding a read handle (soldr#5083).
+                Self::touch_lru_in(&conn, &record.key_id, now)?;
                 record.last_used_unix_ms = now;
                 let match_kind = if distance == 0 {
                     MatchKind::ExactHead
@@ -626,12 +607,22 @@ impl SnapshotStore {
 
     fn touch_lru(&self, key_id: &str, now_ms: u64) -> io::Result<()> {
         let conn = self.db()?;
-        conn.execute(
-            "UPDATE snapshots SET last_used_unix_ms = ?1 WHERE key_id = ?2",
-            params![i64::try_from(now_ms).unwrap_or(i64::MAX), key_id],
+        Self::touch_lru_in(&conn, key_id, now_ms)
+    }
+
+    fn touch_lru_in(conn: &Connection, key_id: &str, now_ms: u64) -> io::Result<()> {
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                tx.execute(
+                    "UPDATE snapshots SET last_used_unix_ms = ?1 WHERE key_id = ?2",
+                    params![i64::try_from(now_ms).unwrap_or(i64::MAX), key_id],
+                )?;
+                Ok(())
+            },
         )
-        .map_err(io::Error::other)?;
-        Ok(())
+        .map_err(io::Error::other)
     }
 
     fn delete_record(&self, record: &SnapshotRecord) -> io::Result<()> {
@@ -643,14 +634,64 @@ impl SnapshotStore {
             let _ = fs::remove_file(&manifest_path);
         }
         let conn = self.db()?;
-        conn.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])
-            .map_err(io::Error::other)?;
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            &conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                tx.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])?;
+                Ok(())
+            },
+        )
+        .map_err(io::Error::other)?;
         Ok(())
     }
 
     fn manifest_path(&self, key_id: &str) -> PathBuf {
         self.root.join("manifests").join(format!("{key_id}.json"))
     }
+}
+
+fn snapshots_schema_is_current(conn: &Connection) -> rusqlite::Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE (type = 'table' AND name = 'snapshots')
+            OR (type = 'index' AND name IN (
+                'idx_snapshots_compat_tree',
+                'idx_snapshots_branch',
+                'idx_snapshots_lru'
+            ))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count == 4)
+}
+
+fn ensure_snapshots_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS snapshots (
+            key_id TEXT PRIMARY KEY,
+            compat_key TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            tree_hash TEXT NOT NULL,
+            toolchain_hash TEXT NOT NULL,
+            target_triple TEXT NOT NULL,
+            lockfile_hash TEXT NOT NULL,
+            created_unix_ms INTEGER NOT NULL,
+            last_used_unix_ms INTEGER NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            file_count INTEGER NOT NULL,
+            backend TEXT NOT NULL,
+            path TEXT NOT NULL,
+            superseded_by TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_snapshots_compat_tree
+            ON snapshots(compat_key, tree_hash);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_branch
+            ON snapshots(repo, branch, compat_key);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_lru
+            ON snapshots(last_used_unix_ms);",
+    )
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {

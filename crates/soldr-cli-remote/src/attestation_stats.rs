@@ -275,7 +275,7 @@ const ADDED_COLUMNS: [(&str, &str); 7] = [
 ];
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
-    crate::cache_lib::sqlite_open::open_wal_with_setup(
+    crate::cache_lib::sqlite_open::open_wal_with_setup_or_recover(
         path,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         |database| {
@@ -353,36 +353,40 @@ fn prune(database: &Connection, now: u64) -> rusqlite::Result<()> {
 }
 
 fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Result<bool> {
-    let transaction = database.unchecked_transaction()?;
-    prune(&transaction, now)?;
-    let inserted = transaction.execute(
-        "INSERT INTO completions (
-             worker, session, started_ms, exit_code, action, target,
-             worker_ms, command_ms, publication_ms,
-             lock_ms, preparation_ms, postprocessing_ms,
-             repo, branch, commit_sha, outcome_kind
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT(worker, session) DO NOTHING",
-        params![
-            event.worker,
-            event.session,
-            event.timing.started_unix_ms,
-            event.exit_code,
-            event.action,
-            event.target,
-            event.timing.worker_ms,
-            event.timing.command_ms,
-            event.timing.publication_ms.unwrap_or_default(),
-            event.timing.lock_ms,
-            event.timing.preparation_ms,
-            event.timing.postprocessing_ms,
-            event.repo,
-            event.branch,
-            event.commit,
-            event.outcome_kind.map(OutcomeKind::as_str),
-        ],
+    let inserted = crate::cache_lib::sqlite_open::retry_write_txn(
+        database,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |transaction| {
+            prune(transaction, now)?;
+            transaction.execute(
+                "INSERT INTO completions (
+                     worker, session, started_ms, exit_code, action, target,
+                     worker_ms, command_ms, publication_ms,
+                     lock_ms, preparation_ms, postprocessing_ms,
+                     repo, branch, commit_sha, outcome_kind
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 ON CONFLICT(worker, session) DO NOTHING",
+                params![
+                    event.worker,
+                    event.session,
+                    event.timing.started_unix_ms,
+                    event.exit_code,
+                    event.action,
+                    event.target,
+                    event.timing.worker_ms,
+                    event.timing.command_ms,
+                    event.timing.publication_ms.unwrap_or_default(),
+                    event.timing.lock_ms,
+                    event.timing.preparation_ms,
+                    event.timing.postprocessing_ms,
+                    event.repo,
+                    event.branch,
+                    event.commit,
+                    event.outcome_kind.map(OutcomeKind::as_str),
+                ],
+            )
+        },
     )?;
-    transaction.commit()?;
     Ok(inserted == 1)
 }
 
@@ -753,5 +757,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn attestation_stats_recovers_from_corrupt_sqlite_file() {
+        let scratch = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let path = scratch.path().join("completions.sqlite3");
+        std::fs::write(&path, b"corrupt-completions-db").expect("write garbage");
+
+        let conn = open(&path).expect("recover corrupt stats db");
+        assert!(
+            schema_is_current(&conn).expect("schema check"),
+            "recovered stats db must initialize schema"
+        );
+        assert!(scratch.path().join("completions.sqlite3.corrupt").exists());
     }
 }

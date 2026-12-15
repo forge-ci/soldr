@@ -113,6 +113,7 @@ enum StateDbInner {
 /// so call sites read as plain rusqlite code.
 pub struct StateDbHandle {
     inner: StateDbInner,
+    busy_budget: Duration,
 }
 
 impl StateDbHandle {
@@ -121,6 +122,13 @@ impl StateDbHandle {
     #[must_use]
     pub fn is_daemon_exclusive(&self) -> bool {
         matches!(self.inner, StateDbInner::Exclusive(_))
+    }
+
+    /// Busy-retry wall-clock budget associated with this handle (`REQUIRED_BUSY_TIMEOUT`
+    /// or `BEST_EFFORT_BUSY_TIMEOUT`, soldr#5083).
+    #[must_use]
+    pub fn busy_budget(&self) -> Duration {
+        self.busy_budget
     }
 }
 
@@ -312,35 +320,17 @@ fn open_in_memory_with(
     ensure(&conn).map_err(sqlite_io)?;
     Ok(StateDbHandle {
         inner: StateDbInner::Owned(conn),
+        busy_budget: REQUIRED_BUSY_TIMEOUT,
     })
 }
 
 /// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
-/// `SQLITE_LOCKED` within `busy` (soldr#4684).
-///
-/// On a brand-new database still in rollback-journal mode, concurrent openers
-/// running `PRAGMA journal_mode=WAL` or `CREATE TABLE IF NOT EXISTS` can both
-/// hold `SHARED` and attempt to upgrade to `RESERVED`/`EXCLUSIVE`; SQLite
-/// returns `SQLITE_BUSY` (extended code 5) *immediately* without invoking the
-/// busy handler on a lock-upgrade deadlock. Retrying with a short backoff lets
-/// one opener complete WAL transition and schema creation while peers succeed
-/// immediately after.
+/// `SQLITE_LOCKED` within `busy` (soldr#4684, soldr#5083).
 fn retry_on_busy<T>(
     busy: Duration,
-    mut op: impl FnMut() -> rusqlite::Result<T>,
+    op: impl FnMut() -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
-    let started = std::time::Instant::now();
-    let mut backoff = Duration::from_millis(1);
-    loop {
-        match op() {
-            Ok(value) => return Ok(value),
-            Err(error) if is_busy(&error) && started.elapsed() < busy => {
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_millis(25));
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    sqlite_open::retry_on_busy(busy, op)
 }
 
 pub(crate) fn retry_on_busy_pub<T>(
@@ -368,6 +358,7 @@ fn open_domain(
             OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
             return Ok(StateDbHandle {
                 inner: StateDbInner::Exclusive(lease),
+                busy_budget: busy,
             });
         }
     }
@@ -376,11 +367,12 @@ fn open_domain(
     }
     remove_legacy_redb_sibling(path);
     let mut was_empty = false;
-    // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup live in
-    // `sqlite_open::open_with_setup` (soldr#3288/#3290/#4684/#4694).
+    // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup +
+    // SQLITE_CORRUPT/SQLITE_NOTADB recovery live in `sqlite_open`
+    // (soldr#3288/#3290/#4684/#4694/#5084).
     // `StateDbHandle` has no `DerefMut`, so nothing downstream can flip
     // transaction behavior back to deferred.
-    let conn = sqlite_open::open_with_setup(path, busy, |conn| {
+    let conn = sqlite_open::open_with_setup_or_recover(path, busy, |conn| {
         // soldr#4703: enable incremental auto-vacuum on brand-new databases before
         // the first page is written so idle ticks can reclaim freed pages via
         // `PRAGMA incremental_vacuum(256)` without a blocking full `VACUUM`.
@@ -391,7 +383,7 @@ fn open_domain(
         }
         // WAL lets readers and writers overlap. Defer disk barriers and
         // checkpoints to the daemon’s explicit persistence boundaries.
-        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        sqlite_open::ensure_wal_journal_mode(conn)?;
         use soldr_platform::durability::DurabilityMode;
         if DurabilityMode::current() == DurabilityMode::Strict {
             conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
@@ -416,6 +408,7 @@ fn open_domain(
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     Ok(StateDbHandle {
         inner: StateDbInner::Owned(conn),
+        busy_budget: busy,
     })
 }
 

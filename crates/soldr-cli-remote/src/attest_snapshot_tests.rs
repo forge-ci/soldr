@@ -448,3 +448,55 @@ fn concurrent_cold_opens_on_fresh_snapshot_store_never_fail_with_sqlite_busy() {
         }
     }
 }
+
+#[test]
+fn resolve_base_updates_lru_without_nested_second_connection() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let store = SnapshotStore::open(dir.path().join("store")).expect("open store");
+    let target = dir.path().join("target");
+    fs::create_dir_all(target.join("debug")).expect("mkdir target");
+    fs::write(target.join("debug/demo.rlib"), b"payload").expect("write target");
+
+    let tree = "tree-nested-check".to_owned();
+    let key = sample_key(&tree);
+    let frozen = store
+        .freeze(&target, &key, "main", SnapshotBackend::Copy, Some(100))
+        .expect("freeze");
+    assert_eq!(frozen.last_used_unix_ms, 100);
+
+    let resolved = store
+        .resolve_base(&key, std::slice::from_ref(&tree), Some(999))
+        .expect("resolve_base")
+        .expect("matched base");
+    assert_eq!(resolved.record.last_used_unix_ms, 999);
+
+    let stored = store
+        .get_by_key(&frozen.key_id)
+        .expect("get_by_key")
+        .expect("row present");
+    assert_eq!(stored.last_used_unix_ms, 999);
+}
+
+#[test]
+fn snapshot_store_recovers_from_corrupt_sqlite_file() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let root = dir.path().join("store");
+    let _ = SnapshotStore::open(&root).expect("initial open");
+
+    let db_path = root.join("snapshots.sqlite3");
+    fs::write(&db_path, b"corrupt-attest-snapshot-db").expect("overwrite db with garbage");
+    fs::write(root.join("snapshots.sqlite3-wal"), b"stale wal").expect("write stale wal");
+
+    let recovered = SnapshotStore::open(&root).expect("must recover from SQLITE_NOTADB");
+    assert!(
+        recovered
+            .list(None)
+            .expect("list after recovery")
+            .is_empty(),
+        "recreated catalog must be readable and empty"
+    );
+    assert!(
+        root.join("snapshots.sqlite3.corrupt").exists(),
+        "corrupt catalog must be quarantined"
+    );
+}

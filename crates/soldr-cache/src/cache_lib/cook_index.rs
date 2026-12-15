@@ -219,11 +219,14 @@ pub fn upsert(db_path: &Path, key: &CookKey, entry: &CookEntry) -> Result<(), Re
     let db = open_db(db_path)?;
     let key_bytes = encode_key(key);
     let value_bytes = prost_tagged_bytes(&cook_entry_to_wire(entry));
-    db.execute(
-        "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key_bytes, value_bytes],
-    )?;
+    crate::cache_lib::sqlite_open::retry_write_txn(&db, db.busy_budget(), |tx| {
+        tx.execute(
+            "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![&key_bytes, &value_bytes],
+        )?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -395,14 +398,15 @@ pub fn touch(db_path: &Path, sha256: &[u8; 32], now_unix_ms: u64) -> Result<bool
     if updates.is_empty() {
         return Ok(false);
     }
-    let tx = db.unchecked_transaction()?;
-    for (k, v) in &updates {
-        tx.execute(
-            "UPDATE cook_index_v2 SET value = ?2 WHERE key = ?1",
-            params![k, v],
-        )?;
-    }
-    tx.commit()?;
+    crate::cache_lib::sqlite_open::retry_write_txn(&db, db.busy_budget(), |tx| {
+        for (k, v) in &updates {
+            tx.execute(
+                "UPDATE cook_index_v2 SET value = ?2 WHERE key = ?1",
+                params![k, v],
+            )?;
+        }
+        Ok(())
+    })?;
     Ok(true)
 }
 
@@ -444,11 +448,12 @@ pub fn evict(db_path: &Path, sha256: &[u8; 32]) -> Result<bool, RegistryError> {
     if victims.is_empty() {
         return Ok(false);
     }
-    let tx = db.unchecked_transaction()?;
-    for k in &victims {
-        tx.execute("DELETE FROM cook_index_v2 WHERE key = ?1", params![k])?;
-    }
-    tx.commit()?;
+    crate::cache_lib::sqlite_open::retry_write_txn(&db, db.busy_budget(), |tx| {
+        for k in &victims {
+            tx.execute("DELETE FROM cook_index_v2 WHERE key = ?1", params![k])?;
+        }
+        Ok(())
+    })?;
     Ok(true)
 }
 

@@ -394,3 +394,35 @@ fn fresh_targets_and_cook_dbs_migrate_rows_from_legacy_state_sqlite() {
         .expect("migrated cook row");
     assert_eq!(cook_val, b"legacy-val");
 }
+
+#[test]
+fn open_domain_dbs_recover_from_corrupt_sqlite_files() {
+    type DomainOpener = fn(&Path) -> std::io::Result<StateDbHandle>;
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let cases: [(&str, DomainOpener); 5] = [
+        ("builds.sqlite3", open_builds_db),
+        ("events.sqlite3", open_events_db),
+        ("targets.sqlite3", open_targets_db),
+        ("cook.sqlite3", open_cook_db),
+        ("state.sqlite3", open_cli_state_db),
+    ];
+
+    for (filename, opener) in cases {
+        let path = dir.path().join(filename);
+        std::fs::write(&path, b"not-a-valid-sqlite-header").expect("write corrupt file");
+        let wal = dir.path().join(format!("{filename}-wal"));
+        std::fs::write(&wal, b"stale wal").expect("write stale wal");
+
+        let db = opener(&path).unwrap_or_else(|err| {
+            panic!("{filename} must recover from corrupt file: {err}");
+        });
+        let mode: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .expect("read journal_mode after recovery");
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        assert!(
+            dir.path().join(format!("{filename}.corrupt")).exists(),
+            "{filename} quarantine sidecar must exist"
+        );
+    }
+}
