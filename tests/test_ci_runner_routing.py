@@ -24,10 +24,10 @@ QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
 FORGE_QUICK_UV = "0.13.7"
 ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 # soldr#4624, soldr#5011: always() jobs fall back to hosted ubuntu-24.04 once
-# cancelled or any need failed/was cancelled so a dead run cannot stall in the
-# forge pool queue.
+# any need failed or was cancelled so a dead run cannot stall in the forge
+# pool queue. GitHub Actions forbids status-check functions in runs-on.
 ROUTED_WHEN_GREEN = (
-    "${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
     " && fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
 )
 ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
@@ -284,8 +284,8 @@ def _ancestors(jobs: dict, job_id: str) -> set[str]:
 
 def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -> None:
     # soldr#5011: every always() job in ci.yml must run on forge-quick or gate
-    # needs.route.outputs.* behind !cancelled() and green needs, so a failed or
-    # cancelled run never stalls queued on forge-pool.
+    # needs.route.outputs.* behind green needs, so a failed or cancelled run
+    # never stalls queued on forge-pool.
     jobs = _jobs("ci.yml")
     always_jobs: set[str] = set()
     for job_id, job in jobs.items():
@@ -296,6 +296,19 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
                 f"{job.get('runs-on')!r}"
             )
     assert {"full-coverage", "ci-summary", "queue-cache-janitor"} <= always_jobs
+
+
+def test_runs_on_never_uses_status_check_functions() -> None:
+    # GitHub Actions rejects always()/cancelled()/success()/failure() in runs-on
+    # at workflow parse time, silently failing the entire workflow with 0 jobs.
+    forbidden = ("always()", "cancelled()", "success()", "failure()")
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in _jobs(path.name).items():
+            runs_on = str(job.get("runs-on") or "")
+            for fn in forbidden:
+                assert fn not in runs_on, (
+                    f"{path.name}:{job_id} uses forbidden {fn} in runs-on: {runs_on!r}"
+                )
 
 
 def test_cancel_run_sentinels_scope_failure_to_direct_dependency() -> None:

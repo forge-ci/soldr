@@ -1722,12 +1722,13 @@ jobs:
     name: Full coverage
     needs: [route, ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
     # soldr#4624, soldr#5011: the sentinel still runs `always()` so a failed
-    # full run gets an explicit red verdict, but once cancelled or any need
-    # failed/was cancelled it goes to a hosted runner: a forge-pool job queued
-    # on a dead run can sit forever (timeout-minutes does not bound queue
-    # time) and keeps the run out of `completed`, which blocked ci/release.py.
+    # full run gets an explicit red verdict, but once any need failed or was
+    # cancelled it goes to a hosted runner: a forge-pool job queued on a dead
+    # run can sit forever (timeout-minutes does not bound queue time) and keeps
+    # the run out of `completed`, which blocked ci/release.py. Note: GitHub
+    # Actions forbids status-check functions like cancelled() in runs-on.
     if: ${{ always() && needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1776,7 +1777,7 @@ jobs:
       id-token: write
     # soldr#5011: same dead-run fallback as full-coverage (soldr#4624) so an
     # always() summary never stalls queued on forge-pool after failure/cancel.
-    runs-on: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
