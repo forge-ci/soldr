@@ -1468,3 +1468,52 @@ def test_reusable_workflow_callers_grant_transitive_permissions() -> None:
     assert not violations, (
         "Transitive reusable-workflow permission violations:\n" + "\n".join(violations)
     )
+
+
+def test_cross_build_workflows_retire_bootstrap_broker_and_expand_broker_log_paths() -> (
+    None
+):
+    """soldr#5008: switching from setup-soldr to the checkout's bootstrap binary
+    must retire any skewed bootstrap broker first, and failure log uploads must
+    not pass unexpanded `~/.soldr/broker/` to `actions/upload-artifact`."""
+    cross_linux = (WORKFLOWS / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
+    cross_all = (WORKFLOWS / "cross-compile-all-targets.yml").read_text(
+        encoding="utf-8"
+    )
+
+    for workflow_name, text, step_name in (
+        ("_ci-cross-build-linux.yml", cross_linux, "Expose bootstrap soldr on PATH"),
+        ("cross-compile-all-targets.yml", cross_all, "Put bootstrap soldr on PATH"),
+        (
+            "cross-compile-all-targets.yml",
+            cross_all,
+            "Install bootstrap soldr on PATH",
+        ),
+    ):
+        step = _step_block(text, step_name)
+        assert "soldr cache shutdown" in step, (
+            f"{workflow_name} step {step_name!r} must shut down the bootstrap daemon "
+            "before switching PATH"
+        )
+        assert "soldr broker remove" in step, (
+            f"{workflow_name} step {step_name!r} must retire the bootstrap broker "
+            "before switching PATH"
+        )
+        assert step.index("soldr broker remove") < step.index(
+            'echo "$RUNNER_TEMP/soldr-bin" >> "$GITHUB_PATH"'
+        ), (
+            f"{workflow_name} step {step_name!r} must retire the bootstrap broker "
+            "before exposing $RUNNER_TEMP/soldr-bin on GITHUB_PATH"
+        )
+
+    upload = _step_block(cross_linux, "Upload build log artifacts")
+    assert "~/.soldr/broker/" not in upload, (
+        "_ci-cross-build-linux.yml must not pass unexpanded ~/.soldr/broker/ to "
+        "actions/upload-artifact"
+    )
+    assert "~/.soldr-dev/broker/" not in upload, (
+        "_ci-cross-build-linux.yml must not pass unexpanded ~/.soldr-dev/broker/ to "
+        "actions/upload-artifact"
+    )
+    assert "${{ env.HOME }}/.soldr/broker/broker-spawn.log" in upload
+    assert "${{ env.HOME }}/.soldr/broker/broker-bringup.jsonl" in upload

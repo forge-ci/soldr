@@ -168,9 +168,13 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+      # soldr#5008: retire any skewed setup-soldr bootstrap broker before
+      # switching PATH to the source-built bootstrap binary.
       - name: Put bootstrap soldr on PATH
         run: |
           set -euo pipefail
+          soldr cache shutdown --shutdown-timeout-seconds 30 || true
+          soldr broker remove || true
           mkdir -p "$RUNNER_TEMP/soldr-bin"
           cp target/x86_64-unknown-linux-gnu/debug/soldr "$RUNNER_TEMP/soldr-bin/soldr"
           chmod +x "$RUNNER_TEMP/soldr-bin/soldr"
@@ -327,12 +331,17 @@ jobs:
           name: bootstrap-soldr
           path: dist/
 
+      # soldr#5008: retire any pre-existing bootstrap broker on the runner
+      # before switching PATH to the downloaded source-built bootstrap binary.
       - name: Install bootstrap soldr on PATH
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/soldr-bin"
           tar -I 'zstd -d' -xf dist/bootstrap-soldr-linux-x86_64.tar.zst -C "$RUNNER_TEMP/soldr-bin"
           chmod +x "$RUNNER_TEMP/soldr-bin/soldr"
+          soldr cache shutdown --shutdown-timeout-seconds 30 || true
+          soldr broker remove || true
+          "$RUNNER_TEMP/soldr-bin/soldr" broker remove || true
           echo "$RUNNER_TEMP/soldr-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/soldr-bin/soldr" --version
 
