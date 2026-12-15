@@ -711,9 +711,10 @@ impl SoldrBackendLauncher {
             "placing the verified daemon image in the broker-owned runtime",
         );
         let mut last_placement_progress = std::time::Instant::now();
-        let path = crate::self_relocate::ensure_daemon_relocated_for_route_with_digest(
+        let path = crate::self_relocate::ensure_daemon_relocated_for_route_with_version_and_digest(
             &image_paths,
             source_binary,
+            Some(request.key.service_version.as_str()),
             memoized_image_digest,
             |operation, completed, total| {
                 if last_placement_progress.elapsed() >= Duration::from_millis(500)

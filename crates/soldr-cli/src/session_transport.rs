@@ -66,7 +66,7 @@ pub(crate) struct ReadyRoute {
 /// seconds on fleet, configurable via `SOLDR_ROUTE_ACQUIRE_CEILING_MS`.
 /// Mandatory SESSION compile hot path: relay client → broker → daemon.
 pub fn session_hot_path(rustc_argv: &[String]) -> SessionHotPathOutcome {
-    let service_name = match crate::daemon::backend_handle_adoption::broker_service_name() {
+    let service_name = match crate::foreign_generation_owner::resolve_session_service_name() {
         Ok(service_name) => service_name,
         Err(err) => {
             return SessionHotPathOutcome::HardFail(io::Error::other(format!(

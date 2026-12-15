@@ -497,7 +497,7 @@ pub fn prune_broker_route_claim(paths: &SoldrPaths) {
     let _ = std::fs::remove_file(broker_route_claim_path(paths));
 }
 
-pub(crate) fn current_daemon_process(
+pub fn current_daemon_process(
     paths: &SoldrPaths,
     idle_timeout_secs: Option<u32>,
 ) -> Result<DaemonProcess, IdentityError> {
