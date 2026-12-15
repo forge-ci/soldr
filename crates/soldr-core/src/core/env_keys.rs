@@ -541,6 +541,7 @@ env_keys! {
     SoldrPushPythonTests = "SOLDR_PUSH_PYTHON_TESTS": String, owned, internal, "Soldr internal variable `SOLDR_PUSH_PYTHON_TESTS` (tests and child plumbing).";
     SoldrPushRemote = "SOLDR_PUSH_REMOTE": String, owned, internal, "Soldr internal variable `SOLDR_PUSH_REMOTE` (tests and child plumbing).";
     SoldrPushRequireAttestPlan = "SOLDR_PUSH_REQUIRE_ATTEST_PLAN": String, owned, internal, "Soldr internal variable `SOLDR_PUSH_REQUIRE_ATTEST_PLAN` (tests and child plumbing).";
+    SoldrPushRustLintFull = "SOLDR_PUSH_RUST_LINT_FULL": Bool, owned, internal, "Run the full --all-targets Clippy matrix in ci/push_rust_lint.py across every canonical target (soldr#4779).";
     SoldrPushRustLintNoSkip = "SOLDR_PUSH_RUST_LINT_NO_SKIP": String, owned, internal, "Soldr internal variable `SOLDR_PUSH_RUST_LINT_NO_SKIP` (tests and child plumbing).";
     SoldrPyo3BuildKind = "SOLDR_PYO3_BUILD_KIND": String, owned, internal, "Soldr configuration variable `SOLDR_PYO3_BUILD_KIND`.";
     SoldrPyo3Compatibility = "SOLDR_PYO3_COMPATIBILITY": String, owned, public, "Soldr configuration variable `SOLDR_PYO3_COMPATIBILITY`.";

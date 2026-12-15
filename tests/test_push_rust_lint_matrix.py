@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from conftest import load_script_module
@@ -24,8 +25,15 @@ def _declared_targets() -> list[str]:
     return manifest["workspace"]["metadata"]["soldr"]["targets"]
 
 
-def _clippy_scope_by_target(checks) -> dict[str, tuple[str, ...]]:
-    scopes: dict[str, tuple[str, ...]] = {}
+@dataclass(frozen=True)
+class TargetClippyScope:
+    target: str
+    flags: tuple[str, ...]
+
+
+def _clippy_scopes(checks) -> list[TargetClippyScope]:
+    seen: set[str] = set()
+    scopes: list[TargetClippyScope] = []
     for check in checks:
         if check.tool != "clippy":
             continue
@@ -36,8 +44,9 @@ def _clippy_scope_by_target(checks) -> dict[str, tuple[str, ...]]:
             if arg != "--target" and (index == 0 or args[index - 1] != "--target")
         )
         for target in check.batch_targets or (check.target,):
-            assert target not in scopes, f"{target} linted twice"
-            scopes[target] = scope
+            assert target not in seen, f"{target} linted twice"
+            seen.add(target)
+            scopes.append(TargetClippyScope(target=target, flags=scope))
     return scopes
 
 
@@ -45,7 +54,7 @@ def test_every_declared_target_keeps_clippy_coverage(monkeypatch):
     runner = _runner(monkeypatch)
     targets = _declared_targets()
     checks = list(runner.rust_lint_commands(targets, HOST, full=False, changed=[]))
-    scopes = _clippy_scope_by_target(checks)
+    scopes = {s.target: s.flags for s in _clippy_scopes(checks)}
     assert sorted(scopes) == sorted(targets)
     assert scopes == {
         "x86_64-unknown-linux-gnu": WORKSPACE_ALL,
@@ -89,29 +98,38 @@ def test_kernal_api_changes_widen_the_platform_only_passes(monkeypatch):
     runner = _runner(monkeypatch)
     targets = _declared_targets()
     for changed in (["_vender/kernal-api/src/lib.rs"], None):
-        scopes = _clippy_scope_by_target(
-            runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
-        )
+        scopes = {
+            s.target: s.flags
+            for s in _clippy_scopes(
+                runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
+            )
+        }
         assert scopes["aarch64-pc-windows-msvc"] == (
             *PLATFORM,
             "-p",
             "kernal-api",
             "--lib",
         )
-    narrow = _clippy_scope_by_target(
-        runner.rust_lint_commands(
-            targets, HOST, full=False, changed=["crates/soldr-cli/src/lib.rs"]
+    narrow = {
+        s.target: s.flags
+        for s in _clippy_scopes(
+            runner.rust_lint_commands(
+                targets, HOST, full=False, changed=["crates/soldr-cli/src/lib.rs"]
+            )
         )
-    )
+    }
     assert narrow["aarch64-pc-windows-msvc"] == PLATFORM
 
 
 def test_full_sweep_lints_the_whole_workspace_on_every_target(monkeypatch):
     runner = _runner(monkeypatch)
     targets = _declared_targets()
-    scopes = _clippy_scope_by_target(
-        runner.rust_lint_commands(targets, HOST, full=True, changed=[])
-    )
+    scopes = {
+        s.target: s.flags
+        for s in _clippy_scopes(
+            runner.rust_lint_commands(targets, HOST, full=True, changed=[])
+        )
+    }
     assert sorted(scopes) == sorted(targets)
     assert set(scopes.values()) == {WORKSPACE_ALL}
 
@@ -122,10 +140,12 @@ def test_select_checks_uses_the_matrix_unless_full_is_requested(monkeypatch):
     monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
     targets = _declared_targets()
     matrix = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
-    assert _clippy_scope_by_target(matrix.checks)["x86_64-apple-darwin"] == PLATFORM
+    matrix_scopes = {s.target: s.flags for s in _clippy_scopes(matrix.checks)}
+    assert matrix_scopes["x86_64-apple-darwin"] == PLATFORM
     monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_FULL", "1")
     full = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
-    assert _clippy_scope_by_target(full.checks)["x86_64-apple-darwin"] == WORKSPACE_ALL
+    full_scopes = {s.target: s.flags for s in _clippy_scopes(full.checks)}
+    assert full_scopes["x86_64-apple-darwin"] == WORKSPACE_ALL
 
 
 def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):

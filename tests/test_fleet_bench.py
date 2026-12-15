@@ -75,7 +75,8 @@ def test_load_verdict_compares_per_cpu_load_to_the_limit() -> None:
 
 
 def test_sessions_alternate_order_between_runs() -> None:
-    assert fleet_bench.interleaved_sessions(["a", "b"], 3) == [
+    slots = fleet_bench.interleaved_sessions(["a", "b"], 3)
+    assert [(s.label, s.run) for s in slots] == [
         ("a", 0),
         ("b", 0),
         ("b", 1),
@@ -161,13 +162,13 @@ def test_measured_run_reports_the_childs_own_cpu_and_exit(tmp_path: Path) -> Non
         "-c",
         "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; exit 3",
     ]
-    code, user, system, peak = fleet_bench._run_measured(  # pylint: disable=protected-access
-        argv, dict(fleet_bench.os.environ), log
+    measured = fleet_bench._run_measured(  # pylint: disable=protected-access
+        argv, fleet_bench._env.snapshot(), log
     )
     log.close()
-    assert code == 3
-    assert user + system > 0
-    assert peak > 0
+    assert measured.exit_code == 3
+    assert measured.user_s + measured.sys_s > 0
+    assert measured.peak_rss_mib > 0
 
 
 def test_no_scenario_pre_starts_the_daemon_or_broker() -> None:

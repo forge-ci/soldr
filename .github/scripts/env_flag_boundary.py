@@ -22,6 +22,7 @@ examples and benches stay covered now that Dylint checks only `--lib --bins`.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 SOURCE_ROOT = Path("crates")
@@ -68,9 +69,17 @@ def boundary_sources() -> list[Path]:
     return sorted(path for path in SOURCE_ROOT.glob("**/*.rs") if path.is_file())
 
 
-def violations() -> dict[str, list[str]]:
-    """Repo-relative path -> findings, for every file that parses a flag."""
-    found: dict[str, list[str]] = {}
+@dataclass(frozen=True)
+class BoundaryViolation:
+    """Findings for one workspace file that parses an env flag outside env_flag."""
+
+    path: str
+    details: tuple[str, ...]
+
+
+def violations() -> list[BoundaryViolation]:
+    """One record per workspace file that parses a flag locally."""
+    found: list[BoundaryViolation] = []
     for path in boundary_sources():
         if not in_scope(path):
             continue
@@ -80,7 +89,9 @@ def violations() -> dict[str, list[str]]:
             continue
         details = hand_rolled_spelling_sets(source)
         if details:
-            found[path.as_posix()] = details
+            found.append(
+                BoundaryViolation(path=path.as_posix(), details=tuple(details))
+            )
     return found
 
 
@@ -88,10 +99,10 @@ def main() -> int:
     found = violations()
     if found:
         print("env-flag boundary failed:")
-        for path, details in sorted(found.items()):
-            for detail in details:
+        for violation in found:
+            for detail in violation.details:
                 print(
-                    f"  {path}: hand-rolled environment-flag parsing: {detail}. "
+                    f"  {violation.path}: hand-rolled environment-flag parsing: {detail}. "
                     "Use `soldr_core::core::env_flag` -- `flag` for an owned "
                     "switch that defaults off, `!is_off_value(..)` for one that "
                     "defaults on, `foreign_flag` for a variable another project "

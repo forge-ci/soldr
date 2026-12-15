@@ -137,7 +137,7 @@ ORTHOGONAL_CLIPPY_SCOPE: dict[str, tuple[str, ...]] = {
 
 
 def full_sweep_requested() -> bool:
-    return os.environ.get("SOLDR_PUSH_RUST_LINT_FULL", "").strip().lower() in {
+    return _env.get(EnvKey.SOLDR_PUSH_RUST_LINT_FULL, "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -207,7 +207,15 @@ def rust_lint_commands(
                 target,
                 (*clippy, *scope, "--target", target, *deny_warnings),
             )
-    dylint = ("soldr", "cargo", "dylint", "--all", "--", "--workspace", *dylint_target_flags())
+    dylint = (
+        "soldr",
+        "cargo",
+        "dylint",
+        "--all",
+        "--",
+        "--workspace",
+        *dylint_target_flags(),
+    )
     yield RustLintCheck("dylint", host, dylint)
     if len(linux) > 1:
         # soldr#4779: Dylint forwards every `--target` to one `cargo check`,

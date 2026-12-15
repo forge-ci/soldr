@@ -1,6 +1,7 @@
 """The soldr#2740 environment-flag boundary, scanned over every workspace file."""
 
 import importlib.util
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,13 +11,14 @@ _spec = importlib.util.spec_from_file_location("env_flag_boundary", MODULE_PATH)
 assert _spec is not None
 assert _spec.loader is not None
 _boundary = importlib.util.module_from_spec(_spec)
+sys.modules["env_flag_boundary"] = _boundary
 _spec.loader.exec_module(_boundary)
 _boundary_dynamic: Any = _boundary
 
 
 def test_workspace_has_zero_violations(monkeypatch: Any) -> None:
     monkeypatch.chdir(REPO_ROOT)
-    assert _boundary.violations() == {}
+    assert _boundary.violations() == []
 
 
 def test_a_copied_on_set_alternation_is_caught() -> None:

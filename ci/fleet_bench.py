@@ -58,6 +58,12 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_DIR = str(REPO_ROOT / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from soldr import _env  # noqa: E402
+from soldr._env import EnvKey, EnvMap  # noqa: E402
 
 SCENARIOS: tuple[str, ...] = (
     "first-compile",
@@ -127,7 +133,7 @@ class LoadVerdict:
 
 def load_verdict(
     max_load_per_cpu: float,
-    loadavg: Callable[[], tuple[float, float, float]] | None = None,
+    loadavg: Callable[[], Sequence[float]] | None = None,
     cpu_count: Callable[[], int | None] | None = None,
 ) -> LoadVerdict:
     """Read the current load. Injectable for tests.
@@ -144,12 +150,20 @@ def free_gib(path: Path) -> float:
     return shutil.disk_usage(path).free / 2**30
 
 
-def interleaved_sessions(labels: Sequence[str], runs: int) -> list[tuple[str, int]]:
+@dataclass(frozen=True)
+class SessionSlot:
+    """One interleaved benchmark session (binary label + run index)."""
+
+    label: str
+    run: int
+
+
+def interleaved_sessions(labels: Sequence[str], runs: int) -> list[SessionSlot]:
     """Session order: A,B for even runs and B,A for odd ones."""
-    order: list[tuple[str, int]] = []
+    order: list[SessionSlot] = []
     for run in range(runs):
         pair = list(labels) if run % 2 == 0 else list(reversed(labels))
-        order.extend((label, run) for label in pair)
+        order.extend(SessionSlot(label=label, run=run) for label in pair)
     return order
 
 
@@ -202,36 +216,55 @@ def scenario_argv(
     raise ValueError(f"unknown scenario {scenario!r}")
 
 
-def session_env(cache_dir: Path, target_dir: Path) -> dict[str, str]:
+def session_env(cache_dir: Path, target_dir: Path) -> EnvMap:
     """Private cache and target dirs. RUSTUP_HOME is pinned to the host's.
 
     Fresh private roots with a soldr-managed rustup race on
     ``rustup component add`` and can lose ``rustc-dev``; pinning the host
     rustup home avoids it (observed in soldr#4779's benchmarks).
     """
-    env = dict(os.environ)
-    env["SOLDR_CACHE_DIR"] = str(cache_dir)
-    env["CARGO_TARGET_DIR"] = str(target_dir)
-    env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
-    # A verdict hit skips the tool entirely ("inputs match a passing run"),
-    # which would time a no-op instead of the cache.
-    env["SOLDR_VERDICTS"] = "off"
-    for leaked in ("RUSTC_WRAPPER", "SOLDR_BUILD_SESSION_ID", "SOLDR_BROKER_SERVICE"):
-        env.pop(leaked, None)
-    return env
+    values: dict[EnvKey, str] = {
+        EnvKey.SOLDR_CACHE_DIR: str(cache_dir),
+        EnvKey.CARGO_TARGET_DIR: str(target_dir),
+        # A verdict hit skips the tool entirely ("inputs match a passing run"),
+        # which would time a no-op instead of the cache.
+        EnvKey.SOLDR_VERDICTS: "off",
+    }
+    if not _env.is_set(EnvKey.RUSTUP_HOME):
+        values[EnvKey.RUSTUP_HOME] = str(Path.home() / ".rustup")
+    return _env.child_env(
+        values=values,
+        remove=(
+            EnvKey.RUSTC_WRAPPER,
+            EnvKey.SOLDR_BUILD_SESSION_ID,
+            EnvKey.SOLDR_BROKER_SERVICE,
+        ),
+    )
 
 
-def _run_measured(
-    argv: list[str], env: dict[str, str], log
-) -> tuple[int, float, float, float]:
-    """Run one command; return (exit code, user s, sys s, peak RSS MiB).
+@dataclass(frozen=True)
+class MeasuredCommand:
+    """Exit code and resource usage for one measured child command."""
+
+    exit_code: int
+    user_s: float
+    sys_s: float
+    peak_rss_mib: float
+
+
+def _run_measured(argv: list[str], process_env: EnvMap, log) -> MeasuredCommand:
+    """Run one command and return exit code, user/sys CPU seconds, and peak RSS.
 
     ``os.wait4`` reports the rusage of this child and the descendants it
     waited for -- the soldr front door and the cargo it drives. Compiles the
     soldr daemon runs are not its descendants, so they are not included.
     """
     proc = subprocess.Popen(  # pylint: disable=consider-using-with
-        argv, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT
+        argv,
+        cwd=REPO_ROOT,
+        env=_env.child_env(base=process_env),
+        stdout=log,
+        stderr=subprocess.STDOUT,
     )
     deadline = time.monotonic() + SCENARIO_TIMEOUT_SECS
     while True:
@@ -244,7 +277,12 @@ def _run_measured(
             break
         time.sleep(0.2)
     proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_utime, usage.ru_stime, usage.ru_maxrss / 1024.0
+    return MeasuredCommand(
+        exit_code=proc.returncode,
+        user_s=usage.ru_utime,
+        sys_s=usage.ru_stime,
+        peak_rss_mib=usage.ru_maxrss / 1024.0,
+    )
 
 
 def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
@@ -254,7 +292,7 @@ def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
     scenario: str,
     soldr: str,
     package: str,
-    env: dict[str, str],
+    process_env: EnvMap,
     log_dir: Path,
     fixture: Path | None = None,
 ) -> ScenarioResult:
@@ -268,11 +306,11 @@ def run_scenario(  # pylint: disable=too-many-arguments,too-many-locals
         for argv in scenario_argv(soldr, scenario, package, fixture):
             log.write(f"$ {' '.join(argv)}\n")
             log.flush()
-            code, cmd_user, cmd_sys, cmd_peak = _run_measured(argv, env, log)
-            exit_code = exit_code or code
-            user += cmd_user
-            system += cmd_sys
-            peak = max(peak, cmd_peak)
+            measured = _run_measured(argv, process_env, log)
+            exit_code = exit_code or measured.exit_code
+            user += measured.user_s
+            system += measured.sys_s
+            peak = max(peak, measured.peak_rss_mib)
     wall = time.monotonic() - start
     counts = parse_cache_lines(log_path.read_text(encoding="utf-8", errors="replace"))
     return ScenarioResult(
@@ -308,7 +346,7 @@ def run_session(  # pylint: disable=too-many-arguments
     try:
         for index, scenario in enumerate(SCENARIOS):
             target_dir = session_dir / f"target-{index}"
-            env = session_env(cache_dir, target_dir)
+            process_env = session_env(cache_dir, target_dir)
             results.append(
                 run_scenario(
                     label=label,
@@ -316,20 +354,23 @@ def run_session(  # pylint: disable=too-many-arguments
                     scenario=scenario,
                     soldr=soldr,
                     package=package,
-                    env=env,
+                    process_env=process_env,
                     log_dir=log_dir,
                     fixture=fixture,
                 )
             )
     finally:
-        subprocess.run(  # pylint: disable=subprocess-run-check
-            [soldr, "daemon", "stop"],
-            cwd=REPO_ROOT,
-            env=session_env(cache_dir, session_dir / "target-stop"),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-        )
+        stop_log = log_dir / f"{label}-run{run}-daemon-stop.log"
+        stop_env = session_env(cache_dir, session_dir / "target-stop")
+        with stop_log.open("w", encoding="utf-8") as log:
+            subprocess.run(  # pylint: disable=subprocess-run-check
+                [soldr, "daemon", "stop"],
+                cwd=REPO_ROOT,
+                env=_env.child_env(base=stop_env),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+            )
         shutil.rmtree(session_dir, ignore_errors=True)
     return results
 
@@ -350,13 +391,21 @@ class Summary:
     hit_ratio: float | None = field(default=None)
 
 
+@dataclass(frozen=True)
+class _SummaryKey:
+    label: str
+    scenario: str
+
+
 def summarize(results: Iterable[ScenarioResult]) -> list[Summary]:
     """Collapse runs into medians, keeping scenario order stable."""
-    grouped: dict[tuple[str, str], list[ScenarioResult]] = {}
+    grouped: dict[_SummaryKey, list[ScenarioResult]] = {}
     for result in results:
-        grouped.setdefault((result.label, result.scenario), []).append(result)
+        key = _SummaryKey(label=result.label, scenario=result.scenario)
+        grouped.setdefault(key, []).append(result)
     summaries = []
-    for (label, scenario), rows in grouped.items():
+    for key, rows in grouped.items():
+        label, scenario = key.label, key.scenario
         hits = statistics.median(r.hits for r in rows)
         misses = statistics.median(r.misses for r in rows)
         cacheable = hits + misses
@@ -404,7 +453,7 @@ def render_markdown(summaries: Sequence[Summary], verdict: LoadVerdict) -> str:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Command-line interface."""
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--baseline", required=True, help="baseline soldr binary")
     parser.add_argument("--candidate", required=True, help="candidate soldr binary")
     parser.add_argument("--package", default="soldr-core")
@@ -459,13 +508,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     results: list[ScenarioResult] = []
     try:
-        for label, run in interleaved_sessions(list(binaries), args.runs):
-            print(f"fleet_bench: {label} run {run}", file=sys.stderr)
+        for slot in interleaved_sessions(list(binaries), args.runs):
+            print(f"fleet_bench: {slot.label} run {slot.run}", file=sys.stderr)
             results.extend(
                 run_session(
-                    label=label,
-                    run=run,
-                    soldr=binaries[label],
+                    label=slot.label,
+                    run=slot.run,
+                    soldr=binaries[slot.label],
                     package=args.package,
                     work_dir=work_dir,
                     log_dir=log_dir,

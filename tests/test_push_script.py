@@ -260,7 +260,8 @@ def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
     assert dylint_batch.command[:separator] == ("soldr", "cargo", "dylint", "--all")
     assert dylint_batch.command[separator + 1 :] == (
         "--workspace",
-        "--all-targets",
+        "--lib",
+        "--bins",
         "--target",
         linux[0],
         "--target",
