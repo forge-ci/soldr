@@ -10,11 +10,12 @@
 //! re-exposing the helpers crate-wide.
 
 use crate::core::CommandEnvExt as _;
+use crate::platform::sync::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
@@ -397,9 +398,7 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
     let rustc = resolve_runtime_rustc(start_dir)?;
     let cache_key = host_tuple_cache_key(&rustc, start_dir);
     if let Some(ref key) = cache_key {
-        let guard = runtime_host_tuple_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = runtime_host_tuple_cache().lock();
         if let Some(cached) = guard.get(key) {
             return cached.clone();
         }
@@ -426,9 +425,7 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
     });
 
     if let Some(key) = cache_key {
-        let mut guard = runtime_host_tuple_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = runtime_host_tuple_cache().lock();
         guard.insert(key, result.clone());
     }
     result
