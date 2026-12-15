@@ -174,10 +174,7 @@ pub(crate) fn read_session_summary(
         return None;
     }
     let session = cache_plan.zccache_session()?;
-    Some(read_build_cache_summary(
-        &session.session_stats_path,
-        &session.session_id,
-    ))
+    Some(super::cache_stats_file::session_summary(session))
 }
 
 /// The records a tail still owes for `summary` ([`expected_records`]); `None`
