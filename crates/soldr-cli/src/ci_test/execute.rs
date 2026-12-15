@@ -1,6 +1,7 @@
 use super::dylint_library_marker;
 use super::execute_report::{
-    summarize_compiler_report, write_compiler_run_report, CompilerEvent, CompilerIdentity,
+    format_duplicate_warning, summarize_compiler_report, write_compiler_run_report, CompilerEvent,
+    CompilerIdentity,
 };
 use super::model::{CiTestPlan, Stage};
 use super::nextest_resident_lease;
@@ -936,13 +937,8 @@ impl Drop for StageCommandFactory {
             summary_path.display()
         );
         if report.duplicate_executions != 0 {
-            for duplicate in report.duplicates {
-                eprintln!(
-                    "warning: soldr ci-test: duplicate compiler identity {} executed {} times: {}",
-                    duplicate.identity.digest,
-                    duplicate.executions,
-                    serde_json::to_string(&duplicate.identity).unwrap_or_default()
-                );
+            for duplicate in &report.duplicates {
+                eprintln!("{}", format_duplicate_warning(duplicate));
             }
         }
     }
